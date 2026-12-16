@@ -85,3 +85,8 @@ jobs:
             -d "{\"tag\":\"$TAG\",\"apk_name\":\"$APK_NAME\",\"msg_id\":$msg_id,\"sha256\":\"$sha\",\"size\":$size}"
           echo
           echo "频道基础包已登记 tag=$TAG msg_id=$msg_id sha256=$sha"
+          # 取回自验：从频道下载密文解密 SHA 一致，领取链取包段通。
+          pip install -q telethon
+          time python3 scripts/base_channel.py fetch "$msg_id" fetched.enc
+          python3 scripts/base_channel.py unpack fetched.enc fetched.apk "$sha"
+          echo "频道取包解密自验通过"
