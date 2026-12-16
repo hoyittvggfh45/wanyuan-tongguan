@@ -1226,6 +1226,8 @@ class SourceRegistry {
           entry.kind != SourceKind.jarImport &&
           entry.kind != SourceKind.jsImport &&
           entry.kind != SourceKind.xbpqImport &&
+          entry.kind != SourceKind.idjPlugin &&
+          entry.kind != SourceKind.hopePlugin &&
           entry.kind != SourceKind.legadoImport) {
         continue;
       }

@@ -1397,6 +1397,25 @@ class _DramaPageState extends ConsumerState<DramaPage>
       selectedId: _hmysSiteId,
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
+      entriesRefresher: () => [
+        for (final site in SourceRegistry.instance.visibleShortDramaSites(
+          types: {ContentType.video, ContentType.mixed},
+        ))
+          (
+            id: site.id,
+            name: site.name,
+            zone: SourceRegistry.instance.customById(site.id) != null &&
+                    siteZoneOfEntry(
+                          SourceRegistry.instance.customById(site.id)!,
+                        ) ==
+                        'plugin'
+                ? SiteGridZone.plugin
+                : builtinIds.contains(site.id)
+                ? SiteGridZone.builtin
+                : SiteGridZone.import,
+            group: SiteGridGroup.shortDrama,
+          ),
+      ],
     );
     if (!mounted || picked == null) return;
     await DramaSitePreferences.save(picked);

@@ -10,6 +10,7 @@ import '../hiker/hiker_sites.dart';
 import '../actress/actress_adapter_store.dart';
 import '../actress/actress_list_page.dart';
 import '../services/api_client.dart';
+import '../services/site_category.dart';
 import '../services/site_id_utils.dart';
 import '../services/midnight_gate.dart';
 import '../services/drama_sites.dart';
@@ -55,6 +56,7 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
               entry.kind == SourceKind.jsImport ||
               entry.kind == SourceKind.xbpqImport ||
               entry.kind == SourceKind.idjPlugin ||
+              entry.kind == SourceKind.hopePlugin ||
               entry.kind == SourceKind.cloudDrive ||
               (entry.kind == SourceKind.legadoImport &&
                   entry.extra['hasExplore'] == true)) &&
@@ -179,9 +181,26 @@ Set<String> builtinVideoZoneIds(List<SourceEntry> customEntries) => {
 List<({String id, String name})> visibleVideoZoneSites(
   List<SourceEntry> customEntries,
 ) {
-  // 18 开关关：没有任何站点（影视区整区隐藏）。
-  if (!MidnightGate.activated.value) return const [];
-  return unifiedVideoZoneSites(customEntries);
+  final sites = unifiedVideoZoneSites(customEntries);
+  if (MidnightGate.activated.value) return sites;
+  // 没开 18 只是不显示成人站点（2026-12-16 用户令）：普通影视站
+  // 与市场安装的非成人站照常显示，旧写法整表回空，市场装 333 个
+  // 一个都看不见。成人判定：登记行 isAdult、午夜 jar、成人分档表、
+  // 站名关键词/已知名单任一命中。
+  final byId = <String, SourceEntry>{
+    for (final entry in customEntries) entry.id: entry,
+  };
+  final midnightIds = <String>{
+    for (final entry in midnightJarVideoSites(customEntries)) entry.id,
+  };
+  return [
+    for (final site in sites)
+      if (byId[site.id]?.extra['isAdult'] != true &&
+          !midnightIds.contains(site.id) &&
+          !isAdultVideoSiteId(site.id) &&
+          !siteGridAutoAdult(name: site.name, groupIsAdult: false))
+        site,
+  ];
 }
 
 /// 影视/午夜区切换弹窗用的带区·分组条目（纯函数，可单测）：
@@ -255,7 +274,9 @@ List<SiteGridEntry> videoZoneSiteEntries(
                 adultSiteIdForUnifiedId(site.id),
               ),
             )
-          : midnightIds.contains(site.id)
+          : midnightIds.contains(site.id) ||
+                customById[site.id]?.extra['isAdult'] == true ||
+                siteGridAutoAdult(name: site.name, groupIsAdult: false)
           ? SiteGridGroup.midnight
           : SiteGridGroup.video,
     ));
@@ -557,6 +578,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
           exportHikerRulesZip([for (final entry in entries) entry.id]),
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenVideoSwitcher,
+      entriesRefresher: () => videoZoneSiteEntries(
+        withCloudDriveSites(SourceRegistry.instance.custom),
+      ),
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
       thumbCache: SiteThumbCache.instance,
       thumbFetcher: fetchSiteHomeCover,

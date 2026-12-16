@@ -118,8 +118,10 @@ List<SiteGridEntry> visibleSiteGridEntries(
   for (final entry in entries)
     if (entry.zone != SiteGridZone.builtin &&
         (adultEnabled ||
-            (!siteGridGroupIsAdult(entry.group) &&
-                !MidnightGate.isAdultName(entry.name))))
+            !siteGridAutoAdult(
+              name: entry.name,
+              groupIsAdult: siteGridGroupIsAdult(entry.group),
+            )))
       entry,
 ];
 
@@ -235,6 +237,11 @@ Future<String?> showSiteGridDialog({
   /// 内置站是 App 自带源，不涉及爬取。不传则菜单不出现该项
   /// （行为不变）。
   Future<void> Function(SiteGridEntry entry)? onCrawlSite,
+
+  /// 冷启秒开时内存站表可能还没装载（市场装的站全不在快照里）：
+  /// 弹窗打开后后台等登记表装载完，用此回调重算整表并入弹窗，
+  /// 不挡秒开、装完自动显。不传则只用打开时的快照。
+  List<SiteGridEntry> Function()? entriesRefresher,
 }) async {
   if (sites.isEmpty && !enablePluginZone) return null;
   final screenHeight = MediaQuery.of(context).size.height;
@@ -262,6 +269,7 @@ Future<String?> showSiteGridDialog({
         onExportHiker: onExportHiker,
         onExportHikerBatch: onExportHikerBatch,
         onCrawlSite: onCrawlSite,
+        entriesRefresher: entriesRefresher,
       );
     },
   );
@@ -290,6 +298,7 @@ class SiteGridDialog extends StatefulWidget {
     this.onExportHiker,
     this.onExportHikerBatch,
     this.onCrawlSite,
+    this.entriesRefresher,
   });
 
   final List<SiteGridEntry> sites;
@@ -332,6 +341,7 @@ class SiteGridDialog extends StatefulWidget {
 
   /// 长按站「爬取数据」（见 [showSiteGridDialog] 同名参数）。
   final Future<void> Function(SiteGridEntry entry)? onCrawlSite;
+  final List<SiteGridEntry> Function()? entriesRefresher;
 
   @override
   State<SiteGridDialog> createState() => _SiteGridDialogState();
@@ -393,7 +403,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final layout = await SiteGridLayoutStore.load();
     await SiteRecycleBin.instance.load();
     if (!mounted) return;
-    setState(() => _layout = layout);
+    setState(() {
+      _layout = layout;
+      _landOnNonEmptyZone();
+    });
     // 打开自动定位当前站：跨成人/普通区先切到所在区再滚动高亮。
     final focusId = _focusTarget;
     if (focusId != null) {
@@ -773,12 +786,42 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       )
       .length;
 
+  /// 打开落在有站的区/档：初始区（导入区）空、市场站全在扩展区
+  /// 或成人档时，旧写法打开就是空列表，用户以为装了看不见。
+  /// 当前区当前档有站就不动；没有就先切成人档、再切有站的区。
+  void _landOnNonEmptyZone() {
+    if (_zoneEntries(_zoneIndex).isNotEmpty) return;
+    if (MidnightGate.activated.value && !_adultZone) {
+      final adult = _adultZone;
+      _adultZone = true;
+      if (_zoneEntries(_zoneIndex).isNotEmpty) return;
+      _adultZone = adult;
+    }
+    for (var i = 0; i < _zones.length; i++) {
+      if (_zoneEntries(i).isNotEmpty) {
+        _zoneIndex = i;
+        return;
+      }
+    }
+    if (MidnightGate.activated.value && !_adultZone) {
+      _adultZone = true;
+      for (var i = 0; i < _zones.length; i++) {
+        if (_zoneEntries(i).isNotEmpty) {
+          _zoneIndex = i;
+          return;
+        }
+      }
+      _adultZone = false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _entries = List.of(widget.sites);
     _zoneIndex = _zones.indexOf(widget.initialZone);
     if (_zoneIndex < 0) _zoneIndex = 0;
+    _landOnNonEmptyZone();
     if (widget.enablePluginZone) {
       // 插件区条目以插件仓库为事实来源：进弹窗按已装清单对账一次，
       // 装/卸在别处发生过时这里也是最新的。
@@ -976,6 +1019,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 如短剧选择器里插件站的短剧组）。
   Future<void> _reloadPluginEntries() async {
     try {
+      await SourceRegistry.instance.load();
       await SourceRegistry.instance.syncIdjPluginSites();
       final installed = await _pluginStore.listInstalled();
       if (!mounted) return;
@@ -1017,8 +1061,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       // 插件区不止 idj/海阔两路：市场 py/jar 与插件站点库行也
       // 在插件区（siteZone=plugin），对账只重算现算两路、其余
       // 原样保留——整批换掉会把市场装的站全抹掉（已安装找不到）。
+      // 冷启快照可能缺市场站：登记表装载完重算整表作合并基底。
+      final refreshed = widget.entriesRefresher?.call();
+      final baseEntries = refreshed ?? _entries;
       final merged = mergePluginZoneEntries(
-        current: _entries,
+        current: baseEntries,
         fresh: fresh,
         // 海阔路没启用的调用点，调用方带进来的海阔行也原样保留。
         isHikerId: widget.enableHikerInPluginZone
@@ -1027,10 +1074,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       );
       setState(() {
         _entries = [
-          for (final entry in _entries)
+          for (final entry in baseEntries)
             if (entry.zone != SiteGridZone.plugin) entry,
           ...merged,
         ];
+        _landOnNonEmptyZone();
       });
     } catch (_) {
       // 对账失败不打断选站：插件区保持调用方给的条目。

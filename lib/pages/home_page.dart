@@ -614,6 +614,8 @@ class _HomePageState extends ConsumerState<HomePage> {
           ? Future<bool>.value(false)
           : deleteSiteGridEntry(entry),
       onImport: () => _importSitesThenReopenReadingList(zone),
+      entriesRefresher: () =>
+          readingZoneSiteEntries(zone, SourceRegistry.instance.custom),
     );
     if (!mounted) return;
     if (picked == null) {
@@ -802,10 +804,12 @@ class _HomePageState extends ConsumerState<HomePage> {
               .where((entry) => entry.id == _filmSiteId)
               .firstOrNull
               ?.zone ??
-          SiteGridZone.builtin,
+          SiteGridZone.plugin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
       enableHikerInPluginZone: true,
+      entriesRefresher: () =>
+          videoZoneSiteEntries(SourceRegistry.instance.custom),
       onUninstallHiker: (entry) => uninstallHikerSite(entry.id),
       onShareHiker: (entry) async =>
           await siteOrHikerCloudShareCodeForSite(entry.id),
@@ -1574,6 +1578,26 @@ class _HomePageState extends ConsumerState<HomePage> {
       enablePluginZone: true,
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenDramaList,
+      entriesRefresher: () {
+        final builtinIds = {for (final site in allDramaSites) site.id};
+        return [
+          for (final site in _shortDramaPickerSites())
+            (
+              id: site.id,
+              name: site.name,
+              zone: SourceRegistry.instance.customById(site.id) != null &&
+                      siteZoneOfEntry(
+                            SourceRegistry.instance.customById(site.id)!,
+                          ) ==
+                          'plugin'
+                  ? SiteGridZone.plugin
+                  : builtinIds.contains(site.id)
+                  ? SiteGridZone.builtin
+                  : SiteGridZone.import,
+              group: SiteGridGroup.shortDrama,
+            ),
+        ];
+      },
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
       thumbCache: SiteThumbCache.instance,
       thumbFetcher: fetchSiteHomeCover,
