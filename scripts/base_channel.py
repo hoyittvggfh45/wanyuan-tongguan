@@ -92,13 +92,43 @@ async def post(enc, caption_file):
 
 
 async def fetch(message_id, out):
+    # 并行分块下载：telethon download_media 单连接 90MB 实测
+    # 3 分钟，比草稿取包还慢；8 路 GetFile 并行拉同一文件。
+    from telethon.tl import functions, types
     client = await _client()
     try:
         msg = await client.get_messages(CHANNEL, ids=int(message_id))
         assert msg and msg.media, f"频道消息 {message_id} 无文件"
-        path = await client.download_media(msg, file=out)
-        assert path and os.path.getsize(out) > 16, "频道取包为空"
-        print(f"频道取包 {message_id} -> {out} {os.path.getsize(out)} B")
+        doc = msg.media.document
+        location = types.InputDocumentFileLocation(
+            id=doc.id, access_hash=doc.access_hash,
+            file_reference=doc.file_reference, thumb_size="")
+        size = doc.size
+        part = 1024 * 1024
+        offsets = list(range(0, size, part))
+        chunks = [None] * len(offsets)
+        sem = asyncio.Semaphore(8)
+
+        async def grab(i, offset):
+            async with sem:
+                for attempt in range(4):
+                    try:
+                        res = await client(functions.upload.GetFileRequest(
+                            location=location, offset=offset,
+                            limit=min(part, size - offset)))
+                        chunks[i] = res.bytes
+                        return
+                    except Exception:
+                        if attempt == 3:
+                            raise
+                        await asyncio.sleep(2 * (attempt + 1))
+
+        await asyncio.gather(*(grab(i, o) for i, o in enumerate(offsets)))
+        with open(out, "wb") as f:
+            for c in chunks:
+                f.write(c)
+        assert os.path.getsize(out) == size, "频道取包大小不一致"
+        print(f"频道取包 {message_id} -> {out} {size} B（8 路并行）")
     finally:
         await client.disconnect()
 
