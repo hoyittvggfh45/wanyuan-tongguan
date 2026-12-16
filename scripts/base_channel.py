@@ -70,12 +70,41 @@ def unpack(enc, apk, sha256):
 
 
 async def _client():
+    # 每单空会话登录机器人会触发 ImportBotAuthorization FloodWait
+    # （2026-12-17 任务 9d893542 取包步等 688 秒全单失败定根）：
+    # 会话落盘复用（取包与发文件共用一次登录），限流等满重试。
     from telethon import TelegramClient
+    from telethon.errors import FloodWaitError
     from telethon.sessions import StringSession
-    client = TelegramClient(
-        StringSession(), int(os.environ["TG_API_ID"]),
-        os.environ["TG_API_HASH"])
-    await client.start(bot_token=os.environ["TG_BOT_TOKEN"])
+    sess_file = os.environ.get("TG_BOT_SESSION_FILE", ".bot_session")
+    saved = ""
+    if os.path.exists(sess_file):
+        saved = open(sess_file, encoding="utf-8").read().strip()
+    last = None
+    for attempt in range(1, 5):
+        client = TelegramClient(
+            StringSession(saved) if saved else StringSession(),
+            int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"])
+        try:
+            await client.start(bot_token=os.environ["TG_BOT_TOKEN"])
+            break
+        except FloodWaitError as e:
+            last = e
+            print(f"机器人登录限流等 {e.seconds + 15} 秒重试"
+                  f"（尝试 {attempt}）", flush=True)
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            await asyncio.sleep(e.seconds + 15)
+    else:
+        raise last
+    try:
+        with open(sess_file, "w", encoding="utf-8") as f:
+            f.write(client.session.save())
+        os.chmod(sess_file, 0o600)
+    except Exception:
+        pass
     return client
 
 

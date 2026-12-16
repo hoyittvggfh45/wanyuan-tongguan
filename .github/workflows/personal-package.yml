@@ -90,14 +90,30 @@ jobs:
           print('任务', job['task_id'], job['tag'], job['device'], job['arch'])
           PY
 
+      - name: 恢复基础包密文缓存（免登录取包防 FloodWait）
+        uses: actions/cache/restore@v4
+        with:
+          path: base.enc
+          key: base-enc-${{ github.run_id }}
+          restore-keys: |
+            base-enc-
+
       - name: 取预构建基础包（预设频道密文优先）
         run: |
           set -euo pipefail
           if [ -n "${JOB_BASE_MSG_ID:-}" ] && [ -n "${BASE_PKG_KEY:-}" ]; then
             # 频道取包：密文下载 -> 解密 -> SHA-256 验明文，不过不吐。
-            pip install -q telethon
-            python3 scripts/base_channel.py fetch "$JOB_BASE_MSG_ID" base.enc
-            python3 scripts/base_channel.py unpack base.enc base.apk "$JOB_BASE_SHA256"
+            # 同版基础包密文缓存命中且 SHA 验过就免登录取包：每单
+            # 登录机器人取包触发 ImportBotAuthorization FloodWait
+            # （2026-12-17 任务 9d893542 等 688 秒失败定根）。
+            if [ -s base.enc ] && python3 scripts/base_channel.py \
+                unpack base.enc base.apk "$JOB_BASE_SHA256"; then
+              echo "基础包密文缓存命中，免登录取包"
+            else
+              pip install -q telethon
+              python3 scripts/base_channel.py fetch "$JOB_BASE_MSG_ID" base.enc
+              python3 scripts/base_channel.py unpack base.enc base.apk "$JOB_BASE_SHA256"
+            fi
             ls -l base.apk
             exit 0
           fi
@@ -242,9 +258,15 @@ jobs:
               apk = os.environ['JOB_APK_NAME']
               caption = open('caption.txt', encoding='utf-8',
                              errors='ignore').read()[:1000]
+              # 取包步登录过的会话复用，不再二次登录触发 FloodWait。
+              saved = ''
+              if os.path.exists('.bot_session'):
+                  saved = open('.bot_session', encoding='utf-8').read().strip()
               last = None
               for attempt in range(1, 9):
-                  client = TelegramClient(StringSession(), api_id, api_hash)
+                  client = TelegramClient(
+                      StringSession(saved) if saved else StringSession(),
+                      api_id, api_hash)
                   try:
                       await client.start(bot_token=token)
                       me = await client.get_me()
@@ -275,6 +297,13 @@ jobs:
 
           asyncio.run(main())
           PY
+
+      - name: 保存基础包密文缓存（下一单免登录取包）
+        if: always() && hashFiles('base.enc') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: base.enc
+          key: base-enc-${{ github.run_id }}
 
       - name: 回执清任务
         if: success()
