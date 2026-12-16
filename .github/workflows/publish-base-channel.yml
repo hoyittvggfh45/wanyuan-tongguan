@@ -1,0 +1,76 @@
+name: publish-base-channel
+
+# 包构建完发预设频道（2026-12-17 用户令改频道取包注入）：把已
+# 构建成功的基础包加密后发预设频道 https://t.me/hmsjjq 并向鉴权
+# 服务登记 message_id；用户领取时机器人从频道取密文解密注入私发，
+# 不走云构建串行排队。频道公开，只发 AES 密文不漏包（明文下载
+# 重签绕鉴权，绝不发明文）。新版构建由 android-apk.yml 同路自动
+# 发；本工作流给已构建版（如 141）补发/重发用。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 版本 tag，如 v2026.12.141
+        required: true
+        type: string
+      apk_name:
+        description: 基础包文件名
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish-base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      APK_NAME: ${{ inputs.apk_name }}
+      AUTH_WORKER_URL: ${{ secrets.AUTH_WORKER_URL }}
+      INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      BASE_PKG_KEY: ${{ secrets.BASE_PKG_KEY }}
+      GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-telethon-${{ runner.os }}
+
+      - name: 取已构建基础包加密发预设频道登记
+        run: |
+          set -euo pipefail
+          [ -n "$BASE_PKG_KEY" ] || {
+            echo "::error::BASE_PKG_KEY 未配，不发明文包到公开频道"
+            exit 1
+          }
+          python3 scripts/base_channel.py fetch-draft \
+            "$GITHUB_REPOSITORY" "$TAG" "$APK_NAME" base.apk
+          sha="$(sha256sum base.apk | cut -d' ' -f1)"
+          size="$(stat -c%s base.apk)"
+          python3 scripts/base_channel.py pack base.apk base.enc
+          # 回读自验：解密 SHA 一致才发频道。
+          python3 scripts/base_channel.py unpack base.enc verify.apk "$sha"
+          rm verify.apk
+          printf '鸿蒙视界 %s 基础包（加密件）\n个人版领取：私聊鉴权机器人点「软件下载」，机器人取包注入你的鉴权 ID 私发。\n此文件为加密件，直接下载无法安装。\nSHA-256（明文）：%s\n' \
+            "$TAG" "$sha" > caption.txt
+          pip install -q telethon
+          out="$(python3 scripts/base_channel.py post base.enc caption.txt)"
+          echo "$out"
+          msg_id="$(printf '%s' "$out" | sed -n 's/.*MESSAGE_ID=\([0-9]*\).*/\1/p')"
+          [ -n "$msg_id" ] || { echo "::error::频道发包无 message_id"; exit 1; }
+          curl -sS --fail -X POST "$AUTH_WORKER_URL/internal/base-register" \
+            -H "x-internal-secret: $INTERNAL_SECRET" \
+            -H 'content-type: application/json' \
+            -d "{\"tag\":\"$TAG\",\"apk_name\":\"$APK_NAME\",\"msg_id\":$msg_id,\"sha256\":\"$sha\",\"size\":$size}"
+          echo
+          echo "频道基础包已登记 tag=$TAG msg_id=$msg_id sha256=$sha"

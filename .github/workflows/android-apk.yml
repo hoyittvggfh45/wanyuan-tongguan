@@ -789,27 +789,49 @@ jobs:
               "$release_dir/build-info.txt"
           fi
 
-      # 构建成功上传频道（2026-12-16 用户令：每次构建成功把软件
-      # 上传到频道 https://t.me/hmsjjq）。只鉴权版 tag 构建发，
-      # 测试版转私有不进频道。APK 约 90MB 超 Bot API 50MB 上限：
-      # 配 TG_API_ID/TG_API_HASH 走本地 Bot API 发文件本体，只配
-      # TG_CHANNEL_BOT_TOKEN 先发版本消息+链接，没配只警告不打
-      # 失败构建。机器人须频道管理员。
-      # 不发布最后一步(2026-12-16用户令云端动态构建):基础包停
-      # 草稿,频道不再发安装包/链接;用户领取走机器人注入发文件。
-      - name: Publish build to Telegram channel
-        if: false
+      # 包构建完发预设频道（2026-12-17 用户令改频道取包注入）：
+      # 基础包加密件发 https://t.me/hmsjjq 并登记 message_id，
+      # 用户领取机器人从频道取密文解密注入私发，不串行排队。
+      # 频道公开只发 AES 密文，明文下载重签绕鉴权绝不发明文。
+      # 只鉴权版 tag 构建发，测试版转私有不进频道；发频道失败
+      # 只警告不打失败构建（领取回落草稿基础包）。
+      - name: Publish encrypted base to preset channel
+        if: github.ref_type == 'tag'
+        continue-on-error: true
         env:
-          TG_CHANNEL_BOT_TOKEN: ${{ secrets.TG_CHANNEL_BOT_TOKEN }}
+          AUTH_WORKER_URL: ${{ secrets.AUTH_WORKER_URL }}
+          INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          TG_CHANNEL: '@hmsjjq'
+          BASE_PKG_KEY: ${{ secrets.BASE_PKG_KEY }}
         run: |
-          if [ "$HMYS_TEST_VAR" = "1" ]; then
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY##*/}" = "hongmeng-yingshi" ] || [ "$HMYS_TEST_VAR" = "1" ]; then
             echo "测试版不上传频道（转私有口径）"
             exit 0
           fi
-          bash scripts/publish_channel.sh
+          [ -n "$BASE_PKG_KEY" ] || {
+            echo "::warning::BASE_PKG_KEY 未配，跳过发频道（不发明文）"
+            exit 0
+          }
+          apk_name="hmfq-${GITHUB_REF_NAME}-arm64.apk"
+          apk_path="$RUNNER_TEMP/release-assets/$apk_name"
+          sha="$(sha256sum "$apk_path" | cut -d' ' -f1)"
+          size="$(stat -c%s "$apk_path")"
+          python3 scripts/base_channel.py pack "$apk_path" base.enc
+          printf '鸿蒙视界 %s 基础包（加密件）\n个人版领取：私聊鉴权机器人点「软件下载」，机器人取包注入你的鉴权 ID 私发。\n此文件为加密件，直接下载无法安装。\nSHA-256（明文）：%s\n' \
+            "$GITHUB_REF_NAME" "$sha" > caption.txt
+          pip install -q telethon
+          out="$(python3 scripts/base_channel.py post base.enc caption.txt)"
+          echo "$out"
+          msg_id="$(printf '%s' "$out" | sed -n 's/.*MESSAGE_ID=\([0-9]*\).*/\1/p')"
+          [ -n "$msg_id" ]
+          curl -sS --fail -X POST "$AUTH_WORKER_URL/internal/base-register" \
+            -H "x-internal-secret: $INTERNAL_SECRET" \
+            -H 'content-type: application/json' \
+            -d "{\"tag\":\"$GITHUB_REF_NAME\",\"apk_name\":\"$apk_name\",\"msg_id\":$msg_id,\"sha256\":\"$sha\",\"size\":$size}"
+          echo "频道基础包已登记 msg_id=$msg_id"
 
       - name: Retain diagnostics if a build or APK check fails
         if: failure()

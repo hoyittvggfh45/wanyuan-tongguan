@@ -2269,7 +2269,7 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
   assert.match(lastMsg().text, /v2026\.12\.95 · 电视版 · arm64-v8a/);
 });
 
-test('吐包队列：孤儿单救回排队一个一个派发不取消', async () => {
+test('吐包并行：孤儿单救回并行派发不取消不串行排队', async () => {
   const { env } = await makeEnv();
   env.GH_BUILD_TOKEN = 'gh-test';
   env.INTERNAL_SECRET = 'internal-secret';
@@ -2287,13 +2287,41 @@ test('吐包队列：孤儿单救回排队一个一个派发不取消', async ()
   const sent = [];
   const deps = { fetch: makeFetch({ sent }), now: () => nowSec };
   await handleRequest(get('/api/ping'), env, deps);
+  // 频道取包改并行（2026-12-17 用户令不排队）：两单同时派发，
+  // 不等上一单 build-done。
   let dispatches = sent.filter((m) => m.url.includes('dispatches'));
-  assert.equal(dispatches.length, 1, '只派一单');
-  assert.equal(dispatches[0].payload.inputs.task_id, 'aaaa0001');
+  assert.equal(dispatches.length, 2, '并行派两单');
+  assert.deepEqual(dispatches.map((d) => d.payload.inputs.task_id),
+    ['aaaa0001', 'bbbb0002']);
   await handleRequest(req('/internal/build-done',
     { task_id: 'aaaa0001', ok: true },
     { 'x-internal-secret': 'internal-secret' }), env, deps);
   dispatches = sent.filter((m) => m.url.includes('dispatches'));
-  assert.equal(dispatches.length, 2, '完成派下一单');
-  assert.equal(dispatches[1].payload.inputs.task_id, 'bbbb0002');
+  assert.equal(dispatches.length, 2, '无排队单不重复派');
+});
+
+test('预设频道基础包登记：base-register 落 KV 坏参数拒', async () => {
+  const { env } = await makeEnv();
+  env.INTERNAL_SECRET = 'internal-secret';
+  const deps = { fetch: makeFetch({ sent: [] }), now: () => 1_700_000_000 };
+  const sha = 'a'.repeat(64);
+  let res = await handleRequest(req('/internal/base-register', {
+    tag: 'v2026.12.141', apk_name: 'hmfq-v2026.12.141-arm64.apk',
+    msg_id: 12345, sha256: sha, size: 89973951,
+  }, { 'x-internal-secret': 'internal-secret' }), env, deps);
+  assert.equal(res.status, 200);
+  const saved = JSON.parse(env.TG_AUTH.map.get(
+    'basepkg:v2026.12.141:hmfq-v2026.12.141-arm64.apk'));
+  assert.equal(saved.msg_id, 12345);
+  assert.equal(saved.sha256, sha);
+  res = await handleRequest(req('/internal/base-register', {
+    tag: 'v2026.12.141', apk_name: '../evil.apk',
+    msg_id: 1, sha256: sha,
+  }, { 'x-internal-secret': 'internal-secret' }), env, deps);
+  assert.equal(res.status, 400, '坏包名拒登记');
+  res = await handleRequest(req('/internal/base-register', {
+    tag: 'v2026.12.141', apk_name: 'hmfq-v2026.12.141-arm64.apk',
+    msg_id: 1, sha256: sha,
+  }, { 'x-internal-secret': 'wrong' }), env, deps);
+  assert.equal(res.status, 403, '无内部密钥拒登记');
 });

@@ -447,7 +447,18 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
     ver: rel.tag ?? null,
     exp: tokens.pkg_exp ?? (now() + PACKAGE_TOKEN_TTL_SECONDS),
   });
+  // 预设频道基础包（2026-12-17 用户令改频道取包注入）：构建完
+  // 加密件发预设频道并登记 message_id，领取时从频道取密文解密
+  // 注入，不走云构建排队串行；没登记的旧版回落草稿基础包。
+  let base = null;
+  try {
+    base = JSON.parse(await safeGet(env,
+      `basepkg:${rel.tag}:${rel.apk?.name ?? 'hongmeng.apk'}`) || 'null');
+  } catch (_) {}
   const job = {
+    base_msg_id: base?.msg_id ?? null,
+    base_sha256: base?.sha256 ?? null,
+    base_size: base?.size ?? null,
     task_id: taskId,
     tg_id: tgId,
     chat_id: chatId,
@@ -478,6 +489,33 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
 }
 
 const BUILD_ACTIVE_STALE_SECONDS = 25 * 60;
+// 并行吐包上限（2026-12-17 用户令频道取包不排队）：一个一个串行
+// 每单约 3 分钟，81 单排到天亮。改最多 6 单并行派发（81 单并行
+// 登录机器人曾触发 FloodWait，6 并行在限流线内），超出才排队。
+const BUILD_MAX_PARALLEL = 6;
+
+async function readBuildActives(env, now) {
+  let list = [];
+  try {
+    list = JSON.parse(await safeGet(env, 'buildactives') || '[]');
+  } catch (_) {}
+  if (!Array.isArray(list)) list = [];
+  // 兼容旧单 active 键（串行版遗留）。
+  try {
+    const old = JSON.parse(await safeGet(env, 'buildactive') || 'null');
+    if (old?.task_id && !list.some((a) => a.task_id === old.task_id)) {
+      list.push(old);
+    }
+  } catch (_) {}
+  return list.filter((a) => a?.task_id &&
+    now() - (a.since ?? 0) < BUILD_ACTIVE_STALE_SECONDS);
+}
+
+async function writeBuildActives(env, list) {
+  await safePut(env, 'buildactives', JSON.stringify(list),
+    { expirationTtl: 3600 });
+  await safeDelete(env, 'buildactive');
+}
 
 async function readBuildQueue(env) {
   try {
@@ -541,16 +579,13 @@ async function rescueOrphanBuildJobs(env, now) {
   } catch (_) { return; }
   if (!keys.length) return;
   const q = await readBuildQueue(env);
-  let activeId = null;
-  try {
-    activeId = JSON.parse(await safeGet(env, 'buildactive') || 'null')
-      ?.task_id ?? null;
-  } catch (_) {}
+  const activeIds = new Set(
+    (await readBuildActives(env, now)).map((a) => a.task_id));
   const orphans = [];
   for (const key of keys) {
     const taskId = String(key).slice('buildjob:'.length);
     if (!/^[0-9a-f]{8}$/.test(taskId)) continue;
-    if (q.includes(taskId) || taskId === activeId) continue;
+    if (q.includes(taskId) || activeIds.has(taskId)) continue;
     try {
       const job = JSON.parse(await safeGet(env, key) || 'null');
       if (job) orphans.push(job);
@@ -573,16 +608,9 @@ async function rescueOrphanBuildJobs(env, now) {
 async function pumpBuildQueue(env, fetchImpl, now) {
   if (!env.GH_BUILD_TOKEN) return;
   await rescueOrphanBuildJobs(env, now);
-  let active = null;
-  try {
-    active = JSON.parse(await safeGet(env, 'buildactive') || 'null');
-  } catch (_) {}
-  if (active?.task_id &&
-      now() - (active.since ?? 0) < BUILD_ACTIVE_STALE_SECONDS) {
-    return; // 上一单还在吐，排队等 build-done
-  }
+  const actives = await readBuildActives(env, now);
   const q = await readBuildQueue(env);
-  while (q.length) {
+  while (q.length && actives.length < BUILD_MAX_PARALLEL) {
     const taskId = q.shift();
     const raw = await safeGet(env, `buildjob:${taskId}`);
     if (!raw) continue;
@@ -610,20 +638,21 @@ async function pumpBuildQueue(env, fetchImpl, now) {
       await safePut(env, `buildjob:${taskId}`, JSON.stringify(job),
         { expirationTtl: 3 * 3600 });
     }
+    actives.push({ task_id: taskId, since: now() });
+    await writeBuildActives(env, actives);
     await safePut(env, 'buildqueue', JSON.stringify(q),
       { expirationTtl: 6 * 3600 });
-    await safePut(env, 'buildactive',
-      JSON.stringify({ task_id: taskId, since: now() }),
-      { expirationTtl: 3600 });
-    if (await dispatchBuildTask(env, fetchImpl, taskId)) return;
-    // 派发失败：清 active 继续下一单，本单回队首等下次 pump
-    // （ping/新单顺带重试），不丢单、不发普通包。
-    await safeDelete(env, 'buildactive');
+    if (await dispatchBuildTask(env, fetchImpl, taskId)) continue;
+    // 派发失败：清 active，本单回队首等下次 pump（ping/新单顺带
+    // 重试），不丢单、不发普通包。
+    actives.pop();
+    await writeBuildActives(env, actives);
     q.unshift(taskId);
     await safePut(env, 'buildqueue', JSON.stringify(q),
       { expirationTtl: 6 * 3600 });
     return;
   }
+  await writeBuildActives(env, actives);
   await safePut(env, 'buildqueue', JSON.stringify(q),
     { expirationTtl: 6 * 3600 });
 }
@@ -3113,8 +3142,8 @@ const DL_GEN_STEPS = [
   '检查用户与任务队列',
   '校验基础版本',
   '绑定鉴权 ID',
-  '推云构建最后一步',
-  '云端注入个人标识',
+  '频道取基础包',
+  '注入个人标识',
   '整理安装文件',
   '检查安装包完整性',
 ];
@@ -3180,10 +3209,10 @@ async function runDownloadGeneration(env, fetchImpl, now, tgId, chatId, rel) {
     // 本体私发到本私聊（personal-package.yml 本地 Bot API 发文件）。
     await tgApi(env, 'sendMessage', {
       chat_id: chatId,
-      text: `✅ 鉴权已绑定并推云构建最后一步：鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch}\n` +
+      text: `✅ 鉴权已绑定，机器人从预设频道取包注入：鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch}\n` +
         '✓ 检查用户与任务队列\n✓ 校验基础版本\n✓ 绑定鉴权 ID\n' +
-        '✓ 推云构建最后一步\n' +
-        '… 云端注入个人标识生成安装包（正式签名不失效）\n\n' +
+        '✓ 频道取基础包\n' +
+        '… 注入个人标识生成安装包（正式签名不失效）\n\n' +
         '机器人马上把安装包文件发到本私聊，请等文件消息，' +
         '不用点任何链接。个人包勿转发，转发装不上你的账号。' +
         packageShellNote(rel.tag) +
@@ -4143,7 +4172,8 @@ async function handleRequestInner(request, env, deps = {}) {
   // INTERNAL_SECRET。任务含鉴权 payload，只给云构建，不进
   // workflow inputs。发完 build-done 清任务防重放。
   if (url.pathname === '/internal/build-job' ||
-      url.pathname === '/internal/build-done') {
+      url.pathname === '/internal/build-done' ||
+      url.pathname === '/internal/base-register') {
     // 云构建专用密钥 BUILD_INTERNAL_SECRET 与仓库 Secret
     // INTERNAL_SECRET 同值配对；也认既有 INTERNAL_SECRET。
     // 单独配对是不轮换签名代理共用的 INTERNAL_SECRET。
@@ -4155,20 +4185,34 @@ async function handleRequestInner(request, env, deps = {}) {
     if (!okSecret) {
       return json({ error: 'forbidden' }, 403);
     }
+    if (url.pathname === '/internal/base-register') {
+      // 构建完加密基础包发预设频道后登记 message_id，领取时
+      // 机器人从频道取密文解密注入（频道公开，密文不漏包）。
+      const tag = String(body.tag ?? '');
+      const apkName = String(body.apk_name ?? '');
+      const msgId = Number(body.msg_id);
+      const sha256 = String(body.sha256 ?? '');
+      if (!/^v[\w.]+$/.test(tag) || !/^[\w.-]+\.apk$/.test(apkName) ||
+          !Number.isInteger(msgId) || msgId <= 0 ||
+          !/^[0-9a-f]{64}$/.test(sha256)) {
+        return json({ error: 'bad_base' }, 400);
+      }
+      await safePut(env, `basepkg:${tag}:${apkName}`, JSON.stringify({
+        msg_id: msgId, sha256, size: Number(body.size) || null,
+        registered_at: now(),
+      }));
+      return json({ ok: true });
+    }
     const taskId = String(body.task_id ?? '');
     if (!/^[0-9a-f]{8}$/.test(taskId)) {
       return json({ error: 'bad_task' }, 400);
     }
     if (url.pathname === '/internal/build-done') {
       await safeDelete(env, `buildjob:${taskId}`);
-      try {
-        const active = JSON.parse(
-          await safeGet(env, 'buildactive') || 'null');
-        if (active?.task_id === taskId) {
-          await safeDelete(env, 'buildactive');
-        }
-      } catch (_) {}
-      // 上一单吐完（成败都算）立刻派队列下一单，一个一个吐。
+      const actives = (await readBuildActives(env, now))
+        .filter((a) => a.task_id !== taskId);
+      await writeBuildActives(env, actives);
+      // 一单吐完（成败都算）立刻补派排队单，保持并行满格。
       await pumpBuildQueue(env, fetchImpl, now);
       return json({ ok: true });
     }

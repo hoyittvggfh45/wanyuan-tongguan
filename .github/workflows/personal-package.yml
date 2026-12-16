@@ -1,9 +1,12 @@
 name: personal-package
 
-# 云端动态构建最后一步（2026-12-16 用户令）：基础包构建到最后
-# 一步停住（草稿 Release 不公开发布、不发频道）；用户私聊机器人
-# 领取时机器人先绑定鉴权 ID，再派发本工作流，把鉴权推云构建
-# 最后一步注入生成个人安装包，机器人把文件本体私发本人，不发链接。
+# 频道取包注入（2026-12-17 用户令改：云构建最后一步吐包太慢）：
+# 包构建完加密件发预设频道 https://t.me/hmsjjq（频道公开，明文
+# 发进去任何人下载重签绕鉴权，故只发 AES 密文，密钥在仓库
+# Secret BASE_PKG_KEY）；用户领取机器人先绑定鉴权 ID，再派发本
+# 工作流从频道取密文解密、注入生成个人包、机器人私发文件本体，
+# 不发链接。机器人侧最多 6 单并行派发，不再一个一个串行排队。
+# 没登记频道包的旧版回落草稿 Release 基础包。
 # 鉴权 payload 不进 inputs：凭 INTERNAL_SECRET 向鉴权服务拉任务。
 # 仓库 Secret 须配：AUTH_WORKER_URL（鉴权服务地址）、
 # INTERNAL_SECRET（与鉴权服务同值）、TG_BOT_TOKEN（鉴权机器人
@@ -41,9 +44,17 @@ jobs:
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_API_ID: ${{ secrets.TG_API_ID }}
       TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      BASE_PKG_KEY: ${{ secrets.BASE_PKG_KEY }}
       GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-telethon-${{ runner.os }}
 
       - name: 拉云构建任务（鉴权已绑定用户）
         run: |
@@ -60,14 +71,25 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as f:
               for k in ('chat_id', 'tag', 'apk_name'):
                   f.write(f"JOB_{k.upper()}={job[k]}\n")
+              for k in ('base_msg_id', 'base_sha256'):
+                  f.write(f"JOB_{k.upper()}={job.get(k) or ''}\n")
           open('payload.txt', 'w').write(job['payload_text'])
           open('caption.txt', 'w').write(job.get('caption') or '')
           print('任务', job['task_id'], job['tag'], job['device'], job['arch'])
           PY
 
-      - name: 取预构建基础包（草稿不发布）
+      - name: 取预构建基础包（预设频道密文优先）
         run: |
           set -euo pipefail
+          if [ -n "${JOB_BASE_MSG_ID:-}" ] && [ -n "${BASE_PKG_KEY:-}" ]; then
+            # 频道取包：密文下载 -> 解密 -> SHA-256 验明文，不过不吐。
+            pip install -q telethon
+            python3 scripts/base_channel.py fetch "$JOB_BASE_MSG_ID" base.enc
+            python3 scripts/base_channel.py unpack base.enc base.apk "$JOB_BASE_SHA256"
+            ls -l base.apk
+            exit 0
+          fi
+          echo "无频道登记基础包，回落草稿 Release 取包"
           # 草稿 Release 按 tag 取恒 404（gh release download 同样），
           # 必须列 releases 按 draft+tag 找，再走 asset API 下载。
           python3 - <<'PY'
@@ -126,7 +148,7 @@ jobs:
           }
           ls -l base.apk
 
-      - name: 云构建最后一步注入鉴权生成个人包
+      - name: 注入鉴权生成个人包
         run: |
           set -euo pipefail
           node scripts/inject_package_auth.mjs base.apk "$JOB_APK_NAME" payload.txt
@@ -226,6 +248,6 @@ jobs:
             curl -sS -X POST \
               "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
               --data-urlencode "chat_id=${JOB_CHAT_ID}" \
-              --data-urlencode "text=个人版本云构建最后一步失败，没发普通包。稍后再点「软件下载」重新生成。" \
+              --data-urlencode "text=个人版本生成失败，没发普通包。稍后再点「软件下载」重新生成。" \
               >/dev/null || true
           fi
