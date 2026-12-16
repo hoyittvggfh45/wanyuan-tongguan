@@ -467,6 +467,34 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
   const wrote = await safePut(env, `buildjob:${taskId}`,
     JSON.stringify(job), { expirationTtl: BUILD_JOB_TTL_SECONDS });
   if (!wrote) throw new Error('build_job_store_failed');
+  // 真排队在机器人侧（2026-12-17 定根）：GitHub concurrency 组
+  // 只留一个 running + 一个 pending，新单进来会把 pending 单
+  // 直接 cancelled——00:15 限流解除后 45 单成功 14、取消 31，
+  // 被取消的人没反应不发包。改成 KV 队列一个一个派发，上一单
+  // build-done 回执后才派下一单，排队单不丢。
+  await enqueueBuildTask(env, taskId);
+  await pumpBuildQueue(env, fetchImpl, now);
+  return job;
+}
+
+const BUILD_ACTIVE_STALE_SECONDS = 25 * 60;
+
+async function readBuildQueue(env) {
+  try {
+    const raw = await safeGet(env, 'buildqueue');
+    const q = raw ? JSON.parse(raw) : [];
+    return Array.isArray(q) ? q.filter((x) => /^[0-9a-f]{8}$/.test(x)) : [];
+  } catch (_) { return []; }
+}
+
+async function enqueueBuildTask(env, taskId) {
+  const q = await readBuildQueue(env);
+  if (!q.includes(taskId)) q.push(taskId);
+  await safePut(env, 'buildqueue', JSON.stringify(q),
+    { expirationTtl: 6 * 3600 });
+}
+
+async function dispatchBuildTask(env, fetchImpl, taskId) {
   const repo = env.BUILD_REPO || env.RELEASE_REPO || DEFAULT_RELEASE_REPO;
   const res = await fetchImpl(
     `https://api.github.com/repos/${repo}/actions/workflows/` +
@@ -486,11 +514,101 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
       }),
     },
   );
-  if (res.status !== 204) {
-    await safeDelete(env, `buildjob:${taskId}`);
-    throw new Error(`build_dispatch_failed: ${res.status}`);
+  return res.status === 204;
+}
+
+// 救回孤儿单：被 concurrency 取消/派发丢失的 buildjob 还在 KV
+// 里（没人回 build-done 清），扫出来按创建时间重新入队。
+// 节流 60 秒，ping/新单/build-done 顺带触发，不用人工干预。
+async function rescueOrphanBuildJobs(env, now) {
+  const last = Number(await safeGet(env, 'buildrescue:last')) || 0;
+  if (now() - last < 60) return;
+  await safePut(env, 'buildrescue:last', String(now()),
+    { expirationTtl: 3600 });
+  let keys = [];
+  try {
+    if (env.TG_AUTH.scan) {
+      let cursor = 0;
+      do {
+        const page = await env.TG_AUTH.scan(cursor, 'buildjob:*');
+        keys.push(...(page.keys ?? []));
+        cursor = page.cursor;
+      } while (cursor);
+    } else if (env.TG_AUTH.list) {
+      const page = await env.TG_AUTH.list({ prefix: 'buildjob:' });
+      keys = (page.keys ?? []).map((k) => k.name ?? k);
+    }
+  } catch (_) { return; }
+  if (!keys.length) return;
+  const q = await readBuildQueue(env);
+  let activeId = null;
+  try {
+    activeId = JSON.parse(await safeGet(env, 'buildactive') || 'null')
+      ?.task_id ?? null;
+  } catch (_) {}
+  const orphans = [];
+  for (const key of keys) {
+    const taskId = String(key).slice('buildjob:'.length);
+    if (!/^[0-9a-f]{8}$/.test(taskId)) continue;
+    if (q.includes(taskId) || taskId === activeId) continue;
+    try {
+      const job = JSON.parse(await safeGet(env, key) || 'null');
+      if (job) orphans.push(job);
+    } catch (_) {}
   }
-  return job;
+  orphans.sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
+  for (const job of orphans) {
+    // 排队久了别过期：续期任务（payload 令牌 30 天不受影响）。
+    job.exp = now() + 3 * 3600;
+    await safePut(env, `buildjob:${job.task_id}`, JSON.stringify(job),
+      { expirationTtl: 3 * 3600 });
+    q.push(job.task_id);
+  }
+  if (orphans.length) {
+    await safePut(env, 'buildqueue', JSON.stringify(q),
+      { expirationTtl: 6 * 3600 });
+  }
+}
+
+async function pumpBuildQueue(env, fetchImpl, now) {
+  if (!env.GH_BUILD_TOKEN) return;
+  await rescueOrphanBuildJobs(env, now);
+  let active = null;
+  try {
+    active = JSON.parse(await safeGet(env, 'buildactive') || 'null');
+  } catch (_) {}
+  if (active?.task_id &&
+      now() - (active.since ?? 0) < BUILD_ACTIVE_STALE_SECONDS) {
+    return; // 上一单还在吐，排队等 build-done
+  }
+  const q = await readBuildQueue(env);
+  while (q.length) {
+    const taskId = q.shift();
+    const raw = await safeGet(env, `buildjob:${taskId}`);
+    if (!raw) continue;
+    let job;
+    try { job = JSON.parse(raw); } catch (_) { continue; }
+    if (!(job.exp > now())) {
+      job.exp = now() + 3 * 3600;
+      await safePut(env, `buildjob:${taskId}`, JSON.stringify(job),
+        { expirationTtl: 3 * 3600 });
+    }
+    await safePut(env, 'buildqueue', JSON.stringify(q),
+      { expirationTtl: 6 * 3600 });
+    await safePut(env, 'buildactive',
+      JSON.stringify({ task_id: taskId, since: now() }),
+      { expirationTtl: 3600 });
+    if (await dispatchBuildTask(env, fetchImpl, taskId)) return;
+    // 派发失败：清 active 继续下一单，本单回队首等下次 pump
+    // （ping/新单顺带重试），不丢单、不发普通包。
+    await safeDelete(env, 'buildactive');
+    q.unshift(taskId);
+    await safePut(env, 'buildqueue', JSON.stringify(q),
+      { expirationTtl: 6 * 3600 });
+    return;
+  }
+  await safePut(env, 'buildqueue', JSON.stringify(q),
+    { expirationTtl: 6 * 3600 });
 }
 
 /// 验服务端签名令牌（凭证/个人包/下载链接同格式 body.sig，
@@ -3980,7 +4098,11 @@ async function handleRequestInner(request, env, deps = {}) {
         },
       });
     }
-    if (url.pathname === '/api/ping') return json({ ok: true, ts: now() });
+    if (url.pathname === '/api/ping') {
+      // 顺带救孤儿单+推进吐包队列（60 秒节流在 rescue 里）。
+      await pumpBuildQueue(env, fetchImpl, now);
+      return json({ ok: true, ts: now() });
+    }
     if (url.pathname === '/api/latest') {
       // 壳鉴权页/签到页查新版（未绑定老版本也要能提示更新）：
       // 回最新版摘要，顺带触发发新版群通知（防重复）。
@@ -4022,6 +4144,15 @@ async function handleRequestInner(request, env, deps = {}) {
     }
     if (url.pathname === '/internal/build-done') {
       await safeDelete(env, `buildjob:${taskId}`);
+      try {
+        const active = JSON.parse(
+          await safeGet(env, 'buildactive') || 'null');
+        if (active?.task_id === taskId) {
+          await safeDelete(env, 'buildactive');
+        }
+      } catch (_) {}
+      // 上一单吐完（成败都算）立刻派队列下一单，一个一个吐。
+      await pumpBuildQueue(env, fetchImpl, now);
       return json({ ok: true });
     }
     const raw = await safeGet(env, `buildjob:${taskId}`);

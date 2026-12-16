@@ -2268,3 +2268,32 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
   assert.match(lastMsg().text, /下载须知/);
   assert.match(lastMsg().text, /v2026\.12\.95 · 电视版 · arm64-v8a/);
 });
+
+test('吐包队列：孤儿单救回排队一个一个派发不取消', async () => {
+  const { env } = await makeEnv();
+  env.GH_BUILD_TOKEN = 'gh-test';
+  env.INTERNAL_SECRET = 'internal-secret';
+  env.TG_AUTH.scan = async (cursor, match) => ({
+    cursor: 0,
+    keys: [...env.TG_AUTH.map.keys()].filter((k) => k.startsWith('buildjob:')),
+  });
+  const nowSec = 1_700_000_000;
+  for (const [id, created] of [['aaaa0001', nowSec - 100], ['bbbb0002', nowSec - 50]]) {
+    env.TG_AUTH.map.set(`buildjob:${id}`, JSON.stringify({
+      task_id: id, chat_id: 42, tag: 'v2026.12.141',
+      created_at: created, exp: nowSec - 10,
+    }));
+  }
+  const sent = [];
+  const deps = { fetch: makeFetch({ sent }), now: () => nowSec };
+  await handleRequest(get('/api/ping'), env, deps);
+  let dispatches = sent.filter((m) => m.url.includes('dispatches'));
+  assert.equal(dispatches.length, 1, '只派一单');
+  assert.equal(dispatches[0].payload.inputs.task_id, 'aaaa0001');
+  await handleRequest(req('/internal/build-done',
+    { task_id: 'aaaa0001', ok: true },
+    { 'x-internal-secret': 'internal-secret' }), env, deps);
+  dispatches = sent.filter((m) => m.url.includes('dispatches'));
+  assert.equal(dispatches.length, 2, '完成派下一单');
+  assert.equal(dispatches[1].payload.inputs.task_id, 'bbbb0002');
+});

@@ -26,11 +26,9 @@ permissions:
   # read 时列 releases 也看不到草稿基础包。
   contents: write
 
-concurrency:
-  # 全局排队一个一个吐包（用户令要排队）：81 单并行登录机器人
-  # 触发 FloodWait 限流等 1161 秒、成功 0（2026-12-16 日志定根）。
-  group: personal-package
-  cancel-in-progress: false
+# 排队在机器人侧 KV 队列一个一个派发（2026-12-17 定根）：
+# GitHub concurrency 组只留一个 pending，新单会把等候单直接
+# cancelled，00:15 后 45 单取消 31 没反应不发包，故不用它排队。
 
 jobs:
   inject-and-send:
