@@ -588,6 +588,23 @@ async function pumpBuildQueue(env, fetchImpl, now) {
     if (!raw) continue;
     let job;
     try { job = JSON.parse(raw); } catch (_) { continue; }
+    // 同人重复领取只吐最后一单：没收到包的人会反复点，队列里
+    // 同 tg 还有更新的单时本单跳过删掉，免排队吐重复包。
+    let superseded = false;
+    for (const laterId of q) {
+      try {
+        const later = JSON.parse(
+          await safeGet(env, `buildjob:${laterId}`) || 'null');
+        if (later && job.tg_id && later.tg_id === job.tg_id) {
+          superseded = true;
+          break;
+        }
+      } catch (_) {}
+    }
+    if (superseded) {
+      await safeDelete(env, `buildjob:${taskId}`);
+      continue;
+    }
     if (!(job.exp > now())) {
       job.exp = now() + 3 * 3600;
       await safePut(env, `buildjob:${taskId}`, JSON.stringify(job),

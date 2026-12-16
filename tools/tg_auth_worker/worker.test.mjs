@@ -2280,7 +2280,7 @@ test('吐包队列：孤儿单救回排队一个一个派发不取消', async ()
   const nowSec = 1_700_000_000;
   for (const [id, created] of [['aaaa0001', nowSec - 100], ['bbbb0002', nowSec - 50]]) {
     env.TG_AUTH.map.set(`buildjob:${id}`, JSON.stringify({
-      task_id: id, chat_id: 42, tag: 'v2026.12.141',
+      task_id: id, tg_id: id, chat_id: 42, tag: 'v2026.12.141',
       created_at: created, exp: nowSec - 10,
     }));
   }
