@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
@@ -810,7 +810,23 @@ class LiveSources {
   static Future<void> _writeFileAtomic(File file, String content) async {
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(content, flush: true);
-    await tmp.rename(file.path);
+    try {
+      await tmp.rename(file.path);
+    } on FileSystemException {
+      // 覆盖装残留面（2026-12-17 真机只剩原生两源）：卓易通
+      // 容器里 rename 覆盖已存在文件可能直接抛，旧版一抛整程
+      // 被外层 catch 吞掉、27 源整表缺席且每程重试同死。
+      // 先删旧文件再改名，仍失败就直写目标文件兜底。
+      try {
+        if (await file.exists()) await file.delete();
+        await tmp.rename(file.path);
+      } on FileSystemException {
+        await file.writeAsString(content, flush: true);
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   static Future<void> _ensureBuiltinLoadedInner({
@@ -825,21 +841,34 @@ class LiveSources {
       // 加载器）优先读热库整套验过的名单+站点库，直播内置
       // 源随热更新同版；没装/残套回落随包资产。测试注入
       // 加载器时不读热库，保持夹具确定性。
-      final hot = (assetTextLoader == null && assetBytesLoader == null)
+      var hot = (assetTextLoader == null && assetBytesLoader == null)
           ? await readVerifiedBuiltinSiteHotFiles(support)
           : null;
       final loadText = assetTextLoader ?? (a) => rootBundle.loadString(a);
-      final rosterText =
+      var rosterText =
           hot?.rosterText ?? await loadText('assets/site_library/roster.json');
-      final roster = jsonDecode(rosterText);
-      final rows = roster is Map ? roster['stations'] : null;
-      final liveRows = <Map<String, dynamic>>[
-        if (rows is List)
-          for (final r in rows)
-            if (r is Map &&
-                (r['kind'] == 'liveM3u' || r['kind'] == 'livePlatform'))
-              Map<String, dynamic>.from(r),
-      ];
+      List<Map<String, dynamic>> liveRowsOf(String text) {
+        final roster = jsonDecode(text);
+        final rows = roster is Map ? roster['stations'] : null;
+        return <Map<String, dynamic>>[
+          if (rows is List)
+            for (final r in rows)
+              if (r is Map &&
+                  (r['kind'] == 'liveM3u' || r['kind'] == 'livePlatform'))
+                Map<String, dynamic>.from(r),
+        ];
+      }
+
+      var liveRows = liveRowsOf(rosterText);
+      if (liveRows.isEmpty && hot != null) {
+        // 热库名单里没有直播行（热更新包漏带直播/名单口径变）
+        // 时旧版直接 return，直播整表缺席且永不回落。直播
+        // 内置常驻以随包资产为准，热库只许同版更新不许清零。
+        debugPrint('[直播内置] 热库名单无直播行，回落随包资产抽取');
+        hot = null;
+        rosterText = await loadText('assets/site_library/roster.json');
+        liveRows = liveRowsOf(rosterText);
+      }
       if (liveRows.isEmpty) return;
       assetBuiltinExpected = liveRows.length;
       final dir = Directory('${support.path}/live_builtin');
@@ -906,69 +935,83 @@ class LiveSources {
       final sources = <LiveSource>[];
       final manifest = <Map<String, dynamic>>[];
       for (final row in liveRows) {
-        final id = '${row['siteId'] ?? row['id'] ?? ''}';
-        final name = '${row['name'] ?? id}';
-        final adult = row['adult'] == true;
-        final parsed = parseStationCodeRow(sql, id);
-        if (parsed == null) continue;
-        if (row['kind'] == 'livePlatform') {
-          final ext = parsed.ext;
-          if (ext == null) continue;
-          final src = _liveSourceFromExt(id, name, adult, ext);
-          if (src == null) continue;
-          sources.add(src);
-          manifest.add({
-            'id': id,
-            'name': name,
-            'kind': 'livePlatform',
-            'adult': adult,
-            'ext': ext,
-          });
-        } else {
-          final code = parsed.code;
-          if (code == null ||
-              (!code.contains('http://') && !code.contains('https://'))) {
-            continue;
+        try {
+          final id = '${row['siteId'] ?? row['id'] ?? ''}';
+          final name = '${row['name'] ?? id}';
+          final adult = row['adult'] == true;
+          final parsed = parseStationCodeRow(sql, id);
+          if (parsed == null) continue;
+          if (row['kind'] == 'livePlatform') {
+            final ext = parsed.ext;
+            if (ext == null) continue;
+            final src = _liveSourceFromExt(id, name, adult, ext);
+            if (src == null) continue;
+            sources.add(src);
+            manifest.add({
+              'id': id,
+              'name': name,
+              'kind': 'livePlatform',
+              'adult': adult,
+              'ext': ext,
+            });
+          } else {
+            final code = parsed.code;
+            if (code == null ||
+                (!code.contains('http://') && !code.contains('https://'))) {
+              continue;
+            }
+            final file = File('${dir.path}/$id.m3u');
+            await _writeFileAtomic(file, code);
+            sources.add(
+              LiveSource(
+                id: id,
+                name: name,
+                description: '内置直播清单 · 点开即播',
+                protocol: LiveProtocol.list,
+                endpoints: [file.path],
+                group: name,
+                adult: adult,
+              ),
+            );
+            manifest.add({
+              'id': id,
+              'name': name,
+              'kind': 'liveM3u',
+              'adult': adult,
+              'file': '$id.m3u',
+            });
           }
-          final file = File('${dir.path}/$id.m3u');
-          await _writeFileAtomic(file, code);
-          sources.add(
-            LiveSource(
-              id: id,
-              name: name,
-              description: '内置直播清单 · 点开即播',
-              protocol: LiveProtocol.list,
-              endpoints: [file.path],
-              group: name,
-              adult: adult,
-            ),
-          );
-          manifest.add({
-            'id': id,
-            'name': name,
-            'kind': 'liveM3u',
-            'adult': adult,
-            'file': '$id.m3u',
-          });
+        } catch (e) {
+          // 单源落盘/解析失败只缺这一源，不许拖垮整表
+          // （旧版一抛外层 catch 吞掉，弹窗只剩原生两源）。
+          debugPrint('[直播内置] 单源抽取失败 ${row['siteId']}: $e');
         }
       }
       if (sources.isEmpty) return;
       // 残缺抽取不写清单：清单是冷启快路的凭据，残缺清单
       // 会让缺的源跨重启继续缺席。残缺结果先上屏可用，
       // 下次 ensure（节流后）重试补齐。
-      if (sources.length >= liveRows.length) {
-        await _writeFileAtomic(
-          manifestFile,
-          jsonEncode({
-            'version': 2,
-            'roster': _rosterFingerprint(rosterText),
-            'sources': manifest,
-          }),
-        );
-      }
+      // 先上屏再写清单：清单落盘失败不许把已抽齐的源一起
+      // 吞掉（弹窗只剩原生两源的又一条整表丢失路）。
       assetBuiltin = sources;
-    } catch (_) {
+      if (sources.length >= liveRows.length) {
+        try {
+          await _writeFileAtomic(
+            manifestFile,
+            jsonEncode({
+              'version': 2,
+              'roster': _rosterFingerprint(rosterText),
+              'sources': manifest,
+            }),
+          );
+        } catch (e) {
+          debugPrint('[直播内置] 清单落盘失败（源已上屏）: $e');
+        }
+      }
+    } catch (e) {
       // 抽取失败不掀直播页；assetBuiltin 保持空，下次进页重试。
+      // 不再静默吞错：真机只剩两源时日志能定根卡在哪一步。
+      debugPrint('[直播内置] 抽取失败: $e');
     }
   }
 

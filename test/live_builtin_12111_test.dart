@@ -79,6 +79,33 @@ void main() {
     expect(await File(m3u.endpoint).exists(), isTrue);
   });
 
+  test('覆盖装残留旧清单与旧 m3u 时仍抽齐 27 源', () async {
+    // 2026-12-17 真机截图：切换直播源只剩内置片库+哔哩哔哩。
+    // 覆盖装后 live_builtin 目录留着旧清单（指纹对不上）与
+    // 旧 m3u 文件，抽取须覆盖残留整表找回，不许整表缺席。
+    final dir = await Directory.systemTemp.createTemp('live_cover_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final liveDir = Directory('${dir.path}/live_builtin');
+    await liveDir.create(recursive: true);
+    await File('${liveDir.path}/manifest.json').writeAsString(
+      '{"version":2,"roster":"stale","sources":[]}',
+    );
+    await File('${liveDir.path}/user_m3u.m3u').writeAsString('#EXTM3U\n');
+    await LiveSources.ensureBuiltinLoaded(
+      assetTextLoader: (a) => File(a).readAsString(),
+      assetBytesLoader: (a) => File(a).readAsBytes(),
+      supportDirProvider: () async => dir,
+      force: true,
+    );
+    expect(LiveSources.assetBuiltin, hasLength(27));
+    expect(LiveSources.builtin, hasLength(29));
+    final m3u = LiveSources.assetBuiltin.firstWhere(
+      (s) => s.id == 'user_m3u',
+    );
+    final channels = await LiveSources.loadBuiltinListChannels(m3u);
+    expect(channels, isNotEmpty);
+  });
+
   test('市场直播包可装且登记订阅不重复', () async {
     SharedPreferences.setMockInitialValues({});
     const entry = MarketPluginEntry(
