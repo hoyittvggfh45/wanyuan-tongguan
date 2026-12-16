@@ -44,7 +44,7 @@ const hook = (body) => req('/bot', body, { 'x-telegram-bot-api-secret-token': 'h
 
 // fetch mock：getChatMember 按 memberStatus 回，sendMessage 记录，
 // GitHub release 回固定最新版。
-function makeFetch({ memberStatus = 'member', sent = [] } = {}) {
+function makeFetch({ memberStatus = 'member', sent = [], rel142 = false } = {}) {
   let nextMessageId = 1000;
   return async (url, init = {}) => {
     if (url.includes('actions/workflows/personal-package.yml/dispatches')) {
@@ -66,6 +66,11 @@ function makeFetch({ memberStatus = 'member', sent = [] } = {}) {
             browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.96/app.apk',
             size: 104857600, digest: 'sha256:abc123',
           }]),
+          ...(rel142 ? [rel('v2026.12.142', [{
+            name: 'hmfq-v2026.12.142-arm64.apk',
+            browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.142/app.apk',
+            size: 104857600,
+          }])] : []),
           rel('v2026.12.95', [{
             name: 'hongmeng-2026.12.95-tv-arm64.apk',
             browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.95/app-tv.apk',
@@ -2153,8 +2158,17 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
   await cb('dl_dev:phone');
   assert.match(lastMsg().text, /选择架构/);
   await cb('dl_arch:arm64-v8a');
+  // 第四步选签名：96 没带100证书核心，只给官方签名并明示；
+  // 硬点预设证书回调被拦，不发装上闪退的包。
+  assert.match(lastMsg().text, /选择签名证书/);
+  assert.match(lastMsg().text, /只能官方签名/);
+  await cb('dl_sign:5');
+  assert.match(sent.map((m) => m.payload.text ?? '').join('\n'),
+    /还不支持预设证书签名/);
+  await cb('dl_sign:0');
   assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a/);
+  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 官方签名/);
+  assert.match(lastMsg().text, /可直接覆盖安装旧版，数据保留/);
   // 点同意 → 先发进度消息，后台逐步编辑打勾，跑完才私发按钮。
   await cb('dl_agree');
   const progress = sent.filter((m) => m.url.endsWith('/sendMessage'))
@@ -2167,14 +2181,14 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
   '不发下载链接');
   await Promise.all(bgTasks);
   // 节奏照录屏：队列步最长、中间约 1 秒一步、完整性步次长。
-  assert.deepEqual(genDelays, [14000, 1100, 1100, 1100, 1100, 1100, 5000]);
+  assert.deepEqual(genDelays, [14000, 1100, 1100, 1100, 1100, 1100, 1100, 5000]);
   const edits = sent.filter((m) => m.url.endsWith('/editMessageText'))
     .map((m) => m.payload.text);
-  assert.equal(edits.length, 7, '七步逐步编辑同一条进度消息');
+  assert.equal(edits.length, 8, '八步逐步编辑同一条进度消息');
   assert.match(edits[0], /✓ 检查用户与任务队列\n… 校验基础版本/);
-  assert.match(edits[5], /✓ 整理安装文件\n… 检查安装包完整性/);
-  assert.match(edits[6], /✓ 检查安装包完整性/);
-  assert.ok(!edits[6].includes('…'), '最后一步全打勾无进行中');
+  assert.match(edits[6], /✓ 整理安装文件\n… 检查安装包完整性/);
+  assert.match(edits[7], /✓ 检查安装包完整性/);
+  assert.ok(!edits[7].includes('…'), '最后一步全打勾无进行中');
   const dispatch = sent.find((m) =>
     m.url.includes('personal-package.yml/dispatches'));
   assert.ok(dispatch, '应派发云构建最后一步');
@@ -2265,8 +2279,57 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
   await cb('dl_arch:armeabi-v7a');
   assert.match(lastMsg().text, /暂时没有这个组合的安装包/);
   await cb('dl_arch:arm64-v8a');
+  assert.match(lastMsg().text, /选择签名证书/);
+  await cb('dl_sign:0');
   assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /v2026\.12\.95 · 电视版 · arm64-v8a/);
+  assert.match(lastMsg().text, /v2026\.12\.95 · 电视版 · arm64-v8a · 官方签名/);
+});
+
+test('预设100证书：142选签名分页、须知覆盖口径、任务带sign_id', async () => {
+  const { env } = await makeEnv();
+  env.GH_BUILD_TOKEN = 'gh-test-token';
+  env.INTERNAL_SECRET = 'internal-secret';
+  const sent = [];
+  const bgTasks = [];
+  const deps = { fetch: makeFetch({ sent, rel142: true }),
+    now: () => 1_700_000_000, delay: async () => {},
+    waitUntil: (p) => { bgTasks.push(p); } };
+  const cb = async (data) => handleRequest(hook({
+    callback_query: {
+      id: `cb-${data}`, data,
+      from: { id: 42 }, message: { chat: { id: 42, type: 'private' } },
+    },
+  }), env, deps);
+  const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
+  await cb('dl_ver:v2026.12.142');
+  await cb('dl_dev:phone');
+  await cb('dl_arch:arm64-v8a');
+  assert.match(lastMsg().text, /选择签名证书/);
+  assert.match(lastMsg().text, /预设证书001–100/);
+  assert.match(lastMsg().text, /须先卸载旧版再装、数据不保留/);
+  let btns = lastMsg().reply_markup.inline_keyboard.flat();
+  assert.ok(btns.some((b) => b.callback_data === 'dl_sign:20'));
+  assert.ok(!btns.some((b) => b.callback_data === 'dl_sign:21'));
+  await cb('dl_signpage:4');
+  btns = lastMsg().reply_markup.inline_keyboard.flat();
+  assert.ok(btns.some((b) => b.callback_data === 'dl_sign:100'));
+  await cb('dl_sign:88');
+  assert.match(lastMsg().text, /下载须知/);
+  assert.match(lastMsg().text, /预设证书 088/);
+  assert.match(lastMsg().text, /覆盖装不上官方签名旧版/);
+  assert.equal(env.TG_AUTH.map.get('signpref:42'), '88');
+  await cb('dl_agree');
+  await Promise.all(bgTasks);
+  const dispatch = sent.find((m) =>
+    m.url.includes('personal-package.yml/dispatches'));
+  assert.ok(dispatch, '应派发注入任务');
+  const jobRes = await (await handleRequest(
+    req('/internal/build-job', { task_id: dispatch.payload.inputs.task_id },
+      { 'x-internal-secret': 'internal-secret' }), env, deps)).json();
+  assert.equal(jobRes.job.sign_id, 88);
+  assert.equal(JSON.parse(jobRes.job.payload_text).sign, 88);
+  assert.match(jobRes.job.caption, /预设证书 088/);
+  assert.match(jobRes.job.caption, /须先卸载旧版再装/);
 });
 
 test('吐包并行：孤儿单救回并行派发不取消不串行排队', async () => {

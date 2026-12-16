@@ -23,6 +23,11 @@ const rotationSig =
 const rotationV2Sig =
     'a3444e93cc3e672e3beb03a050f5fa9193587135943e259644f5bd7ebd10ebf5';
 
+/// 预设100证书第088张指纹（2026-12-17 用户令机器人预设100
+/// 签名证书）：core_preset100.bin 内有其对应核心。
+const preset88Sig =
+    '983fd56379816924b555d622303810349704aa5ef2f0840f96b037ee5d62bb9c';
+
 void main() {
   setUp(() => AuthGate.instance.resetBootForTest());
 
@@ -64,6 +69,17 @@ void main() {
       expect((await run(selfSig: cloudSig)).allowed, isTrue);
       AuthGate.instance.resetBootForTest();
       expect((await run(selfSig: localSig)).allowed, isTrue);
+    });
+
+    test('预设100证书签名 → 对应核心解开放行', () async {
+      expect((await run(selfSig: preset88Sig)).allowed, isTrue);
+    });
+
+    test('预设100核心包解析：100份、坏格式回空', () {
+      final bytes = File('assets/auth/core_preset100.bin').readAsBytesSync();
+      expect(AuthGate.parsePreset100Cores(bytes).length, 100);
+      expect(AuthGate.parsePreset100Cores(Uint8List.fromList([1, 2, 3])),
+          isEmpty);
     });
 
     test('包名不符（改包/共存版）→ 闪退', () async {

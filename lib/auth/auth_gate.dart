@@ -28,6 +28,15 @@ const List<String> kAuthCoreAssets = <String>[
   'assets/auth/core_local.bin',
 ];
 
+/// 机器人预设100签名证书核心包（2026-12-17 用户令：机器人预设
+/// 100个签名证书、用户领取可选签名）。领取选预设证书的包由云端
+/// 用所选证书重签再注入鉴权 ID，自身签名指纹不是官方钥，核心
+/// 须按该指纹派生才解得开——100 张证书各一份核心打包在此文件
+/// （tools/gen_preset100_cores.py 生成，格式 ZKP1+count+len+blob）。
+/// 141 及以前没带此资产，选预设证书装上核心解不开闪退，机器人
+/// 只对带此资产的版本（142 起）开放选签名。
+const String kAuthPreset100CoreAsset = 'assets/auth/core_preset100.bin';
+
 /// 鉴权门判定结果。
 enum AuthVerdict {
   /// 放行（进主界面；TG 鉴权未过时由 2 分钟退出计时兜底）。
@@ -245,7 +254,50 @@ class AuthGate {
         continue;
       }
     }
+    // 预设100证书包：逐份试解，命中所选证书那份即放行；
+    // 100 份全不命中才是真改包。
+    try {
+      final data = await rootBundle.load(kAuthPreset100CoreAsset);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      for (final blob in parsePreset100Cores(bytes)) {
+        final plain = decryptCore(blob, selfSig);
+        if (plain == null) continue;
+        final boot = AuthBoot.parse(utf8.decode(plain));
+        if (boot != null) return boot;
+      }
+    } catch (_) {
+      // 资产缺失（旧包）当没命中，官方钥路已先试过。
+    }
     return null;
+  }
+
+  /// 解析预设100核心包：ZKP1 + count(u16be) + 每份 len(u16be)+blob。
+  /// 格式不对回空表（不抛，鉴权门按未命中处理）。
+  @visibleForTesting
+  static List<Uint8List> parsePreset100Cores(Uint8List bytes) {
+    if (bytes.length < 6 ||
+        bytes[0] != 0x5a || // Z
+        bytes[1] != 0x4b || // K
+        bytes[2] != 0x50 || // P
+        bytes[3] != 0x31) {
+      // 1
+      return const [];
+    }
+    final count = (bytes[4] << 8) | bytes[5];
+    final out = <Uint8List>[];
+    var off = 6;
+    for (var i = 0; i < count; i++) {
+      if (off + 2 > bytes.length) return const [];
+      final len = (bytes[off] << 8) | bytes[off + 1];
+      off += 2;
+      if (len <= 0 || off + len > bytes.length) return const [];
+      out.add(Uint8List.sublistView(bytes, off, off + len));
+      off += len;
+    }
+    return out;
   }
 
   /// 解密核心二进制。格式：`ZKA1` + iv(16) + mac(32) + 密文。

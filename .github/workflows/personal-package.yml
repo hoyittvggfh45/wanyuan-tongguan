@@ -45,6 +45,12 @@ jobs:
       TG_API_ID: ${{ secrets.TG_API_ID }}
       TG_API_HASH: ${{ secrets.TG_API_HASH }}
       BASE_PKG_KEY: ${{ secrets.BASE_PKG_KEY }}
+      # 预设100签名证书（2026-12-17 用户令）：keystore base64 分块
+      # 存 Secret，私钥不入仓；SIGN100_PASS 为 keystore/钥匙口令。
+      SIGN100_KS_B64_1: ${{ secrets.SIGN100_KS_B64_1 }}
+      SIGN100_KS_B64_2: ${{ secrets.SIGN100_KS_B64_2 }}
+      SIGN100_KS_B64_3: ${{ secrets.SIGN100_KS_B64_3 }}
+      SIGN100_PASS: ${{ secrets.SIGN100_PASS }}
       GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +84,7 @@ jobs:
                   f.write(f"JOB_{k.upper()}={job[k]}\n")
               for k in ('base_msg_id', 'base_sha256'):
                   f.write(f"JOB_{k.upper()}={job.get(k) or ''}\n")
+              f.write(f"JOB_SIGN_ID={int(job.get('sign_id') or 0)}\n")
           open('payload.txt', 'w').write(job['payload_text'])
           open('caption.txt', 'w').write(job.get('caption') or '')
           print('任务', job['task_id'], job['tag'], job['device'], job['arch'])
@@ -153,12 +160,9 @@ jobs:
           }
           ls -l base.apk
 
-      - name: 注入鉴权生成个人包
+      - name: 所选证书签名并注入鉴权生成个人包
         run: |
           set -euo pipefail
-          node scripts/inject_package_auth.mjs base.apk "$JOB_APK_NAME" payload.txt
-          # 硬闸：apksigner verify + 落盘回读断言，不过不吐包
-          # （本步失败后面发文件步不跑，失败步明示用户）。
           apksigner=""
           for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
               /usr/local/lib/android/sdk; do
@@ -171,9 +175,47 @@ jobs:
             echo "::error::runner 无 apksigner，验不过不吐包"
             exit 1
           }
-          "$apksigner" verify --verbose "$JOB_APK_NAME" > verify.txt
+          inject_base="base.apk"
+          if [ "${JOB_SIGN_ID:-0}" != "0" ]; then
+            # 预设100证书：先用所选证书重签，再注入鉴权 ID
+            # （注入在签名后，签名块加对不失效 v2 签名）。
+            # 私钥只在 Secret 分块，拼回 keystore 用完即弃。
+            [ -n "${SIGN100_KS_B64_1:-}" ] && [ -n "${SIGN100_PASS:-}" ] || {
+              echo "::error::预设证书 Secret 未配，不吐包"
+              exit 1
+            }
+            printf '%s%s%s' "$SIGN100_KS_B64_1" "${SIGN100_KS_B64_2:-}" \
+              "${SIGN100_KS_B64_3:-}" | base64 -d > preset100.p12
+            alias="$(printf 'preset%03d' "$JOB_SIGN_ID")"
+            "$apksigner" sign --ks preset100.p12 --ks-type PKCS12 \
+              --ks-key-alias "$alias" \
+              --ks-pass env:SIGN100_PASS --key-pass env:SIGN100_PASS \
+              --out signed.apk base.apk
+            rm -f preset100.p12
+            inject_base="signed.apk"
+            echo "已用预设证书 $alias 重签"
+          fi
+          node scripts/inject_package_auth.mjs "$inject_base" "$JOB_APK_NAME" payload.txt
+          # 硬闸：apksigner verify + 落盘回读断言，不过不吐包
+          # （本步失败后面发文件步不跑，失败步明示用户）。
+          "$apksigner" verify --verbose --print-certs "$JOB_APK_NAME" > verify.txt
           head -8 verify.txt
           grep -q '^Verifies' verify.txt
+          if [ "${JOB_SIGN_ID:-0}" != "0" ]; then
+            # 硬闸：成品证书指纹必须等于所选预设证书指纹。
+            python3 - <<'PY'
+          import json, os, re, sys
+          sign_id = int(os.environ['JOB_SIGN_ID'])
+          fps = json.load(open(
+              'tools/tg_auth_worker/preset100_fingerprints.json'))
+          want = next(f['sha256'] for f in fps if f['id'] == sign_id)
+          text = open('verify.txt').read().lower().replace(':', '')
+          m = re.search(r'signer #1 certificate sha-256 digest:? ([0-9a-f]{64})', text)
+          got = m.group(1) if m else ''
+          print('sign cert want', want[:16], 'got', got[:16])
+          sys.exit(0 if got == want else 1)
+          PY
+          fi
           node scripts/check_package_inject.mjs --readback \
             "$JOB_APK_NAME" payload.txt "$apksigner"
 
