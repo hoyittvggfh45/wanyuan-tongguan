@@ -35,9 +35,10 @@ void main() {
     ),
   ];
 
-  test('内置区删除：内置条目不进站点列表', () {
+  test('全区内置照常显示：内置条目进站点列表', () {
     final visible = visibleSiteGridEntries(entries, adultEnabled: true);
     expect(visible.map((e) => e.id), [
+      'builtin1',
       'import1',
       'adult1',
       'adult2',
@@ -47,7 +48,7 @@ void main() {
 
   test('没开18不显示成人站点，开了才显示', () {
     final off = visibleSiteGridEntries(entries, adultEnabled: false);
-    expect(off.map((e) => e.id), ['import1', 'plugin1']);
+    expect(off.map((e) => e.id), ['builtin1', 'import1', 'plugin1']);
     final on = visibleSiteGridEntries(entries, adultEnabled: true);
     expect(on.map((e) => e.id), containsAll(['adult1', 'adult2']));
   });

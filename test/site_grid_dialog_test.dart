@@ -122,7 +122,7 @@ void main() {
       expect(find.text('普通影视区（4）'), findsOneWidget);
       expect(find.text('成人区（1）'), findsOneWidget);
       expect(find.text('扩展区（2）'), findsOneWidget);
-      expect(find.textContaining('内置区'), findsNothing);
+      expect(find.text('内置区（0）'), findsOneWidget);
       expect(find.text('导入区（2）'), findsOneWidget);
       expect(find.text('红果短剧'), findsOneWidget);
       expect(find.text('导入影视站'), findsNothing);

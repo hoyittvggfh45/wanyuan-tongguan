@@ -804,7 +804,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               .where((entry) => entry.id == _filmSiteId)
               .firstOrNull
               ?.zone ??
-          SiteGridZone.plugin,
+          SiteGridZone.builtin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
       enableHikerInPluginZone: true,

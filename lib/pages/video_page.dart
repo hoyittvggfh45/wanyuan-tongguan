@@ -559,7 +559,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       landing = entriesWithHiker.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
-    final initialZone = landing?.zone ?? SiteGridZone.import;
+    final initialZone = landing?.zone ?? SiteGridZone.builtin;
     final picked = await showSiteGridDialog(
       context: context,
       onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),

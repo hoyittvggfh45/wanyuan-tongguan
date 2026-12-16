@@ -14,6 +14,7 @@ import '../services/site_recycle_bin.dart';
 import '../services/midnight_gate.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
+import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import 'plugin_zone_view.dart';
 import 'series_detail/moyi_detail_theme.dart';
@@ -98,9 +99,9 @@ typedef SiteGridEntry = ({
   SiteGridGroup group,
 });
 
-/// 站点列表可见条目（2026-12-16 用户令）：内置区删除、不要内置
-/// ——内置区条目不进站点列表；没开 18 不显示成人站点（成人分组
-/// 或 🔞 名）。弹窗与单测共用这一份过滤。
+/// 站点列表可见条目：全区内置站照常显示（2026-12-17 用户卸载
+/// 重装开 18 报直播/听书/其他区内置都没有，定根为弹窗把内置区
+/// 整表过滤）；没开 18 只不显示成人站点。弹窗与单测共用。
 bool siteGridGroupIsAdult(SiteGridGroup group) =>
     group == SiteGridGroup.midnight ||
     group == SiteGridGroup.adultFilmPy ||
@@ -116,12 +117,11 @@ List<SiteGridEntry> visibleSiteGridEntries(
   required bool adultEnabled,
 }) => [
   for (final entry in entries)
-    if (entry.zone != SiteGridZone.builtin &&
-        (adultEnabled ||
+    if (adultEnabled ||
             !siteGridAutoAdult(
               name: entry.name,
               groupIsAdult: siteGridGroupIsAdult(entry.group),
-            )))
+            ))
       entry,
 ];
 
@@ -754,10 +754,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   }
 
   /// 区号 → 区：0 内置区，1 导入区；启用插件区时 2 是插件区。
-  // 内置区已删除（2026-12-16 用户令不要内置）：只剩导入/扩展区。
   List<SiteGridZone> get _zones => widget.enablePluginZone
-      ? const [SiteGridZone.import, SiteGridZone.plugin]
-      : const [SiteGridZone.import];
+      ? const [SiteGridZone.builtin, SiteGridZone.import, SiteGridZone.plugin]
+      : const [SiteGridZone.builtin, SiteGridZone.import];
 
   /// 插件仓库：注入缝优先，否则用登记表的共用实例。
   IdjPluginStore get _pluginStore =>
@@ -1020,6 +1019,13 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   Future<void> _reloadPluginEntries() async {
     try {
       await SourceRegistry.instance.load();
+      // 全新安装冷启：随包站点库还没同步进登记表时快照只有核心
+      // 站，内置/市场站全缺。弹窗已秒开，这里后台等站点库装载+
+      // 同步完再重算整表并入（不挡打开、装完自动显）。
+      try {
+        await SiteLibraryService.instance.ensureLoadedForRead();
+        await SourceRegistry.instance.syncSqlSites();
+      } catch (_) {}
       await SourceRegistry.instance.syncIdjPluginSites();
       final installed = await _pluginStore.listInstalled();
       if (!mounted) return;

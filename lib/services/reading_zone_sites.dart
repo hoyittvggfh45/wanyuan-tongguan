@@ -73,8 +73,7 @@ List<SiteGridEntry> readingZoneSiteEntries(
     (
       id: readingZoneMergedSiteId,
       name: '多源合并（默认）',
-      // 内置区已删除（2026-12-16）：合并默认项落导入区保留。
-      zone: SiteGridZone.import,
+      zone: SiteGridZone.builtin,
       group: plainGroup,
     ),
   ];
