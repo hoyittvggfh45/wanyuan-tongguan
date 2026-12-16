@@ -49,7 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts
+          # 注入脚本 import ../tools/tg_auth_worker/worker.js，
+          # 只检 scripts 会在注入步 ERR_MODULE_NOT_FOUND 全单失败
+          # （2026-12-17 频道取包批定根，任务 e79e902e）。
+          sparse-checkout: |
+            scripts
+            tools/tg_auth_worker
 
       - uses: actions/cache@v4
         with:
