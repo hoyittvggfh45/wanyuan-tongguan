@@ -18,6 +18,11 @@ on:
         description: 基础包文件名
         required: true
         type: string
+      existing_msg_id:
+        description: 已发频道消息 id（填了只登记不重发）
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -29,6 +34,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       APK_NAME: ${{ inputs.apk_name }}
+      EXISTING_MSG_ID: ${{ inputs.existing_msg_id }}
       AUTH_WORKER_URL: ${{ secrets.AUTH_WORKER_URL }}
       INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -63,10 +69,15 @@ jobs:
           rm verify.apk
           printf '鸿蒙视界 %s 基础包（加密件）\n个人版领取：私聊鉴权机器人点「软件下载」，机器人取包注入你的鉴权 ID 私发。\n此文件为加密件，直接下载无法安装。\nSHA-256（明文）：%s\n' \
             "$TAG" "$sha" > caption.txt
-          pip install -q telethon
-          out="$(python3 scripts/base_channel.py post base.enc caption.txt)"
-          echo "$out"
-          msg_id="$(printf '%s' "$out" | sed -n 's/.*MESSAGE_ID=\([0-9]*\).*/\1/p')"
+                    if [ -n "$EXISTING_MSG_ID" ]; then
+            msg_id="$EXISTING_MSG_ID"
+            echo "复用已发频道消息 msg_id=$msg_id 只登记"
+          else
+            pip install -q telethon
+            out="$(python3 scripts/base_channel.py post base.enc caption.txt)"
+            echo "$out"
+            msg_id="$(printf '%s' "$out" | sed -n 's/.*MESSAGE_ID=\([0-9]*\).*/\1/p')"
+          fi
           [ -n "$msg_id" ] || { echo "::error::频道发包无 message_id"; exit 1; }
           curl -sS --fail -X POST "$AUTH_WORKER_URL/internal/base-register" \
             -H "x-internal-secret: $INTERNAL_SECRET" \
