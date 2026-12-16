@@ -786,14 +786,20 @@ class _HomePageState extends ConsumerState<HomePage> {
       ),
     ).then((_) => closed = true);
     try {
-      // 60 秒上限：超时关窗不卡死，装载单飞后台继续，
-      // 装完下次读点自动刷新（2026-12-13 合集反馈）。
-      await library.ensureLoadedForRead().timeout(const Duration(seconds: 25));
+      // 等装载与关弹窗竞速：点「后台继续装载」只关了弹窗、
+      // 旧写法仍在这里等满超时才开选站表，看着像卡死
+      // （2026-12-16 140 截图）。任一先到就放行，装载单飞
+      // 后台继续，选站表走 roster 兜底组表、点站时登记表
+      // 那侧再等装载。8 秒上限同理，超时关窗不卡死。
+      await Future.any<void>([
+        library.ensureLoadedForRead(),
+        dialog,
+      ]).timeout(const Duration(seconds: 8));
     } catch (_) {
       // 超时/失败都不挡后续（弹窗会带装载失败原因出来）。
     } finally {
       final waited = DateTime.now().difference(startedAt).inSeconds;
-      if (waited >= 25 && mounted) {
+      if (waited >= 8 && !closed && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('站点库装载较慢，已转后台继续；稍后回首页自动刷新，仍无内容可重启重试'),

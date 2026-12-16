@@ -190,6 +190,26 @@ void main() {
     expect(page.hasMore, isTrue);
   });
 
+  test('发现页：ruleExplore 缺 bookList 回退 ruleSearch 列表规则', () async {
+    // LissAV 类形态：只给分类地址，列表规则只写在 ruleSearch，
+    // 旧实现整站报「该书源未给发现列表规则」打不开。
+    final json = _sourceJson()
+      ..['exploreUrl'] = '最新上架::https://demo.example.com/new/{{page}}'
+      ..['ruleExplore'] = <String, String>{};
+    final client = MockClient((request) async {
+      expect(request.url.path, '/new/1');
+      return http.Response.bytes(utf8.encode(_searchHtml), 200);
+    });
+    final content = LegadoContentClient(
+      'legado-no-explore-rule',
+      LegadoSource(json),
+      client: client,
+    );
+    final page = await content.catalog('最新上架', 1);
+    expect(page.items.map((e) => e.title), ['书名一', '书名二']);
+    expect(page.items.first.id, 'https://demo.example.com/book/1.html');
+  });
+
   test('发现页：分类名::地址 && 分隔（黄果短剧原串）不再整串当网址', () async {
     const explore =
         'AI成人短剧::https://thu.xxbgwypx.cc/ai-duanju/{{page}}/&&'

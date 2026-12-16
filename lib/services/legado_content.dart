@@ -737,8 +737,24 @@ class LegadoContentClient
       (e) => e.id == categoryId,
       orElse: () => entries.first,
     );
-    final listRule = source.ruleExplore['bookList'] ?? '';
-    if (listRule.isEmpty) {
+    // 发现规则缺 bookList 是常见形态（只给分类地址、列表规则
+    // 只写在 ruleSearch 里，LissAV 类视频书源即此）：回退搜索
+    // 列表规则取发现页，不再整站报「未给发现列表规则」打不开。
+    final exploreRule = source.ruleExplore;
+    final searchRule = source.ruleSearch;
+    String ruleOf(String key) {
+      final own = exploreRule[key] ?? '';
+      return own.trim().isNotEmpty ? own : (searchRule[key] ?? '');
+    }
+
+    final listRule = ruleOf('bookList');
+    if (listRule.trim().isEmpty) {
+      // 两套列表规则都没给：拿分类名走站内搜索出列表，
+      // 搜索也没有才明示失败，不编造内容。
+      if (source.searchUrl.trim().isNotEmpty && page == 1) {
+        final found = await search(entry.title);
+        return DramaSiteCatalogPage(items: found, hasMore: false);
+      }
       throw StateError('该书源未给发现列表规则');
     }
     var exploreUrl = entry.url;
@@ -770,23 +786,11 @@ class LegadoContentClient
     final nodes = await _evalListField(listRule, doc, url);
     final items = <DramaSiteItem>[];
     for (final node in nodes) {
-      final name = await _fieldOnNode(source.ruleExplore['name'] ?? '', node, url);
-      final bookUrl = await _fieldOnNode(
-        source.ruleExplore['bookUrl'] ?? '',
-        node,
-        url,
-      );
+      final name = await _fieldOnNode(ruleOf('name'), node, url);
+      final bookUrl = await _fieldOnNode(ruleOf('bookUrl'), node, url);
       if (bookUrl.isEmpty) continue;
-      final author = await _fieldOnNode(
-        source.ruleExplore['author'] ?? '',
-        node,
-        url,
-      );
-      final cover = await _fieldOnNode(
-        source.ruleExplore['coverUrl'] ?? '',
-        node,
-        url,
-      );
+      final author = await _fieldOnNode(ruleOf('author'), node, url);
+      final cover = await _fieldOnNode(ruleOf('coverUrl'), node, url);
       final pic = _coverOf(url, cover);
       items.add(
         DramaSiteItem(
