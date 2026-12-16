@@ -27,13 +27,15 @@ permissions:
   contents: write
 
 concurrency:
-  group: personal-package-${{ inputs.task_id }}
+  # 全局排队一个一个吐包（用户令要排队）：81 单并行登录机器人
+  # 触发 FloodWait 限流等 1161 秒、成功 0（2026-12-16 日志定根）。
+  group: personal-package
   cancel-in-progress: false
 
 jobs:
   inject-and-send:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     env:
       TASK_ID: ${{ inputs.task_id }}
       AUTH_WORKER_URL: ${{ secrets.AUTH_WORKER_URL }}
@@ -162,6 +164,7 @@ jobs:
           python3 - <<'PY'
           import asyncio, os, sys
           from telethon import TelegramClient
+          from telethon.errors import FloodWaitError
           from telethon.sessions import StringSession
 
           async def main():
@@ -173,7 +176,7 @@ jobs:
               caption = open('caption.txt', encoding='utf-8',
                              errors='ignore').read()[:1000]
               last = None
-              for attempt in range(1, 4):
+              for attempt in range(1, 9):
                   client = TelegramClient(StringSession(), api_id, api_hash)
                   try:
                       await client.start(bot_token=token)
@@ -194,7 +197,12 @@ jobs:
                           await client.disconnect()
                       except Exception:
                           pass
-                      await asyncio.sleep(5 * attempt)
+                      if isinstance(e, FloodWaitError):
+                          # 限流等满再发，不硬撞（撞一次等更久）
+                          print('限流等待', e.seconds + 15, '秒', flush=True)
+                          await asyncio.sleep(e.seconds + 15)
+                      else:
+                          await asyncio.sleep(5 * attempt)
               print('::error::机器人发文件本体三次全失败', last)
               sys.exit(1)
 
