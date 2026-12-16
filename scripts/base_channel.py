@@ -104,7 +104,7 @@ async def fetch(message_id, out):
             id=doc.id, access_hash=doc.access_hash,
             file_reference=doc.file_reference, thumb_size="")
         size = doc.size
-        part = 1024 * 1024
+        part = 512 * 1024  # GetFile limit 须 512KB 档，尾块也给满档
         offsets = list(range(0, size, part))
         chunks = [None] * len(offsets)
         sem = asyncio.Semaphore(8)
@@ -115,7 +115,7 @@ async def fetch(message_id, out):
                     try:
                         res = await client(functions.upload.GetFileRequest(
                             location=location, offset=offset,
-                            limit=min(part, size - offset)))
+                            limit=part))
                         chunks[i] = res.bytes
                         return
                     except Exception:
