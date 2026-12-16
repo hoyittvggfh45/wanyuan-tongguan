@@ -153,27 +153,53 @@ jobs:
       - name: 机器人发安装包文件本体
         run: |
           set -euo pipefail
-          workdir="$(mktemp -d)"
-          cp "$JOB_APK_NAME" "$workdir/$JOB_APK_NAME"
-          docker run -d --name tg-bot-api -p 8081:8081 \
-            -e TELEGRAM_API_ID="$TG_API_ID" \
-            -e TELEGRAM_API_HASH="$TG_API_HASH" \
-            -v "$workdir:/data" \
-            aiogram/telegram-bot-api:latest \
-            --local --http-port=8081 --dir=/data >/dev/null
-          for _ in $(seq 1 30); do
-            if curl -sS "http://localhost:8081/bot${TG_BOT_TOKEN}/getMe" \
-                | grep -q '"ok":true'; then break; fi
-            sleep 2
-          done
-          resp="$(curl -sS -X POST \
-            "http://localhost:8081/bot${TG_BOT_TOKEN}/sendDocument" \
-            --data-urlencode "chat_id=${JOB_CHAT_ID}" \
-            --data-urlencode "document=file:///data/${JOB_APK_NAME}" \
-            --data-urlencode "caption=$(head -c 1000 caption.txt)")"
-          docker rm -f tg-bot-api >/dev/null 2>&1 || true
-          echo "发文件回执：$(printf '%s' "$resp" | head -c 300)"
-          printf '%s' "$resp" | grep -q '"ok":true'
+          # 不走本地 telegram-bot-api 容器：机器人还挂云端 webhook，
+          # 本地 Bot API 与云端登录冲突且容器读临时目录权限脆，
+          # 81 个 ID 任务注入成功全卡发文件步（2026-12-16 定根）。
+          # 改 MTProto 机器人直发文件本体（90MB 无 50MB 上限），
+          # 与云端 webhook 并存不冲突。
+          pip install -q telethon
+          python3 - <<'PY'
+          import asyncio, os, sys
+          from telethon import TelegramClient
+          from telethon.sessions import StringSession
+
+          async def main():
+              api_id = int(os.environ['TG_API_ID'])
+              api_hash = os.environ['TG_API_HASH']
+              token = os.environ['TG_BOT_TOKEN']
+              chat_id = int(os.environ['JOB_CHAT_ID'])
+              apk = os.environ['JOB_APK_NAME']
+              caption = open('caption.txt', encoding='utf-8',
+                             errors='ignore').read()[:1000]
+              last = None
+              for attempt in range(1, 4):
+                  client = TelegramClient(StringSession(), api_id, api_hash)
+                  try:
+                      await client.start(bot_token=token)
+                      me = await client.get_me()
+                      print('机器人', me.username, '发文件尝试', attempt,
+                            '大小', os.path.getsize(apk), flush=True)
+                      msg = await client.send_file(
+                          chat_id, apk, caption=caption,
+                          force_document=True)
+                      print('发文件成功 message_id', msg.id, flush=True)
+                      await client.disconnect()
+                      return
+                  except Exception as e:
+                      last = e
+                      print('发文件失败尝试', attempt, type(e).__name__, e,
+                            flush=True)
+                      try:
+                          await client.disconnect()
+                      except Exception:
+                          pass
+                      await asyncio.sleep(5 * attempt)
+              print('::error::机器人发文件本体三次全失败', last)
+              sys.exit(1)
+
+          asyncio.run(main())
+          PY
 
       - name: 回执清任务
         if: success()
