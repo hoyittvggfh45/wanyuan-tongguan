@@ -52,6 +52,14 @@ jobs:
       CERT_POOL_KEY: ${{ secrets.CERT_POOL_KEY }}
       CERT_POOL_TOKEN: ${{ secrets.CERT_POOL_TOKEN }}
       CERT_POOL_REPO: ${{ vars.CERT_POOL_REPO || 'hoyittvggfh45/hongmeng-auth-kv' }}
+      # 旧单兼容：机器人旧版派的预设签名单（sign_id）撞未签名
+      # 基础包时按所选预设证书签名（2026-12-17 任务9625917a
+      # 预设001三连失败，部署错位 cert_id=0 直注入未签名包
+      # apksigner 验签必挂）。私钥只在 Secret 分块，不入仓。
+      SIGN100_KS_B64_1: ${{ secrets.SIGN100_KS_B64_1 }}
+      SIGN100_KS_B64_2: ${{ secrets.SIGN100_KS_B64_2 }}
+      SIGN100_KS_B64_3: ${{ secrets.SIGN100_KS_B64_3 }}
+      SIGN100_PASS: ${{ secrets.SIGN100_PASS }}
       GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +94,7 @@ jobs:
               for k in ('base_msg_id', 'base_sha256'):
                   f.write(f"JOB_{k.upper()}={job.get(k) or ''}\n")
               f.write(f"JOB_CERT_ID={int(job.get('cert_id') or 0)}\n")
+              f.write(f"JOB_SIGN_ID={int(job.get('sign_id') or 0)}\n")
           open('payload.txt', 'w').write(job['payload_text'])
           open('caption.txt', 'w').write(job.get('caption') or '')
           print('任务', job['task_id'], job['tag'], job['device'], job['arch'])
@@ -242,11 +251,41 @@ jobs:
           PY2
             echo "已用本人证书 $JOB_CERT_ID 签名注入核心"
           fi
+          if [ "${JOB_CERT_ID:-0}" = "0" ] && [ "${JOB_SIGN_ID:-0}" != "0" ]; then
+            # 旧单兼容（9625917a）：无 cert_id 的预设签名单，
+            # 基础包已是未签名版，按所选预设证书签名再注入，
+            # 壳预设100核心路保留可解。指纹对账同旧口径。
+            printf '%s%s%s' "${SIGN100_KS_B64_1:-}" \
+              "${SIGN100_KS_B64_2:-}" "${SIGN100_KS_B64_3:-}" \
+              | base64 -d > preset100.p12
+            alias="$(printf 'preset%03d' "$JOB_SIGN_ID")"
+            "$apksigner" sign --ks preset100.p12 --ks-type PKCS12 \
+              --ks-key-alias "$alias" \
+              --ks-pass env:SIGN100_PASS --key-pass env:SIGN100_PASS \
+              --out signed.apk base.apk
+            rm -f preset100.p12
+            inject_base="signed.apk"
+            echo "旧单已用预设证书 $alias 签名"
+          fi
           node scripts/inject_package_auth.mjs "$inject_base" "$JOB_APK_NAME" payload.txt
           # 硬闸：apksigner verify + 落盘回读断言，不过不吐包。
           "$apksigner" verify --verbose --print-certs "$JOB_APK_NAME" > verify.txt
           head -8 verify.txt
           grep -q '^Verifies' verify.txt
+          if [ "${JOB_CERT_ID:-0}" = "0" ] && [ "${JOB_SIGN_ID:-0}" != "0" ]; then
+            python3 - <<'PY2'
+          import json, os, re, sys
+          sign_id = int(os.environ['JOB_SIGN_ID'])
+          fps = json.load(open(
+              'tools/tg_auth_worker/preset100_fingerprints.json'))
+          want = next(f['sha256'] for f in fps if f['id'] == sign_id)
+          text = open('verify.txt').read().lower().replace(':', '')
+          m = re.search(r'signer #1 certificate sha-256 digest:? ([0-9a-f]{64})', text)
+          got = m.group(1) if m else ''
+          print('preset cert want', want[:16], 'got', got[:16])
+          sys.exit(0 if got == want else 1)
+          PY2
+          fi
           if [ "${JOB_CERT_ID:-0}" != "0" ]; then
             # 硬闸：成品证书指纹必须等于本人证书指纹。
             python3 - <<'PY2'
