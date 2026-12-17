@@ -185,6 +185,65 @@ void main() {
     });
   });
 
+  group('Hope ID 形状（插件按冒号切播放参数）', () {
+    test('dramaId 带源前缀、剥前缀往返、已带前缀不叠加', () {
+      expect(HopeContentClient.hopeDramaId('fourkvm', 'abc'), 'fourkvm:abc');
+      expect(
+        HopeContentClient.hopeDramaId('fourkvm', 'fourkvm:abc'),
+        'fourkvm:abc',
+      );
+      // sourceId 自带冒号（type:id）原样保留在前缀之后。
+      expect(
+        HopeContentClient.hopeDramaId('ai2048', 'movie:9'),
+        'ai2048:movie:9',
+      );
+      expect(HopeContentClient.hopeSourceId('fourkvm', 'fourkvm:abc'), 'abc');
+      expect(HopeContentClient.hopeSourceId('fourkvm', 'abc'), 'abc');
+    });
+
+    test('buildHopeTask：4k影视 chapterKey 切出 dataid_secretKey', () {
+      // detail 章节 id 经垫片 chapterId 生成 `源:sourceId:key`；
+      // 插件 chapterKey 取 lastIndexOf(':') 之后再按 '_' 切。
+      final task = HopeContentClient.buildHopeTask('fourkvm', 'series1', {
+        'id': 'fourkvm:series1:12345_secretABC',
+        'pageUrl': 'https://www.4kvm.net/play/secretABC',
+        'currentEpisode': 1,
+      });
+      expect(task['dramaId'], 'fourkvm:series1');
+      expect(task['chapterId'], 'fourkvm:series1:12345_secretABC');
+      expect(task['index'], 1);
+      final drama = task['drama'] as Map;
+      expect(drama['id'], 'fourkvm:series1');
+      expect(drama['sourceId'], 'series1');
+      expect(drama['source'], 'fourkvm');
+      final chapterId = (task['chapter'] as Map)['id'] as String;
+      final key = chapterId.substring(chapterId.lastIndexOf(':') + 1);
+      expect(key, '12345_secretABC');
+    });
+
+    test('旧存量章节 id（| 拼接）迁移成冒号形状', () {
+      final task = HopeContentClient.buildHopeTask('fourkvm', 'series1', {
+        'id': 'series1|12345_secretABC',
+        'currentEpisode': 2,
+      });
+      expect((task['chapter'] as Map)['id'], 'fourkvm:series1:12345_secretABC');
+      expect(task['chapterId'], 'fourkvm:series1:12345_secretABC');
+    });
+
+    test('垫片 dramaId/chapterId 生成冒号形状', () {
+      final bundle = parseHopeBundles(hopeZip()).single;
+      final script = buildHopeDriverScript(
+        bundle: bundle,
+        op: 'categories',
+        args: const [],
+        state: const {},
+      );
+      expect(script, contains("__hopeSource + ':' + id"));
+      expect(script, contains("parts.join(':')"));
+      expect(script, isNot(contains("parts.join('|')")));
+    });
+  });
+
   test('DramaPlaySource 形状 sanity', () {
     const source = DramaPlaySource(url: 'https://example.com/a.m3u8');
     expect(source.variants, isEmpty);

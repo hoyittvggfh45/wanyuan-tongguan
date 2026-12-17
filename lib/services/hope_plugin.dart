@@ -462,6 +462,57 @@ class HopeContentClient extends DramaSiteContentClient {
   static List<dynamic> _list(dynamic value) =>
       value is List ? value : const [];
 
+  /// Hope 原生 ID 形状（133 插件实证，2026-12-17 定根）：插件
+  /// 一律按冒号切 ID——dramaId=`源:sourceId`（sourceId 自带冒号
+  /// 时为`源:type:id`），chapterId=`源:sourceId:key`，取流时
+  /// split(':') 取尾段/parts[1]/slice(2)。旧垫片 dramaId 给裸
+  /// sourceId、chapterId 用 '|' 拼接，插件切不出播放参数：
+  /// 4k影视把 `sourceId|dataid` 当播放 ID 发给站点接口，回
+  /// 「无效的播放ID参数」，其余 Hope 站同病全不能播。
+  static String hopeDramaId(String pluginId, String sourceId) =>
+      sourceId.startsWith('$pluginId:') ? sourceId : '$pluginId:$sourceId';
+
+  /// 壳内只存裸 sourceId（detail 入参口径），带源前缀的 id
+  /// （插件只回 id 没回 sourceId 时）剥掉前缀再用。
+  static String hopeSourceId(String pluginId, String id) =>
+      id.startsWith('$pluginId:') ? id.substring(pluginId.length + 1) : id;
+
+  /// 章节 id 归一到 Hope 原生形状；旧版存量（书架/历史里
+  /// 'a|b' 拼接的章节 id）迁移成 `源:a:b`，不用重进详情。
+  static Map<String, dynamic> normalizeHopeChapter(
+    String pluginId,
+    Map<String, dynamic> chapter,
+  ) {
+    final id = _str(chapter['id']);
+    if (id.isEmpty || id.startsWith('$pluginId:')) return chapter;
+    if (!id.contains('|')) return chapter;
+    return {...chapter, 'id': '$pluginId:${id.replaceAll('|', ':')}'};
+  }
+
+  /// resolveMedia/novelText/comicPages 的 task：dramaId 带源
+  /// 前缀、chapter 原样（id 归一）、drama 带 id/sourceId/source，
+  /// 另补一批插件读的 task.chapterId 与 task.index。
+  static Map<String, dynamic> buildHopeTask(
+    String pluginId,
+    String dramaId,
+    Map<String, dynamic> chapter,
+  ) {
+    final sourceId = hopeSourceId(pluginId, dramaId);
+    final normalized = normalizeHopeChapter(pluginId, chapter);
+    final episode = normalized['currentEpisode'];
+    return {
+      'dramaId': hopeDramaId(pluginId, sourceId),
+      'chapterId': _str(normalized['id']),
+      if (episode is num) 'index': episode.toInt(),
+      'chapter': normalized,
+      'drama': {
+        'id': hopeDramaId(pluginId, sourceId),
+        'sourceId': sourceId,
+        'source': pluginId,
+      },
+    };
+  }
+
   @override
   Future<List<DramaSiteCategory>> categories() async {
     final bundle = await _load();
@@ -486,7 +537,12 @@ class HopeContentClient extends DramaSiteContentClient {
   }
 
   DramaSiteItem _item(Map<String, dynamic> map) {
-    final sourceId = _str(map['sourceId'] ?? map['id']);
+    // 壳内 id 只存裸 sourceId；插件只回 id（host.dramaId 的
+    // `源:sourceId`）时剥前缀，detail 入参才是插件认的口径。
+    final sourceId = hopeSourceId(
+      pluginId,
+      _str(map['sourceId'] ?? map['id']),
+    );
     // 封面别名键/协议相对/相对地址全认（旧口径只认 http 开头，
     // `//图床/…` 与相对路径整张丢弃，听书/小说插件大面积没封面）。
     final pic = dramaCoverOf(map, baseUrl: _bundle?.manifest.baseUrl ?? '');
@@ -587,6 +643,8 @@ class HopeContentClient extends DramaSiteContentClient {
 
   @override
   Future<DramaSiteDetail> detail(String seriesId) async {
+    // 存量条目 id 可能带源前缀，detail 入参统一裸 sourceId。
+    seriesId = hopeSourceId(pluginId, seriesId);
     final raw = _map(await _call('detail', [seriesId]));
     final drama = _map(raw['drama'] ?? raw);
     final chapters = _list(raw['chapters'] ?? raw['episodes']);
@@ -635,11 +693,7 @@ class HopeContentClient extends DramaSiteContentClient {
     if (decoded == null) {
       throw HopePluginFailure('集标识损坏，无法取流');
     }
-    final task = {
-      'dramaId': decoded.dramaId,
-      'chapter': decoded.chapter,
-      'drama': {'id': decoded.dramaId, 'sourceId': decoded.dramaId},
-    };
+    final task = buildHopeTask(pluginId, decoded.dramaId, decoded.chapter);
     if (bundle.manifest.novel) {
       final raw = _map(await _call('novelText', [task]));
       final paragraphs = [
@@ -1475,11 +1529,17 @@ function __hopeFetch(opts) {
 }
 var host = {
   source: __hopeSource,
-  dramaId: function (sourceId) { return String(sourceId); },
+  // Hope 原生 ID 形状：dramaId=源:sourceId、chapterId=源:a:b，
+  // 插件取流一律 split(':') 切参数（见 Dart 侧 buildHopeTask
+  // 注释）；分隔符写错整批插件取不到播放 ID。
+  dramaId: function (sourceId) {
+    var id = String(sourceId);
+    return id.indexOf(__hopeSource + ':') === 0 ? id : __hopeSource + ':' + id;
+  },
   chapterId: function () {
-    var parts = [];
+    var parts = [__hopeSource];
     for (var i = 0; i < arguments.length; i++) parts.push(String(arguments[i]));
-    return parts.join('|');
+    return parts.join(':');
   },
   settings: function () { return __hopeSettings || {}; },
   fetch: __hopeFetch,
