@@ -284,45 +284,75 @@ impl Registrar {
         let post_data = tt_encrypt(&gz, None)?;
 
         let params = di.url_params(&[]);
-        let req_url = format!(
-            "https://log.snssdk.com/service/2/device_register/?{}",
-            sorted_query(&params)
-        );
+        let query = sorted_query(&params);
 
-        let headers = vec![
-            (
-                "content-type".to_string(),
-                "application/octet-stream;tt-data=a".to_string(),
-            ),
-            ("accept-encoding".to_string(), "gzip".to_string()),
-            ("user-agent".to_string(), di.user_agent.clone()),
-            ("host".to_string(), "log.snssdk.com".to_string()),
-            ("connection".to_string(), "Keep-Alive".to_string()),
+        // log.snssdk.com is the host DNS blockers / carrier filters drop
+        // first (2026-12-17 user screenshot: device_register Network error
+        // on an otherwise online phone, short-drama home dead). The
+        // playback identity already registers through the fqnovel applog
+        // hosts, so fall back to those before giving up. Per-host timeout
+        // keeps one dead host from eating the whole request budget.
+        const REGISTER_HOSTS: [&str; 3] = [
+            "log.snssdk.com",
+            "log5-applog-lq.fqnovel.com",
+            "log5-applog-lf.fqnovel.com",
         ];
-
-        let resp = self
-            .http
-            .request_with_limit(
-                "POST",
-                &self.target(&req_url),
-                &headers,
-                Some(post_data),
-                None,
-                Some(API_BODY_LIMIT_BYTES),
-            )
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        if resp.status != 200 {
-            return Err(format!("HTTP {}", resp.status));
+        let mut last_err = String::new();
+        for host in REGISTER_HOSTS {
+            let req_url = format!("https://{host}/service/2/device_register/?{query}");
+            let headers = vec![
+                (
+                    "content-type".to_string(),
+                    "application/octet-stream;tt-data=a".to_string(),
+                ),
+                ("accept-encoding".to_string(), "gzip".to_string()),
+                ("user-agent".to_string(), di.user_agent.clone()),
+                ("host".to_string(), host.to_string()),
+                ("connection".to_string(), "Keep-Alive".to_string()),
+            ];
+            let resp = match self
+                .http
+                .request_with_limit(
+                    "POST",
+                    &self.target(&req_url),
+                    &headers,
+                    Some(post_data.clone()),
+                    Some(std::time::Duration::from_secs(10)),
+                    Some(API_BODY_LIMIT_BYTES),
+                )
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    // Transport errors embed the full signed URL (cdid /
+                    // openudid) and used to reach the screen verbatim;
+                    // keep only the host that failed.
+                    log::warn!("device_register via {host} failed: {e:?}");
+                    last_err = format!("network unreachable via {host}");
+                    continue;
+                }
+            };
+            if resp.status != 200 {
+                last_err = format!("HTTP {} via {host}", resp.status);
+                continue;
+            }
+            let raw = resp.body;
+            let rd: Value = match serde_json::from_slice(&raw) {
+                Ok(rd) => rd,
+                Err(e) => {
+                    last_err = format!("json via {host}: {e}");
+                    continue;
+                }
+            };
+            let device_id = pick_str(&rd, &["device_id_str", "device_id"]);
+            let install_id = pick_str(&rd, &["install_id_str", "install_id"]);
+            if device_id.is_empty() || install_id.is_empty() {
+                last_err = format!("bad response via {host}: {}", body_head(&raw));
+                continue;
+            }
+            return Ok((device_id, install_id));
         }
-        let raw = resp.body;
-        let rd: Value = serde_json::from_slice(&raw).map_err(|e| format!("json: {e}"))?;
-        let device_id = pick_str(&rd, &["device_id_str", "device_id"]);
-        let install_id = pick_str(&rd, &["install_id_str", "install_id"]);
-        if device_id.is_empty() || install_id.is_empty() {
-            return Err(format!("bad response: {}", body_head(&raw)));
-        }
-        Ok((device_id, install_id))
+        Err(last_err)
     }
 
     async fn app_alert_check(

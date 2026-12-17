@@ -316,9 +316,20 @@ impl DevicePool {
     /// pacing delay, so a request must not queue behind it while a usable
     /// device exists.
     pub async fn get(self: &Arc<Self>) -> Result<Device, String> {
+        // Usable = has a secret key. Empty-key leftovers must not count
+        // toward the pool size: a pool of five empty-key devices used to
+        // look healthy, then get() blocked on re-registering the LRU one
+        // and a single network failure killed the whole request even
+        // when other pooled devices could serve it (2026-12-17 user
+        // screenshot: short-drama home dead on re-register).
         let (empty, below_min) = {
             let s = self.state.lock().await;
-            (s.devices.is_empty(), s.devices.len() < MIN_POOL_SIZE)
+            let usable = s
+                .devices
+                .iter()
+                .filter(|d| !d.secret_key.is_empty())
+                .count();
+            (s.devices.is_empty(), usable < MIN_POOL_SIZE)
         };
         let mut refill_err = None;
         if empty {
@@ -337,7 +348,15 @@ impl DevicePool {
         let mut dev = {
             let mut s = self.state.lock().await;
             s.devices.sort_by(|a, b| a.last_used.cmp(&b.last_used));
-            match s.devices.first().cloned() {
+            // Prefer the LRU usable device; only when none is usable does
+            // the empty-key re-register path below run.
+            match s
+                .devices
+                .iter()
+                .find(|d| !d.secret_key.is_empty())
+                .cloned()
+                .or_else(|| s.devices.first().cloned())
+            {
                 Some(dev) => dev,
                 None => {
                     return Err(match refill_err {
@@ -613,8 +632,13 @@ impl DevicePool {
     /// `MIN_POOL_SIZE`.
     async fn missing_devices(&self) -> usize {
         let s = self.state.lock().await;
+        let usable = s
+            .devices
+            .iter()
+            .filter(|d| !d.secret_key.is_empty())
+            .count();
         MIN_POOL_SIZE
-            .saturating_sub(s.devices.len())
+            .saturating_sub(usable)
             .min(MAX_POOL_SIZE.saturating_sub(s.devices.len()))
     }
 

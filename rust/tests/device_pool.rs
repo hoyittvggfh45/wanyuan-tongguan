@@ -260,3 +260,42 @@ async fn concurrent_gets_on_a_degraded_pool_stay_safe() {
     }
     upstream.shutdown();
 }
+
+#[tokio::test]
+async fn get_prefers_a_usable_device_over_re_registering_an_empty_key_one() {
+    // 2026-12-17 user screenshot: LRU device had an empty secret key, so
+    // get() blocked on re-registering it and one device_register network
+    // failure killed the short-drama home even though usable devices were
+    // pooled. The foreground draw must not wait on registration.
+    let upstream = MockUpstream::start(|_| MockReply::status(500)).await;
+    let dir = TempDir::new("pool-mixed-empty-key");
+    let devices: Vec<serde_json::Value> = (0..MIN_POOL_SIZE)
+        .map(|i| {
+            serde_json::json!({
+                "device_id": format!("{i:016}"),
+                "install_id": format!("{}", 9_000_000_000_000_000_000u64 + i as u64),
+                // Device 0 is LRU and empty-key; the rest are usable.
+                "secret_key": if i == 0 { String::new() } else { format!("{i:032x}") },
+                "platform": "android",
+                "status": "active",
+                "created_time": "2026-01-01 00:00:00",
+                "last_used": format!("2026-01-01 00:00:{i:02}"),
+                "use_count": i,
+                "cdid": format!("cdid-{i}"),
+            })
+        })
+        .collect();
+    let path = dir.write(
+        "device_pool.json",
+        &serde_json::json!({ "android": devices, "last_update": "2026-01-01 00:00:00" })
+            .to_string(),
+    );
+    let pool = DevicePool::with_mock_origin(path, upstream.origin.clone())
+        .await
+        .expect("pool");
+
+    let device = pool.get().await.expect("usable device must be handed out");
+    assert_eq!(device.device_id, format!("{:016}", 1));
+    assert!(!device.secret_key.is_empty());
+    upstream.shutdown();
+}

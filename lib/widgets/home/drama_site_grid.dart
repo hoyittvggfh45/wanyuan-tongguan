@@ -326,6 +326,16 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       return '该站证书已过期（站方证书到期，需站方续期），换个站看看。';
     }
     if (error is StateError) return error.message;
+    // 设备池注册失败的原始错误带完整注册链接（cdid/openudid），绝不
+    // 上屏（2026-12-17 用户截图整段 URL 显示在短剧首页）。
+    if (text.contains('get device:') ||
+        text.contains('device_register') ||
+        text.contains('re-register empty-key')) {
+      return '设备注册失败，请检查网络、VPN 或私人 DNS 后重试';
+    }
+    if (text.contains('http://') || text.contains('https://')) {
+      return '加载失败，请稍后重试';
+    }
     return text;
   }
 
