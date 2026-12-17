@@ -61,16 +61,16 @@ function makeFetch({ memberStatus = 'member', sent = [], rel142 = false } = {}) 
           assets,
         });
         return { status: 200, json: async () => [
-          rel('v2026.12.96', [{
-            name: 'hongmeng-2026.12.96-arm64.apk',
-            browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.96/app.apk',
-            size: 104857600, digest: 'sha256:abc123',
-          }]),
           ...(rel142 ? [rel('v2026.12.142', [{
             name: 'hmfq-v2026.12.142-arm64.apk',
             browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.142/app.apk',
             size: 104857600,
           }])] : []),
+          rel('v2026.12.96', [{
+            name: 'hongmeng-2026.12.96-arm64.apk',
+            browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.96/app.apk',
+            size: 104857600, digest: 'sha256:abc123',
+          }]),
           rel('v2026.12.95', [{
             name: 'hongmeng-2026.12.95-tv-arm64.apk',
             browser_download_url: 'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.95/app-tv.apk',
@@ -423,11 +423,14 @@ test('命令菜单：/mydev /status /download /panel /help', async () => {
 
   assert.match((await cmd('/status')).text, /在鸿蒙群内/);
   const dl = await cmd('/download');
-  assert.match(dl.text, /选择要下载的版本/);
+  // 只出最新版：不选版本直接选设备，历史版 95 不出现。
+  assert.match(dl.text, /最新版 v2026\.12\.96/);
+  assert.match(dl.text, /选择设备类型/);
   assert.match(dl.text, /免输入/);
+  assert.ok(!dl.text.includes('v2026.12.95'));
   const dlBtns = dl.reply_markup.inline_keyboard.flat();
-  assert.ok(dlBtns.some((b) => b.callback_data === 'dl_ver:v2026.12.96'));
-  assert.ok(dlBtns.some((b) => b.callback_data === 'dl_ver:v2026.12.95'));
+  assert.ok(!dlBtns.some((b) => b.callback_data.startsWith('dl_ver:')));
+  assert.ok(dlBtns.some((b) => b.callback_data === 'dl_dev:phone'));
   const panel = await cmd('/panel');
   assert.ok(panel.reply_markup.keyboard.flat()
     .some((b) => b.web_app?.url.endsWith('/panel')));
@@ -1767,7 +1770,7 @@ test('双机器人底部按键：签到/注册等按键同路，pending 不吞�
   await handleRequest(priv('📝 注册'), env, deps);
   assert.match(lastText(), /注册 ID：[A-Z2-9]{10}/);
   await handleRequest(priv('📦 软件下载'), env, deps);
-  assert.match(lastText(), /选择要下载的版本/);
+  assert.match(lastText(), /最新版 v2026\.12\.96/);
   await handleRequest(priv('📊 鉴权状态'), env, deps);
   assert.match(lastText(), /鸿蒙群状态：在鸿蒙群内/);
   await handleRequest(priv('🏠 打开面板'), env, deps);
@@ -2141,7 +2144,7 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
     delay: async (ms) => { genDelays.push(ms); },
     waitUntil: (p) => { bgTasks.push(p); } };
 
-  // 照截图视频三步选择：选版本 → 选手机/电视 → 选架构 → 须知。
+  // 只出最新版：选手机/电视 → 选架构 → 选签名 → 须知。
   const cb = async (data) => handleRequest(hook({
     callback_query: {
       id: `cb-${data}`, data,
@@ -2150,8 +2153,12 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
   }), env, deps);
   const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
   await cb('download');
-  assert.match(lastMsg().text, /选择要下载的版本/);
-  await cb('dl_ver:v2026.12.96');
+  assert.match(lastMsg().text, /最新版 v2026\.12\.96/);
+  assert.match(lastMsg().text, /选择设备类型/);
+  assert.ok(!lastMsg().text.includes('v2026.12.95'), '历史版不出现');
+  // 旧消息点历史版按钮被拦回最新版，不进历史版选择。
+  await cb('dl_ver:v2026.12.95');
+  assert.match(lastMsg().text, /最新版 v2026\.12\.96/);
   assert.match(lastMsg().text, /选择设备类型/);
   assert.ok(lastMsg().reply_markup.inline_keyboard.flat()
     .some((b) => b.text.includes('电视版（暂无）')));
@@ -2257,12 +2264,13 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
   assert.equal(data.sent, true);
   assert.equal(data.url, undefined);
   const notice = sent.find((m) =>
-    (m.payload.text ?? '').includes('选择要下载的版本'));
-  assert.ok(notice, '机器人应私发版本选择');
+    (m.payload.text ?? '').includes('最新版 v2026.12.96'));
+  assert.ok(notice, '机器人应私发最新版设备选择');
   assert.equal(notice.payload.chat_id, 42);
-  assert.ok(notice.payload.reply_markup.inline_keyboard.flat()
-    .some((b) => b.callback_data === 'dl_ver:v2026.12.96'));
-  // 电视版：新版没电视包明示暂无不生成；旧版有电视包出须知。
+  assert.ok(!notice.payload.reply_markup.inline_keyboard.flat()
+    .some((b) => b.callback_data.startsWith('dl_ver:')),
+  '不出现版本选择/历史版');
+  // 电视版：最新版没电视包明示暂无不生成；历史版有电视包也不给选。
   const cb = async (data) => handleRequest(hook({
     callback_query: {
       id: `cb-${data}`, data,
@@ -2270,19 +2278,19 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
     },
   }), env, deps);
   const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
-  await cb('dl_ver:v2026.12.96');
   await cb('dl_dev:tv');
   await cb('dl_arch:arm64-v8a');
   assert.match(lastMsg().text, /暂时没有这个组合的安装包/);
+  // 旧消息点历史版 95（有电视包）也被拦回最新版，不出 95 须知。
   await cb('dl_ver:v2026.12.95');
-  await cb('dl_dev:tv');
-  await cb('dl_arch:armeabi-v7a');
-  assert.match(lastMsg().text, /暂时没有这个组合的安装包/);
+  assert.match(lastMsg().text, /最新版 v2026\.12\.96/);
+  assert.match(lastMsg().text, /选择设备类型/);
+  await cb('dl_dev:phone');
   await cb('dl_arch:arm64-v8a');
   assert.match(lastMsg().text, /选择签名证书/);
   await cb('dl_sign:0');
   assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /v2026\.12\.95 · 电视版 · arm64-v8a · 官方签名/);
+  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 官方签名/);
 });
 
 test('预设100证书：142选签名分页、须知覆盖口径、任务带sign_id', async () => {
@@ -2301,7 +2309,8 @@ test('预设100证书：142选签名分页、须知覆盖口径、任务带sign_
     },
   }), env, deps);
   const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
-  await cb('dl_ver:v2026.12.142');
+  await cb('download');
+  assert.match(lastMsg().text, /最新版 v2026\.12\.142/);
   await cb('dl_dev:phone');
   await cb('dl_arch:arm64-v8a');
   assert.match(lastMsg().text, /选择签名证书/);

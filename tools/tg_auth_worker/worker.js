@@ -2210,8 +2210,10 @@ function parseReleaseItem(rel, repo) {
   };
 }
 
-/// 可选版本列表（最近 8 个带 APK 的 Release，内存缓存防限流）；
-/// 列表拉不到退回最新版一条，选择照走不假装有旧版。
+/// 可下载版本只认最新版一条（2026-12-17 用户令：出新版历史版
+/// 不要出现）。列表只取带 APK 的第一条，历史版不进选择、旧消息
+/// 点历史版回调也查不到该版被拦回最新版；列表拉不到退回最新版
+/// 一条兜底。
 async function releaseList(env, fetchImpl, now) {
   const mem = releaseListMemCache.get(env.TG_AUTH);
   if (mem && now() - mem.at < RELEASE_CACHE_SECONDS) return mem.data;
@@ -2236,7 +2238,7 @@ async function releaseList(env, fetchImpl, now) {
         const list = arr.filter((r) => env.GH_BUILD_TOKEN || !r.draft)
           .map((r) => parseReleaseItem(r, repo))
           .filter((r) => r.tag && r.apks.length)
-          .slice(0, 8);
+          .slice(0, 1);
         if (list.length) {
           releaseListMemCache.set(env.TG_AUTH, { at: now(), data: list });
           return list;
@@ -3034,10 +3036,10 @@ async function directRegReply(env, fetchImpl, now, tgId,
   };
 }
 
-/// 下载选择第一步：选版本。私聊点「软件下载」与面板点
-/// 「下载个人版」同一条路——面板只触发，选择/须知/同意/生成/
-/// 私发全在机器人私聊里走，面板不弹下载框（用户 2026-12-16
-/// 截图令照视频可选择：选版本、选手机/电视、选架构）。
+/// 下载选择第一步：只出最新版（2026-12-17 用户令历史版不要
+/// 出现），不选版本直接选手机/电视。私聊点「软件下载」与面板
+/// 点「下载个人版」同一条路——面板只触发，选择/须知/同意/生成/
+/// 私发全在机器人私聊里走，面板不弹下载框。
 async function startDownloadSelection(env, fetchImpl, now, tgId) {
   const rel = await latestRelease(env, fetchImpl, now);
   await maybeNotifyRelease(env, fetchImpl, now, rel);
@@ -3049,18 +3051,9 @@ async function startDownloadSelection(env, fetchImpl, now, tgId) {
     }, fetchImpl);
     return { rel, sent };
   }
-  const rows = list.map((r, i) => [{
-    text: `${i === 0 ? '最新版 ' : ''}${r.tag}` +
-      (r.published_at ? `（${String(r.published_at).slice(0, 10)}）` : ''),
-    callback_data: `dl_ver:${r.tag}`,
-  }]);
-  const sent = await tgApi(env, 'sendMessage', {
-    chat_id: tgId,
-    text: '选择要下载的版本：\n' +
-      '选完再选手机/电视和架构，机器人把你的鉴权注入安装包私发给你，' +
-      '一人一包、安装打开自动绑定免输入。',
-    reply_markup: { inline_keyboard: rows },
-  }, fetchImpl);
+  const sel = await putDownloadSel(env, tgId, now,
+    { tag: list[0].tag, device: null, arch: null, sign: null });
+  const { sent } = await sendDeviceSelection(env, fetchImpl, now, tgId, sel);
   return { rel: list[0], sent };
 }
 
@@ -3070,7 +3063,7 @@ async function sendDeviceSelection(env, fetchImpl, now, tgId, sel) {
   const release = list.find((r) => r.tag === sel?.tag);
   if (!release) {
     await botReply(env, fetchImpl, tgId,
-      '这个版本已经下架或选择过期了，重新选版本。');
+      '只提供最新版下载，已为你切到最新版。');
     return startDownloadSelection(env, fetchImpl, now, tgId);
   }
   const rows = DL_DEVICES.map((d) => [{
@@ -3078,13 +3071,14 @@ async function sendDeviceSelection(env, fetchImpl, now, tgId, sel) {
       ? '' : '（暂无）'}`,
     callback_data: `dl_dev:${d.id}`,
   }]);
-  rows.push([{ text: '↩ 重新选版本', callback_data: 'dl_back_ver' }]);
-  await tgApi(env, 'sendMessage', {
+  const sent = await tgApi(env, 'sendMessage', {
     chat_id: tgId,
-    text: `已选版本 ${release.tag}\n选择设备类型：`,
+    text: `最新版 ${release.tag}\n` +
+      '机器人把你的鉴权注入安装包私发给你，一人一包、安装打开自动绑定免输入。\n' +
+      '选择设备类型：',
     reply_markup: { inline_keyboard: rows },
   }, fetchImpl);
-  return { rel: release };
+  return { rel: release, sent };
 }
 
 /// 选择第三步：选架构（该设备没包的架构明示暂无）。
@@ -3097,10 +3091,7 @@ async function sendArchSelection(env, fetchImpl, now, tgId, sel) {
       ? '' : '（暂无）'}`,
     callback_data: `dl_arch:${arch}`,
   }]);
-  rows.push([
-    { text: '↩ 重选设备', callback_data: 'dl_back_dev' },
-    { text: '↩ 重新选版本', callback_data: 'dl_back_ver' },
-  ]);
+  rows.push([{ text: '↩ 重选设备', callback_data: 'dl_back_dev' }]);
   await tgApi(env, 'sendMessage', {
     chat_id: tgId,
     text: `已选 ${release.tag} · ${dlDeviceLabel(sel.device)}\n选择架构：`,
@@ -3155,7 +3146,7 @@ async function sendSignSelection(env, fetchImpl, now, tgId, sel, page = 0) {
   }
   rows.push([
     { text: '↩ 重选架构', callback_data: `dl_dev:${sel.device}` },
-    { text: '↩ 重新选版本', callback_data: 'dl_back_ver' },
+    { text: '↩ 重新开始', callback_data: 'dl_back_ver' },
   ]);
   await tgApi(env, 'sendMessage', {
     chat_id: tgId, text, reply_markup: { inline_keyboard: rows },
@@ -3422,20 +3413,19 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
     return true;
   }
   if (action === 'download' || action === 'dl_back_ver') {
-    // 个人版分发：先选版本/设备/架构，须知同意后私发注入个人包。
+    // 个人版分发：只出最新版，选设备/架构/签名，须知同意后私发注入个人包。
     await startDownloadSelection(env, fetchImpl, now, tgId);
     if (fromGroup) {
       await tgApi(env, 'sendMessage', {
         chat_id: originChat,
-        text: `个人版下载选择已私发给你，打开与 @${botUsernameOf(env)} 的私聊选版本下载。`,
+        text: `个人版下载选择已私发给你，打开与 @${botUsernameOf(env)} 的私聊选设备下载最新版。`,
       }, fetchImpl);
     }
     return true;
   }
   if (action.startsWith('dl_ver:')) {
-    const sel = await putDownloadSel(env, tgId, now,
-      { tag: action.slice(7), device: null, arch: null, sign: null });
-    await sendDeviceSelection(env, fetchImpl, now, tgId, sel);
+    // 旧消息的历史版按钮：只出最新版，不认历史版，切回最新版重选。
+    await startDownloadSelection(env, fetchImpl, now, tgId);
     return true;
   }
   if (action === 'dl_back_dev') {
@@ -3473,10 +3463,10 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       await tgApi(env, 'sendMessage', {
         chat_id: chatId,
         text: `${sel.tag} · ${dlDeviceLabel(sel.device)} · ${arch} ` +
-          '暂时没有这个组合的安装包，没生成个人版。换个设备/架构或版本再选。',
+          '暂时没有这个组合的安装包，没生成个人版。换个设备/架构再选。',
         reply_markup: { inline_keyboard: [[
           { text: '↩ 重选架构', callback_data: `dl_dev:${sel.device}` },
-          { text: '↩ 重新选版本', callback_data: 'dl_back_ver' },
+          { text: '↩ 重新开始', callback_data: 'dl_back_ver' },
         ]] },
       }, fetchImpl);
       return true;
@@ -3537,7 +3527,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
     if (!sel?.tag || !sel?.device || !sel?.arch ||
         sel.sign === null || sel.sign === undefined) {
       await botReply(env, fetchImpl, chatId,
-        '下载选择已过期，重新选版本、设备、架构和签名。');
+        '下载选择已过期，重新选设备、架构和签名。');
       await startDownloadSelection(env, fetchImpl, now, tgId);
       return true;
     }
@@ -4578,7 +4568,7 @@ async function handleRequestInner(request, env, deps = {}) {
     if (url.pathname === '/api/download-personal') {
       // 面板点「下载个人版」只触发机器人私发：initData 验签 +
       // 查在群 → 用打开面板的那个机器人把下载须知私发本人，
-      // 选版本/设备/架构、须知同意、生成步骤/更新要点/注入个人包全在私聊里发。
+      // 只出最新版选设备/架构/签名、须知同意、生成步骤/更新要点/注入个人包全在私聊里发。
       // 面板不回下载链接、不弹下载框（用户 2026-12-16 截图令）。
       const member = await checkMember(env, user.id, fetchImpl,
         { cachePositive: true });
