@@ -14,6 +14,7 @@ import 'drama_download_store.dart';
 import 'drama_mute_preferences.dart';
 import 'episode_source_cache.dart';
 import 'fair_memory.dart';
+import 'hongguo_fallback.dart';
 import 'library_store.dart';
 import 'long_press_seek.dart';
 import 'native_player.dart';
@@ -66,8 +67,23 @@ class InlineVideoPlayback {
     _sources =
         sources ??
         EpisodeSourceCache(
-          loader: (chapter) async =>
-              EpisodeSource.fromResponse(await _content(chapter.itemId)),
+          loader: (chapter) async {
+            // 自带核心（无站 loader）番茄取流失败走红果兜底，与 EXO
+            // 整页同口径；站 loader 剧名重名会串台，不兜。
+            if (contentLoader != null) {
+              return EpisodeSource.fromResponse(
+                await _content(chapter.itemId),
+              );
+            }
+            final index = _episodes.indexOf(chapter);
+            return episodeSourceWithHongguoFallback(
+              primary: () async => EpisodeSource.fromResponse(
+                await _content(chapter.itemId),
+              ),
+              seriesTitle: _active?.title ?? '',
+              episodeIndex: index >= 0 ? index : (_activeIndex ?? 0),
+            );
+          },
         );
   }
 

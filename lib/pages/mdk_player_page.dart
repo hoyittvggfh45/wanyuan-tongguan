@@ -12,6 +12,7 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/drama_download_store.dart';
 import '../services/episode_source_cache.dart';
+import '../services/hongguo_fallback.dart';
 import '../services/follow_stats.dart';
 import '../services/intro_outro_skip.dart';
 import '../services/library_store.dart';
@@ -168,14 +169,28 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
         ? 0
         : widget.startIndex.clamp(0, widget.eps.length - 1);
     _sources = EpisodeSourceCache(
-      loader: (episode) async => EpisodeSource.fromResponse(
-        await (widget.contentLoader?.call(episode) ??
-            ApiClient.instance.content(
+      loader: (episode) async {
+        // 自带核心番茄取流失败走红果兜底，与 EXO 整页同口径；
+        // 站 loader 不兜（剧名重名串台）。
+        if (widget.contentLoader != null) {
+          return EpisodeSource.fromResponse(
+            await widget.contentLoader!(episode),
+          );
+        }
+        final index = widget.eps.indexOf(episode);
+        return episodeSourceWithHongguoFallback(
+          primary: () async => EpisodeSource.fromResponse(
+            await ApiClient.instance.content(
               episode.itemId,
               tab: '短剧',
               mode: 'stream',
-            )),
-      ),
+              timeout: ApiClient.dramaPlayTimeout,
+            ),
+          ),
+          seriesTitle: widget.title,
+          episodeIndex: index >= 0 ? index : _index,
+        );
+      },
     );
     _history = PlayerHistory(widget.historyStore ?? LibraryStore.instance);
     WidgetsBinding.instance.addObserver(this);

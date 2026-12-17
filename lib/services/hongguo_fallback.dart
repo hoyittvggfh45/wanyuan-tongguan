@@ -268,3 +268,42 @@ void markHongguoProven(String rawTitle) {
   }
   _provenHongguo[key] = DateTime.now();
 }
+
+/// 自带核心短剧统一取流：番茄主线优先，失败（报错/超时/空地址）走红果
+/// 兜底；已证明靠红果的剧先问红果、兜不到再回番茄。EXO 整页、详情
+/// 内嵌会话、MPV/MDK 页共用这一条，免得只有 EXO 能播、其余取流失败
+/// （2026-12-17 用户截图详情内嵌 MPV 徽标面取流失败定根）。
+/// 只许自带核心（contentLoader 为空）调用：第三方站剧名与红果重名会串台。
+Future<EpisodeSource> episodeSourceWithHongguoFallback({
+  required Future<EpisodeSource> Function() primary,
+  required String seriesTitle,
+  required int episodeIndex,
+  HongguoFallback? fallback,
+}) async {
+  final title = seriesTitle.trim();
+  Future<EpisodeSource?> viaHongguo() async {
+    if (title.isEmpty || episodeIndex < 0) return null;
+    try {
+      final source = await (fallback ?? HongguoFallback()).resolve(
+        seriesTitle: title,
+        episodeIndex: episodeIndex,
+      );
+      if (source != null) markHongguoProven(title);
+      return source;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  if (hongguoProvenFor(title)) {
+    final early = await viaHongguo();
+    if (early != null) return early;
+  }
+  try {
+    return await primary();
+  } catch (_) {
+    final source = await viaHongguo();
+    if (source != null) return source;
+    rethrow;
+  }
+}

@@ -1,4 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/drama_playback.dart';
+import 'package:fqapp/services/drama_site_content.dart';
+import 'package:fqapp/services/drama_sites.dart';
+import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/hongguo_fallback.dart';
 
 void main() {
@@ -56,4 +60,63 @@ void main() {
       expect(titleSimilarity('任何剧名', '   '), 0);
     });
   });
+
+  group('自带核心统一取流兜底', () {
+    test('番茄主线失败走红果兜上（内嵌/MPV/MDK 同口径）', () async {
+      HongguoFallback.clearSeriesCacheForTests();
+      final source = await episodeSourceWithHongguoFallback(
+        primary: () async => throw StateError('匿名空回'),
+        seriesTitle: '分家被赶出门，我捞空大海养妻女',
+        episodeIndex: 0,
+        fallback: HongguoFallback(client: _FakeHongguoClient()),
+      );
+      expect(source.url, 'https://cdn.example/ep1.mp4');
+    });
+
+    test('红果兜不到原错上抛不冒充', () async {
+      HongguoFallback.clearSeriesCacheForTests();
+      await expectLater(
+        episodeSourceWithHongguoFallback(
+          primary: () async => throw StateError('匿名空回'),
+          seriesTitle: '查无此剧xyz',
+          episodeIndex: 0,
+          fallback: HongguoFallback(client: _FakeHongguoClient()),
+        ),
+        throwsStateError,
+      );
+    });
+
+    test('主线成功不问红果', () async {
+      final source = await episodeSourceWithHongguoFallback(
+        primary: () async => const EpisodeSource('https://a/b.mp4'),
+        seriesTitle: '另一部主线直通的剧',
+        episodeIndex: 0,
+        fallback: HongguoFallback(client: _FakeHongguoClient()),
+      );
+      expect(source.url, 'https://a/b.mp4');
+    });
+  });
+}
+
+class _FakeHongguoClient extends DramaSiteContentClient {
+  @override
+  Future<List<DramaSiteCategory>> categories() async => const [];
+  @override
+  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async =>
+      throw UnimplementedError();
+  @override
+  Future<List<DramaSiteItem>> search(String query) async => const [
+    DramaSiteItem(id: 's1', title: '分家被赶出门，我捞空大海养妻女', cover: ''),
+  ];
+  @override
+  Future<DramaSiteDetail> detail(String seriesId) async =>
+      const DramaSiteDetail(
+        id: 's1',
+        title: '分家被赶出门，我捞空大海养妻女',
+        cover: '',
+        episodes: [DramaSiteEpisode(videoId: 'v1', title: '第1集')],
+      );
+  @override
+  Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async =>
+      const DramaPlaySource(url: 'https://cdn.example/ep1.mp4');
 }
