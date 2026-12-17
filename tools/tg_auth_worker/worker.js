@@ -289,19 +289,25 @@ async function signCredential(env, payload) {
 
 // 鸿蒙群号：用户不知群号、只有邀请链接。机器人被拉进鸿蒙群后
 // webhook（my_chat_member/群消息）自动识别 chat_id 存 KV
-// config:chat_id，鉴权查该群成员。未识别前不锁已绑定（放行），
-// env.CHAT_ID 仅作已识别值缺失时的旧兜底不启用——须先识别真群。
+// config:chat_id，鉴权查该群成员。群号未识别一律 fail-closed
+// （2026-12-17 核查 C-P1：旧口径未识别全放行，KV 配置丢失/
+// 新部署未识别时群外人也能注册绑定）。env.CHAT_ID 是运维显式
+// 配置的真群号，KV 缺失时作兜底；两者皆无回 lookup_failed
+// 不发码不续期不删绑定，机器人进群识别后自动恢复。空值只
+// 缓存 30 秒，识别写入后不被旧空缓存拖 10 分钟。
 async function groupChatId(env) {
   const hit = groupIdCache.get(env.TG_AUTH);
-  if (hit && Date.now() - hit.at < GROUP_ID_CACHE_MS) return hit.value;
-  const value = (await safeGet(env, 'config:chat_id')) || null;
+  if (hit && Date.now() - hit.at <
+      (hit.value ? GROUP_ID_CACHE_MS : 30 * 1000)) return hit.value;
+  const value = (await safeGet(env, 'config:chat_id')) ||
+    (env.CHAT_ID ? String(env.CHAT_ID) : null);
   groupIdCache.set(env.TG_AUTH, { value, at: Date.now() });
   return value;
 }
 
 async function checkMember(env, tgId, fetchImpl, { cachePositive = false } = {}) {
   const chatId = await groupChatId(env);
-  if (!chatId) return { ok: true, inGroup: true, status: 'undiscovered' };
+  if (!chatId) return { ok: false, inGroup: false, status: 'undiscovered' };
   if (cachePositive) {
     const hit = memberCache.get(env.TG_AUTH)?.get(String(tgId));
     if (hit && Date.now() - hit.at < MEMBER_CACHE_MS) return hit.value;
@@ -811,7 +817,8 @@ async function pumpBuildQueue(env, fetchImpl, now) {
 
 /// 验服务端签名令牌（凭证/个人包/下载链接同格式 body.sig，
 /// 双公钥任一验通；env 可覆盖公钥表供单测/轮换）。
-async function verifySignedPayload(env, token, now) {
+async function verifySignedPayload(env, token, now,
+  { allowExpired = false } = {}) {
   if (typeof token !== 'string') return null;
   const dot = token.lastIndexOf('.');
   if (dot <= 0) return null;
@@ -822,7 +829,9 @@ async function verifySignedPayload(env, token, now) {
     payload = JSON.parse(new TextDecoder().decode(b64urlDecode(bodyPart)));
     sig = b64urlDecode(token.slice(dot + 1));
   } catch (_) { return null; }
-  if (!payload?.tg_id || !(payload.exp > now())) return null;
+  if (!payload?.tg_id || (!allowExpired && !(payload.exp > now()))) {
+    return null;
+  }
   let keys = CREDENTIAL_PUBLIC_KEYS;
   if (env.CREDENTIAL_PUBLIC_KEYS_JWK) {
     try { keys = JSON.parse(env.CREDENTIAL_PUBLIC_KEYS_JWK); } catch (_) {}
@@ -905,7 +914,8 @@ async function claimPackage(env, body, now, fetchImpl) {
   if (!await bindCertFp()) {
     return { in_group: false, reason: 'quota_exceeded', tg_id: tgId };
   }
-  const wrote = await bindDevice(env, body.device_id, tgId, now, body.device_name);
+  const wrote = await bindDevice(env, body.device_id, tgId, now,
+    body.device_name, await deviceSecretHash(body.device_secret));
   if (!wrote) return { in_group: false, reason: 'quota_exceeded' };
   await safePut(env, `pkgdone:${payload.nonce}`,
     JSON.stringify({ device_id: body.device_id, tg_id: tgId }),
@@ -1155,11 +1165,35 @@ async function personalApkResponse(env, dlPayload, now, fetchImpl) {
 }
 
 
+// 设备密钥（2026-12-17 核查 C-P1：device_id 即凭证明文深链，
+// /check 只凭 device_id 就下发凭证+源密钥，深链/日志泄漏即可
+// 冒充续期）。壳本机生成 device_secret 只存本机，claim/check
+// 经 TLS 上报，服务端只存 sha256 前 16 hex；一键注册深链只带
+// hash 不带密钥，泄漏深链推不出密钥。已绑设备记录带
+// secret_hash 后 /check 必须对上密钥；存量无 hash 记录兼容
+// 老壳放行，新壳首次 check 带有效凭证（或刚绑定 10 分钟内）
+// 时登记 hash，之后深链泄漏不再能冒充。
+export async function deviceSecretHash(secret) {
+  if (typeof secret !== 'string' ||
+      !/^[A-Za-z0-9_-]{32,128}$/.test(secret)) return '';
+  return (await sha256Hex(secret)).slice(0, 16);
+}
+function validSecretHash(v) {
+  return typeof v === 'string' && /^[0-9a-f]{16}$/.test(v) ? v : '';
+}
+function secretHashEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 function cleanDeviceName(name) {
   return typeof name === 'string' ? name.trim().slice(0, 80) : '';
 }
 
-async function bindDevice(env, deviceId, tgId, now, deviceName = '') {
+async function bindDevice(env, deviceId, tgId, now, deviceName = '',
+  secretHash = '') {
   // 一号一设备防共享：该号旧绑定的设备记录清掉，新绑顶旧绑。
   const oldRaw = await safeGet(env, `tg:${tgId}`);
   let sameDeviceOld = null;
@@ -1173,7 +1207,13 @@ async function bindDevice(env, deviceId, tgId, now, deviceName = '') {
       // device: 没写成时面板显已绑定、壳 /check 恒 unbound
       // 重复弹窗，旧幂等口径还把半写当成功永不补。
       const devRaw = await safeGet(env, `device:${deviceId}`);
+      if (devRaw) {
+        try { sameDeviceOld.secret_hash =
+          JSON.parse(devRaw).secret_hash || ''; } catch (_) {}
+      }
       if (devRaw &&
+          (!secretHash ||
+           secretHashEqual(sameDeviceOld.secret_hash, secretHash)) &&
           (!cleanDeviceName(deviceName) ||
            old.device_name === cleanDeviceName(deviceName))) {
         return true; // 幂等重放：两条都在，算写成功
@@ -1187,10 +1227,16 @@ async function bindDevice(env, deviceId, tgId, now, deviceName = '') {
     sameDeviceOld?.device_name || '';
   // 两条记录缺一条都绑不成，所以这里必须都写成功才算成功；额度满时返回
   // false，由调用处回 busy（面板提示稍等），而不是抛 500 变「领取失败」。
+  // 密钥 hash：新绑/轮换用传入值，同设备重绑没传保留旧值，
+  // 换设备新记录不继承旧设备 hash。
+  const devSecretHash = validSecretHash(secretHash) ||
+    (sameDeviceOld ? validSecretHash(sameDeviceOld.secret_hash) : '');
   const okDevice = await safePut(
     env,
     `device:${deviceId}`,
-    JSON.stringify({ tg_id: tgId, bound_at: boundAt, last_seen: boundAt, device_name: name }),
+    JSON.stringify({ tg_id: tgId, bound_at: boundAt, last_seen: boundAt,
+      device_name: name,
+      ...(devSecretHash ? { secret_hash: devSecretHash } : {}) }),
   );
   const okTg = await safePut(
     env,
@@ -1210,6 +1256,7 @@ async function autoBindByDevice(env, tgId, deviceId, now, fetchImpl, {
   rebind = false,
   deviceName = '',
   member: prefetchedMember = null,
+  secretHash = '',
 } = {}) {
   if (!validDeviceId(deviceId)) return { error: 'bad_device' };
   const member = prefetchedMember ?? await checkMember(env, tgId, fetchImpl);
@@ -1222,8 +1269,18 @@ async function autoBindByDevice(env, tgId, deviceId, now, fetchImpl, {
       // tg: 写成 device: 没写成时面板显已绑定、壳 /check 恒
       // unbound 重复弹窗。已绑定再进面板顺手补齐 device: 一条。
       const devRaw = await safeGet(env, `device:${deviceId}`);
-      if (!devRaw) {
-        const wrote = await bindDevice(env, deviceId, tgId, now, deviceName);
+      let devHash = '';
+      if (devRaw) {
+        try { devHash = JSON.parse(devRaw).secret_hash || ''; }
+        catch (_) {}
+      }
+      // 面板带密钥 hash 来（深链只带 hash）：已绑本机顺手登记/
+      // 轮换。tg 身份已由 initData 验过，轮换只发生在绑定的
+      // 本人账号下，他人拿泄漏深链绑的是自己账号、走不到这。
+      if (!devRaw || (validSecretHash(secretHash) &&
+          !secretHashEqual(devHash, secretHash))) {
+        const wrote = await bindDevice(env, deviceId, tgId, now,
+          deviceName, secretHash);
         if (!wrote) return { error: 'busy' };
       }
       return { ok: true, already: true };
@@ -1232,7 +1289,8 @@ async function autoBindByDevice(env, tgId, deviceId, now, fetchImpl, {
     await safeDelete(env, `device:${bound.device_id}`);
     await safeDelete(env, `tg:${tgId}`);
   }
-  const wrote = await bindDevice(env, deviceId, tgId, now, deviceName);
+  const wrote = await bindDevice(env, deviceId, tgId, now, deviceName,
+    secretHash);
   if (!wrote) return { error: 'busy' };
   return { ok: true, already: false };
 }
@@ -1755,6 +1813,39 @@ async function doCheckin(env, fetchImpl, now, user,
   return card;
 }
 
+/// 现有未过期注册 ID 复用判定：分片池（现行 30 万池）→旧单
+/// key 池→随机码记录，三路都认。旧 reuse 只查旧单 key 池，
+/// 分片池下恒判无码，每开面板抽新码作废用户正在填的旧码
+/// （2026-12-17 核查）。回 {regId, expiresIn} 或 null。
+async function reuseCurrentRegId(env, tgId, oldId, now) {
+  if (!oldId) return null;
+  const meta = await presetMeta(env);
+  if (meta) {
+    const shard = await presetShard(
+      env, presetShardOf(oldId, Number(meta.shards)));
+    const exp = shard?.assigned?.[oldId] ?? 0;
+    if (shard && shard.ids[oldId] === tgId && exp > now()) {
+      return { regId: oldId, expiresIn: exp - now() };
+    }
+  } else {
+    const pool0 = await presetPool(env);
+    const exp = pool0?.assigned?.[oldId] ?? 0;
+    if (pool0 && pool0.ids[oldId] === tgId && exp > now()) {
+      return { regId: oldId, expiresIn: exp - now() };
+    }
+  }
+  const raw = await safeGet(env, `reg:${oldId}`);
+  if (raw) {
+    try {
+      const rec = JSON.parse(raw);
+      if (rec.tg_id === tgId && rec.exp > now()) {
+        return { regId: oldId, expiresIn: rec.exp - now() };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 // 发注册 ID：先查鸿蒙群成员，在鸿蒙群内才发（无需关注频道）；每人同时只留一个有效 ID（旧的作废）。
 // 一次性注册：已绑定默认不发（already_bound），只有换设备重绑
 // （rebind=true，面板/机器人二次确认后）才发，且发码即作废旧绑定
@@ -1774,20 +1865,8 @@ async function issueRegId(env, tgId, fetchImpl, now,
   // 面板自动发码：已有未过期码直接复用同一串，重开面板不作废
   // 用户正在软件里填的码；手动领取/重绑仍发新码作废旧码。
   if (reuse && oldId) {
-    const pool0 = await presetPool(env);
-    if (pool0 && pool0.ids[oldId] === tgId &&
-        (pool0.assigned?.[oldId] ?? 0) > now()) {
-      return { regId: oldId, expiresIn: pool0.assigned[oldId] - now(), rebound: false };
-    }
-    const raw = await safeGet(env, `reg:${oldId}`);
-    if (raw) {
-      try {
-        const rec = JSON.parse(raw);
-        if (rec.tg_id === tgId && rec.exp > now()) {
-          return { regId: oldId, expiresIn: rec.exp - now(), rebound: false };
-        }
-      } catch (_) {}
-    }
+    const reused = await reuseCurrentRegId(env, tgId, oldId, now);
+    if (reused) return { ...reused, rebound: false };
   }
   if (oldId) await env.TG_AUTH.delete(`reg:${oldId}`);
   // 预设池优先：随机抽一个未用 ID 私发本人（用户令「用户注册从帖子
@@ -1952,7 +2031,8 @@ export async function drawPresetId(env, tgId, oldId, now) {
 }
 
 // 返回 null=不是预设 ID（走原 invalid 口径）；否则 {ok,tgId} / {error}
-async function claimPreset(env, deviceId, regId, deviceName, now, fetchImpl) {
+async function claimPreset(env, deviceId, regId, deviceName, now, fetchImpl,
+  secretHash = '') {
   const meta = await presetMeta(env);
   let holder = null; // {ids, assigned, save()}
   if (meta) {
@@ -1989,7 +2069,8 @@ async function claimPreset(env, deviceId, regId, deviceName, now, fetchImpl) {
   await safePut(env, `regdone:${regId}`,
     JSON.stringify({ device_id: deviceId, tg_id: tgId }),
     { expirationTtl: REG_KV_TTL_SECONDS });
-  const wrote = await bindDevice(env, deviceId, tgId, now, deviceName);
+  const wrote = await bindDevice(env, deviceId, tgId, now, deviceName,
+    secretHash);
   if (!wrote) return { error: 'quota_exceeded' };
   holder.ids[regId] = -1;
   await holder.save();
@@ -2287,7 +2368,7 @@ export async function latestRelease(env, fetchImpl, now, opts = {}) {
     }
     const rel = await res.json();
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
-    const apk = assets.find((a) => /\.apk$/i.test(a.name ?? ''));
+    const apk = pickOfficialApk(assets);
     const shaAsset = assets.find((a) => /\.sha256$/i.test(a.name ?? ''));
     const data = {
       repo,
@@ -2371,6 +2452,27 @@ function classifyApkAsset(name) {
   return { device, arch };
 }
 
+/// 官方签名包挑选（2026-12-17 核查：旧口径资产取第一个 APK，
+/// Release 里混入测试版/未签名基础包/debug 包且排在前面时
+/// 直下会把错包发给用户）。测试/未签名/debug 资产一律不作
+/// 官方包；其余按 hmfq 前缀+arm64+手机版打分取最高。
+export function pickOfficialApk(apks) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const a of apks ?? []) {
+    const n = String(a?.name ?? '').toLowerCase();
+    if (!n.endsWith('.apk')) continue;
+    if (/unsigned|hmys|yingshi|test|debug/.test(n)) continue;
+    let score = 0;
+    if (n.startsWith('hmfq-')) score += 10;
+    if (n.includes('arm64')) score += 5;
+    if (/(^|[-_.])tv([-_.]|$)|leanback/.test(n)) score -= 3;
+    if (/armeabi|arm[-_]?v7|x86/.test(n)) score -= 3;
+    if (score > bestScore) { bestScore = score; best = a; }
+  }
+  return best;
+}
+
 function parseReleaseItem(rel, repo) {
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
   const apks = assets
@@ -2390,8 +2492,9 @@ function parseReleaseItem(rel, repo) {
       `https://github.com/${repo}/releases/latest`,
     notes: releaseNotesExcerpt(rel.body, rel.tag_name),
     draft: !!rel.draft,
+    prerelease: !!rel.prerelease,
     apks,
-    apk: apks[0] ?? null,
+    apk: pickOfficialApk(apks),
   };
 }
 
@@ -2420,9 +2523,11 @@ async function releaseList(env, fetchImpl, now) {
     if (res.status === 200) {
       const arr = await res.json();
       if (Array.isArray(arr)) {
-        const list = arr.filter((r) => !r.draft)
+        // 直下只认正式版：草稿/预发布（热补丁、测试预发）不进
+        // 下载，tag 须是整包版本号形，资产须有官方签名包。
+        const list = arr.filter((r) => !r.draft && !r.prerelease)
           .map((r) => parseReleaseItem(r, repo))
-          .filter((r) => r.tag && r.apks.length)
+          .filter((r) => /^v\d+\.\d+\.\d+$/.test(r.tag ?? '') && r.apk)
           .slice(0, 1);
         if (list.length) {
           releaseListMemCache.set(env.TG_AUTH, { at: now(), data: list });
@@ -4449,7 +4554,9 @@ async function handleRequestInner(request, env, deps = {}) {
           if (!member.inGroup) {
             return json({ in_group: false, reason: 'not_member', tg_id: done.tg_id });
           }
-          const wrote = await bindDevice(env, body.device_id, done.tg_id, now, body.device_name);
+          const wrote = await bindDevice(env, body.device_id, done.tg_id,
+            now, body.device_name,
+            await deviceSecretHash(body.device_secret));
           if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
           return json(await withCheckin(env,
             await issueUnlock(env, body.device_id, done.tg_id, now, fetchImpl),
@@ -4459,7 +4566,8 @@ async function handleRequestInner(request, env, deps = {}) {
       }
       // 预设 ID 池（频道公开先行通道）：命中即一次性绑设备发凭证。
       const preset = await claimPreset(
-        env, body.device_id, regId, body.device_name, now, fetchImpl);
+        env, body.device_id, regId, body.device_name, now, fetchImpl,
+        await deviceSecretHash(body.device_secret));
       if (preset?.ok) {
         return json(await withCheckin(env,
           await issueUnlock(env, body.device_id, preset.tgId, now, fetchImpl),
@@ -4485,7 +4593,8 @@ async function handleRequestInner(request, env, deps = {}) {
     await safePut(env, `regdone:${regId}`,
       JSON.stringify({ device_id: body.device_id, tg_id: rec.tg_id }),
       { expirationTtl: REG_KV_TTL_SECONDS });
-    const wrote = await bindDevice(env, body.device_id, rec.tg_id, now, body.device_name);
+    const wrote = await bindDevice(env, body.device_id, rec.tg_id, now,
+      body.device_name, await deviceSecretHash(body.device_secret));
     if (!wrote) {
       // 设备绑定没写进去：码先不删（还能再用）。KV 写满才会走到这，
       // 明示 quota_exceeded（面板提示额度满、明早恢复），不伪装成普通忙。
@@ -4519,6 +4628,31 @@ async function handleRequestInner(request, env, deps = {}) {
         last_seen: now(),
         device_name: cleanDeviceName(body.device_name) || rec.device_name || '',
       }));
+    }
+    // 设备密钥门：记录带 secret_hash 的必须对上本机密钥，
+    // 只知道 device_id（深链泄漏）冒充不了。存量无 hash：
+    // 新壳带密钥+有效凭证（过期签名凭证也算持有证明）或刚
+    // 绑定 10 分钟内（面板自动绑后壳轮询）才登记，防抢登记；
+    // 老壳不带密钥兼容放行、升级后首次 check 自动登记。
+    const presentedHash = await deviceSecretHash(body.device_secret);
+    if (validSecretHash(rec.secret_hash)) {
+      if (!secretHashEqual(rec.secret_hash, presentedHash)) {
+        return json({ in_group: false, reason: 'bad_device_secret' });
+      }
+    } else if (presentedHash) {
+      let possession = now() - (rec.bound_at ?? 0) <= 600;
+      if (!possession && body.credential) {
+        const payload = await verifySignedPayload(
+          env, body.credential, now, { allowExpired: true });
+        possession = !!payload &&
+          payload.device_id === body.device_id &&
+          String(payload.tg_id) === String(tg_id);
+      }
+      if (possession) {
+        await safePut(env, `device:${body.device_id}`, JSON.stringify({
+          ...rec, secret_hash: presentedHash,
+        }));
+      }
     }
     // 查群正缓存 30 秒挡重试风暴；退群主路 webhook 删绑定后
     // 本接口先回 unbound，缓存不放行已删绑定。
@@ -4638,7 +4772,9 @@ async function handleRequestInner(request, env, deps = {}) {
       // 绑好就返回，不用发码再回软件粘。失败再退回发码老路。
       if (validDeviceId(body.device_id)) {
         const auto = await autoBindByDevice(env, user.id, body.device_id, now,
-          fetchImpl, { rebind: body.rebind === true, deviceName: body.device_name });
+          fetchImpl, { rebind: body.rebind === true,
+            deviceName: body.device_name,
+            secretHash: validSecretHash(body.device_secret_hash) });
         if (auto.ok) {
           return json({ ok: true, bound: true, auto: true, already: !!auto.already });
         }
@@ -4647,7 +4783,7 @@ async function handleRequestInner(request, env, deps = {}) {
         }
       }
       const issued = await issueRegId(env, user.id, fetchImpl, now,
-        { rebind: body.rebind === true });
+        { rebind: body.rebind === true, reuse: body.rebind !== true });
       if (issued.error) return json({ ok: false, reason: issued.error });
       return json({ ok: true, reg_id: issued.regId,
         expires_in: issued.expiresIn, rebound: issued.rebound });
@@ -4673,10 +4809,12 @@ async function handleRequestInner(request, env, deps = {}) {
     // 已绑本机不重复自动绑定；已绑别的设备仍走 autoBind 报
     // already_bound 明示换设备须二次确认，不静默当没事。
     if (validDeviceId(body.device_id) &&
-        !(bound?.device_id === body.device_id &&
-          resolved.source === 'device')) {
+        (!(bound?.device_id === body.device_id &&
+          resolved.source === 'device') ||
+         validSecretHash(body.device_secret_hash))) {
       autoBind = await autoBindByDevice(env, user.id, body.device_id, now,
-        fetchImpl, { deviceName: body.device_name, member });
+        fetchImpl, { deviceName: body.device_name, member,
+          secretHash: validSecretHash(body.device_secret_hash) });
     }
     const nowBound = bound != null || autoBind?.ok === true;
     let autoReg = null;
@@ -5044,7 +5182,9 @@ async function handleRequestInner(request, env, deps = {}) {
         await maybeAwardInvite(benv, fetchImpl, now, msg.from,
           payloadArg, { ok: false, inGroup: false }, false);
       }
-      const autoDevice = /^dev_([A-Za-z0-9_-]{16,128})$/.exec(payloadArg);
+      const autoDevice =
+        /^dev_([A-Za-z0-9_-]{16,64})(?:_([0-9a-f]{16}))?$/
+          .exec(payloadArg);
       if (autoDevice) {
         const reply = await directRegReply(benv, fetchImpl, now, tgId);
         if (reply.kind === 'not_member' || reply.kind === 'lookup_failed') {
@@ -5059,7 +5199,7 @@ async function handleRequestInner(request, env, deps = {}) {
           reply_markup: {
             inline_keyboard: [[{
               text: '打开面板并自动绑定',
-              web_app: { url: `${panelUrlOf(benv)}?startapp=dev_${autoDevice[1]}` },
+              web_app: { url: `${panelUrlOf(benv)}?startapp=dev_${autoDevice[1]}${autoDevice[2] ? `_${autoDevice[2]}` : ''}` },
             }]],
           },
         }, fetchImpl);
@@ -5786,10 +5926,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
     } catch (e) { startParam = ''; }
   }
   var deviceId = '';
+  var deviceSecretHash = '';
   var inviteCode = '';
   (function () {
-    var m = /^dev_([A-Za-z0-9_-]{16,128})$/.exec(startParam);
-    if (m) deviceId = m[1];
+    var m = /^dev_([A-Za-z0-9_-]{16,64})(?:_([0-9a-f]{16}))?$/
+      .exec(startParam);
+    if (m) { deviceId = m[1]; deviceSecretHash = m[2] || ''; }
     if (/^inv_[0-9a-z]+$/.test(startParam)) inviteCode = startParam;
   })();
   function post(path, body) {
@@ -5870,7 +6012,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }, 40000);
   var panelData = null;
   post('/api/panel', { initData: initData, device_id: deviceId,
-    invite: inviteCode }).then(function (d) {
+    device_secret_hash: deviceSecretHash, invite: inviteCode }).then(function (d) {
     panelDone = true;
     if (!d.ok) {
       diag.serverReason = d.reason || d.error || '';
@@ -6588,6 +6730,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     };
     var body = { initData: initData, rebind: !!rebind };
     if (deviceId) body.device_id = deviceId;
+    if (deviceSecretHash) body.device_secret_hash = deviceSecretHash;
     post('/api/reg', body).then(function (d) {
       done();
       if (d.ok && d.bound) {

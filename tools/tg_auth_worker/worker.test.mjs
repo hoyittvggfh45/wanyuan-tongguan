@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assignCert, handleRequest, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
+import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -542,17 +542,22 @@ test('按钮注册流：面板按钮一键领取+自动复制，机器人按钮�
   assert.ok(grp && !/[A-Z2-9]{10}/.test(grp.payload.text.replace('minsaav_bot', '')));
 });
 
-test('鸿蒙群号自动识别：my_chat_member 存 KV；未识别不锁已绑定', async () => {
+test('鸿蒙群号自动识别：my_chat_member 存 KV；未识别 fail-closed', async () => {
   const { env } = await makeEnv();
   env.TG_AUTH.map.delete('config:chat_id');
+  delete env.CHAT_ID;
   const now = () => 1700000000;
-  // 未识别：已绑定设备 check 放行续期。
+  // 未识别：fail-closed 回 lookup_failed，不放行不删绑定
+  // （旧口径全放行，群外人也能注册绑定）。
   env.TG_AUTH.map.set('device:dev-undiscovered-1',
     JSON.stringify({ tg_id: 42, bound_at: now(), last_seen: now() }));
   let res = await handleRequest(
     req('/check', { device_id: 'dev-undiscovered-1' }), env,
-    { fetch: makeFetch({ memberStatus: 'left' }), now });
-  assert.equal((await res.json()).in_group, true);
+    { fetch: makeFetch({ memberStatus: 'member' }), now });
+  const denied = await res.json();
+  assert.equal(denied.in_group, false);
+  assert.equal(denied.reason, 'lookup_failed');
+  assert.ok(env.TG_AUTH.map.has('device:dev-undiscovered-1'));
   // 机器人进鸿蒙群：webhook 自动识别群号存 KV。
   res = await handleRequest(hook({
     my_chat_member: { chat: { id: -100999888777, type: 'supergroup' } },
@@ -2353,4 +2358,126 @@ test('GitHub 限流时 latestRelease 不与 releaseList 无限递归', async () 
   const again = await latestRelease(env, fetch403, () => 1_700_000_030);
   assert.equal(again.tag, null);
   assert.ok(calls <= 2, `负缓存内不应再拉，实际 ${calls}`);
+});
+
+test('直下挑官方包：测试/未签名资产不作官方包，hmfq arm64 优先', () => {
+  const apks = [
+    { name: 'hmys-test-v2026.12.149-arm64.apk', url: 'u-test' },
+    { name: 'app-release-unsigned.apk', url: 'u-unsigned' },
+    { name: 'hmfq-v2026.12.149-arm64.apk', url: 'u-official' },
+  ];
+  assert.equal(pickOfficialApk(apks).url, 'u-official');
+  assert.equal(pickOfficialApk(apks.slice(0, 2)), null);
+});
+
+test('直下滤预发布：最新是预发布时取正式版', async () => {
+  const { env } = await makeEnv();
+  env.GH_BUILD_TOKEN = 'test-token';
+  const rel = (tag, prerelease) => ({
+    tag_name: tag, name: tag, draft: false, prerelease,
+    published_at: '2026-12-17T00:00:00Z',
+    html_url: `https://github.com/x/y/releases/tag/${tag}`,
+    body: '',
+    assets: [{
+      name: `hmfq-${tag}-arm64.apk`,
+      browser_download_url: `https://github.com/x/y/releases/download/${tag}/a.apk`,
+      size: 100,
+    }],
+  });
+  const fetchImpl = async (url) => {
+    if (url.includes('per_page')) {
+      return { status: 200, json: async () => [
+        rel('v2026.12.150', true), rel('v2026.12.149', false)] };
+    }
+    return { status: 404, json: async () => ({}) };
+  };
+  const latest = await latestRelease(env, fetchImpl, () => 1_700_000_000);
+  assert.equal(latest.tag, 'v2026.12.149');
+});
+
+test('注册ID复用认分片池：重开面板不作废旧码', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch(), now };
+  const initData = await makeInitData('test-bot-token', { id: 42 },
+    1_700_000_000);
+  // 分片池：1 片，预置一码已发放给 42 且未过期。
+  env.TG_AUTH.map.set('preset:meta',
+    JSON.stringify({ shards: 1, exp: 0 }));
+  env.TG_AUTH.map.set('preset:shard:0', JSON.stringify({
+    ids: { ABCDEFGHJK: 42, MNPQRSTUVW: 0 },
+    assigned: { ABCDEFGHJK: 1_700_000_000 + 3600 },
+  }));
+  env.TG_AUTH.map.set('regof:42', 'ABCDEFGHJK');
+  const p1 = await (await handleRequest(
+    req('/api/panel', { initData }), env, deps)).json();
+  assert.equal(p1.auto_reg.reg_id, 'ABCDEFGHJK');
+  const shard = JSON.parse(env.TG_AUTH.map.get('preset:shard:0'));
+  assert.equal(shard.ids.ABCDEFGHJK, 42); // 旧码没被作废
+});
+
+test('设备密钥：claim 登记后只凭 device_id 冒充被拒', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch(), now };
+  const device = 'device-secret-test-0001';
+  const secret = 's'.repeat(48);
+  env.TG_AUTH.map.set('reg:ABCDEFGHJK',
+    JSON.stringify({ tg_id: 42, exp: 1_700_000_000 + 3600 }));
+  const claim = await (await handleRequest(req('/bind/claim', {
+    device_id: device, device_secret: secret, reg_id: 'ABCDEFGHJK',
+  }), env, deps)).json();
+  assert.equal(claim.in_group, true);
+  const rec = JSON.parse(env.TG_AUTH.map.get(`device:${device}`));
+  assert.equal(rec.secret_hash, await deviceSecretHash(secret));
+  // 深链泄漏只有 device_id：check 被拒，不下发凭证。
+  const forged = await (await handleRequest(
+    req('/check', { device_id: device }), env, deps)).json();
+  assert.equal(forged.in_group, false);
+  assert.equal(forged.reason, 'bad_device_secret');
+  assert.equal(forged.credential, undefined);
+  // 本机带密钥照常续期。
+  const ok = await (await handleRequest(req('/check', {
+    device_id: device, device_secret: secret,
+  }), env, deps)).json();
+  assert.equal(ok.in_group, true);
+  assert.ok(ok.credential);
+});
+
+test('设备密钥存量登记：带有效凭证首次 check 登记，抢登被挡', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch(), now };
+  const device = 'device-legacy-test-0001';
+  // 存量绑定（无 secret_hash，绑定时间久远）。
+  env.TG_AUTH.map.set(`device:${device}`, JSON.stringify({
+    tg_id: 42, bound_at: 1_600_000_000, last_seen: 1_600_000_000,
+  }));
+  env.TG_AUTH.map.set('tg:42', JSON.stringify({
+    device_id: device, bound_at: 1_600_000_000,
+    last_seen: 1_600_000_000, device_name: '',
+  }));
+  // 攻击者抢先登记自己的密钥：无凭证证明，不登记。
+  const attack = await (await handleRequest(req('/check', {
+    device_id: device, device_secret: 'a'.repeat(48),
+  }), env, deps)).json();
+  assert.equal(attack.in_group, true); // 存量兼容放行
+  assert.equal(
+    JSON.parse(env.TG_AUTH.map.get(`device:${device}`)).secret_hash,
+    undefined);
+  // 本机先拿凭证（老壳路），再带密钥+凭证登记。
+  const secret = 'b'.repeat(48);
+  const enrolled = await (await handleRequest(req('/check', {
+    device_id: device, device_secret: secret,
+    credential: attack.credential,
+  }), env, deps)).json();
+  assert.equal(enrolled.in_group, true);
+  assert.equal(
+    JSON.parse(env.TG_AUTH.map.get(`device:${device}`)).secret_hash,
+    await deviceSecretHash(secret));
+  // 登记后攻击者密钥被拒。
+  const forged = await (await handleRequest(req('/check', {
+    device_id: device, device_secret: 'a'.repeat(48),
+  }), env, deps)).json();
+  assert.equal(forged.reason, 'bad_device_secret');
 });
