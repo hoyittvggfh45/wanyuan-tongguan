@@ -23,22 +23,31 @@ Map<String, String> _stringRuleMap(dynamic raw) {
   return result;
 }
 
+/// bookSourceUrl 尾巴的 `##备注` 是 Legado 的注释写法，不是网址
+/// 的一部分；原样当基址拼相对地址会拼出带 ## 的坏链整站打不开。
+String legadoStripUrlComment(String raw) {
+  final text = raw.trim();
+  final cut = text.indexOf('##');
+  return cut > 0 ? text.substring(0, cut).trim() : text;
+}
+
 class LegadoSource {
   LegadoSource(Map<String, dynamic> json)
-      : name = '${json['bookSourceName'] ?? ''}',
-        url = '${json['bookSourceUrl'] ?? ''}',
-        sourceType =
-            int.tryParse('${json['bookSourceType'] ?? 0}') ?? 0,
-        group = '${json['bookSourceGroup'] ?? ''}',
-        searchUrl = '${json['searchUrl'] ?? ''}',
-        exploreUrl = '${json['exploreUrl'] ?? ''}',
-        header = '${json['header'] ?? ''}',
-        jsLib = '${json['jsLib'] ?? ''}',
-        ruleSearch = _stringRuleMap(json['ruleSearch']),
-        ruleBookInfo = _stringRuleMap(json['ruleBookInfo']),
-        ruleToc = _stringRuleMap(json['ruleToc']),
-        ruleContent = _stringRuleMap(json['ruleContent']),
-        ruleExplore = _stringRuleMap(json['ruleExplore']);
+    : name = '${json['bookSourceName'] ?? ''}',
+      url = legadoStripUrlComment('${json['bookSourceUrl'] ?? ''}'),
+      sourceType = int.tryParse('${json['bookSourceType'] ?? 0}') ?? 0,
+      group = '${json['bookSourceGroup'] ?? ''}',
+      searchUrl = '${json['searchUrl'] ?? ''}',
+      exploreUrl = '${json['exploreUrl'] ?? ''}',
+      header = '${json['header'] ?? ''}',
+      jsLib = '${json['jsLib'] ?? ''}',
+      enabled = json['enabled'] != false,
+      enabledExplore = json['enabledExplore'] != false,
+      ruleSearch = _stringRuleMap(json['ruleSearch']),
+      ruleBookInfo = _stringRuleMap(json['ruleBookInfo']),
+      ruleToc = _stringRuleMap(json['ruleToc']),
+      ruleContent = _stringRuleMap(json['ruleContent']),
+      ruleExplore = _stringRuleMap(json['ruleExplore']);
 
   final String name;
   final String url;
@@ -48,6 +57,13 @@ class LegadoSource {
   final String exploreUrl;
   final String header;
   final String jsLib;
+
+  /// 源开关：enabled=false 的源在阅读里是停用态，导入时跳过。
+  final bool enabled;
+
+  /// 发现开关：enabledExplore=false 时 exploreUrl 只是留档，
+  /// 阅读里不进发现页；照旧画分类点进去必失败，须按纯搜索源走。
+  final bool enabledExplore;
   final Map<String, String> ruleSearch;
   final Map<String, String> ruleBookInfo;
   final Map<String, String> ruleToc;
@@ -136,15 +152,174 @@ List<({String id, String title, String url})> _dedupeExploreIds(
   ];
 }
 
+/// URL 模板填充（Legado AnalyzeUrl 口径）：
+/// - `{{key}}` 关键词（charset=gbk 时按 GBK 编码，老站搜索必备）
+/// - `{{page}}` / `{{page-1}}` / `{{(page-1)*20}}` 页码算术
+///   （不少源分页是偏移量写法，只认字面 {{page}} 会把模板原样
+///   发给站点，整站打不开）
+/// - `<第一页,第二页,…>` 页码备选：按页号取段，超界取末段
 String legadoFillUrl(
   String template, {
   String key = '',
   int page = 1,
+  String charset = '',
 }) {
-  return template
-      .replaceAll('{{key}}', Uri.encodeQueryComponent(key))
-      .replaceAll('{{page}}', '$page')
-      .replaceAll('{{page-1}}', '${page - 1}');
+  var text = template.replaceAllMapped(RegExp(r'<([^<>]*,[^<>]*)>'), (match) {
+    final parts = match.group(1)!.split(',');
+    final index = page - 1 < parts.length ? page - 1 : parts.length - 1;
+    return parts[index < 0 ? 0 : index];
+  });
+  final encodedKey = charset.toLowerCase().contains('gb')
+      ? gbkEncodeQueryComponent(key)
+      : Uri.encodeQueryComponent(key);
+  text = text.replaceAllMapped(RegExp(r'\{\{([^{}]+)\}\}'), (match) {
+    final expr = match.group(1)!.trim();
+    if (expr == 'key') return encodedKey;
+    final value = _evalPageArithmetic(expr, page);
+    if (value != null) return '$value';
+    return match.group(0)!;
+  });
+  return text;
+}
+
+/// 页码算术求值：只认 page 变量与 + - * / % 括号整数运算，
+/// 认不出回 null（模板原样保留，不编造）。
+int? _evalPageArithmetic(String expr, int page) {
+  final tokens = <Object>[];
+  var i = 0;
+  while (i < expr.length) {
+    final ch = expr[i];
+    if (ch.trim().isEmpty) {
+      i++;
+      continue;
+    }
+    if ('+-*/%()'.contains(ch)) {
+      tokens.add(ch);
+      i++;
+      continue;
+    }
+    final rest = expr.substring(i);
+    final number = RegExp(r'^\d+').firstMatch(rest);
+    if (number != null) {
+      tokens.add(int.parse(number.group(0)!));
+      i += number.group(0)!.length;
+      continue;
+    }
+    if (rest.startsWith('page')) {
+      tokens.add(page);
+      i += 4;
+      continue;
+    }
+    return null;
+  }
+  var pos = 0;
+  late int? Function() parseExpr;
+  late int? Function() parseTerm;
+  late int? Function() parseFactor;
+  parseExpr = () {
+    var value = parseTerm();
+    if (value == null) return null;
+    while (pos < tokens.length && (tokens[pos] == '+' || tokens[pos] == '-')) {
+      final op = tokens[pos++];
+      final rhs = parseTerm();
+      if (rhs == null) return null;
+      value = op == '+' ? value! + rhs : value! - rhs;
+    }
+    return value;
+  };
+
+  parseTerm = () {
+    var value = parseFactor();
+    if (value == null) return null;
+    while (pos < tokens.length &&
+        (tokens[pos] == '*' || tokens[pos] == '/' || tokens[pos] == '%')) {
+      final op = tokens[pos++];
+      final rhs = parseFactor();
+      if (rhs == null || rhs == 0) return null;
+      value = switch (op) {
+        '*' => value! * rhs,
+        '/' => value! ~/ rhs,
+        _ => value! % rhs,
+      };
+    }
+    return value;
+  };
+
+  parseFactor = () {
+    if (pos >= tokens.length) return null;
+    final token = tokens[pos++];
+    if (token is int) return token;
+    if (token == '-') {
+      final inner = parseFactor();
+      return inner == null ? null : -inner;
+    }
+    if (token == '(') {
+      final inner = parseExpr();
+      if (inner == null || pos >= tokens.length || tokens[pos++] != ')') {
+        return null;
+      }
+      return inner;
+    }
+    return null;
+  };
+
+  final result = parseExpr();
+  if (result == null || pos != tokens.length) return null;
+  return result;
+}
+
+/// URL 选项后缀（Legado AnalyzeUrl 的 `,{"method":"POST",…}`）：
+/// 搜索/发现/详情/目录/正文地址都可能带，旧实现只在搜索里拆，
+/// 其余地址整串当网址必失败。charset 决定关键词编码，headers
+/// 并入请求头，webView 源引擎跑不了须明示。
+({
+  String url,
+  String method,
+  String body,
+  Map<String, String> headers,
+  String charset,
+  bool webView,
+})
+legadoParseUrlOptions(String raw) {
+  final text = raw.trim();
+  final cut = text.indexOf(',{');
+  if (cut <= 0) {
+    return (
+      url: text,
+      method: 'GET',
+      body: '',
+      headers: const {},
+      charset: '',
+      webView: false,
+    );
+  }
+  try {
+    final suffix = jsonDecode(text.substring(cut + 1));
+    if (suffix is Map) {
+      final headers = <String, String>{};
+      if (suffix['headers'] is Map) {
+        for (final entry in (suffix['headers'] as Map).entries) {
+          headers['${entry.key}'] = '${entry.value}';
+        }
+      }
+      return (
+        url: text.substring(0, cut).trim(),
+        method: '${suffix['method'] ?? 'GET'}'.toUpperCase(),
+        body: '${suffix['body'] ?? ''}',
+        headers: headers,
+        charset: '${suffix['charset'] ?? ''}',
+        webView: suffix['webView'] == true,
+      );
+    }
+  } catch (_) {}
+  return (
+    url: text,
+    method: 'GET',
+    body: '',
+    headers: const {},
+    charset: '',
+    webView: false,
+  );
 }
 
 String _jsString(dynamic value) {
@@ -186,10 +361,31 @@ Future<String> legadoEvalJs(
     ..writeln('var key = ${jsonEncode(key)};')
     ..writeln('var page = $page;')
     ..writeln(
-      'var java = {ajax: function(u){ try { return fetch(u); } catch(e) { return ""; } }};',
+      'var __vars = {};'
+      'var java = {'
+      'ajax: function(u){ try { return fetch(u); } catch(e) { return ""; } },'
+      'put: function(k, v){ __vars[k] = v; return v; },'
+      'get: function(k){ return __vars[k] === undefined ? "" : __vars[k]; },'
+      'base64Encode: function(s){ try { return btoa(unescape(encodeURIComponent(s))); } catch(e) { return ""; } },'
+      'base64Decode: function(s){ try { return decodeURIComponent(escape(atob(s))); } catch(e) { return ""; } },'
+      'md5Encode: function(s){ return s; },'
+      'timeFormat: function(t){ return new Date(t).toISOString(); }'
+      '};',
     )
     ..writeln(
-      'var cookie = {setCookie:function(){}, getCookie:function(){return "";}, deleteCookie:function(){}};',
+      'var source = {bookSourceUrl: ${jsonEncode(baseUrl)}, '
+      'getVariable: function(){ return __vars.__sourceVariable || ""; }, '
+      'setVariable: function(v){ __vars.__sourceVariable = v; }};'
+      'var book = {}; var chapter = {};',
+    )
+    ..writeln(
+      'var __cookies = {};'
+      'var cookie = {'
+      'setCookie: function(u, c){ __cookies[u] = c; },'
+      'getCookie: function(u){ return __cookies[u] || ""; },'
+      'getKey: function(u, k){ var c = __cookies[u] || ""; '
+      'var m = c.match(new RegExp(k + "=([^;]*)")); return m ? m[1] : ""; },'
+      'deleteCookie: function(u){ delete __cookies[u]; }};',
     );
   if (jsLib.trim().isNotEmpty) script.writeln(jsLib);
   script.writeln(code);
@@ -226,6 +422,8 @@ List<String> _splitRegexParts(String rule) {
 bool _isExtractionToken(String token) {
   const keywords = {
     'text',
+    'ownText',
+    'textNodes',
     'html',
     'outerHtml',
     'href',
@@ -240,25 +438,150 @@ bool _isExtractionToken(String token) {
 
 dom.Element? _asElement(dom.Node node) => node is dom.Element ? node : null;
 
+/// 按 Legado 下标口径切元素集：`.0`/`[-1]` 取单个（负数倒数），
+/// `!0,2`/`[!0,2]` 排除，`[0,2]` 取多个，`[0:3]` 取区间。
+List<dom.Element> _applyLegadoIndex(
+  List<dom.Element> found,
+  String spec,
+  bool exclude,
+) {
+  int resolve(int index) => index < 0 ? found.length + index : index;
+  if (spec.contains(':')) {
+    final parts = spec.split(':');
+    final start = resolve(int.tryParse(parts.first.trim()) ?? 0);
+    final end = parts.length > 1 && parts[1].trim().isNotEmpty
+        ? resolve(int.tryParse(parts[1].trim()) ?? found.length)
+        : found.length;
+    return [
+      for (var i = start; i < end && i < found.length; i++)
+        if (i >= 0) found[i],
+    ];
+  }
+  final indexes = <int>{
+    for (final part in spec.split(','))
+      if (int.tryParse(part.trim()) != null) resolve(int.parse(part.trim())),
+  };
+  if (exclude) {
+    return [
+      for (var i = 0; i < found.length; i++)
+        if (!indexes.contains(i)) found[i],
+    ];
+  }
+  return [
+    for (final index in indexes)
+      if (index >= 0 && index < found.length) found[index],
+  ];
+}
+
+/// 老式 JSoup 选择器（阅读书源最常见写法，旧引擎只认 CSS，
+/// 这类源整站取不到列表）：`class.名`/`tag.名`/`id.名`/
+/// `text.文案`/`children`，可带 `.下标`/`!排除`/`[下标]`。
+/// 认出回元素集，认不出回 null 走 CSS。
+List<dom.Element>? _selectLegacy(dom.Node root, String selector) {
+  var base = selector.trim();
+  String? indexSpec;
+  var exclude = false;
+  final bracket = RegExp(r'^(.*?)\[(!?)([-\d,:]+)\]$').firstMatch(base);
+  if (bracket != null) {
+    base = bracket.group(1)!;
+    exclude = bracket.group(2) == '!';
+    indexSpec = bracket.group(3);
+  }
+  List<dom.Element> all(String css) {
+    try {
+      if (root is dom.Document) return root.querySelectorAll(css);
+      if (root is dom.Element) return root.querySelectorAll(css);
+    } catch (_) {}
+    return const [];
+  }
+
+  List<dom.Element>? found;
+  if (base == 'children') {
+    found = root is dom.Element
+        ? root.children
+        : (root is dom.Document && root.body != null
+              ? root.body!.children
+              : const []);
+  } else {
+    final legacy = RegExp(r'^(class|tag|id|text)\.(.+)$').firstMatch(base);
+    if (legacy == null) return null;
+    final kind = legacy.group(1)!;
+    var name = legacy.group(2)!;
+    // class.bookbox.0 / tag.li.-1 / class.item!0 形下标。
+    if (indexSpec == null && kind != 'text') {
+      final indexed = RegExp(
+        r'^(.+?)([.!])(-?\d+(?:,-?\d+)*)$',
+      ).firstMatch(name);
+      if (indexed != null) {
+        name = indexed.group(1)!;
+        exclude = indexed.group(2) == '!';
+        indexSpec = indexed.group(3);
+      }
+    }
+    found = switch (kind) {
+      'class' => all('.${name.replaceAll(' ', '.')}'),
+      'tag' => all(name),
+      'id' => all('#$name'),
+      _ => [
+        for (final element in all('*'))
+          if (element.children.isEmpty && element.text.contains(name)) element,
+      ],
+    };
+  }
+  if (indexSpec != null) {
+    return _applyLegadoIndex(found, indexSpec, exclude);
+  }
+  return found;
+}
+
 List<dom.Element> _selectAll(dom.Node root, String selector) {
   var base = selector.trim();
-  var eqIndex = -1;
-  final eqMatch = RegExp(r'^(.*):eq\((\d+)\)$').firstMatch(base);
-  if (eqMatch != null) {
-    base = eqMatch.group(1)!;
-    eqIndex = int.tryParse(eqMatch.group(2)!) ?? -1;
+  // 下标后缀先拆：:eq(n)/:lt(n)/:gt(n) 与 [下标]（CSS 属性
+  // 选择器 [href] 不是数字下标，不误拆）。
+  String? pseudo;
+  var pseudoIndex = -1;
+  final pseudoMatch = RegExp(r'^(.*):(eq|lt|gt)\((-?\d+)\)$').firstMatch(base);
+  if (pseudoMatch != null) {
+    base = pseudoMatch.group(1)!;
+    pseudo = pseudoMatch.group(2);
+    pseudoIndex = int.tryParse(pseudoMatch.group(3)!) ?? -1;
   }
-  List<dom.Element> found;
-  if (root is dom.Document) {
-    found = root.querySelectorAll(base);
-  } else if (root is dom.Element) {
-    found = root.querySelectorAll(base);
-  } else {
-    found = const [];
+  String? indexSpec;
+  var exclude = false;
+  final bracket = RegExp(r'^(.*?)\[(!?)([-\d,:]+)\]$').firstMatch(base);
+  if (bracket != null && !base.startsWith('[')) {
+    // 老式选择器自带下标处理，别在这里先拆掉。
+    final legacyHead = RegExp(r'^(class|tag|id|text)\.').hasMatch(base);
+    if (!legacyHead) {
+      base = bracket.group(1)!;
+      exclude = bracket.group(2) == '!';
+      indexSpec = bracket.group(3);
+    }
   }
-  if (eqIndex >= 0) {
-    if (eqIndex < found.length) return [found[eqIndex]];
-    return const [];
+  var found = _selectLegacy(root, base);
+  if (found == null) {
+    try {
+      if (root is dom.Document) {
+        found = root.querySelectorAll(base);
+      } else if (root is dom.Element) {
+        found = root.querySelectorAll(base);
+      } else {
+        found = const [];
+      }
+    } catch (_) {
+      found = const [];
+    }
+  }
+  if (indexSpec != null) {
+    found = _applyLegadoIndex(found, indexSpec, exclude);
+  }
+  if (pseudo != null) {
+    final index = pseudoIndex < 0 ? found.length + pseudoIndex : pseudoIndex;
+    found = switch (pseudo) {
+      'eq' => index >= 0 && index < found.length ? [found[index]] : const [],
+      'lt' => found.take(index < 0 ? 0 : index).toList(),
+      _ => found.skip(index + 1).toList(),
+    };
   }
   return found;
 }
@@ -266,7 +589,32 @@ List<dom.Element> _selectAll(dom.Node root, String selector) {
 String _extractFromNodes(List<dom.Element> nodes, String token) {
   if (nodes.isEmpty) return '';
   if (token == 'text') {
-    return nodes.map((e) => e.text.trim()).where((t) => t.isNotEmpty).join('\n');
+    return nodes
+        .map((e) => e.text.trim())
+        .where((t) => t.isNotEmpty)
+        .join('\n');
+  }
+  if (token == 'ownText') {
+    return nodes
+        .map(
+          (e) => e.nodes
+              .where((node) => node.nodeType == dom.Node.TEXT_NODE)
+              .map((node) => node.text?.trim() ?? '')
+              .where((t) => t.isNotEmpty)
+              .join(' '),
+        )
+        .where((t) => t.isNotEmpty)
+        .join('\n');
+  }
+  if (token == 'textNodes') {
+    return nodes
+        .expand(
+          (e) => e.nodes
+              .where((node) => node.nodeType == dom.Node.TEXT_NODE)
+              .map((node) => node.text?.trim() ?? ''),
+        )
+        .where((t) => t.isNotEmpty)
+        .join('\n');
   }
   if (token == 'html') {
     return nodes.map((e) => e.innerHtml.trim()).join('\n');
@@ -281,14 +629,31 @@ String _extractFromNodes(List<dom.Element> nodes, String token) {
 }
 
 List<String> _chainTokens(String chain) {
-  final tokens = <String>[];
-  for (final segment in chain.split('&&')) {
-    for (final part in segment.split('@')) {
-      final token = part.trim();
-      if (token.isNotEmpty) tokens.add(token);
-    }
-  }
-  return tokens;
+  // 链步只用 @ 分隔；&&/%% 是「多段结果拼接」不是链步
+  // （旧实现把 && 当链步，class.a@text&&class.b@text 这类
+  // 常见规则整条取空）。
+  return [
+    for (final part in chain.split('@'))
+      if (part.trim().isNotEmpty) part.trim(),
+  ];
+}
+
+/// 拼接段拆分：&& 与 %%（交错拼接）同口径按段求值再拼；
+/// ## 正则段里的 && 不拆。
+List<String> _splitJoinSegments(String rule) {
+  final regexCut = rule.indexOf('##');
+  final head = regexCut >= 0 ? rule.substring(0, regexCut) : rule;
+  final tail = regexCut >= 0 ? rule.substring(regexCut) : '';
+  final segments = head
+      .split(RegExp(r'&&|%%'))
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
+  if (segments.length <= 1) return [rule];
+  return [
+    for (var i = 0; i < segments.length; i++)
+      i == segments.length - 1 ? '${segments[i]}$tail' : segments[i],
+  ];
 }
 
 List<dom.Element> legadoSelectElements(dom.Node root, String chain) {
@@ -304,7 +669,10 @@ List<dom.Element> legadoSelectElements(dom.Node root, String chain) {
     current = next;
     if (current.isEmpty) break;
   }
-  return [for (final node in current) if (_asElement(node) != null) node as dom.Element];
+  return [
+    for (final node in current)
+      if (_asElement(node) != null) node as dom.Element,
+  ];
 }
 
 List<String> _splitCssAlternatives(String rule) {
@@ -340,21 +708,171 @@ String _legadoEvalCssTextOne(dom.Node root, String rule) {
   return _applyRegexParts(value, parts);
 }
 
+String _stripCssPrefix(String rule) {
+  final text = rule.trim();
+  return text.toLowerCase().startsWith('@css:')
+      ? text.substring(5).trim()
+      : text;
+}
+
 String legadoEvalCssText(dom.Node root, String rule) {
-  for (final alternative in _splitCssAlternatives(rule)) {
-    final value = _legadoEvalCssTextOne(root, alternative);
-    if (value.isNotEmpty) return value;
+  for (final alternative in _splitCssAlternatives(_stripCssPrefix(rule))) {
+    final values = [
+      for (final segment in _splitJoinSegments(alternative))
+        _legadoEvalCssTextOne(root, segment),
+    ].where((value) => value.isNotEmpty).toList();
+    if (values.isNotEmpty) return values.join('\n');
   }
   return '';
 }
 
 List<dom.Element> legadoEvalCssList(dom.Node root, String rule) {
-  for (final alternative in _splitCssAlternatives(rule)) {
-    final parts = _splitRegexParts(alternative);
-    final nodes = legadoSelectElements(root, parts.first);
+  for (final alternative in _splitCssAlternatives(_stripCssPrefix(rule))) {
+    final nodes = <dom.Element>[];
+    for (final segment in _splitJoinSegments(alternative)) {
+      final parts = _splitRegexParts(segment);
+      nodes.addAll(legadoSelectElements(root, parts.first));
+    }
     if (nodes.isNotEmpty) return nodes;
   }
   return const [];
+}
+
+/// XPath 子集（@XPath: 前缀或 // 开头）：//tag、//tag[@a='v']、
+/// //tag[contains(@class,'x')]、//tag[1]、/html/body/div/a、
+/// 尾段 /text() 与 /@attr。阅读书源里 XPath 规则不少，旧引擎
+/// 整类不认，点进去目录正文全空。
+bool _isXPathRule(String rule) {
+  final text = rule.trim();
+  return text.toLowerCase().startsWith('@xpath:') ||
+      text.startsWith('//') ||
+      text.startsWith('/html');
+}
+
+String _stripXPathPrefix(String rule) {
+  final text = rule.trim();
+  return text.toLowerCase().startsWith('@xpath:')
+      ? text.substring(7).trim()
+      : text;
+}
+
+List<dom.Element> legadoEvalXPathList(dom.Node root, String rule) {
+  var path = _stripXPathPrefix(rule);
+  // 尾段取文本/属性时列表仍回元素，文本另走 legadoEvalXPathText。
+  path = path.replaceFirst(RegExp(r'/(text\(\)|@[\w-]+)$'), '');
+  final steps = <({bool descendant, String step})>[];
+  var rest = path;
+  while (rest.isNotEmpty) {
+    final descendant = rest.startsWith('//');
+    rest = rest.substring(descendant ? 2 : 1);
+    if (rest.isEmpty) break;
+    var depth = 0;
+    var cut = rest.length;
+    for (var i = 0; i < rest.length; i++) {
+      if (rest[i] == '[') depth++;
+      if (rest[i] == ']') depth--;
+      if (rest[i] == '/' && depth == 0) {
+        cut = i;
+        break;
+      }
+    }
+    steps.add((descendant: descendant, step: rest.substring(0, cut)));
+    rest = rest.substring(cut);
+  }
+  var current = <dom.Element>[
+    if (root is dom.Element)
+      root
+    else if (root is dom.Document && root.documentElement != null)
+      root.documentElement!,
+  ];
+  for (final (:descendant, :step) in steps) {
+    final match = RegExp(
+      r'^([\w*-]+)((?:\[[^\]]*\])*)$',
+    ).firstMatch(step.trim());
+    if (match == null) return const [];
+    final tag = match.group(1)!.toLowerCase();
+    final predicates = [
+      for (final m in RegExp(r'\[([^\]]*)\]').allMatches(match.group(2)!))
+        m.group(1)!.trim(),
+    ];
+    final next = <dom.Element>[];
+    for (final node in current) {
+      final pool = descendant
+          ? node.querySelectorAll(tag == '*' ? '*' : tag)
+          : node.children.where(
+              (child) => tag == '*' || child.localName == tag,
+            );
+      next.addAll(pool);
+    }
+    current = next;
+    for (final predicate in predicates) {
+      current = _applyXPathPredicate(current, predicate);
+    }
+    if (current.isEmpty) break;
+  }
+  return current;
+}
+
+List<dom.Element> _applyXPathPredicate(
+  List<dom.Element> nodes,
+  String predicate,
+) {
+  if (predicate.isEmpty) return nodes;
+  final index = int.tryParse(predicate);
+  if (index != null) {
+    return index >= 1 && index <= nodes.length ? [nodes[index - 1]] : const [];
+  }
+  if (predicate == 'last()') {
+    return nodes.isEmpty ? const [] : [nodes.last];
+  }
+  final attrEq = RegExp(
+    r'''^@([\w-]+)\s*=\s*['"](.*)['"]$''',
+  ).firstMatch(predicate);
+  if (attrEq != null) {
+    return [
+      for (final node in nodes)
+        if ((node.attributes[attrEq.group(1)] ?? '') == attrEq.group(2)) node,
+    ];
+  }
+  final contains = RegExp(
+    r'''^contains\(\s*@([\w-]+)\s*,\s*['"](.*)['"]\s*\)$''',
+  ).firstMatch(predicate);
+  if (contains != null) {
+    return [
+      for (final node in nodes)
+        if ((node.attributes[contains.group(1)] ?? '').contains(
+          contains.group(2)!,
+        ))
+          node,
+    ];
+  }
+  final textContains = RegExp(
+    r'''^contains\(\s*(?:text\(\)|\.)\s*,\s*['"](.*)['"]\s*\)$''',
+  ).firstMatch(predicate);
+  if (textContains != null) {
+    return [
+      for (final node in nodes)
+        if (node.text.contains(textContains.group(1)!)) node,
+    ];
+  }
+  return nodes;
+}
+
+String legadoEvalXPathText(dom.Node root, String rule) {
+  final text = _stripXPathPrefix(rule);
+  final attr = RegExp(r'/@([\w-]+)$').firstMatch(text);
+  final nodes = legadoEvalXPathList(root, text);
+  if (nodes.isEmpty) return '';
+  if (attr != null) {
+    return nodes
+        .map((node) => (node.attributes[attr.group(1)] ?? '').trim())
+        .where((value) => value.isNotEmpty)
+        .join('\n');
+  }
+  return nodes
+      .map((node) => node.text.trim())
+      .where((value) => value.isNotEmpty)
+      .join('\n');
 }
 
 dynamic _jsonPathWalk(dynamic data, List<String> segments) {
@@ -398,9 +916,35 @@ dynamic _jsonPathWalk(dynamic data, List<String> segments) {
 
 dynamic legadoEvalJson(dynamic data, String rule) {
   final parts = _splitRegexParts(rule);
-  final path = parts.first.trim();
-  if (!path.startsWith(r'$.')) return null;
-  final segments = path.substring(2).split('.');
+  var path = parts.first.trim();
+  if (path.startsWith('@json:')) path = path.substring(6).trim();
+  if (!path.startsWith(r'$')) return null;
+  // $..key 递归下降与 $['a']['b'] 括号键形都是常见 JSONPath 写法。
+  if (path.startsWith(r'$..')) {
+    final key = path.substring(3).split('.').first;
+    final found = <dynamic>[];
+    void walk(dynamic node) {
+      if (node is Map) {
+        if (node.containsKey(key)) found.add(node[key]);
+        node.values.forEach(walk);
+      } else if (node is List) {
+        node.forEach(walk);
+      }
+    }
+
+    walk(data);
+    if (found.isEmpty) return null;
+    return found.length == 1 ? found.first : found;
+  }
+  final normalized = path
+      .replaceAllMapped(
+        RegExp(r"""\['([^']+)'\]|\["([^"]+)"\]"""),
+        (match) => '.${match.group(1) ?? match.group(2)}',
+      )
+      .replaceAll(r'$.', '')
+      .replaceFirst(r'$', '');
+  if (normalized.isEmpty) return data;
+  final segments = normalized.split('.').where((s) => s.isNotEmpty).toList();
   final values = _jsonPathWalk(data, segments) as List<dynamic>;
   if (values.isEmpty) return null;
   if (values.length == 1) return values.first;
@@ -441,13 +985,11 @@ dynamic legadoJsonSubValue(dynamic item, String rule) {
 
 class _LegadoDoc {
   _LegadoDoc.html(String body)
-      : document = html_parser.parse(body),
-        json = null,
-        raw = body;
+    : document = html_parser.parse(body),
+      json = null,
+      raw = body;
 
-  _LegadoDoc.json(this.json)
-      : document = null,
-        raw = jsonEncode(json);
+  _LegadoDoc.json(this.json) : document = null, raw = jsonEncode(json);
 
   final dom.Document? document;
   final dynamic json;
@@ -478,21 +1020,22 @@ bool isChallengePage(String body) {
 
 class LegadoContentClient
     implements DramaSiteContentClient, SearchOnlyContentClient {
-  LegadoContentClient(
-    this.siteId,
-    this.source, {
-    http.Client? client,
-  }) : _client = client ?? http.Client();
+  LegadoContentClient(this.siteId, this.source, {http.Client? client})
+    : _client = client ?? http.Client();
 
   final String siteId;
   final LegadoSource source;
   final http.Client _client;
 
+  /// 发现条目：enabledExplore=false 的源发现页只是留档，
+  /// 按没给发现规则走（纯搜索源），不画点进去必失败的分类。
+  List<({String id, String title, String url})> get _entries =>
+      source.enabledExplore ? source.exploreEntries : const [];
+
   /// 没给发现规则、只给搜索地址的书源：单源页直接站内搜索，
   /// 不画一个永远空的「全部」目录。
   @override
-  bool get searchOnly =>
-      source.exploreEntries.isEmpty && source.searchUrl.trim().isNotEmpty;
+  bool get searchOnly => _entries.isEmpty && source.searchUrl.trim().isNotEmpty;
 
   Map<String, String> get _headers {
     final raw = source.header.trim();
@@ -510,12 +1053,65 @@ class LegadoContentClient
     return const {};
   }
 
+  /// header 也可以是 @js: 规则（返回 JSON 头表），不少源靠它
+  /// 现算签名头；只认静态 JSON 时这类源整站 403。求值一次缓存。
+  Future<Map<String, String>>? _jsHeadersFuture;
+  Future<Map<String, String>> _resolvedHeaders() {
+    final raw = source.header.trim();
+    if (!_isJsRule(raw)) return Future.value(_headers);
+    return _jsHeadersFuture ??= () async {
+      try {
+        final value = await legadoEvalJs(
+          raw,
+          result: '',
+          baseUrl: source.url,
+          jsLib: source.jsLib,
+        );
+        final decoded = jsonDecode(value);
+        if (decoded is Map) {
+          return {
+            for (final entry in decoded.entries)
+              '${entry.key}': '${entry.value}',
+          };
+        }
+      } catch (_) {}
+      return const <String, String>{};
+    }();
+  }
+
   Map<String, String> get _defaultHeaders => {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
         'Chrome/120.0 Mobile Safari/537.36',
     ..._headers,
   };
+
+  /// 会话 cookie 罐：很多小说站首响下发 cookie、后续不带就跳
+  /// 验证/回空。http 包不自动存，客户端内按 host 存取。
+  final Map<String, String> _cookieJar = {};
+
+  void _storeCookies(Uri uri, Map<String, String> headers) {
+    final raw = headers['set-cookie'];
+    if (raw == null || raw.isEmpty) return;
+    final pairs = <String>[];
+    for (final part in raw.split(RegExp(r',(?=[^;,]+=)'))) {
+      final pair = part.split(';').first.trim();
+      if (pair.contains('=')) pairs.add(pair);
+    }
+    if (pairs.isEmpty) return;
+    final existing = _cookieJar[uri.host];
+    final merged = <String, String>{};
+    for (final pair in [
+      if (existing != null) ...existing.split('; '),
+      ...pairs,
+    ]) {
+      final cut = pair.indexOf('=');
+      if (cut > 0) merged[pair.substring(0, cut)] = pair.substring(cut + 1);
+    }
+    _cookieJar[uri.host] = merged.entries
+        .map((e) => '${e.key}=${e.value}')
+        .join('; ');
+  }
 
   /// 封面请求头：抓页/取流都带书源头，封面旧口径裸取，防盗链
   /// 图床（听书源尤其多）直接 403 整卡没封面。与取流同口径：
@@ -550,40 +1146,143 @@ class LegadoContentClient
     return (url: _resolve(pageUrl, text), headers: headers);
   }
 
-  Future<String> _fetch(String url, {String? postBody}) async {
-    final uri = Uri.parse(url);
-    final response = postBody == null
-        ? await _client
-            .get(uri, headers: _defaultHeaders)
-            .timeout(const Duration(seconds: 20))
-        : await _client
-            .post(
-              uri,
-              headers: {
-                ..._defaultHeaders,
-                'Content-Type': 'application/x-www-form-urlencoded',
-              },
-              body: postBody,
-            )
-            .timeout(const Duration(seconds: 20));
-    if (response.statusCode != 200) {
-      throw StateError('HTTP ${response.statusCode}');
+  static bool _isDnsFailure(Object error) {
+    final text = '$error';
+    return text.contains('Failed host lookup') ||
+        text.contains('No address associated') ||
+        text.contains('域名无法解析');
+  }
+
+  /// 抓页：拆 URL 选项后缀（method/body/headers/charset/webView）、
+  /// 带书源头（含 JS 现算头）与会话 cookie；域名解析失败时换
+  /// www/裸域与 http/https 各试一次（书源域名常只活一个形），
+  /// 仍失败明示「域名已失效」而不是把原始异常整段上屏。
+  Future<String> _fetch(
+    String rawUrl, {
+    String? postBody,
+    Map<String, String> extraHeaders = const {},
+  }) async {
+    final options = legadoParseUrlOptions(rawUrl);
+    if (options.webView) {
+      throw StateError('该源需要网页引擎（webView）加载，当前引擎不支持，建议换源');
     }
-    final body = decodeHttpBody(
-      response.bodyBytes,
-      contentType: response.headers['content-type'],
-    );
-    if (isChallengePage(body)) {
-      throw StateError(
-        '该源返回了验证页（浏览器挑战），引擎无法通过；建议换源或稍后重试',
+    final body = postBody ?? (options.method == 'POST' ? options.body : null);
+    final headers = {
+      ..._defaultHeaders,
+      ...await _resolvedHeaders(),
+      ...options.headers,
+      ...extraHeaders,
+    };
+    final first = Uri.parse(options.url);
+    final candidates = <Uri>[first];
+    if (first.host.isNotEmpty) {
+      final altHost = first.host.startsWith('www.')
+          ? first.host.substring(4)
+          : 'www.${first.host}';
+      candidates.add(first.replace(host: altHost));
+      candidates.add(
+        first.replace(scheme: first.scheme == 'https' ? 'http' : 'https'),
       );
     }
-    return body;
+    Object? lastError;
+    for (var i = 0; i < candidates.length; i++) {
+      final uri = candidates[i];
+      try {
+        final requestHeaders = {
+          ...headers,
+          if (_cookieJar[uri.host] != null) 'Cookie': _cookieJar[uri.host]!,
+        };
+        final response = body == null
+            ? await _client
+                  .get(uri, headers: requestHeaders)
+                  .timeout(const Duration(seconds: 20))
+            : await _client
+                  .post(
+                    uri,
+                    headers: {
+                      ...requestHeaders,
+                      'Content-Type': 'application/x-www-form-urlencoded',
+                    },
+                    body: body,
+                  )
+                  .timeout(const Duration(seconds: 20));
+        _storeCookies(uri, response.headers);
+        if (response.statusCode != 200) {
+          throw StateError('HTTP ${response.statusCode}');
+        }
+        final text = decodeHttpBody(
+          response.bodyBytes,
+          contentType: response.headers['content-type'],
+        );
+        if (isChallengePage(text)) {
+          throw StateError('该源返回了验证页（浏览器挑战），引擎无法通过；建议换源或稍后重试');
+        }
+        return text;
+      } catch (e) {
+        lastError = e;
+        // 只对域名解析失败换形重试；HTTP/验证页错误换形也没用。
+        if (!_isDnsFailure(e)) rethrow;
+      }
+    }
+    throw StateError(
+      '该源站点域名已失效（${first.host} 无法解析），源可能已换域名或停站，建议换源；'
+      '原始错误：$lastError',
+    );
   }
 
   String _resolve(String pageUrl, String ref) {
     if (ref.isEmpty) return '';
     return xbpqResolve(pageUrl, ref);
+  }
+
+  /// 正则模式规则（以 `:` 开头）：整页正则匹配，捕获组按
+  /// $1/$2… 供字段规则引用（老书源列表常用此形）。
+  static bool _isRegexRule(String candidate) =>
+      candidate.length > 1 && candidate.startsWith(':');
+
+  List<Map<String, String>> _regexNodes(String raw, String candidate) {
+    try {
+      final pattern = RegExp(candidate.substring(1), dotAll: true);
+      return [
+        for (final match in pattern.allMatches(raw))
+          {
+            '0': match.group(0) ?? '',
+            for (var g = 1; g <= match.groupCount; g++)
+              '$g': match.group(g) ?? '',
+          },
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 字段规则里的 {{js}} 模板：整条或嵌在文本里都按 JS 表达式
+  /// 求值（result/key/page/baseUrl 在作用域内）。
+  Future<String> _evalTemplate(
+    String candidate,
+    String result,
+    String pageUrl, {
+    String key = '',
+    int page = 1,
+  }) async {
+    var text = candidate;
+    for (final match in RegExp(r'\{\{([^{}]+)\}\}').allMatches(candidate)) {
+      final expr = match.group(1)!.trim();
+      if (expr == 'key' || expr == 'page' || expr == 'page-1') continue;
+      final value = await legadoEvalJs(
+        '@js:$expr',
+        result: result,
+        baseUrl: pageUrl,
+        key: key,
+        page: page,
+        jsLib: source.jsLib,
+      );
+      text = text.replaceFirst(match.group(0)!, value);
+    }
+    return text
+        .replaceAll('{{key}}', key)
+        .replaceAll('{{page}}', '$page')
+        .replaceAll('{{page-1}}', '${page - 1}');
   }
 
   Future<String> _evalField(
@@ -610,15 +1309,35 @@ class LegadoContentClient
         if (value.isNotEmpty) return value;
         continue;
       }
-      if (doc.isJson) {
-        final found = legadoEvalJson(doc.json, candidate);
-        value = _applyRegexParts(
-          _jsonValueToString(found),
-          _splitRegexParts(candidate),
-        );
+      if (_isRegexRule(candidate)) {
+        final nodes = _regexNodes(doc.raw, candidate);
+        if (nodes.isNotEmpty) {
+          value = nodes.first['1'] ?? nodes.first['0'] ?? '';
+        }
+      } else if (_isXPathRule(candidate) && !doc.isJson) {
+        value = legadoEvalXPathText(doc.document!, candidate);
+        value = _applyRegexParts(value, _splitRegexParts(candidate));
+      } else if (doc.isJson) {
+        final values = [
+          for (final segment in _splitJoinSegments(candidate))
+            _applyRegexParts(
+              _jsonValueToString(legadoEvalJson(doc.json, segment)),
+              _splitRegexParts(segment),
+            ),
+        ].where((v) => v.isNotEmpty).toList();
+        value = values.join('\n');
       } else {
-        final document = doc.document!;
-        value = legadoEvalCssText(document, candidate);
+        value = legadoEvalCssText(doc.document!, candidate);
+      }
+      if (value.isEmpty && candidate.contains('{{')) {
+        value = await _evalTemplate(
+          candidate,
+          doc.raw,
+          pageUrl,
+          key: key,
+          page: page,
+        );
+        if (value == candidate) value = '';
       }
       if (value.isNotEmpty) return value;
     }
@@ -653,6 +1372,16 @@ class LegadoContentClient
         } catch (_) {}
         return [value];
       }
+      if (_isRegexRule(candidate)) {
+        final nodes = _regexNodes(doc.raw, candidate);
+        if (nodes.isNotEmpty) return nodes;
+        continue;
+      }
+      if (_isXPathRule(candidate) && !doc.isJson) {
+        final nodes = legadoEvalXPathList(doc.document!, candidate);
+        if (nodes.isNotEmpty) return nodes;
+        continue;
+      }
       if (doc.isJson) {
         final found = legadoEvalJson(doc.json, candidate);
         if (found is List && found.isNotEmpty) return found;
@@ -675,11 +1404,7 @@ class LegadoContentClient
     return _LegadoDoc.html(body);
   }
 
-  Future<String> _fieldOnNode(
-    String rule,
-    dynamic node,
-    String pageUrl,
-  ) async {
+  Future<String> _fieldOnNode(String rule, dynamic node, String pageUrl) async {
     if (rule.trim().isEmpty) return '';
     for (final alternative in _splitAlternatives(rule)) {
       final candidate = alternative.trim();
@@ -699,10 +1424,21 @@ class LegadoContentClient
       }
       String value = '';
       if (node is dom.Element) {
-        value = legadoEvalCssText(node, candidate);
+        value = _isXPathRule(candidate)
+            ? legadoEvalXPathText(node, candidate)
+            : legadoEvalCssText(node, candidate);
       } else if (node is Map) {
-        value = _jsonValueToString(legadoJsonSubValue(node, candidate));
-        value = _applyRegexParts(value, _splitRegexParts(candidate));
+        // 正则模式列表节点的字段规则是 $1/$2 引用形。
+        if (candidate.contains(RegExp(r'\$\d'))) {
+          value = candidate.replaceAllMapped(
+            RegExp(r'\$(\d+)'),
+            (match) => '${node[match.group(1)] ?? ''}',
+          );
+          value = _applyRegexParts(value, _splitRegexParts(candidate));
+        } else {
+          value = _jsonValueToString(legadoJsonSubValue(node, candidate));
+          value = _applyRegexParts(value, _splitRegexParts(candidate));
+        }
       } else {
         value = '$node';
       }
@@ -713,7 +1449,7 @@ class LegadoContentClient
 
   @override
   Future<List<DramaSiteCategory>> categories() async {
-    final entries = source.exploreEntries;
+    final entries = _entries;
     if (entries.isEmpty) {
       return [
         searchOnly
@@ -722,14 +1458,13 @@ class LegadoContentClient
       ];
     }
     return [
-      for (final entry in entries)
-        DramaSiteCategory(entry.id, entry.title),
+      for (final entry in entries) DramaSiteCategory(entry.id, entry.title),
     ];
   }
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final entries = source.exploreEntries;
+    final entries = _entries;
     if (entries.isEmpty) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
     }
@@ -778,7 +1513,16 @@ class LegadoContentClient
       );
       exploreUrl = legadoFillUrl(picked.url, page: page);
     } else {
-      exploreUrl = legadoFillUrl(exploreUrl, page: page);
+      final options = legadoParseUrlOptions(exploreUrl);
+      exploreUrl = legadoFillUrl(
+        options.url,
+        page: page,
+        charset: options.charset,
+      );
+      if (options.body.isNotEmpty || options.headers.isNotEmpty) {
+        exploreUrl =
+            '$exploreUrl,${jsonEncode({'method': options.method, 'body': legadoFillUrl(options.body, page: page, charset: options.charset), 'headers': options.headers, 'charset': options.charset})}';
+      }
     }
     final url = _resolve(source.url, exploreUrl);
     final body = await _fetch(url);
@@ -812,16 +1556,7 @@ class LegadoContentClient
       throw StateError('该书源未给搜索地址');
     }
     String? postBody;
-    final postCut = searchUrl.indexOf(',{');
-    if (postCut >= 0) {
-      try {
-        final suffix = jsonDecode(searchUrl.substring(postCut + 1));
-        if (suffix is Map && '${suffix['method'] ?? ''}'.toUpperCase() == 'POST') {
-          postBody = '${suffix['body'] ?? ''}';
-          searchUrl = searchUrl.substring(0, postCut);
-        }
-      } catch (_) {}
-    }
+    var extraHeaders = const <String, String>{};
     if (_isJsRule(searchUrl)) {
       searchUrl = await legadoEvalJs(
         searchUrl,
@@ -831,14 +1566,34 @@ class LegadoContentClient
         page: 1,
         jsLib: source.jsLib,
       );
-    } else {
-      searchUrl = legadoFillUrl(searchUrl, key: query, page: 1);
-      if (postBody != null) {
-        postBody = legadoFillUrl(postBody, key: query, page: 1);
-      }
+    }
+    // URL 选项：method/body/headers/charset 全认（旧实现只拆
+    // POST，charset=gbk 的老站关键词 UTF-8 编码查不到书）。
+    final options = legadoParseUrlOptions(searchUrl);
+    if (options.webView) {
+      throw StateError('该源搜索需要网页引擎（webView）加载，当前引擎不支持，建议换源');
+    }
+    extraHeaders = options.headers;
+    searchUrl = legadoFillUrl(
+      options.url,
+      key: query,
+      page: 1,
+      charset: options.charset,
+    );
+    if (options.method == 'POST') {
+      postBody = legadoFillUrl(
+        options.body,
+        key: query,
+        page: 1,
+        charset: options.charset,
+      );
     }
     final url = _resolve(source.url, searchUrl);
-    final body = await _fetch(url, postBody: postBody);
+    final body = await _fetch(
+      url,
+      postBody: postBody,
+      extraHeaders: extraHeaders,
+    );
     final doc = _docOf(body);
     final listRule = source.ruleSearch['bookList'] ?? '';
     if (listRule.isEmpty) {
@@ -847,7 +1602,11 @@ class LegadoContentClient
     final nodes = await _evalListField(listRule, doc, url, key: query);
     final items = <DramaSiteItem>[];
     for (final node in nodes) {
-      final name = await _fieldOnNode(source.ruleSearch['name'] ?? '', node, url);
+      final name = await _fieldOnNode(
+        source.ruleSearch['name'] ?? '',
+        node,
+        url,
+      );
       final bookUrl = await _fieldOnNode(
         source.ruleSearch['bookUrl'] ?? '',
         node,
@@ -996,7 +1755,25 @@ class LegadoContentClient
       if (resolved == pageUrl || !resolved.contains('/')) break;
       pageUrl = resolved;
     }
-    final text = parts.join('\n').trim();
+    var text = parts.join('\n').trim();
+    // ruleContent.replaceRegex：正文净化规则（去广告行/水印），
+    // 旧实现整条忽略，广告文案原样进阅读器。
+    final replaceRegex = source.ruleContent['replaceRegex'] ?? '';
+    if (replaceRegex.trim().isNotEmpty) {
+      final parts = _splitRegexParts(replaceRegex);
+      for (var i = 0; i + 1 < parts.length; i += 2) {
+        try {
+          text = text.replaceAllMapped(RegExp(parts[i]), (match) {
+            var replaced = parts[i + 1];
+            for (var g = 1; g <= match.groupCount; g++) {
+              replaced = replaced.replaceAll('\$$g', match.group(g) ?? '');
+            }
+            return replaced;
+          });
+        } catch (_) {}
+      }
+      text = text.trim();
+    }
     if (text.isEmpty) {
       throw StateError('该章节正文为空或正文规则不匹配');
     }

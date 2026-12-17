@@ -36,6 +36,7 @@ class YckFirstPageImportResult {
     required this.skippedExisting,
     required this.skippedInvalid,
     required this.failed,
+    this.skippedDead = 0,
   });
 
   /// 实际命中的仓库基址。
@@ -56,10 +57,15 @@ class YckFirstPageImportResult {
   /// 拉取失败（网络/HTTP）的条数。
   final int failed;
 
+  /// 站点域名已失效（DNS 解析不了）跳过的条数：导进来也打不开，
+  /// 第一页里这类死源不少（用户截图爱看书吧即此），不占站表。
+  final int skippedDead;
+
   String get summary =>
       '书源仓库第一页 $listed 条：新导入 $imported 个'
       '${skippedExisting > 0 ? '，已导入跳过 $skippedExisting 个' : ''}'
       '${skippedInvalid > 0 ? '，无效跳过 $skippedInvalid 个' : ''}'
+      '${skippedDead > 0 ? '，域名失效跳过 $skippedDead 个' : ''}'
       '${failed > 0 ? '，拉取失败 $failed 个（可再点一次补）' : ''}';
 }
 
@@ -151,7 +157,14 @@ class YckBookSourceImporter {
         for (final raw in result) {
           final name = '${raw['bookSourceName'] ?? ''}'.trim();
           final url = '${raw['bookSourceUrl'] ?? ''}'.trim();
-          if (name.isEmpty || url.isEmpty || isBlockedSource(raw)) {
+          final hasEntry =
+              '${raw['exploreUrl'] ?? ''}'.trim().isNotEmpty ||
+              '${raw['searchUrl'] ?? ''}'.trim().isNotEmpty;
+          if (name.isEmpty ||
+              url.isEmpty ||
+              !hasEntry ||
+              raw['enabled'] == false ||
+              isBlockedSource(raw)) {
             skippedInvalid++;
             continue;
           }
@@ -163,6 +176,34 @@ class YckBookSourceImporter {
         }
       }
     }
+
+    // 域名探活：只判 DNS 解析不了的死源（换 www/裸域都解析不了
+    // 才算死），HTTP 403/404/超时都算活（站点在、只是拦或慢），
+    // 不误杀。死源导进来点开就是「域名无法解析」，不占站表。
+    var skippedDead = 0;
+    final aliveRaws = <Map<String, dynamic>>[];
+    const probeConcurrency = 10;
+    for (var start = 0; start < raws.length; start += probeConcurrency) {
+      final chunk = raws.sublist(
+        start,
+        start + probeConcurrency > raws.length
+            ? raws.length
+            : start + probeConcurrency,
+      );
+      final verdicts = await Future.wait([
+        for (final raw in chunk) _isDomainDead('${raw['bookSourceUrl']}'),
+      ]);
+      for (var i = 0; i < chunk.length; i++) {
+        if (verdicts[i]) {
+          skippedDead++;
+        } else {
+          aliveRaws.add(chunk[i]);
+        }
+      }
+    }
+    raws
+      ..clear()
+      ..addAll(aliveRaws);
 
     var imported = 0;
     if (raws.isNotEmpty) {
@@ -182,7 +223,40 @@ class YckBookSourceImporter {
       skippedExisting: skippedExisting,
       skippedInvalid: skippedInvalid,
       failed: failed,
+      skippedDead: skippedDead,
     );
+  }
+
+  /// 域名是否已死：原形与 www/裸域互换形都 DNS 解析失败才算死；
+  /// 拿到任何 HTTP 响应、超时、其它网络错误都算活，不误杀慢站。
+  Future<bool> _isDomainDead(String rawUrl) async {
+    final cleaned = rawUrl.trim().split('##').first.trim();
+    final uri = Uri.tryParse(
+      cleaned.startsWith('http') ? cleaned : 'https://$cleaned',
+    );
+    if (uri == null || uri.host.isEmpty) return true;
+    final hosts = <String>{
+      uri.host,
+      uri.host.startsWith('www.') ? uri.host.substring(4) : 'www.${uri.host}',
+    };
+    for (final host in hosts) {
+      try {
+        await _client
+            .get(
+              uri.replace(host: host, path: '/'),
+              headers: const {'User-Agent': _kUserAgent},
+            )
+            .timeout(const Duration(seconds: 6));
+        return false;
+      } catch (e) {
+        final text = '$e';
+        final dnsDead =
+            text.contains('Failed host lookup') ||
+            text.contains('No address associated');
+        if (!dnsDead) return false;
+      }
+    }
+    return true;
   }
 
   /// 逐个候选域名拉第一页：条目数够（>=20）即命中；都不够时

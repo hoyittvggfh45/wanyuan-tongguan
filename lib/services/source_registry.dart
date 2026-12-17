@@ -632,8 +632,7 @@ class SourceRegistry {
     // 插件内置不见同源）。内置行真齐了才不拼兜底。
     if (base.any(
       (entry) =>
-          entry.extra['sqlManaged'] == true &&
-          entry.extra['bundled'] == true,
+          entry.extra['sqlManaged'] == true && entry.extra['bundled'] == true,
     )) {
       return base;
     }
@@ -2323,7 +2322,8 @@ class SourceRegistry {
           extra: {
             'path': file.path,
             'contentType': type.key,
-            'hasExplore': source.exploreUrl.trim().isNotEmpty,
+            'hasExplore':
+                source.enabledExplore && source.exploreUrl.trim().isNotEmpty,
           },
         ),
       );
@@ -3064,8 +3064,7 @@ class SourceRegistry {
         !siteId.contains(':') &&
         dramaSiteContentClient(siteId) == null &&
         backingEntryForDramaSite(siteId) == null) {
-      final roster = await SiteLibraryService.instance
-          .bundledRosterStations();
+      final roster = await SiteLibraryService.instance.bundledRosterStations();
       knownLibrarySite = roster.any(
         (station) => station.canonId == siteId || station.siteId == siteId,
       );

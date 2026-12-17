@@ -30,9 +30,65 @@ String gbkDecode(List<int> bytes) {
       i += 1;
       continue;
     }
-    final index = (b - 0x81) * 190 + (trail < 0x7F ? trail - 0x40 : trail - 0x41);
+    final index =
+        (b - 0x81) * 190 + (trail < 0x7F ? trail - 0x40 : trail - 0x41);
     out.writeCharCode(gbkTwoByteTable.codeUnitAt(index));
     i += 2;
+  }
+  return out.toString();
+}
+
+Map<int, List<int>>? _gbkEncodeTable;
+
+/// GBK 编码（解码表反查）：老书源搜索常声明 charset=gbk，
+/// 关键词须按 GBK 百分号编码发，UTF-8 编码站点解出乱码查不到书。
+/// 表里没有的字回 '?'（与系统 gbk codec 的 replace 口径一致）。
+List<int> gbkEncode(String text) {
+  var table = _gbkEncodeTable;
+  if (table == null) {
+    table = <int, List<int>>{};
+    for (var i = 0; i < gbkTwoByteTable.length; i++) {
+      final code = gbkTwoByteTable.codeUnitAt(i);
+      if (code == 0xFFFD) continue;
+      final lead = 0x81 + i ~/ 190;
+      final rem = i % 190;
+      final trail = rem < 0x3F ? rem + 0x40 : rem + 0x41;
+      table.putIfAbsent(code, () => [lead, trail]);
+    }
+    _gbkEncodeTable = table;
+  }
+  final out = <int>[];
+  for (final code in text.codeUnits) {
+    if (code < 0x80) {
+      out.add(code);
+    } else if (code == 0x20AC) {
+      out.add(0x80);
+    } else {
+      out.addAll(table[code] ?? const [0x3F]);
+    }
+  }
+  return out;
+}
+
+/// 按 GBK 百分号编码查询词（空格转 +，与表单口径一致）。
+String gbkEncodeQueryComponent(String text) {
+  final out = StringBuffer();
+  for (final byte in gbkEncode(text)) {
+    final unreserved =
+        (byte >= 0x41 && byte <= 0x5A) ||
+        (byte >= 0x61 && byte <= 0x7A) ||
+        (byte >= 0x30 && byte <= 0x39) ||
+        byte == 0x2D ||
+        byte == 0x5F ||
+        byte == 0x2E ||
+        byte == 0x7E;
+    if (unreserved) {
+      out.writeCharCode(byte);
+    } else if (byte == 0x20) {
+      out.write('+');
+    } else {
+      out.write('%${byte.toRadixString(16).toUpperCase().padLeft(2, '0')}');
+    }
   }
   return out.toString();
 }
