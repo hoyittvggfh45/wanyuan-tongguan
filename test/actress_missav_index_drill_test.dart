@@ -22,6 +22,7 @@ import 'package:fqapp/actress/whos_local_library.dart';
 /// 录每次目录请求的 category（验下钻参数）。
 class _FakeRepository extends AppRepository {
   final catalogCalls = <String>[];
+  final catalogSources = <String>[];
 
   @override
   Future<List<CatalogCategory>> categories(
@@ -38,7 +39,8 @@ class _FakeRepository extends AppRepository {
     bool force = false,
     Map<String, String> filters = const {},
   }) async {
-    if (source != 'missav') return CatalogPage(const [], page: page);
+    catalogSources.add(source);
+    if (source != 'seed_missav') return CatalogPage(const [], page: page);
     catalogCalls.add(category);
     switch (category) {
       case 'genres':
@@ -55,6 +57,15 @@ class _FakeRepository extends AppRepository {
             source: 'missav',
             title: 'VR-001 示例作品',
             cover: 'https://img.test/vr1.jpg',
+          ),
+        ], page: page);
+      case 'release':
+        return CatalogPage(const [
+          Drama(
+            id: 'missavonline1',
+            source: 'seed_missav',
+            title: 'ONLINE-001 MissAV在线作品',
+            cover: 'https://img.test/online1.jpg',
           ),
         ], page: page);
       default:
@@ -212,5 +223,49 @@ void main() {
     );
     // 下钻态有「返回分类」入口（整搬批既有形态）。
     expect(find.byKey(const ValueKey('nvku-drill-back')), findsOneWidget);
+  });
+
+  testWidgets('首页首屏：本地满页也接 MissAV 在线段（直写 seed id）', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final repository = _FakeRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ActressNvkuPage(
+          repository: repository,
+          store: LocalStore(),
+          filmService: _EmptyFilmService(database: MemoryActressDatabase()),
+          // 本地 35 部：首屏主流满页（30）未翻完——旧口径
+          // 尾段永远轮不到，首页只剩本地数据库。
+          localLibrary: WhosLocalLibrary.fromWorks([
+            for (var i = 0; i < 35; i++)
+              WhosLocalWork(
+                id: 'local$i',
+                title: 'LOCAL-${100 + i} 本地作品$i',
+                code: 'LOCAL-${100 + i}',
+              ),
+          ]),
+        ),
+      ),
+    );
+    await _until(
+      tester,
+      () => repository.catalogCalls.contains('release'),
+    );
+    expect(
+      repository.catalogSources,
+      contains('seed_missav'),
+      reason: 'MissAV 在线段须直写真注册站 id，不靠裸 id 兜底',
+    );
+    expect(
+      repository.catalogCalls,
+      contains('release'),
+      reason: '本地满页未翻完，首屏也应接一批 MissAV 在线段',
+    );
   });
 }

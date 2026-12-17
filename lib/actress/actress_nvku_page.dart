@@ -24,6 +24,7 @@ import 'actress_magnet_import.dart';
 import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
 import 'actress_nvku_cache.dart';
+import 'actress_py_bridge.dart' show ActressPyBridge;
 import 'actress_film_ranking_page.dart';
 import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
@@ -830,8 +831,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Future<(List<Drama>, bool)> _fetchMissavStagePage(int page) async {
     final category = missavCategoryOf(_category);
     if (category == null) return (const <Drama>[], false);
+    // 直写真注册站 id（seed_missav）：裸 id 'missav' 靠
+    // backing 兜底间接命中，全新装站点库没抽取完/名单兜底
+    // 行路径空时兜底落空、在线段静默取空，用户只看见本地
+    // 数据库（2026-12-17 用户报演员库首页 MissAV 打不开）。
     final result = await widget.repository.catalog(
-      'missav',
+      ActressPyBridge.missavSiteId,
       page: page,
       category: category.tid,
     );
@@ -858,7 +863,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   ) async {
     try {
       final result = await widget.repository.catalog(
-        'chaoliu',
+        ActressPyBridge.chaoliuSiteId,
         page: page,
         category: mjvTid,
       );
@@ -1166,9 +1171,20 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     }
   }
 
-  /// 主流已翻完且当前分类够格时，把尾段链下一批接上。
-  Future<void> _appendTail(int generation) async {
-    if (!_mergeEligible || !_primaryDone || _tailDone || _tailFetching) {
+  /// 把尾段链下一批接上。翻页时等主流翻完才接；重置
+  /// 首屏（[firstBatch]）不等——本地库 65 万部主流永远
+  /// 翻不完，MissAV 在线段压在尾段等于永远轮不到，用户
+  /// 只看见本地数据库、报「MissAV 站点打不开」（2026-
+  /// 12-17）。首屏先接一批在线段（按番号去重，本地已摆
+  /// 的不重复），后续翻页照旧本地优先、翻完再续尾段。
+  Future<void> _appendTail(
+    int generation, {
+    bool firstBatch = false,
+  }) async {
+    if (!_mergeEligible ||
+        (!firstBatch && !_primaryDone) ||
+        _tailDone ||
+        _tailFetching) {
       return;
     }
     _tailFetching = true;
@@ -1256,7 +1272,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       if (!mounted || generation != _generation) return;
       await _appendMagnetImports(generation);
       if (!mounted || generation != _generation) return;
-      await _appendTail(generation);
+      await _appendTail(generation, firstBatch: true);
       if (!mounted || generation != _generation) return;
       _persistWorksScreen();
       return;
@@ -1311,7 +1327,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (drillId != null && _query.isEmpty) {
       try {
         final result = await widget.repository.catalog(
-          'missav',
+          ActressPyBridge.missavSiteId,
           page: page,
           category: drillId,
         );

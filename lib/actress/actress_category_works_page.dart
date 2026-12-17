@@ -18,6 +18,7 @@ import 'actress_av_style.dart';
 import 'actress_database.dart';
 import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
+import 'actress_py_bridge.dart' show ActressPyBridge;
 import 'javdb_view.dart';
 import 'missav_categories.dart';
 import 'mounted_library.dart';
@@ -265,7 +266,7 @@ class _ActressCategoryWorksPageState extends State<ActressCategoryWorksPage> {
     if (mjvTid != null && !_onlineMjvFellBack) {
       try {
         final mjv = await widget.repository.catalog(
-          'chaoliu',
+          ActressPyBridge.chaoliuSiteId,
           page: page,
           category: mjvTid,
         );
@@ -288,7 +289,7 @@ class _ActressCategoryWorksPageState extends State<ActressCategoryWorksPage> {
       if (page > 1) return const [];
     }
     final result = await widget.repository.catalog(
-      'missav',
+      ActressPyBridge.missavSiteId,
       page: page,
       category: category.tid,
     );
