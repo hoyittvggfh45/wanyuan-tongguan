@@ -3128,15 +3128,22 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                     ),
                   ),
                 ),
+                // 状态文案只是视觉提示、IgnorePointer 穿透到海报
+                // 手势层（同播放键）：此前文案压在手势层上且可
+                // 命中，点「暂无可播线路，点播放键重试」文案本
+                // 身被 Text 吃掉、重试永不触发，与整张海报可点
+                // 起播口径相悖（A8 回归定根）。
                 if (_playBusy)
                   const Positioned(
                     left: 0,
                     right: 0,
                     bottom: 16,
-                    child: Text(
-                      '正在搜索可播线路…',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white, fontSize: 12),
+                    child: IgnorePointer(
+                      child: Text(
+                        '正在搜索可播线路…',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white, fontSize: 12),
+                      ),
                     ),
                   ),
                 if (_playError != null && !_playBusy)
@@ -3144,15 +3151,17 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                     left: 14,
                     right: 14,
                     bottom: 14,
-                    child: Text(
-                      _playError!,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFFF9E9E),
-                        fontSize: 12,
-                        height: 1.35,
+                    child: IgnorePointer(
+                      child: Text(
+                        _playError!,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFFF9E9E),
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
                       ),
                     ),
                   ),

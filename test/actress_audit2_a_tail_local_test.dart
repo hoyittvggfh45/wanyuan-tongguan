@@ -24,6 +24,8 @@ import 'package:fqapp/actress/actress_nvku_cache.dart';
 import 'package:fqapp/actress/actress_nvku_page.dart';
 import 'package:fqapp/actress/actress_work_detail_page.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
+import 'package:fqapp/cloud_drive/cloud_providers.dart' show CloudDirectLink;
+import 'package:fqapp/cloud_drive/drive_code_play.dart';
 
 import 'support/controlled_player.dart';
 
@@ -517,6 +519,15 @@ void main() {
             throw StateError('网络不可达（测试注入）');
           },
           probeFetch: _probeOk,
+          // 云盘线注入未登入假件：不注入走生产 finder 真
+          // IO 悬挂，竞速只能靠总闸超时落定、重试重置等
+          // 待同样被它拖满，收尾 timer 排不空。
+          drivePlayFinder: DriveCodePlayFinder(
+            isLoggedIn: () async => false,
+            search: (keyword) async => const [],
+            directLink: (file) async =>
+                const CloudDirectLink(url: 'https://x.test/none.m3u8'),
+          ),
           playerFactory: () => player,
           playUrlPrep: (url, headers) async => url,
           raceGate: const Duration(seconds: 6),
@@ -535,7 +546,12 @@ void main() {
     expect(fetchBefore, greaterThan(0));
     expect(searchBefore, greaterThan(0));
 
-    await tester.tap(find.textContaining('暂无可播线路').first);
+    // 点错误文案本身即重试：文案 IgnorePointer 穿透到海报
+    // 手势层（整张海报可点），finder 本体不命中属预期。
+    await tester.tap(
+      find.textContaining('暂无可播线路').first,
+      warnIfMissed: false,
+    );
     await _until(
       tester,
       () =>
@@ -553,6 +569,23 @@ void main() {
       greaterThan(searchBefore),
       reason: '重试须真重搜探空的 py/后补线（空结果不永久判死）',
     );
+    // 等第二轮竞速落定重新落「暂无可播线路」，并排空假
+    // 时钟（code-meta 4 秒超时 timer 等）：重试秒通时不
+    // 等落定就收尾会报 Timer pending（此前点按被文案吃
+    // 掉、空等轮次把假时钟耗过 4 秒，掩盖了这一点）。
+    await _until(
+      tester,
+      () => find.textContaining('暂无可播线路').evaluate().isEmpty,
+      rounds: 80,
+    );
+    await _until(
+      tester,
+      () => find.textContaining('暂无可播线路').evaluate().isNotEmpty,
+      rounds: 120,
+    );
+    expect(find.textContaining('暂无可播线路'), findsWidgets);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
   });
 }
 
