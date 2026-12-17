@@ -169,7 +169,7 @@ fn handle_video<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
         let fetch_deadline = work_started + fetch_budget;
         let resolution_deadline = work_started + resolution_budget;
         let parsed = fetch_parsed_video_response("v5", &video_id, fetch_deadline, async {
-            fetch_v5_video_model(ctx, &video_id).await
+            fetch_v5_video_model(ctx, &video_id, fetch_deadline).await
         })
         .await
         .ok_or_else(|| ApiError::Internal("视频取流失败，请稍后重试".to_string()))?;
@@ -484,8 +484,8 @@ async fn fetch_video_tab_door(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     Ok(raw)
 }
 
-async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
-    use crate::upstream::playback_routes::{now_ms, with_state, Route};
+async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str, deadline: Instant) -> ApiResult<Vec<u8>> {
+    use crate::upstream::playback_routes::{now_ms, with_state, Door, Route};
 
     let body = v5_playback_body(video_id)?;
     let anon_body = anonymous_playback_body(video_id)?;
@@ -493,10 +493,11 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     // tab-b. Cooling doors are skipped by plan(); an all-blocked plan falls
     // back to the cooling doors ordered by recovery time.
     //
-    // Every door is currently answering an empty 200 to signed third-party
-    // calls. Once a full round has parked them all, walking the ladder again
-    // only costs the viewer ~15s per episode before the fallback line starts,
-    // so fail immediately and let the caller switch lines.
+    // Once a full round has parked them all on empty bodies, walking the
+    // ladder again only costs the viewer seconds per episode before the
+    // fallback line starts, so fail immediately and let the caller switch
+    // lines. (The empty bodies traced to blacklisted Medusa field21/flags
+    // values, fixed in sign::v5; the parking stays as the safety net.)
     if with_state(|state| state.exhausted(now_ms())) {
         log::info!("video {video_id}: all playback doors parked on empty bodies; skipping ladder");
         return Err(ApiError::Internal(
@@ -506,10 +507,40 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     let plan: Vec<Route> = with_state(|state| state.plan(now_ms(), false));
     let mut all_empty = true;
     let mut anon_device_id: Option<String> = None;
-    for route in plan {
-        match fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id)
-            .await
+    let total = plan.len();
+    for (index, route) in plan.into_iter().enumerate() {
+        // Per-door budget slice: one slow door must not eat the whole fetch
+        // budget (its HTTP timeout alone exceeds it) and starve the doors
+        // behind it. Non-last doors get half the remaining time, the last
+        // door gets all of it.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            all_empty = false;
+            break;
+        }
+        let slice = if index + 1 == total {
+            remaining
+        } else {
+            (remaining / 2)
+                .max(Duration::from_millis(800))
+                .min(remaining)
+        };
+        let outcome = match tokio::time::timeout(
+            slice,
+            fetch_playback_door(ctx, route, video_id, &body, &anon_body, &mut anon_device_id),
+        )
+        .await
         {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                log::warn!(
+                    "video {video_id}: playback door {} exceeded its budget slice",
+                    route.tag()
+                );
+                PlaybackDoorOutcome::Failed
+            }
+        };
+        match outcome {
             PlaybackDoorOutcome::Body(raw) => {
                 with_state(|state| state.success(route, now_ms()));
                 return Ok(raw);
@@ -528,6 +559,9 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     with_state(|state| state.note_round(all_empty));
     // Consecutive all-empty rounds justify one anonymous-identity rotation,
     // paced by the route state so a scarce replacement identity is reused.
+    // A successful rotation retries the anonymous door in this same request:
+    // the doors are parked for minutes after an empty round, so without the
+    // retry the fresh identity would never actually be tried.
     if all_empty {
         if let Some(device_id) = &anon_device_id {
             let now = now_ms();
@@ -537,8 +571,32 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
                         Ok(Some(_)) => {
                             with_state(|state| state.note_rotate(now, true));
                             log::info!(
-                                "video {video_id}: anonymous identity rotated after empty round"
+                                "video {video_id}: anonymous identity rotated after empty round; retrying anonymous door"
                             );
+                            let anon_route = Route {
+                                door: Door::AnonymousV5,
+                                host_index: 0,
+                            };
+                            let mut retry_device_id: Option<String> = None;
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if !remaining.is_zero() {
+                                if let Ok(PlaybackDoorOutcome::Body(raw)) = tokio::time::timeout(
+                                    remaining,
+                                    fetch_playback_door(
+                                        ctx,
+                                        anon_route,
+                                        video_id,
+                                        &body,
+                                        &anon_body,
+                                        &mut retry_device_id,
+                                    ),
+                                )
+                                .await
+                                {
+                                    with_state(|state| state.success(anon_route, now_ms()));
+                                    return Ok(raw);
+                                }
+                            }
                         }
                         Ok(None) => {}
                         Err(error) => {

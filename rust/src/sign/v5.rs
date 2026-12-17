@@ -17,6 +17,14 @@ use super::sm3::sm3_hash;
 use super::v5_tables::{HASH_TABLE, SBOX};
 
 const APP_ID: i64 = 8662;
+/// Medusa envelope field 21, current upstream value. The SDK-direct 312 is
+/// blacklisted server-side (answered HTTP 200 with zero bytes, N3urda
+/// hongguoTV issue #179 isolation-verified) and the old main-door 377 has
+/// drifted; both doors carry 369, matching the Dart hongguo signer baseline.
+const FIELD21: i64 = 369;
+/// Medusa envelope field 10 flags. The old anonymous-door value
+/// 4480000000000000 is likewise blacklisted (200/empty); current is all zero.
+const FLAGS: [u8; 8] = [0u8; 8];
 const VERSION_CODE: &str = "74332";
 const VERSION_NAME: &str = "7.4.3.32";
 const CHANNEL: &str = "vivo_8662_64";
@@ -554,7 +562,7 @@ fn medusa(
     let app_id = APP_ID.to_string();
     let license = LICENSE.to_string();
     let f13 = hash_f13_v5(query_hash, body_md5, ts);
-    let flags = [0u8; 8];
+    let flags = FLAGS;
 
     let device = proto(&[
         (1, Field::Sint(1)),
@@ -605,7 +613,7 @@ fn medusa(
         ),
         (17, Field::Sint(ts as i64)),
         string_field(20, "none"),
-        (21, Field::Sint(377)),
+        (21, Field::Sint(FIELD21)),
         bytes_field(23, &environment),
         string_field(
             24,
@@ -684,7 +692,6 @@ fn anonymous_medusa(
     state: &ProcessState,
     entropy: AnonymousEntropy,
 ) -> Result<String, String> {
-    const FLAGS: [u8; 8] = [0x44, 0x80, 0, 0, 0, 0, 0, 0];
     const ENV_13: i64 = -2;
     const ENV_14: i64 = 200;
     const NESTED: [(i64, i64); 4] = [(1, 305), (2, 4), (3, 694367), (5, 1621072674)];
@@ -774,7 +781,7 @@ fn anonymous_medusa(
         string_field(16, &sec_token),
         (17, Field::Sint(ts as i64)),
         string_field(20, "none"),
-        (21, Field::Sint(312)),
+        (21, Field::Sint(FIELD21)),
         bytes_field(23, &environment),
         string_field(
             24,
@@ -1332,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn the_anonymous_helios_and_medusa_match_the_lvguo_reference_vectors() {
+    fn the_anonymous_helios_matches_lvguo_and_medusa_carries_current_field21_flags() {
         let query = anonymous_playback_query(
             &AnonymousV5Identity {
                 device_id: "1234567890",
@@ -1375,7 +1382,7 @@ mod tests {
         .expect("anonymous medusa");
         assert_eq!(
             hex::encode(Sha256::digest(medusa.as_bytes())),
-            "1dcbde6e6b80b7270d7276a129fc88ff71596f478549e0b5f09893a19c8ae35d"
+            "b8ef7d0b7334ef5092aeb8cb822a85a459a92ad2c9009eec4077d6960a24f33f" // field21=369/flags 全零后向量，旧 lvguo 值踩黑名单回空体
         );
     }
 }

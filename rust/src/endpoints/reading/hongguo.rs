@@ -3136,7 +3136,7 @@ fn medusa(
         (18, ProtoField::Bytes(Vec::new())),
         (19, ProtoField::Bytes(body_sm3.to_vec())),
         (20, ProtoField::Str("none".to_string())),
-        (21, ProtoField::SInt32(312)),
+        (21, ProtoField::SInt32(369)), // field21 现行值，312 黑名单回 200 空体
         (23, ProtoField::Msg(env_msg)),
         (24, ProtoField::Str("{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":1879194040,\"vpn\":0,\"kd\":0,\"fkd\":3672518972,\"pd\":-1872573247,\"dyn\":\"\",\"do\":0,\"tk\":true}".to_string())),
         (26, ProtoField::Str(String::new())),
