@@ -11,7 +11,6 @@ import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
-import '../services/site_library.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
@@ -888,13 +887,12 @@ class _LivePageState extends State<LivePage> {
     // 有人快有人慢（2026-12-13 定根）。已齐时 3 秒足够。
     // 内置 27 源直读随包资产，不再等站点库装载；站点库只补
     // 额外行，最多等 3 秒。
+    // 直播与影视分开（2026-12-17 用户令）：弹窗只等直播
+    // 内置抽取，不等影视站点库装载——市场装完影视站表
+    // 重装/覆盖不许拖住或清掉直播表。
     await LiveSources.ensureBuiltinLoaded(
       force: true,
     ).timeout(const Duration(seconds: 30), onTimeout: () {});
-    await SiteLibraryService.instance.ensureLoadedForRead().timeout(
-      const Duration(seconds: 3),
-      onTimeout: () {},
-    );
     if (!mounted) return;
     final sources = [
       ...LiveSources.builtin,
@@ -908,7 +906,7 @@ class _LivePageState extends State<LivePage> {
       onDeleteSite: _deleteImportedSource,
       groups: [
         SourcePickerGroup(
-          title: grouped ? '平台源' : '',
+          title: '直播内置',
           entries: [
             for (final source in LiveSources.builtin)
               SourcePickerEntry(

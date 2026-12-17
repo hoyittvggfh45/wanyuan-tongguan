@@ -6,8 +6,6 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
-import 'site_library_hot_files.dart';
-
 enum LiveProtocol { pingtai, list, api }
 
 /// 内置片库源 id：与 services/whos_live_bridge.dart 的桥层共用。
@@ -16,6 +14,20 @@ const whosLibSourceId = 'whos_lib';
 
 /// 内置片库的直播源地址前缀：走本地库，不联网拉清单。
 const whosLibScheme = 'whoslib://';
+
+/// 随包直播内置源 id 全集（27 源，2026-12-17 用户令：直播
+/// 只是直播内置、和影视区分开）。影视区组表按此集硬排除，
+/// 市场/导入站撞这些 id 也不进影视区；直播弹窗只列这批
+/// 随包内置＋用户订阅的导入源，不列影视站。
+const builtinLiveSourceIds = <String>{
+  'xiuguo', 'maiyoux', 'bnzb', 'user_m3u', 'm3u_zhubo',
+  'm3u_luanlun', 'm3u_huayu', 'm3u_guochan', 'm3u_xuesheng',
+  'm3u_tanhua', 'm3u_riben', 'm3u_oumei', 'm3u_heilian',
+  'm3u_community10', 'm3u_community11', 'm3u_wuma',
+  'm3u_wanghong', 'm3u_xingba', 'm3u_chengtou', 'm3u_zhifu',
+  'm3u_qunjiao', 'm3u_mingxing', 'm3u_zipai', 'm3u_avxiongdi',
+  'm3u_guochanse', 'm3u_riben2', 'm3u_adult_iptv',
+};
 
 class LiveSource {
   const LiveSource({
@@ -837,16 +849,12 @@ class LiveSources {
     try {
       final support =
           await (supportDirProvider ?? getApplicationSupportDirectory)();
-      // 内置站点热更新（2026-12-16）：生产路（没注入资产
-      // 加载器）优先读热库整套验过的名单+站点库，直播内置
-      // 源随热更新同版；没装/残套回落随包资产。测试注入
-      // 加载器时不读热库，保持夹具确定性。
-      var hot = (assetTextLoader == null && assetBytesLoader == null)
-          ? await readVerifiedBuiltinSiteHotFiles(support)
-          : null;
+      // 直播与影视分开（2026-12-17 用户令）：直播内置只认
+      // 随包资产，不读影视内置站点热更新的热库——热库名单
+      // 漏直播行/装载残套时曾把直播整表清零，装完市场插件
+      // 直播不见正是这条耦合。影视热更新只管影视站。
       final loadText = assetTextLoader ?? (a) => rootBundle.loadString(a);
-      var rosterText =
-          hot?.rosterText ?? await loadText('assets/site_library/roster.json');
+      final rosterText = await loadText('assets/site_library/roster.json');
       List<Map<String, dynamic>> liveRowsOf(String text) {
         final roster = jsonDecode(text);
         final rows = roster is Map ? roster['stations'] : null;
@@ -859,16 +867,7 @@ class LiveSources {
         ];
       }
 
-      var liveRows = liveRowsOf(rosterText);
-      if (liveRows.isEmpty && hot != null) {
-        // 热库名单里没有直播行（热更新包漏带直播/名单口径变）
-        // 时旧版直接 return，直播整表缺席且永不回落。直播
-        // 内置常驻以随包资产为准，热库只许同版更新不许清零。
-        debugPrint('[直播内置] 热库名单无直播行，回落随包资产抽取');
-        hot = null;
-        rosterText = await loadText('assets/site_library/roster.json');
-        liveRows = liveRowsOf(rosterText);
-      }
+      final liveRows = liveRowsOf(rosterText);
       if (liveRows.isEmpty) return;
       assetBuiltinExpected = liveRows.length;
       final dir = Directory('${support.path}/live_builtin');
@@ -928,9 +927,9 @@ class LiveSources {
       final loadBytes =
           assetBytesLoader ??
           (a) async => (await rootBundle.load(a)).buffer.asUint8List();
-      final gz =
-          hot?.sqlBytes ??
-          await loadBytes('assets/site_library/site_library.sql.gz');
+      final gz = await loadBytes(
+        'assets/site_library/site_library.sql.gz',
+      );
       final sql = utf8.decode(gzip.decode(gz));
       final sources = <LiveSource>[];
       final manifest = <Map<String, dynamic>>[];
@@ -1157,13 +1156,18 @@ class LiveSources {
     return (file: values[0], code: values[1], ext: values[3]);
   }
 
-  /// 全部内置直播源＝原生行＋随包内置 27 源＋站点库额外行。
-  /// 顺序保持出厂序：内置片库第一、27 源居中、哔哩哔哩殿后；
-  /// 同 id 以随包内置为准（不依赖装载状态），站点库只补新行。
+  /// 全部内置直播源＝原生行＋随包内置 27 源（2026-12-17
+  /// 用户令直播与影视分开）：随包抽齐后只认这批，影视站点
+  /// 库/市场合集装载组出的 sqlSources 不再并入——装市场站
+  /// 覆盖站点库时 sqlSources 被清零/换表，旧写法直播表跟着
+  /// 变、装完插件直播不见。sqlSources 只在随包抽取整表失败
+  /// （assetBuiltin 为空）时作兜底供数，不与内置混排。
+  /// 顺序保持出厂序：内置片库第一、27 源居中、哔哩哔哩殿后。
   static List<LiveSource> get builtin {
     final seen = <String>{};
     final middle = <LiveSource>[];
-    for (final src in [...assetBuiltin, ...sqlSources]) {
+    final rows = assetBuiltin.isNotEmpty ? assetBuiltin : sqlSources;
+    for (final src in rows) {
       if (seen.add(src.id)) middle.add(src);
     }
     return [

@@ -254,11 +254,12 @@ class BuiltinSiteUpdateService {
   }
 
   /// 装完当场生效：重装内置站点（热库顶替随包/副槽换新）
-  /// →登记对账→直播内置源按热库重抽。不用重启。
+  /// →登记对账。不用重启。直播与影视分开（2026-12-17
+  /// 用户令）：影视热更新不重置、不重抽直播内置，只做一次
+  /// 落盘复验，直播表不被影视装载清零。
   static Future<void> _applyInstalledDefault() async {
     await SiteLibraryService.instance.reloadAfterBuiltinHotUpdate();
     await SourceRegistry.instance.syncSqlSites();
-    LiveSources.resetBuiltinForHotUpdate();
     await LiveSources.ensureBuiltinLoaded(force: true);
   }
 

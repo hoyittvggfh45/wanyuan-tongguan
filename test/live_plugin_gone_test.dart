@@ -90,11 +90,11 @@ void main() {
     expect(channels, isNotEmpty);
   });
 
-  test('装市场直播包后内置 28 源常在、导入源并存', () async {
+  test('装市场直播包后内置 29 源常在、导入源并存', () async {
     SharedPreferences.setMockInitialValues({});
-    // 随包内置已抽齐（26 源）。
+    // 随包内置已抽齐（27 源）。
     LiveSources.assetBuiltin = [
-      for (var i = 0; i < 26; i++)
+      for (var i = 0; i < 27; i++)
         LiveSource(
           id: 'builtin$i',
           name: '内置直播$i',
@@ -104,8 +104,8 @@ void main() {
           adult: true,
         ),
     ];
-    LiveSources.assetBuiltinExpected = 26;
-    expect(LiveSources.builtin, hasLength(28));
+    LiveSources.assetBuiltinExpected = 27;
+    expect(LiveSources.builtin, hasLength(29));
 
     const m3u = '#EXTM3U\n#EXTINF:-1,频道甲\nhttps://example.com/a.m3u8\n';
     final bytes = buildFxpPackageBytes(
@@ -144,7 +144,7 @@ void main() {
     final outcome = await PluginMarketStore.instance.install(entry);
     expect(outcome.ok, isTrue, reason: outcome.message);
     // 内置不消失，插件直播源进导入源并存。
-    expect(LiveSources.builtin, hasLength(28));
+    expect(LiveSources.builtin, hasLength(29));
     expect(LiveSources.defaultSource.id, isNot('bilibili'));
     expect(LiveSubscriptionStore.instance.items, hasLength(1));
   });

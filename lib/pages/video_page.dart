@@ -15,6 +15,7 @@ import '../services/site_id_utils.dart';
 import '../services/midnight_gate.dart';
 import '../services/drama_sites.dart';
 import '../services/drama_site_content.dart';
+import '../services/live_sources.dart' show builtinLiveSourceIds;
 import '../services/local_file_import.dart';
 import '../services/site_thumb_cache.dart';
 import '../services/site_library.dart';
@@ -61,6 +62,7 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
               (entry.kind == SourceKind.legadoImport &&
                   entry.extra['hasExplore'] == true)) &&
           entry.extra['builtin'] != true &&
+          entry.extra['contentType'] != 'live' &&
           entry.enabled &&
           (entry.contentType == ContentType.video ||
               entry.contentType == ContentType.mixed))
@@ -85,6 +87,11 @@ List<SourceEntry> midnightJarVideoSites(List<SourceEntry> entries) {
 /// 就漏进影视区）；红果/HGTV/猫果等果站名字里也没有「短剧」，
 /// 同样靠裸 id 判据拦；黄果漫剧靠名字里的「漫剧」拦。
 bool isFilmVideoSite(String id, String name) =>
+    // 直播与影视分开（2026-12-17 用户令）：直播内置源 id
+    // 硬排除出影视区，市场/导入站撞 id 也不混进来。
+    !builtinLiveSourceIds.contains(adultSiteIdForUnifiedId(id)) &&
+    adultSiteIdForUnifiedId(id) != 'whos_lib' &&
+    adultSiteIdForUnifiedId(id) != 'bilibili' &&
     !isShortDramaSite(adultSiteIdForUnifiedId(id), name);
 
 /// 影视区内置站：核心影视站（只留影视，短剧已摘掉；判据走
@@ -107,6 +114,7 @@ List<SourceEntry> builtinImportedVideoSites(List<SourceEntry> entries) {
   return [
     for (final entry in entries)
       if (entry.extra['builtin'] == true &&
+          entry.extra['contentType'] != 'live' &&
           (entry.kind == SourceKind.pyImport ||
               entry.kind == SourceKind.legadoImport) &&
           entry.enabled &&
