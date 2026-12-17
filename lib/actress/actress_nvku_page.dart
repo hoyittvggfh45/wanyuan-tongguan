@@ -232,7 +232,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// _fetchPrimaryStagePage）。随每次 reset 清零、不落盘
   /// （缓存恢复后续翻时 MJV 会再试一次，无害）。
   var _tailMjvFellBack = false;
-  var _tailFetching = false;
+
+  /// 正在取尾段的代际（null=没在取）：旧代际取数在飞时
+  /// 新代际照常能取自己的尾段，旧回包只丢弃、不许占位
+  /// 挡住新分类首屏在线段（跨代际污染定根之一）。
+  int? _tailFetchingGen;
   var _primaryDone = false;
   final _shownCodes = <String>{};
 
@@ -295,14 +299,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   String? _drillId;
   String _drillName = '';
 
-  int get _tailStageCount => switch (_tailKind) {
-    _TailKind.none => 0,
-    _TailKind.missavOnly => 1,
-    _TailKind.missavIndex => 1,
-    _TailKind.missavThenJavdbLatest => 2,
-    _TailKind.missavThenJavdbUncensored => 2,
-  };
-
   bool get _mergeEligible => _tailKind != _TailKind.none;
 
   /// 本地库（作品流本地主体）：注入优先，没注入用全局单例。
@@ -351,7 +347,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       onTimeout: () => '',
     );
     // v2:148补丁1首屏接MissAV在线段,旧缓存纯本地首屏须失效,否则存量机永远只见本地库
-    return _worksScope = 'v2|$_dbStamp|$_mountsStamp';
+    // v3:尾段取数失败曾被当取空整链判死并落盘(tailDone=true),存量缓存须失效重取在线段
+    return _worksScope = 'v3|$_dbStamp|$_mountsStamp';
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
@@ -829,9 +826,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// （内置 py 蜘蛛，分类 id 就是蜘蛛的 type_id），与
   /// JavDB 段同一条取数路。尾段链第一段的回落方（见
   /// [_fetchPrimaryStagePage]）。
-  Future<(List<Drama>, bool)> _fetchMissavStagePage(int page) async {
-    final category = missavCategoryOf(_category);
-    if (category == null) return (const <Drama>[], false);
+  Future<(List<Drama>, bool, bool)> _fetchMissavStagePage(
+    MissavCategory category,
+    int page,
+  ) async {
     // 直写真注册站 id（seed_missav）：裸 id 'missav' 靠
     // backing 兜底间接命中，全新装站点库没抽取完/名单兜底
     // 行路径空时兜底落空、在线段静默取空，用户只看见本地
@@ -841,13 +839,14 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       page: page,
       category: category.tid,
     );
-    if (result.items.isEmpty) return (const <Drama>[], false);
+    if (result.items.isEmpty) return (const <Drama>[], false, false);
     return (
       [
         for (final drama in result.items)
           if (!_isShown(drama)) drama,
       ],
       result.hasMore,
+      false,
     );
   }
 
@@ -858,7 +857,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// [_fetchMissavStagePage] 同形；取数失败在本层吞成取
   /// 空（调度方据空回落 MissAV，不让 MJV 的失败把整段
   /// 提前收尾）。
-  Future<(List<Drama>, bool)> _fetchMjvStagePage(
+  Future<(List<Drama>, bool, bool)> _fetchMjvStagePage(
     int page,
     String mjvTid,
   ) async {
@@ -868,16 +867,19 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         page: page,
         category: mjvTid,
       );
-      if (result.items.isEmpty) return (const <Drama>[], false);
+      if (result.items.isEmpty) return (const <Drama>[], false, false);
       return (
         [
           for (final drama in result.items)
             if (!_isShown(drama)) drama,
         ],
         result.hasMore,
+        false,
       );
     } catch (_) {
-      return (const <Drama>[], false);
+      // 失败与真取空分开回：调度方据失败回落/重试，不许
+      // 把一次网络失败当整段取空判死。
+      return (const <Drama>[], false, true);
     }
   }
 
@@ -886,40 +888,71 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 还没回落时先问 MJV；MJV 第一页没出货（空或失败）置
   /// 回落旗、整段改走 MissAV；映射不上的分类直接走
   /// MissAV。后段（JavDB）不经这里、不受影响。
-  Future<(List<Drama>, bool)> _fetchPrimaryStagePage(int page) async {
-    final category = missavCategoryOf(_category);
-    if (category == null) return (const <Drama>[], false);
+  Future<(List<Drama>, bool, bool)> _fetchPrimaryStagePage(
+    MissavCategory category,
+    int page,
+    int generation,
+  ) async {
     final mjvTid = mjvTailCategoryFor(category.tid);
     if (mjvTid != null && !_tailMjvFellBack) {
       if (page > 1) return _fetchMjvStagePage(page, mjvTid);
-      final (rows, hasMore) = await _fetchMjvStagePage(page, mjvTid);
-      if (rows.isNotEmpty) return (rows, hasMore);
-      _tailMjvFellBack = true;
+      final (rows, hasMore, _) = await _fetchMjvStagePage(page, mjvTid);
+      if (rows.isNotEmpty) return (rows, hasMore, false);
+      // MJV 第一页空/失败回落 MissAV；回落旗只在 MissAV
+      // 真出货/真取空后才置——MissAV 也失败时下次重试还
+      // 能再试 MJV，不把两边一次失败钉成整段判死。置旗
+      // 只认当前代际，旧代际回包不许污染新分类状态。
+      final missav = await _fetchMissavStagePage(category, page);
+      if (!missav.$3 && generation == _generation) {
+        _tailMjvFellBack = true;
+      }
+      return missav;
     }
-    return _fetchMissavStagePage(page);
+    return _fetchMissavStagePage(category, page);
   }
 
   /// 尾段链取一段的一页（不改页面状态）：回 (作品, 本段是
-  /// 否还有下一页)。取数失败按本段取空回（调度方进下一
-  /// 段），不抛错。各段都按已摆番号去重。
-  Future<(List<Drama>, bool)> _fetchTailStagePage(int stage, int page) async {
+  /// 否还有下一页, 是否取数失败)。失败与真取空必须分开：
+  /// 失败不推进段/页、不判整链尽，调度方停在本段等下次
+  /// 翻页/重开重试（此前失败吞成取空，整链判死还落盘，
+  /// 在线段从此永远轮不到）。分类/链形由调用方在取数前
+  /// 捕获传入，取数途中切分类不串到新分类。各段都按已
+  /// 摆番号去重。
+  Future<(List<Drama>, bool, bool)> _fetchTailStagePage(
+    _TailKind kind,
+    MissavCategory category,
+    int stage,
+    int page,
+    int generation,
+  ) async {
     try {
-      switch (_tailKind) {
+      switch (kind) {
         case _TailKind.missavOnly:
-          return await _fetchPrimaryStagePage(page);
+          return await _fetchPrimaryStagePage(category, page, generation);
         case _TailKind.missavIndex:
-          final (rows, hasMore) = await _fetchMissavStagePage(page);
-          return ([for (final d in rows) _asIndexEntry(d)], hasMore);
+          final (rows, hasMore, failed) = await _fetchMissavStagePage(
+            category,
+            page,
+          );
+          return ([for (final d in rows) _asIndexEntry(d)], hasMore, failed);
         case _TailKind.missavThenJavdbLatest:
-          if (stage == 0) return await _fetchPrimaryStagePage(page);
+          if (stage == 0) {
+            return await _fetchPrimaryStagePage(category, page, generation);
+          }
           final client = _javdbClient ??=
               widget.javdbClient ?? JavdbApiClient();
           final movies = await client.latestMovies(page: page);
-          if (movies.isEmpty) return (const <Drama>[], false);
+          if (movies.isEmpty) return (const <Drama>[], false, false);
           final fresh = javdbMoviesNotInLocal(movies, _shownCodes);
-          return ([for (final movie in fresh) javdbMovieToDrama(movie)], true);
+          return (
+            [for (final movie in fresh) javdbMovieToDrama(movie)],
+            true,
+            false,
+          );
         case _TailKind.missavThenJavdbUncensored:
-          if (stage == 0) return await _fetchPrimaryStagePage(page);
+          if (stage == 0) {
+            return await _fetchPrimaryStagePage(category, page, generation);
+          }
           // JavDB 对应分类（Go 核 JavDB 站的 uncensored
           // 分类，走仓库目录同一条路）：上一批给无码建的
           // JavDB 对应段保留，挂在无码流出名下。
@@ -928,19 +961,20 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             page: page,
             category: 'uncensored',
           );
-          if (result.items.isEmpty) return (const <Drama>[], false);
+          if (result.items.isEmpty) return (const <Drama>[], false, false);
           return (
             [
               for (final drama in result.items)
                 if (!_isShown(drama)) drama,
             ],
             result.hasMore,
+            false,
           );
         case _TailKind.none:
-          return (const <Drama>[], false);
+          return (const <Drama>[], false, false);
       }
     } catch (_) {
-      return (const <Drama>[], false);
+      return (const <Drama>[], false, true);
     }
   }
 
@@ -974,22 +1008,43 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return avCodeMatchKeys(code).any(_shownCodes.contains);
   }
 
-  /// 尾段链取下一批：按段序取，单段取空/失败自动进下一
-  /// 段；一次最多试 4 页（防整页都是已摆番号时空转）。回
-  /// (作品, 整链是否已尽)；状态（段/页/尽）在这里落账，
-  /// 调用方只管代际守卫后摆数。
-  Future<(List<Drama>, bool)> _fetchTailBatch() async {
+  /// 尾段链取下一批：按段序取，单段真取空自动进下一段；
+  /// 取数失败停在本段本页（不推进、不判尽、不落盘判死），
+  /// 下次翻页/重开从同一点重试。一次最多试 4 页（防整页
+  /// 都是已摆番号时空转）。回 (作品, 整链是否已尽)；状态
+  /// （段/页/尽/已摆番号）只在代际仍是取数发起代际时才
+  /// 落账——旧代际回包整批丢弃，绝不把旧分类的段位/番号
+  /// 写进新分类（跨代际污染定根）。
+  Future<(List<Drama>, bool)> _fetchTailBatch(int generation) async {
+    final kind = _tailKind;
+    final category = missavCategoryOf(_category);
+    if (category == null || kind == _TailKind.none) {
+      return (const <Drama>[], false);
+    }
+    final stageCount = switch (kind) {
+      _TailKind.none => 0,
+      _TailKind.missavOnly => 1,
+      _TailKind.missavIndex => 1,
+      _TailKind.missavThenJavdbLatest => 2,
+      _TailKind.missavThenJavdbUncensored => 2,
+    };
     var attempts = 0;
     while (attempts < 4) {
       attempts++;
-      if (_tailStage >= _tailStageCount) {
+      if (generation != _generation) return (const <Drama>[], false);
+      if (_tailStage >= stageCount) {
         _tailDone = true;
         return (const <Drama>[], true);
       }
-      final (rows, stageHasMore) = await _fetchTailStagePage(
+      final (rows, stageHasMore, failed) = await _fetchTailStagePage(
+        kind,
+        category,
         _tailStage,
         _tailPage,
+        generation,
       );
+      if (generation != _generation) return (const <Drama>[], false);
+      if (failed) return (const <Drama>[], false);
       if (rows.isNotEmpty) {
         _registerCodes(rows);
         if (stageHasMore) {
@@ -998,7 +1053,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           _tailStage++;
           _tailPage = 1;
         }
-        _tailDone = _tailStage >= _tailStageCount;
+        _tailDone = _tailStage >= stageCount;
         return (rows, _tailDone);
       }
       if (stageHasMore) {
@@ -1008,7 +1063,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       _tailStage++;
       _tailPage = 1;
     }
-    _tailDone = _tailStage >= _tailStageCount;
+    _tailDone = _tailStage >= stageCount;
     return (const <Drama>[], _tailDone);
   }
 
@@ -1178,26 +1233,25 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 只看见本地数据库、报「MissAV 站点打不开」（2026-
   /// 12-17）。首屏先接一批在线段（按番号去重，本地已摆
   /// 的不重复），后续翻页照旧本地优先、翻完再续尾段。
-  Future<void> _appendTail(
-    int generation, {
-    bool firstBatch = false,
-  }) async {
+  Future<void> _appendTail(int generation, {bool firstBatch = false}) async {
     if (!_mergeEligible ||
         (!firstBatch && !_primaryDone) ||
         _tailDone ||
-        _tailFetching) {
+        _tailFetchingGen == generation) {
       return;
     }
-    _tailFetching = true;
+    _tailFetchingGen = generation;
     try {
-      final (rows, _) = await _fetchTailBatch();
+      final (rows, _) = await _fetchTailBatch(generation);
       if (!mounted || generation != _generation) return;
       setState(() {
         if (rows.isNotEmpty) _works = [..._works, ...rows];
         _hasMore = _mergedHasMore(!_primaryDone);
       });
     } finally {
-      _tailFetching = false;
+      // 只清自己代际的在飞标记：旧代际迟到收尾不许清掉
+      // 新代际正在取的标记（清掉会让新代际重复取同一段）。
+      if (_tailFetchingGen == generation) _tailFetchingGen = null;
     }
   }
 
@@ -1250,6 +1304,20 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             // 类滑到底不被假标志挡住）。
             _loadingMore = false;
           });
+          // 缓存首屏尾段从未出过货（段0页1且未尽：上次首
+          // 屏在线段取数失败/没轮到）：恢复后补接一批，否
+          // 则本地主流翻不完、在线段永远轮不到（失败落盘
+          // 后重开也不重试的定根）。接上后回写缓存。
+          if (_mergeEligible &&
+              !_tailDone &&
+              _tailStage == 0 &&
+              _tailPage == 1) {
+            unawaited(() async {
+              await _appendTail(generation, firstBatch: true);
+              if (!mounted || generation != _generation) return;
+              _persistWorksScreen();
+            }());
+          }
           return;
         }
       }
@@ -1289,7 +1357,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         final rows = await _fetchPage(_page);
         if (!mounted || generation != _generation) return;
         // 首屏已先接MissAV在线段:本地翻页翻到同番号不重复出卡。
-        final fresh = [for (final r in rows) if (!_isShown(r)) r];
+        final fresh = [
+          for (final r in rows)
+            if (!_isShown(r)) r,
+        ];
         _absorbPrimary(rows);
         setState(() {
           _works = [..._works, ...fresh];
@@ -1303,7 +1374,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         return;
       }
       // 主流已翻完，只剩尾段链。
-      final (rows, _) = await _fetchTailBatch();
+      final (rows, _) = await _fetchTailBatch(generation);
       if (!mounted || generation != _generation) return;
       setState(() {
         _works = [..._works, ...rows];
@@ -1422,13 +1493,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 框架（蜘蛛原序、只带名字不带计数），库分类不单独成
   /// 行——库分类经名称模糊映射归进框架（见 _mapping）。
   List<CatalogCategory> _allCategories() => [
-        // 黄色仓库 8 分类与下面分类平铺同一行横滑（2026-12-13
-        // 用户令「你把黄色仓库分类放上面干嘛」「与下面的分类
-        // 平铺啊」）：不再顶部单独占四行，并入首页分类胶囊行
-        // 排最前（带条数），点切筛选不变。
-        ..._hsckCats,
-        ...missavCategoryRow(),
-      ];
+    // 黄色仓库 8 分类与下面分类平铺同一行横滑（2026-12-13
+    // 用户令「你把黄色仓库分类放上面干嘛」「与下面的分类
+    // 平铺啊」）：不再顶部单独占四行，并入首页分类胶囊行
+    // 排最前（带条数），点切筛选不变。
+    ..._hsckCats,
+    ...missavCategoryRow(),
+  ];
 
   /// 点卡落点（2026-11-29 统一详情页令）：首页网格（最新
   /// 上架/有码/无码各流）、搜索结果、收藏页签共用这一处。
@@ -1480,9 +1551,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     } catch (_) {
       // 打开链抛错要诚实提示，不许点了没反应（12.90）。
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这部暂时打不开，请重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这部暂时打不开，请重试')));
     }
   }
 
@@ -1493,9 +1563,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       final detail = await widget.repository.detail(drama);
       if (!mounted) return;
       if (detail.episodes.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('这条暂时没有可播地址')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('这条暂时没有可播地址')));
         return;
       }
       await pushPlayer<void>(
@@ -1507,9 +1576,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
     }
   }
 
