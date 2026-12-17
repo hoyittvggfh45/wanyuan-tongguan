@@ -21,6 +21,8 @@ void main() {
     Set<String> deleted = const {},
     void Function(List<MpAutoTask>)? onSave,
     void Function(MpAutoTask)? onIngest,
+    Future<void> Function(MpAutoTask)? ingestFn,
+    int? quotaCap,
   }) {
     return MpAutoOfflineEngine(
       loadState: () async =>
@@ -31,8 +33,9 @@ void main() {
       submit: submitFn ?? (_, _, _) async => submitOk,
       pollDone: (_) async => poll,
       cleanAds: (_) async => 2,
-      ingest: (t) async => onIngest?.call(t),
+      ingest: ingestFn ?? (t) async => onIngest?.call(t),
       deletedKeys: () => deleted,
+      quotaCap: quotaCap ?? 1500,
     );
   }
 
@@ -127,11 +130,13 @@ void main() {
     expect(saved.single.status, MpTaskStatus.waiting);
   });
 
-  test('额度上限1500暂停提交', () async {
+  test('D25 额度在途口径：终身累计满1500不再暂停提交', () async {
+    // 旧口径 total>=1500 终身停摆；现行在途口径只看离线中
+    // 任务数，累计再高也照常交（在途满的暂停见 D25 在途测）。
     final r = await engine(
       total: 1500, cands: [cand], subs: [sub],
     ).runOnce();
-    expect(r.submitted, 0);
+    expect(r.submitted, 1);
   });
 
   test('离线完成清广告刮削入库通知', () async {
@@ -514,15 +519,17 @@ void main() {
       ]),
       const Duration(minutes: 15),
     );
+    // D25 在途口径：在途满等腾名额，15 分钟后重试（不再
+    // 终身累计满就永不排）。
     expect(
       mpWaitingRetryDelay(const [
         MpAutoTask(id: 'a', code: 'A-1', title: 't',
             link: 'magnet:?xt=urn:btih:AAAA',
-            message: '离线额度已达上限 1500，暂停提交'),
+            message: '离线在途已达上限 1500，暂停提交'),
         MpAutoTask(id: 'b', code: 'B-1', title: 't',
             status: MpTaskStatus.ingested),
       ]),
-      isNull,
+      const Duration(minutes: 15),
     );
   });
 
@@ -725,5 +732,71 @@ void main() {
     expect(back.triedLinks.length, 1);
     expect(back.untriedCount, 1);
     expect(back.nextUntriedLink(), contains('BBBB'));
+  });
+
+  test('D25 额度在途口径：终身累计超1500不挡新提交', () async {
+    List<MpAutoTask> saved = [];
+    final r = await engine(
+      total: 99999,
+      tasks: const [
+        MpAutoTask(id: 'a', code: 'AAA-001', title: 'a',
+            link: 'magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            message: '磁力已获取，等待提交离线'),
+      ],
+      onSave: (t) => saved = t,
+    ).runOnce();
+    expect(r.submitted, 1);
+    // 本轮随后轮询 done 入库，不停在 waiting 即可。
+    expect(saved.single.status, isNot(MpTaskStatus.waiting));
+  });
+
+  test('D25 在途达上限才暂停提交', () async {
+    List<MpAutoTask> saved = [];
+    final r = await engine(
+      quotaCap: 1,
+      tasks: const [
+        MpAutoTask(id: 'x', code: 'XXX-001', title: 'x',
+            status: MpTaskStatus.offlining,
+            link: 'magnet:?xt=urn:btih:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX'),
+        MpAutoTask(id: 'a', code: 'AAA-001', title: 'a',
+            link: 'magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            message: '磁力已获取，等待提交离线'),
+      ],
+      poll: 'running',
+      onSave: (t) => saved = t,
+    ).runOnce();
+    expect(r.submitted, 0);
+    expect(saved.last.status, MpTaskStatus.waiting);
+    expect(saved.last.message, contains('在途已达上限'));
+  });
+
+  test('D27 入库通知失败留标记下轮重试成功清标记', () async {
+    List<MpAutoTask> saved = [];
+    var ingestCalls = 0;
+    // 第一轮：离线完成但 ingest 抛错。
+    await engine(
+      tasks: const [
+        MpAutoTask(id: 'a', code: 'AAA-001', title: 'a',
+            status: MpTaskStatus.offlining, provider: 'pan115',
+            link: 'magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+      ],
+      poll: 'done',
+      ingestFn: (t) async {
+        ingestCalls++;
+        throw StateError('通知发送失败');
+      },
+      onSave: (t) => saved = t,
+    ).runOnce();
+    expect(saved.single.status, MpTaskStatus.ingested);
+    expect(saved.single.ingestPending, isTrue);
+    expect(saved.single.ingestAttempts, 1);
+    // 第二轮：ingest 成功，清标记。
+    await engine(
+      tasks: saved,
+      ingestFn: (t) async => ingestCalls++,
+      onSave: (t) => saved = t,
+    ).runOnce();
+    expect(ingestCalls, 2);
+    expect(saved.single.ingestPending, isFalse);
   });
 }

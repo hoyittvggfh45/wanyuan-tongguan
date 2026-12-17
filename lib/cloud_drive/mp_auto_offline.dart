@@ -122,6 +122,8 @@ class MpAutoTask {
     this.candidateLinks = const [],
     this.triedLinks = const [],
     this.unknownRejects = 0,
+    this.ingestPending = false,
+    this.ingestAttempts = 0,
   });
   final String id;
   final String code;
@@ -163,6 +165,17 @@ class MpAutoTask {
   /// 条，一轮烧光整池）。间隔够久累计满 3 次才判这条磁
   /// 力有问题换下一条。
   final int unknownRejects;
+
+  /// 入库后续（刮削触发+TG 入库通知+云端回报）还没成功
+  /// （D27：旧口径先落盘 ingested 再调 ingest，失败被吞、
+  /// 任务已是终局永不重试，通知丢了没人知道；进程在攒批
+  /// 窗口内被杀同理）。落盘带此标记，每轮 runOnce 对
+  /// ingested+pending 的任务重试 ingest（收集器按番号去
+  /// 重、重刮幂等），成功才清标记。
+  final bool ingestPending;
+
+  /// 入库后续已重试次数，封顶后停重试并在文案明示。
+  final int ingestAttempts;
   String get codeKey => canonicalAvCodeKey(code);
 
   /// 已试失败指纹全集（旧账本只有 failedLink 的一并认）。
@@ -186,7 +199,7 @@ class MpAutoTask {
     String? link, String? provider, MpTaskStatus? status, String? message,
     int? retries, int? updatedMs, int? adCleaned, String? failedLink,
     List<String>? candidateLinks, List<String>? triedLinks,
-    int? unknownRejects,
+    int? unknownRejects, bool? ingestPending, int? ingestAttempts,
   }) => MpAutoTask(
     id: id, code: code, title: title, actress: actress, cover: cover,
     link: link ?? this.link, provider: provider ?? this.provider,
@@ -198,6 +211,8 @@ class MpAutoTask {
     candidateLinks: candidateLinks ?? this.candidateLinks,
     triedLinks: triedLinks ?? this.triedLinks,
     unknownRejects: unknownRejects ?? this.unknownRejects,
+    ingestPending: ingestPending ?? this.ingestPending,
+    ingestAttempts: ingestAttempts ?? this.ingestAttempts,
   );
   Map<String, dynamic> toJson() => {
     'id': id, 'code': code, 'title': title, 'actress': actress,
@@ -207,6 +222,7 @@ class MpAutoTask {
     'adCleaned': adCleaned, 'failedLink': failedLink,
     'candidateLinks': candidateLinks, 'triedLinks': triedLinks,
     'unknownRejects': unknownRejects,
+    'ingestPending': ingestPending, 'ingestAttempts': ingestAttempts,
   };
   factory MpAutoTask.fromJson(Map<String, dynamic> j) => MpAutoTask(
     id: '${j['id'] ?? ''}', code: '${j['code'] ?? ''}',
@@ -229,6 +245,8 @@ class MpAutoTask {
       for (final e in (j['triedLinks'] as List? ?? const [])) '$e',
     ],
     unknownRejects: (j['unknownRejects'] as num?)?.toInt() ?? 0,
+    ingestPending: j['ingestPending'] == true,
+    ingestAttempts: (j['ingestAttempts'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -350,17 +368,24 @@ class MpRunResult {
 /// 等待任务的短周期重试间隔（2026-12-15 用户令订阅优化：
 /// 订阅 189、等待 29，不能等 30 分钟定时才动）：已有磁力
 /// 等提交的 5 分钟后再跑一轮；只等磁力出现的 15 分钟查
-/// 一次；额度已满的等也没用，不排。无等待回 null。
+/// 一次；在途额度已满的等在飞任务腾名额（D25 在途口径，
+/// 15 分钟后重试，不再终身停摆不排）。无等待回 null。
 Duration? mpWaitingRetryDelay(List<MpAutoTask> tasks) {
   var waitingLink = false;
   var wallBlocked = false;
   var waitingMagnet = false;
   for (final t in tasks) {
+    // 入库后续待重试（D27）也要排一轮，不能等 30 分钟定时。
+    if (t.status == MpTaskStatus.ingested && t.ingestPending) {
+      wallBlocked = true;
+      continue;
+    }
     if (t.status != MpTaskStatus.waiting) continue;
     if (t.link.isEmpty) {
       waitingMagnet = true;
-    } else if (t.message.contains('额度已达上限')) {
-      continue;
+    } else if (t.message.contains('在途已达上限') ||
+        t.message.contains('额度已达上限')) {
+      wallBlocked = true;
     } else if (t.message.contains('等待再交')) {
       // 刚撞名额/限流/原因不明墙：5 分钟一轮反复撞墙只
       // 会加重限流，放宽到 15 分钟等在飞任务腾名额。
@@ -433,7 +458,12 @@ class MpAutoOfflineEngine {
         (t.codeKey.isNotEmpty && deleted.contains(t.codeKey));
   }
 
-  /// 离线额度上限（用户口径 1500）：累计提交达上限不再交新。
+  /// 离线额度上限（用户口径 1500）：**在途**口径——同时离
+  /// 线中的任务数达上限才暂停交新，入库/失败腾出名额自动
+  /// 续交（D25：旧口径拿终身累计提交数当门，交满 1500
+  /// 条后自动化永久停摆；且同番号换链重交反复烧额度，违
+  /// 反「按番号去重、已离线跳过不占新额度」定版）。
+  /// submittedTotal 只作累计统计展示，不再当门。
   final int quotaCap;
 
   /// 旧重试上限（保留参数兼容）：2026-12-15 用户令多磁力
@@ -470,6 +500,10 @@ class MpAutoOfflineEngine {
     // 会被叫多次（先交存量、轮询失败换磁力、查新分批交），
     // 同一条磁力一轮只交一次；换到的新磁力同轮可立即交。
     final attemptedThisRun = <String>{};
+
+    // 本轮已调过 ingest 的任务 id：pending 重试不与本轮刚
+    // 入库的那次重复调（下轮再重试）。
+    final ingestAttemptedThisRun = <String>{};
 
     // 任务有没有后续磁力来源（番号订阅/订阅建的任务）：
     // 有来源的池里磁力全试完也不落失败，等新磁力出现自动
@@ -532,9 +566,15 @@ class MpAutoOfflineEngine {
           if (_isDeleted(t)) break;
           final fp = offlineLinkFingerprint(t.link);
           if (!attemptedThisRun.add('${t.id}|$fp')) break;
-          if (submittedTotal >= quotaCap) {
+          // 在途额度（D25）：只数当前离线中的任务（按任务
+          // 去重，同番号只有一个任务行）；已入库/已离线的不
+          // 占额度，终身累计再高也不挡新提交。
+          final inFlight = tasks
+              .where((e) => e.status == MpTaskStatus.offlining)
+              .length;
+          if (inFlight >= quotaCap) {
             t = t.copyWith(
-              message: '离线额度已达上限 $quotaCap，暂停提交',
+              message: '离线在途已达上限 $quotaCap，暂停提交',
               updatedMs: _now().millisecondsSinceEpoch,
             );
             tasks[i] = t;
@@ -692,17 +732,34 @@ class MpAutoOfflineEngine {
           try {
             cleaned = await cleanAds(t);
           } catch (_) {}
+          // 先落盘 ingested+ingestPending 再调 ingest（D27）：
+          // ingest（刮削触发/TG 通知/云端回报）失败或进程被
+          // 杀，标记还在账本里，下轮 runOnce 重试，不再吞掉
+          // 永不重试。成功才清标记落盘。
           t = t.copyWith(
             status: MpTaskStatus.ingested, adCleaned: cleaned,
+            ingestPending: true, ingestAttempts: 0,
             message: cleaned > 0 ? '已入库，清广告 $cleaned 个' : '已入库',
             updatedMs: _now().millisecondsSinceEpoch,
           );
           tasks[i] = t;
           ingested++;
           await persist();
+          ingestAttemptedThisRun.add(t.id);
           try {
             await ingest(t);
-          } catch (_) {}
+            t = t.copyWith(ingestPending: false);
+            tasks[i] = t;
+            await persist();
+          } catch (_) {
+            t = t.copyWith(
+              ingestAttempts: 1,
+              message: '${t.message}，入库通知待重试',
+              updatedMs: _now().millisecondsSinceEpoch,
+            );
+            tasks[i] = t;
+            await persist();
+          }
         } else if (poll == 'failed' || poll.startsWith('failed:')) {
           final reason = poll.length > 7 ? poll.substring(7).trim() : '';
           final reasonText = reason.isEmpty ? '' : '（$reason）';
@@ -745,9 +802,51 @@ class MpAutoOfflineEngine {
       }
     }
 
+    // 入库后续待重试（D27）：上轮 ingest 失败/进程被杀留
+    // 下的 ingested+pending 任务，本轮再调 ingest（收集器
+    // 按番号去重、重刮幂等，不重复发通知）；封顶 10 次后
+    // 停重试并明示，不无限刷。
+    Future<void> retryIngestPending() async {
+      for (var i = 0; i < tasks.length; i++) {
+        var t = tasks[i];
+        if (_isDeleted(t)) continue;
+        if (t.status != MpTaskStatus.ingested || !t.ingestPending) {
+          continue;
+        }
+        if (ingestAttemptedThisRun.contains(t.id)) continue;
+        if (t.ingestAttempts >= 10) {
+          t = t.copyWith(
+            ingestPending: false,
+            message: '${t.message}（入库通知重试 10 次未成，已停）',
+            updatedMs: _now().millisecondsSinceEpoch,
+          );
+          tasks[i] = t;
+          await persist();
+          continue;
+        }
+        ingestAttemptedThisRun.add(t.id);
+        try {
+          await ingest(t);
+          t = t.copyWith(
+            ingestPending: false,
+            message: t.message.replaceAll('，入库通知待重试', ''),
+            updatedMs: _now().millisecondsSinceEpoch,
+          );
+        } catch (_) {
+          t = t.copyWith(
+            ingestAttempts: t.ingestAttempts + 1,
+            updatedMs: _now().millisecondsSinceEpoch,
+          );
+        }
+        tasks[i] = t;
+        await persist();
+      }
+    }
+
     // 先交已有磁力的等待任务、再轮询、轮询失败的本轮立即
     // 重交，最后才订阅查新——查新再慢也堵不住等待队列
     // （2026-12-15 用户截图订阅 189、等待 29 全卡重试）。
+    await retryIngestPending();
     await submitWaiting();
     await pollOfflining();
     await submitWaiting();

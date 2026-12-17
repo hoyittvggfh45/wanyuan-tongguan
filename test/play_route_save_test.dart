@@ -117,14 +117,50 @@ void main() {
       );
     });
 
-    test('原线路不在只退同来源（在线存的 AV01 没了退 123AV，不落本地/网盘）', () {
+    test('D31 原线路不在不串站（在线存的 AV01 没了不退 123AV）', () {
       final withoutAv01 = [candidates[0], candidates[1], candidates[3]];
       expect(
         pickSavedPlayRouteIndex(
           withoutAv01,
-          PlayRouteRecord.of(routeId: 'dart-av01'),
+          PlayRouteRecord.of(routeId: 'dart-av01', label: 'AV01'),
         ),
-        2,
+        -1,
+      );
+    });
+
+    test('D31 同站换形态可退（py-av01 认 AV01 同站）', () {
+      expect(
+        pickSavedPlayRouteIndex(
+          [
+            candidates[0],
+            PlayRouteRecord.of(routeId: 'py-av01', label: 'AV01'),
+            candidates[3],
+          ],
+          PlayRouteRecord.of(routeId: 'dart-av01', label: 'AV01'),
+        ),
+        1,
+      );
+    });
+
+    test('D31 网盘只退同家（115 没了不退 PikPak）', () {
+      expect(
+        pickSavedPlayRouteIndex(
+          [
+            PlayRouteRecord.of(routeId: 'cloud-pikpak', label: 'PikPak网盘'),
+          ],
+          PlayRouteRecord.of(routeId: 'cloud-pan115', label: '115网盘'),
+        ),
+        -1,
+      );
+      expect(
+        pickSavedPlayRouteIndex(
+          [
+            PlayRouteRecord.of(routeId: 'cloud-pikpak', label: 'PikPak网盘'),
+            PlayRouteRecord.of(routeId: 'pan115-magnet', label: '115网盘'),
+          ],
+          PlayRouteRecord.of(routeId: 'cloud-pan115', label: '115网盘'),
+        ),
+        1,
       );
     });
 

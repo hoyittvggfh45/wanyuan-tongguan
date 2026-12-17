@@ -377,22 +377,61 @@ String episodeNameWithoutRoute(String title, String routeId) {
   return name.startsWith(prefix) ? name.substring(prefix.length).trim() : name;
 }
 
+/// 线路 id 里的站点身份：dart-av01 / py-xxx / xsite-xxx 的
+/// 前缀后段就是站 id；认不出的形态（影视站 flag 线路名等）
+/// 回空串——身份不明不许拿来判同站。
+String playRouteSiteIdOf(String routeId) {
+  final id = normalizePlayRouteId(routeId).trim().toLowerCase();
+  for (final prefix in const ['dart-', 'py-', 'xsite-']) {
+    if (id.startsWith(prefix) && id.length > prefix.length) {
+      return id.substring(prefix.length);
+    }
+  }
+  return '';
+}
+
 /// 在候选线路里挑保存的那条：先认原线路 id（缓存前缀剥掉后
-/// 比），原线路不在了只在**同来源**里退第一条，绝不跨来源
-/// 串线（本地存的不会落到网盘/在线，网盘存的不会落到在线）。
-/// 一条同来源都没有回 -1，调用方走既有竞速/池序。
+/// 比、来源须一致），原线路不在了只在**同来源且同站/同网
+/// 盘**里退，绝不跨来源串线、也不在同来源里串站（D31：旧
+/// 口径在线存的 AV01 没了就退第一条在线 123AV，等于换了个
+/// 站播；网盘存的 115 没了退 PikPak 同理）。本地线路同属
+/// 本地库池，序号漂移可退第一条本地。退无可退回 -1，调用
+/// 方走既有竞速/池序。
 int pickSavedPlayRouteIndex(
   List<PlayRouteRecord> candidates,
   PlayRouteRecord? saved,
 ) {
   if (saved == null || saved.isEmpty) return -1;
   for (var i = 0; i < candidates.length; i++) {
-    if (normalizePlayRouteId(candidates[i].routeId) == saved.routeId) {
+    if (candidates[i].origin == saved.origin &&
+        normalizePlayRouteId(candidates[i].routeId) == saved.routeId) {
       return i;
     }
   }
   for (var i = 0; i < candidates.length; i++) {
-    if (candidates[i].origin == saved.origin) return i;
+    final candidate = candidates[i];
+    if (candidate.origin != saved.origin) continue;
+    switch (saved.origin) {
+      case PlayRouteOrigin.local:
+        return i;
+      case PlayRouteOrigin.cloud:
+        final provider = cloudProviderOfPlayLine(routeId: saved.routeId);
+        if (provider.isNotEmpty &&
+            cloudProviderOfPlayLine(routeId: candidate.routeId) == provider) {
+          return i;
+        }
+      case PlayRouteOrigin.online:
+        final site = playRouteSiteIdOf(saved.routeId);
+        if (site.isNotEmpty &&
+            playRouteSiteIdOf(candidate.routeId) == site) {
+          return i;
+        }
+        // id 形态变了但展示名还是同一站：认名字同站。
+        if (saved.label.trim().isNotEmpty &&
+            candidate.label.trim() == saved.label.trim()) {
+          return i;
+        }
+    }
   }
   return -1;
 }

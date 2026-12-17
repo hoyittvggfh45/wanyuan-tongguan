@@ -679,7 +679,10 @@ class _MpAutoOfflinePageState extends State<MpAutoOfflinePage> {
                     ] else ...[
                       Row(
                         children: [
-                          Text('累计提交 ${_store.submittedTotal}/1500'),
+                          Text(
+                            '离线在途 ${_store.tasks.where((t) => t.status == MpTaskStatus.offlining).length}/1500'
+                            ' · 累计提交 ${_store.submittedTotal}',
+                          ),
                           const Spacer(),
                           if (tasks.isNotEmpty)
                             TextButton.icon(

@@ -9,14 +9,15 @@
 /// 小字，不弹窗、不挡播放。
 ///
 /// 防重复三道闸（自动化不浪费配额的关键）：
-/// 1. 一次打开只跑一轮（页面侧 [_autoOfflineTried] 守卫），
-///    本单元 run 本身也只提交一条；
-/// 2. 同一部片只交**一条最优链接**：下载区那几行多是同一
-///    部片的不同形态（直链/磁力/.torrent 名），优选规则见
-///    [pickBestOfflineLink]；
-/// 3. 提交前先查：本地指纹表交过 → 跳过；115 离线任务里
-///    已有（infohash 或任务名番号命中）→ 跳过；网盘里已按
-///    番号找到成品文件 → 跳过。
+/// 1. 一次打开只跑一轮（页面侧 [_autoOfflineTried] 守卫）；
+/// 2. 同一部片按优选序逐条交、交成即停（D28 定版多磁力逐
+///    条切换直到成功：旧口径只交最优一条，提交被拒就报失
+///    败，池里其余磁力永远轮不到）；名额/限流/登录类瞬时
+///    拒绝不换链（换了也撞同一堵墙、还烧池），链接本身无
+///    效/原因不明才换下一条；
+/// 3. 提交前先查：本地指纹表交过 → 跳过该条；115 离线任务
+///    里已有（infohash 或任务名番号命中）→ 跳过；网盘里已
+///    按番号找到成品文件 → 跳过。
 library;
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -118,6 +119,62 @@ OfflineLinkCandidate? pickBestOfflineLink(List<OfflineLinkCandidate> links) {
     }
   }
   return best;
+}
+
+/// 全部可提交候选按优选序排好（[pickBestOfflineLink] 同口
+/// 径：形态→正片名→原序），同指纹只留第一条。逐条换链
+/// （D28）按这个序交，交成即停。
+List<OfflineLinkCandidate> rankedOfflineLinks(
+  List<OfflineLinkCandidate> links,
+) {
+  final indexed = <(int, OfflineLinkCandidate)>[
+    for (var i = 0; i < links.length; i++)
+      if (offlineLinkSubmittable(offlineLinkKindOf(links[i].url)))
+        (i, links[i]),
+  ];
+  int videoRank(OfflineLinkCandidate link) =>
+      (offlineNameLooksLikeVideo(link.name) ||
+              offlineNameLooksLikeVideo(ed2kFileNameOf(link.url)))
+          ? 0
+          : 1;
+  indexed.sort((a, b) {
+    final byKind = _offlineKindRank(
+      offlineLinkKindOf(a.$2.url),
+    ).compareTo(_offlineKindRank(offlineLinkKindOf(b.$2.url)));
+    if (byKind != 0) return byKind;
+    final byVideo = videoRank(a.$2).compareTo(videoRank(b.$2));
+    if (byVideo != 0) return byVideo;
+    return a.$1.compareTo(b.$1);
+  });
+  final seen = <String>{};
+  return [
+    for (final entry in indexed)
+      if (seen.add(offlineLinkFingerprint(entry.$2.url))) entry.$2,
+  ];
+}
+
+/// 提交失败是不是「等一等就好」的瞬时墙（名额/额度/限流/
+/// 登录/网络）：这类不换链——其余磁力交上去撞同一堵墙，
+/// 还把好磁力误记失败。与 mp 自动化同口径关键词。
+bool autoOfflineFailureIsTransient(String message) {
+  final m = message.toLowerCase();
+  return [
+    '额度', '配额', '上限', '任务数', '任务过多', '过多', '频繁',
+    '限流', '繁忙', '登录', '登陆', '空间不足', '容量不足',
+    '稍后', '请重试', '网络', '超时', '连接', '服务器', '维护',
+    'quota', 'limit', 'too many', 'rate', 'concurrent',
+    'timeout', 'socket', 'connection', 'unavailable', '429',
+    '502', '503',
+  ].any(m.contains);
+}
+
+/// 提交失败是不是「任务已在离线列表」：算已交，不换链。
+bool autoOfflineFailureIsDuplicate(String message) {
+  final m = message.toLowerCase();
+  return [
+    '已存在', '重复', '已添加', '已经添加', '已在离线',
+    'already', 'duplicate',
+  ].any(m.contains);
 }
 
 /// 已提交链接指纹：磁力认 infohash（同一片换个磁力写法也
@@ -240,13 +297,14 @@ class ActressAutoOffline {
     if (!enabled) {
       return const AutoOfflineResult(AutoOfflineOutcome.disabled);
     }
-    final best = pickBestOfflineLink(links);
-    if (best == null) {
+    final ranked = rankedOfflineLinks(links);
+    if (ranked.isEmpty) {
       return const AutoOfflineResult(
         AutoOfflineOutcome.unsupported,
         message: unsupportedMessage,
       );
     }
+    final best = ranked.first;
     bool loggedIn;
     try {
       loggedIn = await isLoggedIn();
@@ -260,54 +318,92 @@ class ActressAutoOffline {
         chosenUrl: best.url,
       );
     }
-    final fingerprint = offlineLinkFingerprint(best.url);
-    if (await _check(() => wasSubmitted(fingerprint))) {
-      return AutoOfflineResult(
-        AutoOfflineOutcome.alreadySubmitted,
-        message: alreadySubmittedMessage,
-        chosenUrl: best.url,
-      );
-    }
-    final infoHash = pan115InfoHashOf(best.url);
-    if (await _check(() => taskExists(code, infoHash))) {
-      await _mark(fingerprint);
-      return AutoOfflineResult(
-        AutoOfflineOutcome.alreadyInTasks,
-        message: alreadyInTasksMessage,
-        chosenUrl: best.url,
-      );
-    }
+    // 盘里已有成品：整部跳过（与具体哪条链无关，只查一次）。
     if (code.isNotEmpty && await _check(() => driveHasFile(code))) {
-      await _mark(fingerprint);
+      await _mark(offlineLinkFingerprint(best.url));
       return AutoOfflineResult(
         AutoOfflineOutcome.alreadyInDrive,
         message: alreadyInDriveMessage,
         chosenUrl: best.url,
       );
     }
-    try {
-      final result = await submit(best.url);
-      if (result.ok) {
+    // 逐条换链直到交成（D28）：指纹交过的跳过该条继续下一
+    // 条（旧口径最优条交过就整部判已提交、其余链永不试）；
+    // 任务里已有的认已交；瞬时墙停手不烧池；其余失败换下
+    // 一条。尝试上限防候选池过大时连环轰接口。
+    const maxAttempts = 20;
+    var attempts = 0;
+    var sawAlreadySubmitted = false;
+    var lastFailure = '';
+    var lastUrl = best.url;
+    for (final candidate in ranked) {
+      if (attempts >= maxAttempts) break;
+      final fingerprint = offlineLinkFingerprint(candidate.url);
+      if (await _check(() => wasSubmitted(fingerprint))) {
+        sawAlreadySubmitted = true;
+        continue;
+      }
+      final infoHash = pan115InfoHashOf(candidate.url);
+      if (await _check(() => taskExists(code, infoHash))) {
         await _mark(fingerprint);
         return AutoOfflineResult(
-          AutoOfflineOutcome.submitted,
-          message: submittedMessage,
-          chosenUrl: best.url,
+          AutoOfflineOutcome.alreadyInTasks,
+          message: alreadyInTasksMessage,
+          chosenUrl: candidate.url,
         );
       }
-      // 接口明确回失败又没给原因：通用兜底文案，不静默。
+      attempts++;
+      lastUrl = candidate.url;
+      try {
+        final result = await submit(candidate.url);
+        if (result.ok) {
+          await _mark(fingerprint);
+          return AutoOfflineResult(
+            AutoOfflineOutcome.submitted,
+            message: attempts > 1
+                ? '$submittedMessage（换了 ${attempts - 1} 条链接）'
+                : submittedMessage,
+            chosenUrl: candidate.url,
+          );
+        }
+        lastFailure = result.message.trim().isNotEmpty
+            ? result.message.trim()
+            : MagnetOfflineSubmitter.genericFailureMessage;
+      } catch (e) {
+        lastFailure = MagnetOfflineSubmitter.failureMessageOf(e);
+      }
+      if (autoOfflineFailureIsDuplicate(lastFailure)) {
+        await _mark(fingerprint);
+        return AutoOfflineResult(
+          AutoOfflineOutcome.alreadyInTasks,
+          message: alreadyInTasksMessage,
+          chosenUrl: candidate.url,
+        );
+      }
+      if (autoOfflineFailureIsTransient(lastFailure)) {
+        return AutoOfflineResult(
+          AutoOfflineOutcome.failed,
+          message: lastFailure,
+          chosenUrl: candidate.url,
+        );
+      }
+      // 这条链不行：换下一条继续（不记指纹——失败链下次打开
+      // 还可再试，服务端状态可能已变；防重复靠任务查重闸）。
+    }
+    if (attempts == 0 && sawAlreadySubmitted) {
       return AutoOfflineResult(
-        AutoOfflineOutcome.failed,
-        message: MagnetOfflineSubmitter.genericFailureMessage,
-        chosenUrl: best.url,
-      );
-    } catch (e) {
-      return AutoOfflineResult(
-        AutoOfflineOutcome.failed,
-        message: MagnetOfflineSubmitter.failureMessageOf(e),
+        AutoOfflineOutcome.alreadySubmitted,
+        message: alreadySubmittedMessage,
         chosenUrl: best.url,
       );
     }
+    return AutoOfflineResult(
+      AutoOfflineOutcome.failed,
+      message: lastFailure.isEmpty
+          ? MagnetOfflineSubmitter.genericFailureMessage
+          : lastFailure,
+      chosenUrl: lastUrl,
+    );
   }
 
   /// 查重护栏：超时/异常一律当「没有」，不挡提交、不崩。

@@ -7,6 +7,7 @@ import 'package:fqapp/cloud_drive/cloud_drive_models.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/models/media_item.dart' hide Episode;
 import 'package:fqapp/pages/kernel_player_page.dart';
+import 'package:fqapp/pages/mdk_player_page.dart';
 import 'package:fqapp/pages/mpv_player_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/drama_playback.dart';
@@ -289,6 +290,39 @@ void main() {
       await tester.pump();
       expect(find.byType(PlayerPage), findsOneWidget);
       expect(find.byType(MpvPlayerPage), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets('D37 强制 MPV 切 MDK 带目标内核，不靠偏好兜底', (tester) async {
+      debugPlatformIsAndroidOverride = true;
+      // 偏好停在 EXO：旧口径 _replaceWith 丢 forceKernel，切 MDK
+      // 会按偏好落回 EXO 页。
+      PlayerPreferences.kernel.value = PlaybackKernel.exo;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: KernelPlayerPage(
+            bookId: 'b1',
+            title: '测试剧',
+            eps: _eps(),
+            startIndex: 0,
+            historyStore: _FakeStore(),
+            contentLoader: (_) async => {
+              'video_url': 'https://example.invalid/v.mp4',
+            },
+            forceKernel: PlaybackKernel.mpv,
+          ),
+        ),
+      );
+      await tester.pump();
+      final mpvPage = tester.widget<MpvPlayerPage>(
+        find.byType(MpvPlayerPage),
+      );
+      mpvPage.onSwitchToMdk!(0, null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(MdkPlayerPage), findsOneWidget);
+      expect(find.byType(PlayerPage), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 10));
     });

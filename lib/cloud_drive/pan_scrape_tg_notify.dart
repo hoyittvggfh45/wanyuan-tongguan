@@ -15,8 +15,11 @@
 /// - 设置开关默认开可关（PanScrapeSettings.tgNotifyGroup，
 ///   喂入时由队列按当前设置判）；未绑定 TG 身份服务端
 ///   验凭证不过不发，壳侧无凭证直接不发；
-/// - 发送失败不重试刷屏、不挡刮削：本批丢弃但不记账，
-///   下次同条目真刮成还会再报。
+/// - 发送失败回队退避重试（D27：旧口径本批直接丢弃、只
+///   指望「下次同条目真刮成再报」，但已入库条目重刮是缓
+///   存命中不再喂入，通知就此丢失）：失败批次合并回
+///   pending，按重试次数退避再发，封顶后丢弃不记账；
+///   不挡刮削。
 library;
 
 import 'dart:async';
@@ -134,9 +137,17 @@ class PanScrapeTgNotify {
     PanScrapeNotifySender? sender,
     this.window = const Duration(seconds: 90),
     this.maxBatch = 20,
+    this.retryBaseDelay = const Duration(seconds: 30),
+    this.maxSendAttempts = 5,
     Future<SharedPreferences> Function()? prefsProvider,
   }) : _sender = sender ?? _defaultSender,
        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
+
+  /// 发送失败的退避基数：第 n 次失败等 retryBaseDelay*n 再发。
+  final Duration retryBaseDelay;
+
+  /// 一批最多发送尝试次数，超了丢弃（不记账）。
+  final int maxSendAttempts;
 
   static final PanScrapeTgNotify instance = PanScrapeTgNotify();
 
@@ -154,6 +165,9 @@ class PanScrapeTgNotify {
   Timer? _timer;
   bool _flushing = false;
   Set<String>? _notified;
+
+  /// 连续发送失败次数（成功清零），驱动退避与封顶。
+  int _sendFailures = 0;
 
   static Future<bool> _defaultSender(List<PanScrapeNotifyItem> items) =>
       TgGroupAuth.instance.notifyScrapeIngest([
@@ -220,20 +234,42 @@ class PanScrapeTgNotify {
     for (final item in batch) {
       _pending.remove(item.dedupeKey);
     }
+    var sent = false;
     try {
-      final ok = await _sender(batch);
-      if (ok) {
+      sent = await _sender(batch);
+      if (sent) {
+        _sendFailures = 0;
         final notified = await _loadNotified();
         notified.addAll(batch.expand((e) => [e.itemKey, e.dedupeKey]));
         await _saveNotified();
       }
     } catch (_) {
-      // 发失败不记账、不重试刷屏。
+      sent = false;
     } finally {
       _flushing = false;
-      if (_pending.isNotEmpty) {
-        _timer ??= Timer(window, () => unawaited(flush()));
+    }
+    if (!sent) {
+      // 失败回队（D27）：与攒批中同作新条目合并，退避重试；
+      // 封顶后丢弃不记账（服务端长期不可用不无限刷）。
+      _sendFailures++;
+      if (_sendFailures < maxSendAttempts) {
+        for (final item in batch) {
+          final existing = _pending[item.dedupeKey];
+          _pending[item.dedupeKey] = existing == null
+              ? item
+              : item.mergedWith(existing);
+        }
+        _timer?.cancel();
+        _timer = Timer(
+          retryBaseDelay * _sendFailures,
+          () => unawaited(flush()),
+        );
+        return;
       }
+      _sendFailures = 0;
+    }
+    if (_pending.isNotEmpty) {
+      _timer ??= Timer(window, () => unawaited(flush()));
     }
   }
 }

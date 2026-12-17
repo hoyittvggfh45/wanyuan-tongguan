@@ -130,12 +130,17 @@ class KernelPlayerPage extends StatelessWidget {
   }
 
   /// 以全量原始参数重建本门面并替换当前路由：切核时当前集与位
-  /// 置由来源页带回，注入一件不丢。
+  /// 置由来源页带回，注入一件不丢。目标内核必须显式带上
+  /// （[targetKernel]）：旧口径只带 forceExo、把 forceKernel
+  /// 丢掉，切核结果全靠来源页刚写进的偏好兜底——强制 MPV
+  /// 打开的会话（ISO/镜像）切 MDK 时偏好写盘失败/被并发改
+  /// 写就会切回偏好内核而不是 MDK（D37）。
   void _replaceWith(
     BuildContext context,
     int episodeIndex,
     Duration? position, {
     required bool forceExo,
+    PlaybackKernel? targetKernel,
   }) {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
@@ -166,6 +171,9 @@ class KernelPlayerPage extends StatelessWidget {
           downloader: downloader,
           store: store,
           forceExo: forceExo,
+          // 切到指定内核带目标内核；切回 EXO 保留原 forceKernel
+          // （forceExo 优先，本次仍走 EXO，后续切核不丢强制语义）。
+          forceKernel: targetKernel ?? forceKernel,
         ),
       ),
     );
@@ -203,6 +211,7 @@ class KernelPlayerPage extends StatelessWidget {
           episodeIndex,
           position,
           forceExo: false,
+          targetKernel: PlaybackKernel.mdk,
         ),
         onSourceFailed: onSourceFailed,
         // 红果弹幕（运维三件批件二）：与 EXO 页同一份取数闭包，
@@ -230,11 +239,13 @@ class KernelPlayerPage extends StatelessWidget {
           position,
           forceExo: true,
         ),
+        // MDK 页切核只会切到 MPV（切 EXO 走 onFallbackToExo）。
         onSwitchKernel: (episodeIndex, position) => _replaceWith(
           context,
           episodeIndex,
           position,
           forceExo: false,
+          targetKernel: PlaybackKernel.mpv,
         ),
         onSourceFailed: onSourceFailed,
       );

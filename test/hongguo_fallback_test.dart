@@ -30,6 +30,26 @@ void main() {
     test('只留文字与数字', () {
       expect(normalizeDramaTitle('Long Love 星辰 - 2024'), 'longlove星辰2024');
     });
+
+    test('D13 季号不剥、中文数字归一（不串季）', () {
+      expect(normalizeDramaTitle('闪婚老公是首富 第2季'), '闪婚老公是首富第2季');
+      expect(normalizeDramaTitle('闪婚老公是首富 第二季'), '闪婚老公是首富第2季');
+      expect(normalizeDramaTitle('闪婚老公是首富 第2季第3集'), '闪婚老公是首富第2季');
+      expect(
+        normalizeDramaTitle('闪婚老公是首富 第2季'),
+        isNot(normalizeDramaTitle('闪婚老公是首富')),
+      );
+      expect(dramaSeasonConflicts('闪婚老公是首富第2季', '闪婚老公是首富'), isTrue);
+      expect(dramaSeasonConflicts('闪婚老公是首富第1季', '闪婚老公是首富'), isFalse);
+      expect(
+        titleSimilarity('闪婚老公是首富第2季', '闪婚老公是首富第1季'),
+        0,
+      );
+      expect(
+        titleSimilarity('闪婚老公是首富第二季', '闪婚老公是首富第2季'),
+        1,
+      );
+    });
   });
 
   group('剧名相似度', () {
@@ -86,6 +106,21 @@ void main() {
       );
     });
 
+    test('D12 总预算封顶：搜索慢耗尽预算不再发详情/取流', () async {
+      HongguoFallback.clearSeriesCacheForTests();
+      final client = _SlowHongguoClient();
+      final watch = Stopwatch()..start();
+      final source = await HongguoFallback(
+        client: client,
+        totalBudget: const Duration(milliseconds: 300),
+      ).resolve(seriesTitle: '分家被赶出门，我捞空大海养妻女', episodeIndex: 0);
+      watch.stop();
+      expect(source, isNull);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(client.detailCalls, 0);
+      expect(client.playCalls, 0);
+    });
+
     test('主线成功不问红果', () async {
       final source = await episodeSourceWithHongguoFallback(
         primary: () async => const EpisodeSource('https://a/b.mp4'),
@@ -119,4 +154,27 @@ class _FakeHongguoClient extends DramaSiteContentClient {
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async =>
       const DramaPlaySource(url: 'https://cdn.example/ep1.mp4');
+}
+
+class _SlowHongguoClient extends _FakeHongguoClient {
+  int detailCalls = 0;
+  int playCalls = 0;
+
+  @override
+  Future<List<DramaSiteItem>> search(String query) async {
+    await Future<void>.delayed(const Duration(seconds: 5));
+    return super.search(query);
+  }
+
+  @override
+  Future<DramaSiteDetail> detail(String seriesId) async {
+    detailCalls++;
+    return super.detail(seriesId);
+  }
+
+  @override
+  Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async {
+    playCalls++;
+    return super.playSource(episode);
+  }
 }

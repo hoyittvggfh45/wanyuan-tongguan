@@ -57,7 +57,7 @@ void main() {
     expect(batches.single.length, 2);
   });
 
-  test('发送失败不记账，下次可再报', () async {
+  test('D27 发送失败回队自动重试，不用等下次再报', () async {
     var ok = false;
     final batches = <List<PanScrapeNotifyItem>>[];
     final notify = PanScrapeTgNotify(
@@ -66,10 +66,17 @@ void main() {
         return ok;
       },
       window: const Duration(hours: 1),
+      retryBaseDelay: const Duration(milliseconds: 10),
     );
     await notify.offer(item('a|1'));
     await notify.flush();
+    expect(batches.length, 1);
+    // 不再 offer：退避到点自动重发同一批。
     ok = true;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(batches.length, 2);
+    expect(batches.last.single.itemKey, 'a|1');
+    // 成功记账后不再报。
     await notify.offer(item('a|1'));
     await notify.flush();
     expect(batches.length, 2);
