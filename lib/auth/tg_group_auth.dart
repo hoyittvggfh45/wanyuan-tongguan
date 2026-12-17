@@ -898,7 +898,7 @@ class TgGroupAuth {
       return false;
     }
     _packageClaimLastTrySec = nowSec;
-    packageAuthHint.value = '检测到个人版安装包，正在自动鉴权（免输入）…';
+    packageAuthHint.value = '正在自动鉴权（免输入）…';
     final res = await _post('/bind/claim-package', {
       'device_id': await deviceId(),
       'package_token': token,
@@ -931,16 +931,17 @@ class TgGroupAuth {
       _packageClaimDead = true;
       packageAuthHint.value = switch (reason) {
         'already_bound' =>
-          '这个个人包的账号已绑定其他设备：私聊机器人点「软件下载」确认换设备后重新下载个人版，或填注册 ID 验证。',
-        'cert_mismatch' => '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」用你的专属证书重新下载。',
-        'not_member' => '个人包账号不在鸿蒙群内，进群后私聊机器人重新下载个人版。',
-        'expired_package' => '个人包鉴权标识已过期，私聊机器人重新下载个人版即可免输入。',
-        'used_package' => '个人包鉴权标识已被使用，私聊机器人重新下载个人版。',
-        _ => '个人包鉴权标识无效，私聊机器人重新下载个人版，或填注册 ID 验证。',
+          '这个包的账号已绑定其他设备：点「一键自动注册」在机器人面板确认换设备后重新绑定，或填注册 ID 验证。',
+        'cert_mismatch' =>
+          '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」下官方版，打开自动注册绑定。',
+        'not_member' => '账号不在鸿蒙群内，进群后点「一键自动注册」重新绑定。',
+        'expired_package' => '包内鉴权标识已过期，点「一键自动注册」自动注册绑定即可。',
+        'used_package' => '包内鉴权标识已被使用，点「一键自动注册」自动注册绑定即可。',
+        _ => '包内鉴权标识无效，点「一键自动注册」自动注册，或填注册 ID 验证。',
       };
     } else {
       packageAuthHint.value =
-          '个人包自动鉴权暂时没通（网络/服务器忙），会自动重试；也可以填注册 ID 验证。';
+          '自动鉴权暂时没通（网络/服务器忙），会自动重试；也可以点「一键自动注册」或填注册 ID 验证。';
     }
     return false;
   }

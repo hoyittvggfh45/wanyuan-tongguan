@@ -6,18 +6,35 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'tg_group_auth.dart';
 
-/// TG 鉴权绑定页（2026-12-12 用户令）：机器人发注册 ID、软件填。
+/// TG 鉴权绑定页（恢复原方式，2026-12-17 用户令）：打开软件
+/// 未绑定即自动走一键自动注册——带本机 device_id 打开机器人
+/// 面板，面板里自动绑定，回来轮询自动解锁；机器人只负责下载
+/// 官方签名整包，不再签名出个人包。手动注册 ID 保留兜底。
 ///
 /// 分步说明 + 注册 ID 输入框 + 2 分钟退出倒计时明示。未验证通过时
 /// 倒计时走完 App 直接退出，验证通过倒计时消失。
 class TgGroupAuthPage extends StatefulWidget {
-  const TgGroupAuthPage({super.key});
+  const TgGroupAuthPage({super.key, this.launchUriOverride});
+
+  /// 单测注入：替掉真跳 Telegram 的 launchUrl，断言自动注册
+  /// 带 device_id 打开机器人面板且每进程只自动跳一次。
+  @visibleForTesting
+  final Future<bool> Function(Uri uri)? launchUriOverride;
+
+  /// 本进程是否已自动跳过一次 TG 注册：防鉴权页重建/状态反复
+  /// 把用户反复拽去 Telegram。自动跳失败不重试自动跳，手动
+  /// 「一键自动注册」按钮保留，用户自己点照常能跳。
+  static bool _autoLaunchedThisProcess = false;
+
+  @visibleForTesting
+  static void resetAutoLaunchForTest() => _autoLaunchedThisProcess = false;
 
   @override
   State<TgGroupAuthPage> createState() => _TgGroupAuthPageState();
 }
 
-class _TgGroupAuthPageState extends State<TgGroupAuthPage> {
+class _TgGroupAuthPageState extends State<TgGroupAuthPage>
+    with WidgetsBindingObserver {
   final _regIdController = TextEditingController();
   bool _busy = false;
   String? _hint;
@@ -33,15 +50,46 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     TgGroupAuth.instance.fetchLatestUpdate();
+    TgGroupAuth.instance.state.addListener(_maybeAutoRegister);
     _scheduleAutoCheck();
+    // 打开软件自动注册（原方式）：鉴权页一打开、未绑定就自动
+    // 带 device_id 跳机器人面板绑定，不用先点按钮。首帧后触发，
+    // 让鉴权页先露出来说明去向；每进程只自动跳一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoRegister());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    TgGroupAuth.instance.state.removeListener(_maybeAutoRegister);
     _autoTimer?.cancel();
     _regIdController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从 Telegram 面板绑完切回软件：立即复查自动解锁，
+    // 不等下一轮 5 秒轮询（后台时定时器可能被系统暂停）。
+    if (state == AppLifecycleState.resumed) {
+      unawaited(TgGroupAuth.instance.checkNow());
+      _scheduleAutoCheck();
+    }
+  }
+
+  /// 未绑定/锁定且本进程还没自动跳过：自动走一键自动注册。
+  /// 已解锁/未启用不跳；自动跳过一次后状态再变也不重复跳，
+  /// 失败保留手动按钮与手动注册 ID 兜底。
+  void _maybeAutoRegister() {
+    if (!mounted || TgGroupAuthPage._autoLaunchedThisProcess) return;
+    final auth = TgGroupAuth.instance;
+    if (!auth.enforced) return;
+    final state = auth.state.value;
+    if (state != TgAuthState.unbound && state != TgAuthState.locked) return;
+    TgGroupAuthPage._autoLaunchedThisProcess = true;
+    unawaited(_autoRegister());
   }
 
   void _scheduleAutoCheck() {
@@ -73,13 +121,18 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage> {
     final uri = tgAuthAutoBindUri(deviceId);
     var opened = false;
     try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      opened = widget.launchUriOverride != null
+          ? await widget.launchUriOverride!(uri)
+          : await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
       opened = false;
     }
     if (!mounted) return;
     if (!opened) {
-      setState(() => _hint = '打不开 Telegram，确认已装 TG 后再点一次。');
+      setState(
+        () => _hint = '自动打开 Telegram 没成功：确认已装 TG 后点下面'
+            '「一键自动注册」再试，或手动填注册 ID 验证。',
+      );
       return;
     }
     setState(() {
@@ -153,8 +206,8 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage> {
                   );
                 },
               ),
-              // 个人版安装包自动鉴权状态（机器人下载注入标识）：
-              // 有标识才显，普通包不占位。
+              // 旧个人包兼容状态（已装个人包的标识 claim 结果）：
+              // 有提示才显，官方整包不占位、不作主口径。
               ValueListenableBuilder<String?>(
                 valueListenable: auth.packageAuthHint,
                 builder: (context, hint, _) => hint == null
@@ -175,11 +228,11 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage> {
               ),
               const SizedBox(height: 16),
               const Text(
-                '绑定说明（照着做，一次即可）：\n'
-                '⓪ 机器人「软件下载」下的个人版安装包已注入鉴权，'
-                '安装打开自动绑定免输入，不用走下面步骤。\n'
-                '① 最快：点下面「一键自动注册」，跳到 Telegram 点一下面板就绑好，'
-                '回来自动解锁——不用复制、不用粘贴注册 ID。\n'
+                '绑定说明（打开软件自动注册，一次即可）：\n'
+                '① 未绑定时软件会自动跳到 Telegram 机器人面板，'
+                '在面板里点一下就绑好，回来自动解锁——不用复制、'
+                '不用粘贴注册 ID。没自动跳过去的点下面'
+                '「一键自动注册」。\n'
                 '② 也可以手动：私聊机器人 $kTgAuthBotUsername 点「直接注册」，'
                 '把注册 ID 复制回下面输入框点验证。\n\n'
                 '之后每次启动自动查在不在鸿蒙群：在群正常用，'

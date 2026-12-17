@@ -107,6 +107,7 @@ void main() {
   setUp(() async {
     signer = TestSigner();
     SharedPreferences.setMockInitialValues({});
+    TgGroupAuthPage.resetAutoLaunchForTest();
     auth.resetForTest();
     AuthGate.instance.resetBootForTest();
     auth.debugEnforcedOverride = true;
@@ -487,6 +488,94 @@ void main() {
     await tester.pump();
     expect(checks, greaterThanOrEqualTo(1));
     expect(auth.state.value, TgAuthState.unlocked);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('打开软件自动注册：未绑定自动带 device_id 跳机器人面板，每进程只跳一次',
+      (tester) async {
+    final device = await auth.deviceId();
+    auth.debugPostOverride = (path, body) async =>
+        {'in_group': false, 'reason': 'unbound'};
+    auth.state.value = TgAuthState.unbound;
+    final launched = <Uri>[];
+    Future<bool> fakeLaunch(Uri uri) async {
+      launched.add(uri);
+      return true;
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
+    );
+    await tester.pump();
+    await tester.pump();
+    // 没点任何按钮就自动跳了，且带本机 device_id 进机器人面板。
+    expect(launched, hasLength(1));
+    expect(launched.single.host, 't.me');
+    expect(launched.single.queryParameters['start'], 'dev_$device');
+    expect(find.textContaining('个人版'), findsNothing);
+    // 鉴权页重建（状态反复/重挂）不重复自动跳 TG。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(launched, hasLength(1));
+    // 手动按钮保留：用户自己点照常能跳。
+    await tester.tap(find.text('一键自动注册（不用填 ID）'));
+    await tester.pump();
+    await tester.pump();
+    expect(launched, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('自动跳 TG 失败：不重试自动跳，手动按钮与注册 ID 兜底保留',
+      (tester) async {
+    auth.debugPostOverride = (path, body) async =>
+        {'in_group': false, 'reason': 'unbound'};
+    auth.state.value = TgAuthState.unbound;
+    var attempts = 0;
+    var succeed = false;
+    Future<bool> fakeLaunch(Uri uri) async {
+      attempts++;
+      return succeed;
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(attempts, 1);
+    expect(find.textContaining('自动打开 Telegram 没成功'), findsOneWidget);
+    expect(find.text('一键自动注册（不用填 ID）'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget); // 手动注册 ID 兜底
+    // 手动再点能重试，成功后进入等待自动绑定。
+    succeed = true;
+    await tester.tap(find.text('一键自动注册（不用填 ID）'));
+    await tester.pump();
+    await tester.pump();
+    expect(attempts, 2);
+    expect(find.textContaining('已打开 Telegram'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('已解锁打开鉴权页不自动跳 TG', (tester) async {
+    auth.state.value = TgAuthState.unlocked;
+    var attempts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TgGroupAuthPage(
+          launchUriOverride: (uri) async {
+            attempts++;
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(attempts, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
