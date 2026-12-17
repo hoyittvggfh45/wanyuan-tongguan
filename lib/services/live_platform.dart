@@ -318,6 +318,12 @@ class LiveRelay {
       return;
     }
     final response = request.response;
+    // 关输出缓冲：HttpResponse 默认 bufferOutput=true，小块攒满
+    // 缓冲（或关流）才发，直播 FLV 块被攒成一坨一坨送到播放器，
+    // 播放器饿一阵涨一阵就是卡顿（2026-12-17 用户报卡顿，
+    // 本地实测默认缓冲 1KB/300ms 的块全攒到关流才到，
+    // 关缓冲逐块即到）。
+    response.bufferOutput = false;
     response.statusCode = upstreamResponse.statusCode;
     response.headers.set(
       HttpHeaders.contentTypeHeader,

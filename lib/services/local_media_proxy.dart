@@ -1204,6 +1204,10 @@ class LocalMediaProxy {
           (upstreamType.startsWith('audio/') ||
               upstreamLength > 4 * 1024 * 1024);
       if (streamMedia && upStatus < 400) {
+        // 关输出缓冲：默认 bufferOutput=true 会把流式块攒满才发，
+        // 播放器饿一阵涨一阵就是卡顿（2026-12-17 用户报卡顿，
+        // 与直播中继同定根，本地实测默认缓冲小块全攒到关流）。
+        response.bufferOutput = false;
         response.statusCode = upStatus;
         if (upstreamType.isNotEmpty) {
           response.headers.set(HttpHeaders.contentTypeHeader, upstreamType);

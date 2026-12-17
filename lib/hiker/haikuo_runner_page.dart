@@ -2229,6 +2229,9 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
       }
       final contentType = resp.headers.contentType;
       if (contentType != null) response.headers.contentType = contentType;
+      // 关输出缓冲：默认 bufferOutput=true 把流式块攒满才发，
+      // 播放一卡一卡（2026-12-17 用户报卡顿，与直播中继同定根）。
+      response.bufferOutput = false;
       await response.addStream(resp);
       await response.close();
     } catch (_) {
