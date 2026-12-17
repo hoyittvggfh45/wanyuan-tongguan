@@ -1202,11 +1202,28 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
+    if (widget.adultMixLoader == null) {
+      // 成人池的影视一路读登记表，冷启首帧站点库还没装载登记完时
+      // 池子只剩核心站，挑一轮全灭就整档空掉（2026-12-17 用户截图
+      // 「暂时没挑到能播的」）。取数前等一程装载+对账（有界，装载
+      // 失败也不挡取数，成人短剧站池不押站点库照样能挑）。
+      try {
+        await SiteLibraryService.instance.ensureLoadedForRead().timeout(
+          const Duration(seconds: 20),
+        );
+        await SourceRegistry.instance.syncSqlSites().timeout(
+          const Duration(seconds: 10),
+        );
+      } catch (_) {}
+      if (!mounted || generation != _adultMixGeneration) return;
+    }
     final entries = await (widget.adultMixLoader?.call() ?? fetchAdultMix());
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
-      _adultMixLoaded = true;
+      // 空结果不记「已取过」：站表/网络恢复后切回本档自动再挑一轮，
+      // 不用等用户手动刷新（旧写法空也置 true，整档永久空态）。
+      _adultMixLoaded = entries.isNotEmpty || _adultMixItems.isNotEmpty;
       if (append && _adultMixItems.isNotEmpty) {
         // 全屏流滑到尾续一批随机站条目，去重后接在后面不跳位。
         final seen = {for (final item in _adultMixItems) item.id};
@@ -1277,7 +1294,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (!mounted || generation != _adultDramaGeneration) return;
     setState(() {
       _adultDramaLoading = false;
-      _adultDramaLoaded = true;
+      // 空结果不记「已取过」，切回本档自动再挑（同混入取数口径）。
+      _adultDramaLoaded = entries.isNotEmpty;
       _adultDramaEntries = entries;
     });
   }

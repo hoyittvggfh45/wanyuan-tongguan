@@ -4,6 +4,8 @@ import 'dart:math';
 import '../models/media_item.dart';
 import '../pages/video_page.dart';
 import 'api_client.dart';
+import 'drama_adult_channel.dart';
+import 'drama_sites.dart';
 import 'site_id_utils.dart';
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
@@ -28,9 +30,11 @@ import 'source_registry.dart';
 /// 一次混入取数的站数：与「影视」区同窗 3 站。
 const int adultMixSiteCount = 3;
 
-/// 一轮最多试的站数：首波 3 站不够 6 条时再试一波（仍随机顺序），
-/// 死站再多也不无限换站。
-const int adultMixSiteAttempts = adultMixSiteCount * 2;
+/// 一轮最多试的站数：八波。成人站死站/CF 盾占比高，全屏流「成人」
+/// 档只出这批条目（不是混入兜底），只试两波（6 站）整档就空掉而
+/// 活站还没轮到（2026-12-17 用户截图「暂时没挑到能播的」）；与成人
+/// 格档同口径试满 24 站仍无结果才回空，死站再多也不无限换站。
+const int adultMixSiteAttempts = adultMixSiteCount * 8;
 
 /// 一轮混入最多留的条目数：3 站 × 2 条。
 const int adultMixMaxEntries = adultMixSiteCount * adultMixItemsPerSite;
@@ -38,9 +42,10 @@ const int adultMixMaxEntries = adultMixSiteCount * adultMixItemsPerSite;
 /// 每站最多留的条目数：3 站 × 2 条 = 一轮最多 6 条混入。
 const int adultMixItemsPerSite = 2;
 
-/// 每站验活时最多试的候选视频数：首分类第 1 页前 4 条里随机挑，
-/// 验活 2 条就停，不把整页都解析一遍。
-const int adultMixVerifyCandidates = 4;
+/// 每站验活时最多试的候选视频数：首分类第 1 页前 6 条里随机挑，
+/// 验活 2 条就停，不把整页都解析一遍。候选太少时单站前几条恰好
+/// 全死（详情无集/取流被墙）就整站陪葬，活片在后面也轮不到。
+const int adultMixVerifyCandidates = 6;
 
 /// 混入步长：每 4 条短剧后插 1 条成人推荐。
 const int adultMixStride = 4;
@@ -82,20 +87,36 @@ class AdultMixEntry {
   final String keyHex;
 }
 
-/// 混入池：只留成人视频站。
+/// 混入池：成人影视站 + 成人短剧站。
 ///
-/// [sites] 是 `visibleFilmZoneSites()` 的结果；这里只做成人/视频筛选——
-/// 在成人登记表里（`isAdultVideoSiteId`）的才是成人站，不在表里的视频站
-/// 不进混入池。
+/// [sites] 是 `visibleFilmZoneSites()` 的结果；影视一路只留成人登记表
+/// 里（`isAdultVideoSiteId`）的视频站。但影视站表整表押在站点库装载
+/// 登记上（核心影视站只有 3 个），站点库装载慢/失败时池子只剩个位数
+/// 站，全屏流「成人」档直接空掉（2026-12-17 用户截图，且同日短剧区
+/// 报内置站点装载失败）。[dramaSites] 是成人短剧站池
+/// （`adultDramaPool()`，登记表硬编码、不押站点库），并进来按裸 id
+/// 去重：成人档本就是成人短剧，短剧站进池名正言顺，站点库没装上
+/// 也还有几十站可挑。
 List<({String id, String name})> adultMixPool(
-  List<({String id, String name, String kind})> sites,
-) => !MidnightGate.activated.value
-    ? const []
-    : [
-        for (final site in sites)
-          if (site.kind == 'video' && isAdultVideoSiteId(site.id))
-            (id: site.id, name: site.name),
-      ];
+  List<({String id, String name, String kind})> sites, {
+  List<DramaSite> dramaSites = const [],
+}) {
+  if (!MidnightGate.activated.value) return const [];
+  final out = <({String id, String name})>[];
+  final seen = <String>{};
+  for (final site in sites) {
+    if (site.kind != 'video' || !isAdultVideoSiteId(site.id)) continue;
+    if (seen.add(adultSiteIdForUnifiedId(site.id))) {
+      out.add((id: site.id, name: site.name));
+    }
+  }
+  for (final site in dramaSites) {
+    if (seen.add(adultSiteIdForUnifiedId(site.id))) {
+      out.add((id: site.id, name: site.name));
+    }
+  }
+  return out;
+}
 
 /// 把混入条目插进短剧列表：每 [stride] 条短剧后插 1 条。
 ///
@@ -142,7 +163,12 @@ Future<List<AdultMixEntry>> fetchAdultMix({
   mapSource,
 }) async {
   try {
-    final pool = adultMixPool(sites ?? visibleFilmZoneSites());
+    // 真取数（没注入站表）时并入成人短剧站池；注入站表是测试缝，
+    // 只按注入的挑，不去读登记表污染用例。
+    final pool = adultMixPool(
+      sites ?? visibleFilmZoneSites(),
+      dramaSites: sites == null ? adultDramaPool() : const [],
+    );
     if (pool.isEmpty) return const [];
     final shuffled = pool.toList()..shuffle(random ?? Random());
     final map = mapSource ?? mapSitePlaySource;
@@ -209,7 +235,7 @@ Future<List<AdultMixEntry>> _fetchOneSite(
     final page = await client
         .catalog(categoryId, 1)
         .timeout(ApiClient.dramaCatalogTimeout + _clientTimeoutMargin);
-    // 随机挑片：前 4 条里打乱顺序验活，不再固定钉在列表前两条；
+    // 随机挑片：前 6 条里打乱顺序验活，不再固定钉在列表前两条；
     // 每条独立验活并发跑，验活 2 条就停（Future.wait 保序，取前 2 条
     // 已验活的即是打乱后的前 2 条活片）。
     final candidates = page.items.take(adultMixVerifyCandidates).toList()

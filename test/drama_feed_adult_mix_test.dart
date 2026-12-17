@@ -54,6 +54,22 @@ void main() {
     test('empty input stays empty', () {
       expect(adultMixPool(const []), isEmpty);
     });
+
+    test('adult drama sites join the pool, deduped by bare id', () {
+      // 站点库没装上时影视一路只剩核心站，成人短剧站池（登记表
+      // 硬编码）并进来整档才不空；同站种子行与裸行只留一行。
+      final pool = adultMixPool(
+        const [(id: 'seed_mjv011', name: 'MJ站', kind: 'video')],
+        dramaSites: const [
+          DramaSite('mjv011', '🔞MJ短剧', []),
+          DramaSite('yaguo', '🔞压果短剧', []),
+        ],
+      );
+      expect(pool, [
+        (id: 'seed_mjv011', name: 'MJ站'),
+        (id: 'yaguo', name: '🔞压果短剧'),
+      ]);
+    });
   });
 
   group('interleaveAdultMix', () {
@@ -316,6 +332,44 @@ void main() {
       // 首波 3 个死站全灭，第二波活站兜底进卡。
       expect([for (final e in entries) e.siteId], ['sex8']);
       expect(entries.single.playUrl, 'https://example.invalid/wave-play.mp4');
+    });
+
+    test('live site beyond the old six-site cap still lands', () async {
+      // 全屏流成人档只出这批条目：前 6 站全死也不能整档空掉，
+      // 继续分波试到活站（上限 adultMixSiteAttempts 站）。
+      const deadIds = [
+        'mjv011',
+        'huangguo',
+        'huangguotv',
+        'hgtvim',
+        'huai',
+        'hl365',
+        'km2',
+        'cucumber',
+      ];
+      final picked = <String>{};
+      final entries = await fetchAdultMix(
+        sites: [
+          for (final id in deadIds) (id: id, name: id, kind: 'video'),
+          (id: 'sex8', name: '活站', kind: 'video'),
+        ],
+        clientForSite: (id) async {
+          picked.add(id);
+          if (id == 'sex8') {
+            return _FakeMixClient(
+              items: const [
+                DramaSiteItem(id: 'deep-v0', title: '活片', cover: ''),
+              ],
+            );
+          }
+          return _FakeMixClient(throwCatalog: true);
+        },
+        random: Random(10),
+        mapSource: _passThrough,
+      );
+      expect([for (final e in entries) e.siteId], ['sex8']);
+      // 旧上限只试 6 站；条数没凑够就继续试，9 站全轮到。
+      expect(picked.length, 9);
     });
   });
 }
