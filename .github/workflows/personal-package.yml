@@ -289,6 +289,16 @@ jobs:
               saved = ''
               if os.path.exists('.bot_session'):
                   saved = open('.bot_session', encoding='utf-8').read().strip()
+              if not saved:
+                  # 6 单同秒派发同秒登录互撞 FloodWait（2026-12-17
+                  # 任务 2342fde0 09:52 单 30 分钟包没到）：按任务号
+                  # 错峰 0-90 秒再登录，取包缓存命中单只此一次登录。
+                  import hashlib
+                  stagger = int(hashlib.sha256(
+                      os.environ['TASK_ID'].encode()).hexdigest()[:4],
+                      16) % 91
+                  print('登录错峰等待', stagger, '秒', flush=True)
+                  await asyncio.sleep(stagger)
               last = None
               for attempt in range(1, 9):
                   client = TelegramClient(
@@ -309,6 +319,13 @@ jobs:
                       last = e
                       print('发文件失败尝试', attempt, type(e).__name__, e,
                             flush=True)
+                      # 保留会话 auth key 跨重试：每试新空会话重新
+                      # ImportBotAuthorization，FloodWait 越撞越久，
+                      # 单子在发文件步睡几十分钟包不到（2342fde0）。
+                      try:
+                          saved = client.session.save() or saved
+                      except Exception:
+                          pass
                       try:
                           await client.disconnect()
                       except Exception:

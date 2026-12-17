@@ -630,11 +630,13 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
   return job;
 }
 
-const BUILD_ACTIVE_STALE_SECONDS = 25 * 60;
+const BUILD_ACTIVE_STALE_SECONDS = 45 * 60;
 // 并行吐包上限（2026-12-17 用户令频道取包不排队）：一个一个串行
-// 每单约 3 分钟，81 单排到天亮。改最多 6 单并行派发（81 单并行
-// 登录机器人曾触发 FloodWait，6 并行在限流线内），超出才排队。
-const BUILD_MAX_PARALLEL = 6;
+// 每单约 3 分钟，81 单排到天亮。原最多 6 单并行派发，实测 6 单
+// 同秒登录机器人互撞 FloodWait，成功单 11-14 分钟、任务
+// 2342fde0 单 30 分钟包没到、多单 in_progress 堆积；改最多 3 单
+// 并行+云端登录错峰，超出才排队，吐包反而快。
+const BUILD_MAX_PARALLEL = 3;
 
 async function readBuildActives(env, now) {
   let list = [];

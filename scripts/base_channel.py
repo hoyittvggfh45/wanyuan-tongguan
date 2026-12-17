@@ -92,6 +92,14 @@ async def _client():
             last = e
             print(f"机器人登录限流等 {e.seconds + 15} 秒重试"
                   f"（尝试 {attempt}）", flush=True)
+            # 保留本次会话 auth key 再重试：每试新空会话等于重新
+            # ImportBotAuthorization，限流越撞越久（2026-12-17
+            # 任务 2342fde0 预设001 单 09:52 派发 30 分钟包没到，
+            # 同批 6 单同秒登录互撞 FloodWait 定根）。
+            try:
+                saved = client.session.save() or saved
+            except Exception:
+                pass
             try:
                 await client.disconnect()
             except Exception:
