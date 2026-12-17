@@ -280,9 +280,11 @@ class TgGroupAuth {
   Uint8List? get sourceKey => _sourceKey;
 
   String? _deviceId;
+  String? _deviceSecret;
   String? _credentialRaw;
 
   static const _kDeviceId = 'tg_auth_device_id_v1';
+  static const _kDeviceSecret = 'tg_auth_device_secret_v1';
   static const _kCredential = 'tg_auth_credential_v1';
   static const _kSourceKey = 'tg_auth_source_key_v1';
   static const _kTgId = 'tg_auth_tg_id_v1';
@@ -294,6 +296,12 @@ class TgGroupAuth {
   String? _hashUnlockHash;
   String? _hashUnlockModel;
   int _hashUnlockExp = 0;
+  int _hashUnlockClaimedAt = 0;
+  String? _hashUnlockDeviceId;
+
+  /// 哈希宽限最长 72 小时：到期必须服务端验证（查群/一号
+  /// 一台），不许靠本地哈希永久绕过退群失效。
+  static const hashGraceSeconds = 72 * 3600;
 
   // 倒计时与运行时复查
   void Function()? _onExpire;
@@ -370,6 +378,12 @@ class TgGroupAuth {
     _credentialExp = null;
     _sourceKey = null;
     _credentialRaw = null;
+    _deviceSecret = null;
+    _hashUnlockHash = null;
+    _hashUnlockModel = null;
+    _hashUnlockExp = 0;
+    _hashUnlockClaimedAt = 0;
+    _hashUnlockDeviceId = null;
     _nextOnlineRecheck = null;
     _checkInFlight = null;
     debugPostOverride = null;
@@ -455,6 +469,35 @@ class TgGroupAuth {
     _deviceId = id;
     return id;
   }
+
+  /// 本机设备密钥（2026-12-17 核查 C-P1）：device_id 曾是
+  /// 明文深链里的唯一凭据，泄漏即可冒充 /check 续期。密钥
+  /// 只存本机 prefs、经 TLS 上报 claim/check，服务端只存
+  /// hash；一键注册深链只带 hash16，泄漏深链推不出密钥。
+  Future<String> deviceSecret() async {
+    if (_deviceSecret != null) return _deviceSecret!;
+    final prefs = await SharedPreferences.getInstance();
+    var secret = prefs.getString(_kDeviceSecret);
+    if (secret == null || secret.length < 32) {
+      final rnd = Random.secure();
+      secret = List.generate(
+        48,
+        (_) =>
+            'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+                [rnd.nextInt(62)],
+      ).join();
+      await prefs.setString(_kDeviceSecret, secret);
+    }
+    _deviceSecret = secret;
+    return secret;
+  }
+
+  /// 深链携带的密钥 hash（sha256 前 16 hex，与服务端一致）。
+  static String deviceSecretHash16(String secret) =>
+      sha256.convert(utf8.encode(secret)).toString().substring(0, 16);
+
+  Future<String> deviceSecretHash() async =>
+      deviceSecretHash16(await deviceSecret());
 
   String? _deviceName;
 
@@ -557,6 +600,7 @@ class TgGroupAuth {
     }
     final res = await _post('/bind/claim', {
       'device_id': await deviceId(),
+      'device_secret': await deviceSecret(),
       'reg_id': id,
       // 面板显绑定设备用（厂商+型号，取不到不带、面板显尾号）。
       if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
@@ -567,11 +611,13 @@ class TgGroupAuth {
       'lookup_failed',
     });
     if (res == null ||
-        res['reason'] == 'invalid_reg' ||
-        res['reason'] == 'expired_reg' ||
         res['reason'] == 'quota_exceeded' ||
         res['reason'] == 'lookup_failed') {
-      // 第四路：公开仓哈希清单本地比对（壳不带令牌）。
+      // 第四路哈希宽限：只在服务端瞬时故障（连不上/额度满/
+      // 查群失败）时本地比对放行。定性无效/过期/已用不再走
+      // 哈希——旧口径未发放/已作废的预设 ID 也能本地解锁，
+      // 绕退群与一号一台（2026-12-17 核查 C-P1）。宽限绑
+      // 本机 device 且 72 小时到期，须回服务端验证续期。
       final hashOk = await _claimByHash(id);
       if (hashOk) return (ok: true, message: '验证通过，内置源已解锁');
       if (res == null) {
@@ -640,9 +686,17 @@ class TgGroupAuth {
     _hashUnlockHash = hash;
     _hashUnlockModel = model;
     _hashUnlockExp = exp;
+    _hashUnlockClaimedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _hashUnlockDeviceId = await deviceId();
     await prefs.setString(
       _kHashUnlock,
-      jsonEncode({'hash': hash, 'model': model, 'exp': exp}),
+      jsonEncode({
+        'hash': hash,
+        'model': model,
+        'exp': exp,
+        'claimed_at': _hashUnlockClaimedAt,
+        'device_id': _hashUnlockDeviceId,
+      }),
     );
     // 哈希第四路无 TG 身份，签到门不适用。
     _unlockRoute = 'hash';
@@ -710,6 +764,9 @@ class TgGroupAuth {
         _hashUnlockHash = m['hash'] as String?;
         _hashUnlockModel = m['model'] as String?;
         _hashUnlockExp = (m['exp'] as num?)?.toInt() ?? 0;
+        _hashUnlockClaimedAt =
+            (m['claimed_at'] as num?)?.toInt() ?? 0;
+        _hashUnlockDeviceId = m['device_id'] as String?;
       } catch (_) {
         return false;
       }
@@ -722,6 +779,28 @@ class TgGroupAuth {
     }
     final voided = prefs.getStringList(_kHashVoided) ?? const <String>[];
     if (voided.contains(hash)) return false;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (_hashUnlockClaimedAt <= 0) {
+      // 存量哈希绑定迁移：首次按新口径检查起算 72 小时宽限
+      // 并绑本机 device，不立即锁人；到期未服务端验证即失效。
+      _hashUnlockClaimedAt = nowSec;
+      _hashUnlockDeviceId = await deviceId();
+      await prefs.setString(
+        _kHashUnlock,
+        jsonEncode({
+          'hash': hash,
+          'model': _hashUnlockModel ?? '',
+          'exp': _hashUnlockExp,
+          'claimed_at': _hashUnlockClaimedAt,
+          'device_id': _hashUnlockDeviceId,
+        }),
+      );
+    }
+    if (nowSec - _hashUnlockClaimedAt > hashGraceSeconds) return false;
+    final boundDevice = _hashUnlockDeviceId ?? '';
+    if (boundDevice.isNotEmpty && boundDevice != await deviceId()) {
+      return false;
+    }
     final bound = _hashUnlockModel ?? '';
     final now = await deviceName();
     if (bound.isNotEmpty && now.isNotEmpty && bound != now) {
@@ -901,6 +980,7 @@ class TgGroupAuth {
     packageAuthHint.value = '正在自动鉴权（免输入）…';
     final res = await _post('/bind/claim-package', {
       'device_id': await deviceId(),
+      'device_secret': await deviceSecret(),
       'package_token': token,
       if (_ownCertFp.isNotEmpty) 'cert_fp': _ownCertFp,
       if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
@@ -957,11 +1037,19 @@ class TgGroupAuth {
       unawaited(tryClaimPackageAuth());
     }
     final generationAtStart = _authGeneration;
+    final prefs = await SharedPreferences.getInstance();
+    final storedCredential =
+        _credentialRaw ?? prefs.getString(_kCredential);
     final res = await _post('/check', {
       'device_id': await deviceId(),
+      'device_secret': await deviceSecret(),
+      // 存量绑定首次登记设备密钥时作持有证明（服务端验签）。
+      if (storedCredential != null && storedCredential.isNotEmpty)
+        'credential': storedCredential,
       if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
     }, continueReasons: const {
       'unbound',
+      'bad_device_secret',
       // 一路说不在群不许短路：绑定可能在另一路（部署/存储
       // 分叉时第一路查到的 tg 与第二路不同），切下一路再判，
       // 任一路认绑定即解锁；全路阴性才进阴性确认计数。
@@ -979,7 +1067,9 @@ class TgGroupAuth {
     final definitiveNegative =
         res != null &&
         res['in_group'] != true &&
-        (reason == 'unbound' || reason == 'not_member') &&
+        (reason == 'unbound' ||
+            reason == 'not_member' ||
+            reason == 'bad_device_secret') &&
         res['_partial'] != true;
     if (!definitiveNegative && res?['in_group'] != true) {
       // 签到状态未知时接口故障不锁人：启动盖页确认失败撤页

@@ -118,7 +118,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   Future<void> _autoRegister() async {
     final auth = TgGroupAuth.instance;
     final deviceId = await auth.deviceId();
-    final uri = tgAuthAutoBindUri(deviceId);
+    final uri = tgAuthAutoBindUri(deviceId, await auth.deviceSecretHash());
     var opened = false;
     try {
       opened = widget.launchUriOverride != null

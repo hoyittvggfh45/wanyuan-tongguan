@@ -93,6 +93,32 @@ void main() {
       expect(picked?.apkSha256, 'deadbeef');
     });
 
+    test('混包资产不取第一个：测试/未签名包不作整包更新', () {
+      final picked = selectAppRelease(<dynamic>[
+        release(
+          'v2026.12.149',
+          assets: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'name': 'hmys-test-v2026.12.149-arm64.apk',
+              'browser_download_url': 'https://example.com/test.apk',
+              'size': 90,
+            },
+            <String, dynamic>{
+              'name': 'app-release-unsigned.apk',
+              'browser_download_url': 'https://example.com/unsigned.apk',
+              'size': 91,
+            },
+            <String, dynamic>{
+              'name': 'hmfq-v2026.12.149-arm64.apk',
+              'browser_download_url': 'https://example.com/official.apk',
+              'size': 92,
+            },
+          ],
+        ),
+      ]);
+      expect(picked?.apkName, 'hmfq-v2026.12.149-arm64.apk');
+    });
+
     test('没有合格发布回 null', () {
       expect(selectAppRelease(<dynamic>[]), isNull);
       expect(selectAppRelease(<dynamic>[release('core-v1.0.0')]), isNull);

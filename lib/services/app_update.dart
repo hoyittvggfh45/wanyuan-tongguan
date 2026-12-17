@@ -158,15 +158,33 @@ AppReleaseInfo? selectAppRelease(List<dynamic> releasesJson) {
     String? apkSha256;
     final assets = raw['assets'];
     if (assets is List) {
+      // 官方签名包挑选与机器人直下同口径：测试/未签名/debug
+      // 资产不作整包更新，其余 hmfq 前缀+arm64 打分取最高，
+      // 不取资产列表第一个（混包时防下错包）。
       Map? chosen;
+      var chosenScore = -1 << 30;
       for (final asset in assets) {
         if (asset is! Map) continue;
-        final assetName = asset['name']?.toString() ?? '';
-        if (!assetName.toLowerCase().endsWith('.apk')) continue;
-        // 多架构包并存时优先名字含 arm64 的（本应用只出 v8a）。
-        if (chosen == null || assetName.toLowerCase().contains('arm64')) {
+        final assetName =
+            (asset['name']?.toString() ?? '').toLowerCase();
+        if (!assetName.endsWith('.apk')) continue;
+        if (RegExp(r'unsigned|hmys|yingshi|test|debug')
+            .hasMatch(assetName)) {
+          continue;
+        }
+        var score = 0;
+        if (assetName.startsWith('hmfq-')) score += 10;
+        if (assetName.contains('arm64')) score += 5;
+        if (RegExp(r'(^|[-_.])tv([-_.]|$)|leanback')
+            .hasMatch(assetName)) {
+          score -= 3;
+        }
+        if (RegExp(r'armeabi|arm[-_]?v7|x86').hasMatch(assetName)) {
+          score -= 3;
+        }
+        if (score > chosenScore) {
+          chosenScore = score;
           chosen = asset;
-          if (assetName.toLowerCase().contains('arm64')) break;
         }
       }
       if (chosen != null) {

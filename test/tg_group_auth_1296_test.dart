@@ -511,7 +511,11 @@ void main() {
     // 没点任何按钮就自动跳了，且带本机 device_id 进机器人面板。
     expect(launched, hasLength(1));
     expect(launched.single.host, 't.me');
-    expect(launched.single.queryParameters['start'], 'dev_$device');
+    // 深链带 device_id + 设备密钥 hash16（只带 hash 不带密钥）。
+    final start = launched.single.queryParameters['start'] ?? '';
+    expect(start, startsWith('dev_${device}_'));
+    expect(start.split('_').last, matches(RegExp(r'^[0-9a-f]{16}$')));
+    expect(start.contains(await auth.deviceSecret()), isFalse);
     expect(find.textContaining('个人版'), findsNothing);
     // 鉴权页重建（状态反复/重挂）不重复自动跳 TG。
     await tester.pumpWidget(const SizedBox.shrink());
