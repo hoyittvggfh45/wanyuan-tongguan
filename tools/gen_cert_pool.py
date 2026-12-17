@@ -193,7 +193,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--count", type=int, default=300000)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--per-shard", type=int, default=1000)
+    ap.add_argument("--per-shard", type=int, default=10000)
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--key-file", default=None,
                     help="default: <out>/../cert_pool_key.txt")

@@ -202,7 +202,7 @@ jobs:
               exit 1
             }
             shard="$(printf 'certpool/shard-%03d.enc' \
-              $(( (JOB_CERT_ID - 1) / 1000 )))"
+              $(( (JOB_CERT_ID - 1) / 10000 )))"
             token="${CERT_POOL_TOKEN:-$GH_TOKEN}"
             curl -sSL --fail \
               -H "Authorization: Bearer $token" \
