@@ -291,6 +291,23 @@ live102.ts
       expect(mp4, 'https://cdn.example.com/v/1.mp4');
     });
 
+    test('内嵌终端兜底：包裹地址失败回告后同址一次性直连原链', () async {
+      await FixAdPreference.setEnabled(true);
+      await LocalMediaProxy.instance.start();
+      addTearDown(() => LocalMediaProxy.instance.stop());
+      const raw = 'https://cdn.example.com/v/embedded.m3u8';
+      final wrapped = await FixAdService.instance.applyToUrl(raw, const {});
+      expect(Uri.parse(wrapped).path, '/fixad');
+      expect(FixAdService.instance.noteWrappedFailed(wrapped), isTrue);
+      // 下一次同址收口放行原链（带广告但能播），只放一次。
+      expect(await FixAdService.instance.applyToUrl(raw, const {}), raw);
+      final rewrapped = await FixAdService.instance.applyToUrl(raw, const {});
+      expect(Uri.parse(rewrapped).path, '/fixad');
+      // 非包裹地址不认，调用方照旧换线。
+      expect(FixAdService.instance.noteWrappedFailed(raw), isFalse);
+      expect(FixAdService.instance.noteWrappedFailed(null), isFalse);
+    });
+
     test('开关开 + 非 m3u8：原样返回', () async {
       await FixAdPreference.setEnabled(true);
       final source = src('https://cdn.example.com/v/1.mp4');

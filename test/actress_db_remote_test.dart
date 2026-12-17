@@ -33,6 +33,7 @@ void main() {
       '',
       '女优甲',
       [
+        ['https://cdn.test/abc-123/index.m3u8', 'local'],
         ['magnet:?xt=urn:btih:AAAA', 'magnet'],
       ],
     ];
@@ -117,7 +118,15 @@ void main() {
 
     final work = await client.workById('ABC-123');
     expect(work?['title'], 'ABC-123 标题');
-    expect((work?['playUrls'] as List).single['url'], contains('magnet:'));
+    // 与本地库 detail 同形状：playUrls 是地址字符串列表
+    // （详情页按字符串收本地线），磁力另拆 magnetUrls。
+    expect(work?['playUrls'], [
+      'https://cdn.test/abc-123/index.m3u8',
+      'magnet:?xt=urn:btih:AAAA',
+    ]);
+    expect(work?['magnetUrls'], ['magnet:?xt=urn:btih:AAAA']);
+    expect(work?['play'], 'https://cdn.test/abc-123/index.m3u8');
+    expect(work?['actresses'], ['女优甲']);
     expect(await client.workById('zzz-999'), isNull);
 
     final works = await client.handleOp({'op': 'works', 'actress': '女优甲'});

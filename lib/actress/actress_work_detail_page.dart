@@ -676,7 +676,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 必挂，在线备选反而抢了首选——292MY-997 定根）。
         final playUrls = [
           for (final row in (item['playUrls'] as List? ?? const []))
-            if (isDirectPlayUrl(row.toString())) row.toString(),
+            if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
         ];
         _lines
           ..clear()
@@ -1006,7 +1006,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (direct['ok'] == true && direct['item'] is Map) {
         final item = Map<String, dynamic>.from(direct['item'] as Map);
         for (final row in (item['playUrls'] as List? ?? const [])) {
-          final url = row.toString();
+          final url = _playUrlText(row);
           if (isDirectPlayUrl(url)) return ActressPlayTarget(url);
         }
       }
@@ -1054,7 +1054,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
     final urls = [
       for (final row in (item['playUrls'] as List? ?? const []))
-        if (isDirectPlayUrl(row.toString())) row.toString(),
+        if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
     ];
     if (urls.isEmpty) return null;
     return ActressPlayTarget(urls.first);
@@ -2087,6 +2087,20 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   bool _isLocalDirectLine(_Line line, ActressPlayTarget target) =>
       line.id.startsWith('local-') && isDirectPlayUrl(target.url);
 
+  /// 库内 playUrls 行取地址：本地库回字符串，远程分片旧形
+  /// 回 {url, from} 映射——两种都认（2026-12-17 本地数据
+  /// 库不能播放定根：远程形被当字符串判直链全过滤，本地
+  /// 线一条进不了竞速）。远程端已对齐字符串形，这里留双
+  /// 认挡存量缓存/旧分片。
+  static String _playUrlText(Object? row) {
+    if (row is Map) {
+      return (row['url'] ?? row['play_url'] ?? row['playUrl'] ?? '')
+          .toString()
+          .trim();
+    }
+    return (row ?? '').toString().trim();
+  }
+
   /// 读保存的播放线路：书架带入优先，其次历史条目字段，
   /// 老历史只有集 id（线路池 id）也认。读不到当没保存。
   Future<void> _loadSavedRoute() async {
@@ -2467,6 +2481,20 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 试，全试完就把错误留在播放器区，不死循环。
   void _onInlinePlaybackError(String message) {
     if (!mounted) return;
+    // 内嵌 fixad 终端兜底：正在播的是去广告包裹地址且播
+    // 报错，先同线以原始直链重试一次（带广告但能播），不
+    // 把本地线判死切在线——在线被墙时那等于整部不能播。
+    // 原链再报错时 playingUrl 已非包裹形，落回下面换线。
+    final playingTarget = _playingTarget;
+    final playingLine = _lines
+        .where((row) => row.id == _playingLineId)
+        .firstOrNull;
+    if (playingTarget != null &&
+        playingLine != null &&
+        FixAdService.instance.noteWrappedFailed(_playingUrl)) {
+      unawaited(_startPlayback(playingLine, playingTarget));
+      return;
+    }
     final current = _playingLineId;
     if (current != null) {
       _autoTried.add(current);

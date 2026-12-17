@@ -323,6 +323,23 @@ class FixAdService {
     }
   }
 
+  /// 内嵌面终端兜底（2026-12-17 本地库不能播放同批）：
+  /// 内嵌播放器播 /fixad 包裹地址报错时回告本方法——认出
+  /// 包裹形态就把原始地址记入一次性免包裹集并清掉该地址
+  /// 的清洗缓存（坏清单不许缓存 10 分钟反复喂），回 true
+  /// 让调用方同线立刻以原链重试；非包裹地址回 false，调用
+  /// 方照旧走换线。此前内嵌面无此兜底：清洗清单播不了就
+  /// 把本地线判死切在线，在线被墙时整部不能播。
+  bool noteWrappedFailed(String? playingUrl) {
+    if (playingUrl == null) return false;
+    final raw = _wrappedRaw[playingUrl];
+    if (raw == null) return false;
+    _bypassOnce.add(raw);
+    _cache.removeWhere((key, _) => key.startsWith('$raw\n'));
+    debugPrint('[fixad] embedded fallback, play raw once: $raw');
+    return true;
+  }
+
   /// 单地址收口（演员库/挂载库内嵌起播用）：此前这两面绕过
   /// EpisodeSourceCache、直链原样递播放器，本地库 m3u8 的贴片
   /// 广告段（棋牌广告+「下一个旋转手」烧字）每部都在。守卫与

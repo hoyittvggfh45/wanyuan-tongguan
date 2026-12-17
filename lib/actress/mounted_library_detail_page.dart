@@ -200,6 +200,10 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   /// 成裸地址）；为空＝舞台还是海报态。
   String? _playingUrl;
 
+  /// 正在播那条的原始地址（去广告包裹前）：包裹地址播报
+  /// 错时同线回退原链重试，不判死本地线。
+  String? _playingRawUrl;
+
   /// 正在播那一集的标识（历史条目的集键，与跳页时代
   /// pushPlayer 章节 itemId 同值＝集地址/候选集 id）。
   String? _playingEpisodeId;
@@ -672,6 +676,7 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       _playingBookId = bookId;
       _playingEpisodeId = episode.id;
       _playingUrl = url;
+      _playingRawUrl = plan.url;
       _resumePosition = resume;
     });
   }
@@ -766,6 +771,15 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   /// 补——就是这条链此前把结果丢弃了）。
   void _onInlinePlaybackError(String message) {
     if (!mounted) return;
+    // 内嵌 fixad 终端兜底：包裹地址播报错先同线回退原始
+    // 直链（带广告但能播），不判死本地线去补在线线。
+    final raw = _playingRawUrl;
+    if (raw != null &&
+        raw != _playingUrl &&
+        FixAdService.instance.noteWrappedFailed(_playingUrl)) {
+      setState(() => _playingUrl = raw);
+      return;
+    }
     final next = _nextUnplayedCandidate();
     if (next != null) {
       _refillPlayedKeys.add(_candidateKey(next));

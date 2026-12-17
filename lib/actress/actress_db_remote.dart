@@ -465,17 +465,33 @@ class ActressDbRemoteClient {
         .map((part) => part.trim())
         .where((part) => part.isNotEmpty)
         .toList();
-    final playUrls = <Map<String, String>>[];
+    // 与本地库 detail 同形状（2026-12-17 用户报本地数据库
+    // 不能播放定根）：playUrls 必须是地址字符串列表。此前回
+    // {url, from} 映射列表，详情页按字符串收线时把整串
+    // "{url: https://...}" 拿去判直链全被过滤，本地线路
+    // 一条都进不了竞速，页面只剩暂无可播线路。磁力行另拆
+    // magnetUrls，与本地 detail 同口径。
+    final playUrls = <String>[];
+    final magnetUrls = <String>[];
     if (full && row.length > 7 && row[7] is List) {
       for (final raw in row[7] as List) {
         if (raw is List && raw.isNotEmpty) {
-          playUrls.add({
-            'url': '${raw[0] ?? ''}',
-            'from': raw.length > 1 ? '${raw[1] ?? ''}' : '',
-          });
+          final url = '${raw[0] ?? ''}'.trim();
+          final from = raw.length > 1 ? '${raw[1] ?? ''}' : '';
+          if (url.isEmpty) continue;
+          if (!playUrls.contains(url)) playUrls.add(url);
+          if ((from.trim().toLowerCase() == 'magnet' ||
+                  url.toLowerCase().startsWith('magnet:')) &&
+              !magnetUrls.contains(url)) {
+            magnetUrls.add(url);
+          }
         }
       }
     }
+    final directUrls = [
+      for (final url in playUrls)
+        if (!magnetUrls.contains(url)) url,
+    ];
     return {
       'vodId': at(0),
       'title': at(1),
@@ -485,10 +501,18 @@ class ActressDbRemoteClient {
       'code': at(0),
       'date': '',
       'actress': full ? at(6) : '',
-      'play': playUrls.isEmpty ? '' : playUrls.first['url'],
+      'play': directUrls.isNotEmpty
+          ? directUrls.first
+          : (playUrls.isEmpty ? '' : playUrls.first),
       if (full) 'tags': pipeAt(4),
       if (full) 'stills': pipeAt(5),
       if (full) 'playUrls': playUrls,
+      if (full) 'magnetUrls': magnetUrls,
+      if (full)
+        'actresses': [
+          for (final name in at(6).split('|'))
+            if (name.trim().isNotEmpty) name.trim(),
+        ],
     };
   }
 
