@@ -60,6 +60,18 @@ jobs:
       SIGN100_KS_B64_2: ${{ secrets.SIGN100_KS_B64_2 }}
       SIGN100_KS_B64_3: ${{ secrets.SIGN100_KS_B64_3 }}
       SIGN100_PASS: ${{ secrets.SIGN100_PASS }}
+      # 旧单官方兼容：cert_id=0 且 sign_id=0（旧版选官方）撞
+      # 未签名基础包时官方 lineage 双签再注入（2026-12-17
+      # run 49977452848 等多单 step7 no signing block 定根：
+      # 线上 worker 旧版没发 cert_id，基础包已剥未签名）。
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      RELEASE_V2_KEYSTORE_BASE64: ${{ secrets.RELEASE_V2_KEYSTORE_BASE64 }}
+      RELEASE_V2_STORE_PASSWORD: ${{ secrets.RELEASE_V2_STORE_PASSWORD }}
+      RELEASE_V2_KEY_ALIAS: ${{ secrets.RELEASE_V2_KEY_ALIAS }}
+      RELEASE_V2_KEY_PASSWORD: ${{ secrets.RELEASE_V2_KEY_PASSWORD }}
       GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -266,6 +278,57 @@ jobs:
             rm -f preset100.p12
             inject_base="signed.apk"
             echo "旧单已用预设证书 $alias 签名"
+          fi
+          if [ "${JOB_CERT_ID:-0}" = "0" ] && [ "${JOB_SIGN_ID:-0}" = "0" ] \
+              && ! "$apksigner" verify base.apk >/dev/null 2>&1; then
+            # 旧单官方兼容（run 49977452848 定根）：线上 worker
+            # 旧版没发 cert_id、旧单选官方 sign_id=0，143 基础包
+            # 已剥未签名，直注入必挂 no signing block。官方
+            # lineage 双签（旧钥 v2 + 新钥 v3.1，同 android-apk
+            # 轮换口径）后再注入，壳官方核心路可解；worker
+            # 部署新版发 cert_id 后自动走本人证书，本路不再触发。
+            echo "::warning::cert_id=0/sign_id=0 未签名基础包回落官方签名注入，线上 worker 须部署新版发本人证书号"
+            for name in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD \
+                RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD \
+                RELEASE_V2_KEYSTORE_BASE64 RELEASE_V2_STORE_PASSWORD \
+                RELEASE_V2_KEY_ALIAS RELEASE_V2_KEY_PASSWORD; do
+              [ -n "${!name:-}" ] || {
+                echo "::error::官方签名 Secret $name 未配，不吐包"
+                exit 1
+              }
+            done
+            umask 077
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d \
+              > "$RUNNER_TEMP/official.jks"
+            printf '%s' "$RELEASE_V2_KEYSTORE_BASE64" | base64 -d \
+              > "$RUNNER_TEMP/official-v2.jks"
+            "$apksigner" rotate --out "$RUNNER_TEMP/lineage.bin" \
+              --old-signer --ks "$RUNNER_TEMP/official.jks" \
+                --ks-key-alias "$RELEASE_KEY_ALIAS" \
+                --ks-pass env:RELEASE_STORE_PASSWORD \
+                --key-pass env:RELEASE_KEY_PASSWORD \
+              --new-signer --ks "$RUNNER_TEMP/official-v2.jks" \
+                --ks-key-alias "$RELEASE_V2_KEY_ALIAS" \
+                --ks-pass env:RELEASE_V2_STORE_PASSWORD \
+                --key-pass env:RELEASE_V2_KEY_PASSWORD
+            "$apksigner" sign \
+              --ks "$RUNNER_TEMP/official.jks" \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+              --ks-pass env:RELEASE_STORE_PASSWORD \
+              --key-pass env:RELEASE_KEY_PASSWORD \
+              --next-signer --ks "$RUNNER_TEMP/official-v2.jks" \
+              --ks-key-alias "$RELEASE_V2_KEY_ALIAS" \
+              --ks-pass env:RELEASE_V2_STORE_PASSWORD \
+              --key-pass env:RELEASE_V2_KEY_PASSWORD \
+              --lineage "$RUNNER_TEMP/lineage.bin" \
+              --v1-signing-enabled true --v2-signing-enabled true \
+              --v3-signing-enabled true --v4-signing-enabled false \
+              --alignment-preserved true \
+              --out signed.apk base.apk
+            rm -f "$RUNNER_TEMP/official.jks" \
+              "$RUNNER_TEMP/official-v2.jks" "$RUNNER_TEMP/lineage.bin"
+            inject_base="signed.apk"
+            echo "旧单已用官方 lineage 双签"
           fi
           node scripts/inject_package_auth.mjs "$inject_base" "$JOB_APK_NAME" payload.txt
           # 硬闸：apksigner verify + 落盘回读断言，不过不吐包。
