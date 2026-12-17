@@ -608,6 +608,11 @@ jobs:
           # empty value means the output was never published, and silently
           # reading that as "no signature" would quietly relax the gate on a
           # release build.
+          # 144未签名事故硬门:tag构建无正式签名直接失败,绝不发布未签名包
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$HAS_RELEASE_SIGNING" != "true" ]; then
+            echo "::error::Tag build without release signing secrets; refusing to publish unsigned APK" >&2
+            exit 1
+          fi
           case "$HAS_RELEASE_SIGNING" in
             true)  signer_args=(--expected-signers-sha256 "$RELEASE_SIGNER_SHA256,$RELEASE_SIGNER_V2_SHA256") ;;
             false) signer_args=(--allow-unsigned) ;;
@@ -744,6 +749,7 @@ jobs:
           # 恢复原方式(2026-12-17用户令):官方签名整包直接发布
           # Release,不停草稿、不剥签名、不发加密件;用户打开软件
           # 自动注册鉴权,机器人只负责下载。测试版私有仓口径不变。
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify --verbose --print-certs "build/ci-artifacts/app-arm64-v8a-release.apk"
           cp "build/ci-artifacts/app-arm64-v8a-release.apk" "$release_dir/$apk_name"
           cp build/ci-artifacts/build-info.txt "$release_dir/"
           (cd "$release_dir" && sha256sum "$apk_name" > "$apk_name.sha256")
