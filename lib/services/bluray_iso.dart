@@ -245,6 +245,7 @@ class BlurayIso {
       await response.close();
       return;
     }
+    response.bufferOutput = false;
     final raf = await File(isoPath).open();
     try {
       await raf.setPosition(entry.byteOffset + start);

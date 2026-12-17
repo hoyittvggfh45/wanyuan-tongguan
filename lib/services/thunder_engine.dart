@@ -1182,6 +1182,7 @@ class ThunderEngine {
         response.statusCode = range == null
             ? HttpStatus.ok
             : HttpStatus.partialContent;
+        response.bufferOutput = false;
         response.headers
           ..set(HttpHeaders.acceptRangesHeader, 'bytes')
           ..set(HttpHeaders.contentLengthHeader, end - start + 1);

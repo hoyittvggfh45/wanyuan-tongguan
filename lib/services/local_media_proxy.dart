@@ -1202,7 +1202,11 @@ class LocalMediaProxy {
       // 继续走下面的缓冲 + 分片缓存 + 预取，不破坏原来的顺滑度。
       final streamMedia = upstream != null &&
           (upstreamType.startsWith('audio/') ||
-              upstreamLength > 4 * 1024 * 1024);
+              upstreamLength > 4 * 1024 * 1024 ||
+              // chunked无content-length的视频整包缓冲会等整段下完才出画
+              (upstreamLength == 0 &&
+                  (upstreamType.startsWith('video/') ||
+                      upstreamType == 'application/octet-stream')));
       if (streamMedia && upStatus < 400) {
         // 关输出缓冲：默认 bufferOutput=true 会把流式块攒满才发，
         // 播放器饿一阵涨一阵就是卡顿（2026-12-17 用户报卡顿，

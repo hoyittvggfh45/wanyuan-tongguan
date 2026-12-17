@@ -48,8 +48,9 @@ object HotPatchStore {
     private fun dir(context: Context): File =
         File(context.filesDir, DIR).apply { mkdirs() }
 
-    fun flavorOf(context: Context): String =
-        if (context.packageName.endsWith(".yingshi")) "test" else "auth"
+    // 测试版走鉴权通道(定版):Dart恒选auth条目,原生按包名判test会恒拒
+    // 落盘且反复重下30MB。双版同认auth,基线versionCode仍分版校验。
+    fun flavorOf(context: Context): String = "auth"
 
     fun versionCodeOf(context: Context): Long {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -91,7 +92,16 @@ object HotPatchStore {
             if (arr == null) {
                 emptyList()
             } else {
-                (0 until arr.length()).map { arr.optInt(it) }.filter { it > 0 }
+                // 条目"base:patch",只认当前基线:旧基线补丁1崩过不能
+                // 误杀新整包的补丁1。旧格式裸号无基线信息直接丢弃。
+                val base = versionCodeOf(context)
+                (0 until arr.length()).mapNotNull {
+                    val s = arr.optString(it)
+                    val parts = s.split(":")
+                    if (parts.size == 2 && parts[0].toLongOrNull() == base) {
+                        parts[1].toIntOrNull()?.takeIf { n -> n > 0 }
+                    } else null
+                }
             }
         } catch (e: Exception) {
             emptyList()
@@ -99,7 +109,9 @@ object HotPatchStore {
     }
 
     private fun addBlacklist(context: Context, patch: Int) {
+        val base = versionCodeOf(context)
         val next = (blacklist(context) + patch).distinct().sorted()
+            .map { "$base:$it" }
         File(dir(context), BLACKLIST).writeText(
             JSONObject().put("patches", org.json.JSONArray(next)).toString(),
         )

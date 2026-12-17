@@ -1794,12 +1794,23 @@ class PanScrapeAutoQueue {
     unawaited(_maybeRunOrganizes());
   }
 
+  bool _isRateLimited(String providerId) {
+    if (!_rateLimited.contains(providerId)) return false;
+    if (_nowMs() < (_rateLimitedUntilMs[providerId] ?? 0)) return true;
+    _rateLimited.remove(providerId);
+    _rateLimitedUntilMs.remove(providerId);
+    return false;
+  }
+
   PanAutoJob? _takeDueJob() {
     final now = _nowMs();
     for (var i = 0; i < _pending.length; i++) {
       final job = _pending[i];
       // 没勾选的盘待刮留队暂停，不占并发槽、不挡别家。
       if (!_driveEnabled(job.providerId)) continue;
+      // 限流退避须停刮削泵:只停发现不停泵,429后已入队任务
+      // 仍并发打同一家盘,退避形同虚设可能打成封号。
+      if (_isRateLimited(job.providerId)) continue;
       if (job.isFolder && !_confirmedFolderKeys.contains(job.itemKey)) {
         continue;
       }
@@ -1994,6 +2005,10 @@ class PanScrapeAutoQueue {
     return _pending.any(
       (job) =>
           _driveEnabled(job.providerId) &&
+          !_isRateLimited(job.providerId) &&
+          // 与_takeDueJob同口径:未确认文件夹不算到期可跑,
+          // 否则一个挂着就堵死广告处置永不开工。
+          !(job.isFolder && !_confirmedFolderKeys.contains(job.itemKey)) &&
           job.nextAtMs <= now &&
           !_inFlight.containsKey(job.itemKey),
     );

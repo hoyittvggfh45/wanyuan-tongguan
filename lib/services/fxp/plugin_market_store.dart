@@ -1044,6 +1044,14 @@ class PluginMarketStore {
     } catch (_) {
       loadTimedOut = true;
     }
+    // 装载完成后必须再对账:装载前那次对账时站表还是随包库,
+    // origin已翻plugin,会把随包站复制一份进导入区串区重复;
+    // 装完不对账重复态停到重启。超时则后台装完由读点对账。
+    if (!loadTimedOut) {
+      try {
+        await SourceRegistry.instance.syncSqlSites();
+      } catch (_) {}
+    }
     // 内置核心包：装上即内置站全开，站表当场重建。
     if (entry.isCorePackage) {
       await BuiltinCoreMode.setInstalled(true);
@@ -1471,6 +1479,9 @@ class PluginMarketStore {
         await BuiltinCoreMode.setInstalled(false);
       }
       try {
+        // 先真装回随包库再对账:只删文件就对账,站表还是插件库
+        // 的、origin却翻回bundled,插件站变内置幽灵留到重启。
+        await SiteLibraryService.instance.ensureBundledSiteLibraryLoaded();
         await registry.setFilmSitesUnlocked(false);
         await registry.refreshAfterCoreModeChange();
       } catch (_) {}

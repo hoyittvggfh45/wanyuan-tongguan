@@ -350,7 +350,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       const Duration(milliseconds: 300),
       onTimeout: () => '',
     );
-    return _worksScope = '$_dbStamp|$_mountsStamp';
+    // v2:148补丁1首屏接MissAV在线段,旧缓存纯本地首屏须失效,否则存量机永远只见本地库
+    return _worksScope = 'v2|$_dbStamp|$_mountsStamp';
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
@@ -1287,9 +1288,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       if (!_primaryDone) {
         final rows = await _fetchPage(_page);
         if (!mounted || generation != _generation) return;
+        // 首屏已先接MissAV在线段:本地翻页翻到同番号不重复出卡。
+        final fresh = [for (final r in rows) if (!_isShown(r)) r];
         _absorbPrimary(rows);
         setState(() {
-          _works = [..._works, ...rows];
+          _works = [..._works, ...fresh];
           _page += 1;
           _hasMore = _mergedHasMore(!_primaryDone);
           _loadingMore = false;

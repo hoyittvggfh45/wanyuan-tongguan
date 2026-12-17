@@ -335,7 +335,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       var downloaded = false;
       for (final url in entry.urls) {
         try {
-          await _downloadTo(url, file);
+          await _downloadTo(url, file, entry.size);
           await _verify(file, entry);
           downloaded = true;
           break;
@@ -362,7 +362,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     }
   }
 
-  Future<void> _downloadTo(String url, File file) async {
+  Future<void> _downloadTo(String url, File file, int expectedSize) async {
     final request = http.Request('GET', Uri.parse(url));
     final response = await _client
         .send(request)
@@ -371,8 +371,17 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       throw HttpException('补丁 HTTP ${response.statusCode}');
     }
     final sink = file.openWrite();
+    var received = 0;
     try {
-      await response.stream.timeout(const Duration(seconds: 60)).pipe(sink);
+      await for (final chunk
+          in response.stream.timeout(const Duration(seconds: 60))) {
+        received += chunk.length;
+        // 边下边计数:坏清单/坏镜像无限供流不能填满手机存储。
+        if (received > expectedSize) {
+          throw StateError('补丁下载超清单大小 $received > $expectedSize');
+        }
+        sink.add(chunk);
+      }
     } finally {
       await sink.close();
     }

@@ -335,6 +335,9 @@ class FixAdService {
       if (uri == null) return url;
       if (uri.host == '127.0.0.1' || uri.host == 'localhost') return url;
       if (!isM3u8Url(url)) return url;
+      // 带头线不包fixad:清洗清单分片裸URL无头,防盗链CDN分片403;
+      // 回原址让调用方走本地代理带头转发,能播优先于去广告。
+      if (headers.isNotEmpty) return url;
       if (_bypassOnce.remove(url)) return url;
       final proxy = LocalMediaProxy.instance;
       if (!await proxy.ensureStarted()) return url;

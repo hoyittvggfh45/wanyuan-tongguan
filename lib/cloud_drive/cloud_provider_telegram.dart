@@ -698,6 +698,7 @@ class TelegramStreamServer {
         await request.response.close();
         return;
       }
+      request.response.bufferOutput = false;
       var offset = start;
       final limit = end >= 0 ? end + 1 : 1 << 62;
       while (offset < limit) {
