@@ -51,6 +51,8 @@ class _AudioPlaybackController extends ChangeNotifier
   int _generation = 0;
   int _seekGeneration = 0;
   Timer? _saveTimer;
+  Timer? _backgroundRetryTimer;
+  int _backgroundRetryCount = 0;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _appActive = true;
@@ -407,8 +409,11 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     final player = _player;
-    final isPlaying =
-        (player?.playing ?? false) && _wantPlay && !_completed && !_loading;
+    // 后台保活认播放意图，不认瞬时缓冲态：ExoPlayer 缓冲时 playing=false，
+    // 若据此上报暂停，通知变可划除、媒体会话变暂停、原生唤醒锁随之释放，
+    // 息屏后 CPU/网络一休眠缓冲耗尽就自动停。加载/缓冲/换章期间只要用户
+    // 还想听，就持续上报播放中把前台服务与唤醒锁钉住；真暂停 wantPlay=false。
+    final isPlaying = _wantPlay && !_completed && _error == null;
     unawaited(
       NativePlayer.startListenForeground(
         title: _title,
@@ -468,6 +473,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _pauseForOtherMedia() async {
+    _backgroundRetryTimer?.cancel();
     if (_closed || !_wantPlay) return;
     _update(() => _wantPlay = false);
     _listenTime.stop();
@@ -557,6 +563,11 @@ class _AudioPlaybackController extends ChangeNotifier
       if (!AudioPreferences.instance.backgroundPlayback.value) {
         unawaited(_pauseForOtherMedia());
         unawaited(NativePlayer.stopListenForeground());
+      } else if (_wantPlay && !_completed) {
+        // inactive 仍属前台过渡态，此时刷新前台服务还来得及；等 hidden/paused
+        // 后再启动会被后台启动限制拒掉。切后台瞬间把保活服务钉死，不等
+        // 下一次 playing 事件（缓冲中可能长时间没有）。
+        _syncForeground();
       }
     }
     // 灵动岛胶囊：确认切后台（hidden/paused）才显示，回前台收起。
@@ -611,6 +622,9 @@ class _AudioPlaybackController extends ChangeNotifier
     });
     _publishReadAlong();
     _publishMoreState();
+    // 取流/建播放器之前先把前台保活服务拉起来：加载期间切后台时进程已有
+    // 前台身份，不会在 FGS 还没启动时就被冻结、之后又因后台启动限制起不来。
+    if (_wantPlay) _syncForeground();
     unawaited(_loadExcerpt(_chapters[index].itemId));
     NativePlayer? candidate;
     try {
@@ -780,10 +794,12 @@ class _AudioPlaybackController extends ChangeNotifier
       if (!_current(generation, player)) return;
       _syncForeground();
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-        if (!player.playing) return;
-        unawaited(_persistProgress());
+        if (_closed || !identical(player, _player)) return;
+        if (player.playing) unawaited(_persistProgress());
         // 每 5 秒回一次真实位置：系统进度条靠外推前进，缓冲/卡顿时会跑偏。
-        _syncForeground();
+        // 缓冲中也要心跳刷新保活：旧逻辑只在 playing 时同步，息屏缓冲一久
+        // 前台服务/唤醒锁无人续命，系统回收后就自动停播。
+        if (_wantPlay && !_completed) _syncForeground();
       });
       _syncListenClock();
     } catch (error) {
@@ -1137,6 +1153,7 @@ class _AudioPlaybackController extends ChangeNotifier
         // Creation acknowledges prepare(), and API duration can be known
         // before the CDN is readable. Keep the last successful chapter until
         // this candidate actually starts foreground playback.
+        if (playing && _wantPlay) _backgroundRetryCount = 0;
         if (playing && !_hasPlayed && _activeIndex == _index && _wantPlay) {
           _hasPlayed = true;
           unawaited(_persistProgress());
@@ -1250,6 +1267,42 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    // 后台瞬时断流自愈：息屏后网络/CPU 休眠常让播放器报一次 IO 错误，
+    // 旧逻辑直接判死、停前台服务、释放播放器，用户回来只见自动停播。
+    // 后台且用户还想听时保留保活服务，按退避重开本章续播（清掉可能已
+    // 过期的取流缓存）；前台错误照旧上屏，不掩盖真问题。
+    if (!_appActive &&
+        _wantPlay &&
+        !_completed &&
+        AudioPreferences.instance.backgroundPlayback.value &&
+        _backgroundRetryCount < 5 &&
+        _index >= 0 &&
+        _index < _chapters.length) {
+      _backgroundRetryCount++;
+      final retryIndex = _index;
+      final retryPosition = _position.value;
+      _audioSourceCache.remove('${_chapters[retryIndex].itemId}|$_toneId');
+      _update(() {
+        _loading = true;
+        _error = null;
+      });
+      _syncForeground();
+      _backgroundRetryTimer?.cancel();
+      _backgroundRetryTimer = Timer(
+        Duration(seconds: 5 * _backgroundRetryCount),
+        () {
+          if (_closed || !_wantPlay) return;
+          unawaited(
+            _openChapter(
+              retryIndex,
+              position: retryPosition,
+              persistCurrent: false,
+            ),
+          );
+        },
+      );
+      return;
+    }
     ListeningSession.instance.clear();
     unawaited(NativePlayer.stopListenForeground());
     ++_generation;
@@ -1632,6 +1685,7 @@ class _AudioPlaybackController extends ChangeNotifier
     ++_seekGeneration;
     ++_settingsGeneration;
     _saveTimer?.cancel();
+    _backgroundRetryTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
     _listenTime.stop();

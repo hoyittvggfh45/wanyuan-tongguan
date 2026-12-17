@@ -1059,6 +1059,49 @@ void main() {
     await _mount(tester, session);
     expect(session.players.single.keys, [key]);
   });
+  testWidgets(
+    'background playback error retries instead of stopping for good',
+    (tester) async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('fqapp/native_player'),
+            (call) async {
+              calls.add(call);
+              return null;
+            },
+          );
+      final session = _Session();
+      await _mount(tester, session);
+      session.players.single.emitPosition(const Duration(seconds: 44));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      // 切后台瞬间必须刷新保活，且上报播放意图（原生据此持唤醒锁）。
+      final foreground = calls
+          .where((c) => c.method == 'startListenForeground')
+          .toList();
+      expect(foreground, isNotEmpty);
+      expect(
+        (foreground.last.arguments as Map)['playing'],
+        true,
+      );
+      // 息屏断流报错：不判死、不停保活，退避后重开本章续播。
+      session.players.single.errors.add(StateError('network sleep'));
+      await _flush(tester);
+      expect(find.byKey(const ValueKey('audio-retry')), findsNothing);
+      expect(
+        calls.where((c) => c.method == 'stopListenForeground'),
+        isEmpty,
+      );
+      await tester.pump(const Duration(seconds: 6));
+      await _flush(tester);
+      expect(session.players, hasLength(2));
+      expect(session.players.last.position, const Duration(seconds: 44));
+      expect(session.players.last.isPlaying, true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+    },
+  );
 }
 
 AudioSource _source(String id, String? toneId) => AudioSource(

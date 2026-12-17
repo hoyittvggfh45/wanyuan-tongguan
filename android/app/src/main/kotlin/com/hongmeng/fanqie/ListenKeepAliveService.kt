@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -68,6 +69,54 @@ import kotlin.math.abs
  */
 class ListenKeepAliveService : Service() {
 
+    /**
+     * 播放期间持 PARTIAL_WAKE_LOCK（2026-12-18 听书后台自动停定根）：
+     * 前台服务只抬进程优先级，不阻止 CPU 休眠；此前本服务没持锁、
+     * ExoPlayer 也没设 wake mode，息屏后 CPU/网络休眠、缓冲（50 秒）
+     * 耗尽就自动停播。导入/刮削服务早已持锁，唯独听书漏了。
+     * 只在播放意图为真时持锁，暂停/停止/销毁立即释放，不白耗电。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockExpiresAtMs: Long = 0L
+
+    private fun syncWakeLock(playing: Boolean) {
+        try {
+            if (playing) {
+                // 已持锁且离兜底超时还远就不动；心跳同步会在临近超时时续锁。
+                if (wakeLock?.isHeld == true &&
+                    System.currentTimeMillis() < wakeLockExpiresAtMs - 60 * 60 * 1000L
+                ) return
+                releaseWakeLock()
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = power.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "fqapp:listen"
+                ).apply {
+                    setReferenceCounted(false)
+                    // 兜底超时 12 小时：防异常路径永久持锁，正常暂停即释放；
+                    // 长听书靠每次状态同步续锁（isHeld 时不重复 acquire，
+                    // 超时前必有章节切换/心跳同步重新进来）。
+                    acquire(12 * 60 * 60 * 1000L)
+                    wakeLockExpiresAtMs =
+                        System.currentTimeMillis() + 12 * 60 * 60 * 1000L
+                }
+            } else {
+                releaseWakeLock()
+            }
+        } catch (_: Throwable) {
+            // 拿不到锁不挡播放，退回旧行为。
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) {
+        }
+        wakeLock = null
+        wakeLockExpiresAtMs = 0L
+    }
+
     private var currentTitle: String = ""
     private var currentCoverUrl: String = ""
 
@@ -112,6 +161,7 @@ class ListenKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         if (activeService === this) activeService = null
         removeCapsuleView()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -195,6 +245,7 @@ class ListenKeepAliveService : Service() {
         durationMs = duration
         speed = rate
 
+        syncWakeLock(isPlaying)
         val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
         syncPlaybackState(isPlaying, positionMs, durationMs, speed)
         // 封面是异步的：当前这一张还在路上时先用应用图标顶上，取到之后再刷一遍

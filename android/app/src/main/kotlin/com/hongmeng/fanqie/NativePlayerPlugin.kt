@@ -24,6 +24,7 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -1955,9 +1956,26 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
         .build()
-    return ExoPlayer.Builder(context, renderers)
+    val builder = ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
-        .build()
+    if (options.audioOnly) {
+        // 听书后台不杀（2026-12-18 定根）：此前播放器没设 wake mode、
+        // 没声明音频属性/焦点，息屏后 CPU 与网络休眠、缓冲耗尽自动停，
+        // 前台保活服务也没持唤醒锁。WAKE_MODE_NETWORK 让 ExoPlayer 在
+        // 播放期间自持 CPU+Wi-Fi 锁；音频属性声明媒体用途并接管焦点，
+        // 系统才按媒体播放对待、不当普通后台进程回收。
+        builder
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setAudioAttributes(
+                Media3AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)
+    }
+    return builder.build()
 }
 
 /**

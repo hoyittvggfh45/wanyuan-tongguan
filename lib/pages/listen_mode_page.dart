@@ -233,6 +233,11 @@ class _ListenModePageState extends State<ListenModePage>
       unawaited(_player?.pause());
       unawaited(_stopForeground());
       if (mounted) setState(() {});
+    } else if (state != AppLifecycleState.resumed &&
+        (_player?.playWhenReady ?? false)) {
+      // 切后台瞬间刷新前台保活（inactive 时还来得及），防加载/缓冲中
+      // 保活服务没钉住就被系统冻结回收。
+      unawaited(_startForeground());
     }
   }
 

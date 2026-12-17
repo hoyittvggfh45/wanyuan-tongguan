@@ -807,6 +807,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       // 切后台不是用户想停朗读（电话期间几乎必然走这一条）：按系统打断
       // 处理，等回到前台时若有欠下的 focus_resume 就补上续播。
       unawaited(_pauseForInterruption());
+    } else if (!_appActive && wantPlay) {
+      // 切后台瞬间刷新前台保活服务，防朗读中进程被冻结回收自动停。
+      _publish();
+      if (_pendingFocusResume) {
+        _pendingFocusResume = false;
+        if (_resumeOnFocusGain) {
+          _resumeOnFocusGain = false;
+          unawaited(resume());
+        }
+      }
     } else if (_pendingFocusResume) {
       _pendingFocusResume = false;
       if (_resumeOnFocusGain) {
