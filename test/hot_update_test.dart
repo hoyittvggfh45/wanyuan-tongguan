@@ -160,17 +160,22 @@ void main() {
 
   HotPatchEntry entry({
     String flavor = 'auth',
-    int base = 202612133,
+    int base = 202612148,
     int patch = 1,
     String flutter = '3.50.0',
+    String sig = '',
+    List<String> urls = const [
+      'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-1/libapp.so',
+    ],
   }) => HotPatchEntry(
     flavor: flavor,
     baseVersionCode: base,
     patch: patch,
     flutterVersion: flutter,
-    urls: const ['https://example.invalid/libapp.so'],
+    urls: urls,
     sha256: 'a' * 64,
     size: 1024,
+    sig: sig,
   );
 
   test('清单条目解析：镜像并入下载地址，坏条目丢弃', () {
@@ -196,13 +201,13 @@ void main() {
       entry(patch: 1),
       entry(patch: 3),
       entry(patch: 9, flavor: 'test'),
-      entry(patch: 8, base: 202612132),
+      entry(patch: 8, base: 202612147),
       entry(patch: 7, flutter: '3.44.0'),
     ];
     final picked = selectHotPatch(
       entries,
       flavor: 'auth',
-      baseVersionCode: 202612133,
+      baseVersionCode: 202612148,
       flutterVersion: '3.50.0',
       installedPatch: 0,
       blacklist: const {},
@@ -216,7 +221,7 @@ void main() {
       selectHotPatch(
         entries,
         flavor: 'auth',
-        baseVersionCode: 202612133,
+        baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 3,
         blacklist: const {},
@@ -227,7 +232,7 @@ void main() {
       selectHotPatch(
         entries,
         flavor: 'auth',
-        baseVersionCode: 202612133,
+        baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 0,
         blacklist: const {3},
@@ -255,6 +260,80 @@ void main() {
     expect(urls, contains(startsWith('https://gh-proxy.org/')));
     expect(urls.last, startsWith('https://github.com/'));
     expect(urls.toSet().length, urls.length);
+  });
+
+  test('清单签名：过渡豁免外无签名拒，签名对上放行，篡改拒', () {
+    // 148 补丁≤4 无签名过渡放行；补丁5 无签名拒。
+    expect(verifyHotPatchEntry(entry(patch: 4)), isTrue);
+    expect(verifyHotPatchEntry(entry(patch: 5)), isFalse);
+    expect(
+      verifyHotPatchEntry(entry(base: 202612149, patch: 1)),
+      isFalse,
+    );
+    // 发布机私钥签的夹具条目（sig 公开无害）：验签过。
+    final signed = entry(
+      patch: 5,
+      urls: const [
+        'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
+        'https://gh-proxy.com/https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
+      ],
+      sig: 'jkoswUnoNRwVyjj21kAS7E19t2VJJPdpGP57C-6gs9Qp9H_9gwJDmQiihw67zAhERrUGfncjM8EMM89Jrx1WYQ',
+    );
+    expect(verifyHotPatchEntry(signed), isTrue);
+    // 篡改 sha256 后签名失效（代理改清单下不了毒补丁）。
+    final tampered = HotPatchEntry(
+      flavor: signed.flavor,
+      baseVersionCode: signed.baseVersionCode,
+      patch: signed.patch,
+      flutterVersion: signed.flutterVersion,
+      urls: signed.urls,
+      sha256: 'b' * 64,
+      size: signed.size,
+      sig: signed.sig,
+    );
+    expect(verifyHotPatchEntry(tampered), isFalse);
+    // 挑补丁同闸：无签名补丁5 不选，签名补丁5 选。
+    expect(
+      selectHotPatch(
+        [entry(patch: 5)],
+        flavor: 'auth',
+        baseVersionCode: 202612148,
+        flutterVersion: '3.50.0',
+        installedPatch: 4,
+        blacklist: const {},
+      ),
+      isNull,
+    );
+    expect(
+      selectHotPatch(
+        [signed],
+        flavor: 'auth',
+        baseVersionCode: 202612148,
+        flutterVersion: '3.50.0',
+        installedPatch: 4,
+        blacklist: const {},
+      )?.patch,
+      5,
+    );
+  });
+
+  test('补丁 URL 白名单：镜像保留，任意主机拒', () {
+    expect(
+      hotPatchUrlAllowed(
+        'https://gh-proxy.com/https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/x/libapp.so',
+      ),
+      isTrue,
+    );
+    expect(
+      hotPatchUrlAllowed('https://evil.example/libapp.so'),
+      isFalse,
+    );
+    expect(
+      hotPatchUrlAllowed(
+        'http://github.com/hoyittvggfh45/fanren-apk-plugins/x',
+      ),
+      isFalse,
+    );
   });
 
   test('ELF 闸：arm64 头过，错包/半截挡', () {

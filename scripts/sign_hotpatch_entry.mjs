@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// 热补丁清单条目签名（2026-12-17 核查 C-P1）：清单经第三方
+// 镜像下发，条目必须带 ECDSA P-256 签名，壳内公钥钉死验签
+// （lib/services/hot_update.dart kHotPatchPublicKeyJwk）。
+// 私钥只在发布机签名备份目录，不入仓不进包：
+//   HOTPATCH_SIGN_KEY=~/workspace/hongmeng/signing_backup_wanyuan_20261210/hotpatch-signing-key.pem
+// 用法：node scripts/sign_hotpatch_entry.mjs <manifest-entry.json>
+// 就地给条目加 sig 字段（raw r||s base64url）。签名原文与
+// 壳侧 hotPatchEntryCanonical 一字不差。
+import { createSign, createPrivateKey } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+const file = process.argv[2];
+if (!file) {
+  console.error('用法: node scripts/sign_hotpatch_entry.mjs <manifest-entry.json>');
+  process.exit(1);
+}
+const keyPath = (process.env.HOTPATCH_SIGN_KEY ||
+  '~/workspace/hongmeng/signing_backup_wanyuan_20261210/hotpatch-signing-key.pem')
+  .replace(/^~\//, `${homedir()}/`);
+const entry = JSON.parse(readFileSync(file, 'utf8'));
+const urls = [entry.url, ...(entry.mirrors ?? [])].filter(Boolean);
+const canonical = [
+  'hotpatch-v1',
+  entry.flavor,
+  String(entry.baseVersionCode),
+  String(entry.patch),
+  entry.flutter,
+  String(entry.sha256).toLowerCase(),
+  String(entry.size),
+  ...urls,
+].join('\n');
+const signer = createSign('SHA256');
+signer.update(canonical);
+entry.sig = signer.sign(
+  { key: createPrivateKey(readFileSync(keyPath, 'utf8')),
+    dsaEncoding: 'ieee-p1363' },
+).toString('base64url');
+writeFileSync(file, `${JSON.stringify(entry, null, 2)}\n`);
+console.log(`已签名 ${file}: patch=${entry.patch} sig=${entry.sig.slice(0, 16)}…`);

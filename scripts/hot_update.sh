@@ -89,3 +89,7 @@ print(json.dumps(entry, ensure_ascii=False, indent=2))
 print(f'发布: fanren-apk-plugins 建 Release {tag} 上传 {path}，'
       f'再把 manifest-entry.json 并入 hotpatch/manifest.json 提交')
 PY
+# 清单条目签名（壳验签，镜像只作传输）：私钥在签名备份目录，
+# HOTPATCH_SIGN_KEY 可覆盖路径。签不了直接失败，不许发无签名
+# 条目（148补丁4过渡豁免外新壳一律拒无签名补丁）。
+node scripts/sign_hotpatch_entry.mjs "$out/manifest-entry.json"

@@ -13,7 +13,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:pointycastle/export.dart' as pc;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
@@ -22,6 +24,25 @@ import 'app_log.dart';
 /// 热补丁通道恒鉴权版：测试版转私有后走鉴权版热更新
 /// （用户 2026-12-16 令），公开清单不再有 test 条目。
 const String kHotPatchFlavor = 'auth';
+
+/// 热补丁清单签名公钥（ECDSA P-256 JWK，2026-12-17 核查
+/// C-P1：清单无签名+第三方代理下发，代理/仓库被改即可下发
+/// 任意 libapp.so 远程代码）。私钥只在发布机签名备份目录
+/// （hotpatch-signing-key.pem，不入仓），发布走
+/// scripts/sign_hotpatch_entry.mjs 给清单条目签名。镜像
+/// （gh-proxy 等）保留只作传输——被墙用户靠镜像下补丁，
+/// 完整性靠签名+SHA-256，代理改内容过不了验签。
+const String kHotPatchPublicKeyJwk =
+    '{"kty":"EC","crv":"P-256",'
+    '"x":"LZFY8BuqozDd9bf26xuSSG7TxARLWFULaaVwuNNzdKw",'
+    '"y":"OCCK1CnaHGQeCfUnm_9HexuJceOX2i6IuyXIL0nJKcE"}';
+
+/// 过渡豁免：148 补丁4 是带验签代码的首个补丁，它自己的
+/// 清单条目发布时旧壳不验签；新代码对 148 基线补丁≤4 的
+/// 无签名条目放行（已装补丁号不小于它时本就不选），补丁5
+/// 起及以后基线一律须签名，发布脚本已同步签名。
+const int kHotPatchUnsignedBase = 202612148;
+const int kHotPatchUnsignedMaxPatch = 4;
 
 enum HotUpdatePhase {
   /// 本包不带更新器（非 Android）：静默。
@@ -126,6 +147,7 @@ class HotPatchEntry {
     required this.size,
     this.baseVersion = '',
     this.notes = '',
+    this.sig = '',
   });
 
   /// 恒 auth：测试版已转私有（用户 2026-12-16 令），走鉴权版
@@ -147,6 +169,10 @@ class HotPatchEntry {
   final int size;
   final String baseVersion;
   final String notes;
+
+  /// 清单条目签名（ECDSA P-256 raw r||s 的 base64url），
+  /// 覆盖 flavor/基线/补丁号/flutter/sha256/size/全部 URL。
+  final String sig;
 
   static HotPatchEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -183,8 +209,77 @@ class HotPatchEntry {
           ? raw['baseVersion'] as String
           : '',
       notes: raw['notes'] is String ? raw['notes'] as String : '',
+      sig: raw['sig'] is String ? raw['sig'] as String : '',
     );
   }
+}
+
+/// 清单条目签名原文（与 scripts/sign_hotpatch_entry.mjs
+/// 一字不差）：字段逐行，URL 顺序即清单顺序。
+String hotPatchEntryCanonical(HotPatchEntry e) => <String>[
+  'hotpatch-v1',
+  e.flavor,
+  '${e.baseVersionCode}',
+  '${e.patch}',
+  e.flutterVersion,
+  e.sha256,
+  '${e.size}',
+  ...e.urls,
+].join('\n');
+
+/// 验清单条目签名。无签名仅过渡豁免内放行（见
+/// [kHotPatchUnsignedBase]），其余无签名/坏签名一律拒。
+bool verifyHotPatchEntry(HotPatchEntry e,
+    {String publicKeyJwk = kHotPatchPublicKeyJwk}) {
+  if (e.sig.isEmpty) {
+    return e.baseVersionCode == kHotPatchUnsignedBase &&
+        e.patch <= kHotPatchUnsignedMaxPatch;
+  }
+  try {
+    final jwk = jsonDecode(publicKeyJwk) as Map<String, dynamic>;
+    List<int> b64(String v) => base64Url.decode(
+      v.padRight(v.length + (4 - v.length % 4) % 4, '='),
+    );
+    String hex(List<int> bytes) =>
+        bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final params = pc.ECDomainParameters('prime256v1');
+    final q = params.curve.createPoint(
+      BigInt.parse(hex(b64(jwk['x'] as String)), radix: 16),
+      BigInt.parse(hex(b64(jwk['y'] as String)), radix: 16),
+    );
+    final sig = b64(e.sig);
+    if (sig.length != 64) return false;
+    final verifier = pc.ECDSASigner(pc.SHA256Digest())
+      ..init(false, pc.PublicKeyParameter(pc.ECPublicKey(q, params)));
+    return verifier.verifySignature(
+      Uint8List.fromList(utf8.encode(hotPatchEntryCanonical(e))),
+      pc.ECSignature(
+        BigInt.parse(hex(sig.sublist(0, 32)), radix: 16),
+        BigInt.parse(hex(sig.sublist(32)), radix: 16),
+      ),
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 补丁 URL 白名单：https + 已知仓库/镜像主机 + 路径带本仓
+/// 名。镜像保留（被墙靠它），但清单被改指向任意主机时即使
+/// 有旧签名重放也下不了；签名本身覆盖 URL，双保险。
+bool hotPatchUrlAllowed(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https') return false;
+  const hosts = <String>{
+    'github.com',
+    'raw.githubusercontent.com',
+    'cdn.jsdelivr.net',
+    'gh-proxy.com',
+    'gh-proxy.org',
+    'gh-proxy.playdreamer.cn',
+  };
+  if (!hosts.contains(uri.host)) return false;
+  return url.contains('hoyittvggfh45/fanren-apk-plugins') ||
+      url.contains('hoyittvggfh45/wanyuan-tongguan');
 }
 
 /// 从清单里挑本机能用的最新补丁：flavor/基线/Flutter 版本全对
@@ -208,6 +303,8 @@ HotPatchEntry? selectHotPatch(
     if (entry.urls.isEmpty || entry.sha256.length != 64 || entry.size <= 0) {
       continue;
     }
+    if (!entry.urls.every(hotPatchUrlAllowed)) continue;
+    if (!verifyHotPatchEntry(entry)) continue;
     if (best == null || entry.patch > best.patch) best = entry;
   }
   return best;
