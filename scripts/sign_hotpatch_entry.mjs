@@ -30,7 +30,9 @@ const canonical = [
   String(entry.sha256).toLowerCase(),
   String(entry.size),
   ...urls,
-  entry.notes ?? '',
+  // HOTPATCH_LEGACY=1 时不带 notes 行：148 补丁5 须旧原文
+  // 签名，已装补丁4 的旧验签代码才认（补丁6 起去掉此开关）。
+  ...(process.env.HOTPATCH_LEGACY === '1' ? [] : [entry.notes ?? '']),
 ].join('\n');
 const signer = createSign('SHA256');
 signer.update(canonical);

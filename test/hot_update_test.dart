@@ -311,6 +311,19 @@ void main() {
       sig: signed.sig,
     );
     expect(verifyHotPatchEntry(tamperedNotes), isFalse);
+    // 旧原文签名（148 补丁5 过渡，补丁4 旧代码同认）也放行。
+    final legacySigned = HotPatchEntry(
+      flavor: signed.flavor,
+      baseVersionCode: signed.baseVersionCode,
+      patch: signed.patch,
+      flutterVersion: signed.flutterVersion,
+      urls: signed.urls,
+      sha256: signed.sha256,
+      size: signed.size,
+      notes: signed.notes,
+      sig: 'ppukxAWFuqZIBOUhKSlYdkdn6Y4QwyitvFWTkGqI3AfTgq27OTvpLyLszc5_hlMxsVq81Ri0zKSxkg296dUFlA',
+    );
+    expect(verifyHotPatchEntry(legacySigned), isTrue);
     // 挑补丁同闸：无签名补丁5 不选，签名补丁5 选。
     expect(
       selectHotPatch(

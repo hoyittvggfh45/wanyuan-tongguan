@@ -242,6 +242,20 @@ String hotPatchEntryCanonical(HotPatchEntry e) => <String>[
   e.notes,
 ].join('\n');
 
+/// 旧签名原文（不含 notes）：148 补丁5 必须用旧原文签名，
+/// 否则已装补丁4 的旧验签代码不认新原文、永远吃不到补丁5；
+/// 补丁5 起代码双认，补丁6 起发布改新原文签名。
+String hotPatchEntryCanonicalLegacy(HotPatchEntry e) => <String>[
+  'hotpatch-v1',
+  e.flavor,
+  '${e.baseVersionCode}',
+  '${e.patch}',
+  e.flutterVersion,
+  e.sha256,
+  '${e.size}',
+  ...e.urls,
+].join('\n');
+
 /// 验清单条目签名。无签名仅过渡豁免内放行（见
 /// [kHotPatchUnsignedBase]），其余无签名/坏签名一律拒。
 bool verifyHotPatchEntry(HotPatchEntry e,
@@ -266,13 +280,16 @@ bool verifyHotPatchEntry(HotPatchEntry e,
     if (sig.length != 64) return false;
     final verifier = pc.ECDSASigner(pc.SHA256Digest())
       ..init(false, pc.PublicKeyParameter(pc.ECPublicKey(q, params)));
-    return verifier.verifySignature(
-      Uint8List.fromList(utf8.encode(hotPatchEntryCanonical(e))),
-      pc.ECSignature(
-        BigInt.parse(hex(sig.sublist(0, 32)), radix: 16),
-        BigInt.parse(hex(sig.sublist(32)), radix: 16),
-      ),
+    final signature = pc.ECSignature(
+      BigInt.parse(hex(sig.sublist(0, 32)), radix: 16),
+      BigInt.parse(hex(sig.sublist(32)), radix: 16),
     );
+    bool check(String canonical) => verifier.verifySignature(
+      Uint8List.fromList(utf8.encode(canonical)),
+      signature,
+    );
+    return check(hotPatchEntryCanonical(e)) ||
+        check(hotPatchEntryCanonicalLegacy(e));
   } catch (_) {
     return false;
   }
