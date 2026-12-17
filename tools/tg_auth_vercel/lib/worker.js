@@ -4284,6 +4284,24 @@ async function handleRequestInner(request, env, deps = {}) {
       // 不再验签下发；领取只走机器人注入后私发文件本体。
       return json({ ok: false, reason: 'dl_link_revoked' }, 410);
     }
+    if (url.pathname === '/dl/latest') {
+      // 面板直下（2026-12-17 用户令下载软件直接弹下载地址）：
+      // 不查 TG 身份、不机器人私发，302 到最新版公开正式版官方
+      // 签名包下载地址；草稿/未签名版 releaseList 已过滤不进。
+      const list = await releaseList(env, fetchImpl, now);
+      const release = list[0] ?? null;
+      const asset = release?.apks?.find((a) =>
+          a.device === 'phone' &&
+          (a.arch === 'arm64-v8a' || a.arch === 'universal')) ??
+        release?.apk ?? null;
+      if (!release?.tag || !asset?.url) {
+        return json({ ok: false, reason: 'no_release' }, 503);
+      }
+      return new Response(null, {
+        status: 302,
+        headers: { location: asset.url, 'cache-control': 'no-store' },
+      });
+    }
     if (url.pathname === '/panel') {
       // 不缓存：旧页面残留曾致自动注册/身份逻辑不生效，用户关掉
       // 重开仍旧版。页面小、打开频次低，每次现拉换确定性。
@@ -5943,12 +5961,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
     document.getElementById('dl-apk').textContent =
       r.apk ? r.apk.name + '（' + fmtSize(r.apk.size) + '）' : '-';
     document.getElementById('dl-apk-desc').textContent =
-      '最新版 ' + (r.tag || '') + ' 官方签名包，点下载机器人私发下载按钮';
+      '最新版 ' + (r.tag || '') + ' 官方签名包，点下载直接弹下载地址';
     document.getElementById('dl-notes').textContent =
       r.notes ? '更新要点：\\n' + r.notes : '';
     document.getElementById('dl-sha').textContent =
       r.sha256 ? 'SHA-256：' + r.sha256 : '';
-    // 机器人只下载：面板触发机器人私发最新版下载按钮。
+    // 面板直下：点下载直接打开最新版下载地址，不走私发。
   }).catch(function () {
     panelDone = true;
     diag.serverReason = 'network'; renderDiag();
@@ -5970,32 +5988,13 @@ export const PANEL_HTML = `<!DOCTYPE html>
     else window.open(url, '_blank');
   }
   function downloadPersonal() {
-    // 点下载触发机器人私发最新版官方签名包下载按钮。
-    var btn = document.getElementById('dl-btn');
-    btn.disabled = true;
-    btn.textContent = '机器人私发中…';
-    post('/api/download-personal', { initData: initData }).then(function (d) {
-      btn.disabled = false;
-      btn.textContent = '下载最新版';
-      var t = getTg();
-      if (d && d.ok && d.sent) {
-        var msg = '最新版下载已由机器人私发给你，请回机器人私聊点「下载安装包」，' +
-          '装完打开软件自动注册鉴权。';
-        if (t && t.showAlert) {
-          t.showAlert(msg, function () { if (t.close) t.close(); });
-        } else alert(msg);
-      } else {
-        var msg2 = '私发失败（' + ((d && d.reason) || '未知') +
-          '），确认在鸿蒙群、已私聊过机器人后重试。';
-        if (t && t.showAlert) t.showAlert(msg2); else alert(msg2);
-      }
-    }).catch(function () {
-      btn.disabled = false;
-      btn.textContent = '下载最新版';
-      var t = getTg();
-      var msg = '连不上鉴权服务器，确认网络后重试。';
-      if (t && t.showAlert) t.showAlert(msg); else alert(msg);
-    });
+    // 面板直下（2026-12-17 用户令这样的：直接弹下载地址）：
+    // 不查 TG 身份、不机器人私发，身份没拿到也能下；装完打开
+    // 软件自动注册鉴权、ID 自动填。
+    var url = window.location.origin + '/dl/latest';
+    var t = getTg();
+    if (t && t.openLink) t.openLink(url);
+    else window.location.href = url;
   }
   function renderLines(lines) {
     if (!lines || !lines.lines) return;

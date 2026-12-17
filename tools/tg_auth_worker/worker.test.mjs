@@ -309,9 +309,10 @@ test('Mini App：/panel 页面路由四页签', async () => {
   // 皇帝频道入口卡（订阅中心）：文案+频道链接齐。
   assert.ok(html.includes('皇帝频道 · 写源成品推送'));
   assert.ok(html.includes('https://t.me/+Id3ju1lRw14xMDA1'));
-  // 面板点下载最新版触发机器人私发直下按钮；网页版入口在下面。
+  // 面板点下载最新版直接弹下载地址（不私发）；网页版入口在下面。
   assert.ok(html.includes('下载最新版'));
-  assert.ok(html.includes('最新版下载已由机器人私发给你'));
+  assert.ok(html.includes('/dl/latest'));
+  assert.ok(!html.includes('私发失败'));
   assert.ok(html.indexOf('下载最新版') < html.indexOf('网页版'));
   assert.ok(html.includes('openWebPanel'));
   const ping = await (await handleRequest(get('/api/ping'), env,
@@ -2153,6 +2154,17 @@ test('面板点下载最新版：机器人私发直下按钮', async () => {
   assert.ok(notice.payload.reply_markup.inline_keyboard.flat()
     .some((b) => b.text === '下载安装包' && /releases\/download/.test(b.url)));
   assert.ok(!sent.some((m) => m.url.includes('dispatches')));
+});
+
+test('面板直下 /dl/latest：不查身份 302 到最新版下载地址', async () => {
+  const { env } = await makeEnv();
+  const sent = [];
+  const deps = { fetch: makeFetch({ sent }), now: () => 1_700_000_000 };
+  const res = await handleRequest(get('/dl/latest'), env, deps);
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get('location') ?? '', /releases\/download/);
+  assert.ok(!sent.some((m) => m.url.includes('sendMessage')),
+    '直下不机器人私发');
 });
 
 test('草稿版不进下载：只发公开正式版', async () => {
