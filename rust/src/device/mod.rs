@@ -189,6 +189,11 @@ pub struct DevicePool {
     /// Serializes pool-size maintenance while network registration is in flight.
     /// `Arc` so a background top-up can own the lock while it runs.
     maintenance_lock: Arc<Mutex<()>>,
+    /// Single-flight flag for the background top-up task (D1): the task
+    /// registers one device per lock acquisition and releases
+    /// `maintenance_lock` between registrations, so it needs its own
+    /// "already running" marker instead of holding the lock end to end.
+    refill_scheduled: AtomicBool,
     /// Serializes the final file commit against retirement.
     commit: Arc<CommitGate>,
 }
@@ -304,6 +309,7 @@ impl DevicePool {
             },
             register_lock: Mutex::new(()),
             maintenance_lock: Arc::new(Mutex::new(())),
+            refill_scheduled: AtomicBool::new(false),
             commit: Arc::new(CommitGate::new()),
         }))
     }
@@ -322,15 +328,16 @@ impl DevicePool {
         // and a single network failure killed the whole request even
         // when other pooled devices could serve it (2026-12-17 user
         // screenshot: short-drama home dead on re-register).
-        let (empty, below_min) = {
+        let (empty, usable) = {
             let s = self.state.lock().await;
             let usable = s
                 .devices
                 .iter()
                 .filter(|d| !d.secret_key.is_empty())
                 .count();
-            (s.devices.is_empty(), usable < MIN_POOL_SIZE)
+            (s.devices.is_empty(), usable)
         };
+        let below_min = usable < MIN_POOL_SIZE;
         let mut refill_err = None;
         if empty {
             // Nothing to hand out: this caller waits for ONE device, not
@@ -343,9 +350,17 @@ impl DevicePool {
             // (2026-12-17 user report). The rest refills in background.
             refill_err = self.check_and_refill_capped(1).await.err();
             self.schedule_refill();
-        } else if below_min {
+        } else if below_min && usable > 0 {
             self.schedule_refill();
         }
+        // All-empty-key pool (usable == 0, devices present): do NOT
+        // schedule the background top-up first (D1). The foreground
+        // caller below has no usable device to hand out and must
+        // re-register one itself under `maintenance_lock`; queueing
+        // a background refill ahead of it made the foreground wait
+        // behind up to MIN_POOL_SIZE sequential registrations. The
+        // rest of the pool tops up in the background once the
+        // foreground registration lands (see below).
 
         // Least-recently-used selection, with the emptiness check and the pick
         // inside ONE lock scope. These used to be two separate `state` locks,
@@ -419,6 +434,11 @@ impl DevicePool {
                         .await
                         .map_err(|error| format!("persist re-registered device: {error}"))?;
                     dev = new_dev;
+                    // Foreground has its device; the rest of an
+                    // all-empty-key pool refills in the background
+                    // instead of blocking this caller (D1).
+                    drop(_maintenance);
+                    self.schedule_refill();
                 }
                 None => {
                     let mut s = self.state.lock().await;
@@ -665,28 +685,54 @@ impl DevicePool {
 
     /// Queues a top-up while the caller keeps using the device it has.
     ///
-    /// Taking `maintenance_lock` with `try_lock_owned` before spawning means
-    /// at most one top-up is outstanding, and the lock is released even if the
-    /// task unwinds.
+    /// Single-flight via `refill_scheduled`. The task registers ONE
+    /// device per `maintenance_lock` acquisition and releases the lock
+    /// between registrations (D1): holding it across the whole
+    /// MIN_POOL_SIZE top-up made a foreground caller with no usable
+    /// device (all-empty-key pool) queue behind every sequential
+    /// registration plus its pacing sleeps. Releasing between
+    /// registrations bounds the foreground wait to one registration,
+    /// and the fair mutex hands the lock to the queued foreground
+    /// caller next.
     fn schedule_refill(self: &Arc<Self>) {
-        let Ok(maintenance) = Arc::clone(&self.maintenance_lock).try_lock_owned() else {
+        if self.refill_scheduled.swap(true, Ordering::SeqCst) {
             return;
-        };
+        }
         let pool = Arc::clone(self);
         tokio::spawn(async move {
-            let _maintenance = maintenance;
-            if let Err(error) = pool.refill_to_min().await {
-                log::warn!("device pool background refill failed: {error}");
+            loop {
+                let before = pool.missing_devices().await;
+                if before == 0 {
+                    break;
+                }
+                let result = {
+                    let _maintenance = pool.maintenance_lock.lock().await;
+                    pool.refill_to_min_capped(1).await
+                };
+                if let Err(error) = result {
+                    log::warn!("device pool background refill failed: {error}");
+                    break;
+                }
+                // No progress (registration keeps returning empty-key
+                // devices or the pool is full of them): stop instead
+                // of hammering; the next get() reschedules.
+                if pool.missing_devices().await >= before {
+                    break;
+                }
+                // Yield the lock to any queued foreground caller.
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            pool.refill_scheduled.store(false, Ordering::SeqCst);
+            // A get() that arrived while this task was finishing saw
+            // the flag set and did not schedule; if the pool is still
+            // short and the last round made progress, run once more.
+            // (missing > 0 with no progress was the break above; the
+            // next foreground get() is the reschedule point then.)
         });
     }
 
-    /// Registers devices until the pool reaches `MIN_POOL_SIZE`. Callers must
+    /// Registers up to `cap` devices toward `MIN_POOL_SIZE`. Callers must
     /// hold `maintenance_lock`.
-    async fn refill_to_min(&self) -> Result<(), String> {
-        self.refill_to_min_capped(usize::MAX).await
-    }
-
     async fn refill_to_min_capped(&self, cap: usize) -> Result<(), String> {
         let need = self.missing_devices().await.min(cap);
         if need == 0 {

@@ -347,3 +347,51 @@ async fn usage_only_picks_are_debounced_until_a_structural_save() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// D1: an all-empty-key pool must not queue a background top-up ahead
+/// of the foreground caller that has no usable device. The foreground
+/// re-registers one device itself; scheduling the background refill
+/// first made it wait behind up to MIN_POOL_SIZE registrations.
+#[tokio::test]
+async fn all_empty_key_pool_does_not_schedule_background_refill_first() {
+    let dir = temp_dir("empty-key-foreground");
+    let path = dir.join("device_pool.json");
+    let android = (0..MIN_POOL_SIZE)
+        .map(|i| Device {
+            device_id: format!("{i:016}"),
+            install_id: format!("{}", 9_000_000_000_000_000_000u64 + i as u64),
+            secret_key: String::new(),
+            platform: "android".to_string(),
+            status: "active".to_string(),
+            created_time: "2026-01-01 00:00:00".to_string(),
+            last_used: format!("2026-01-01 00:00:0{i}"),
+            use_count: 0,
+            cdid: String::new(),
+            openudid: String::new(),
+        })
+        .collect();
+    let json = serde_json::to_string(&PoolFile {
+        android,
+        last_update: "2026-01-01 00:00:00".to_string(),
+    })
+    .expect("pool json");
+    tokio::fs::write(&path, json).await.expect("seed pool");
+    let pool = DevicePool::new(&path).await.expect("pool");
+
+    // Hold maintenance so the foreground caller parks on it instead of
+    // reaching the network registration.
+    let maintenance = pool.maintenance_lock.lock().await;
+    let foreground = {
+        let p = Arc::clone(&pool);
+        tokio::spawn(async move { p.get().await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !pool.refill_scheduled.load(Ordering::SeqCst),
+        "background refill must not be scheduled ahead of the foreground"
+    );
+    foreground.abort();
+    let _ = foreground.await;
+    drop(maintenance);
+    let _ = std::fs::remove_dir_all(&dir);
+}

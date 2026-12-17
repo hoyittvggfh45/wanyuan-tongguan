@@ -94,12 +94,31 @@ impl PlaybackIdentity {
         &self,
         failed_device_id: &str,
     ) -> Result<Option<PlaybackDevice>, String> {
+        self.refresh_after_empty_inner(Some(failed_device_id)).await
+    }
+
+    /// Same refresh for a caller that never reached the anonymous door
+    /// this round (every door parked on empty bodies, D2): the cached
+    /// identity is by construction the one that produced those empty
+    /// rounds, so no device-id match is required.
+    pub(crate) async fn refresh_cached_after_empty(
+        &self,
+    ) -> Result<Option<PlaybackDevice>, String> {
+        self.refresh_after_empty_inner(None).await
+    }
+
+    async fn refresh_after_empty_inner(
+        &self,
+        failed_device_id: Option<&str>,
+    ) -> Result<Option<PlaybackDevice>, String> {
         let mut state = self.state.lock().await;
         let Some(device) = state.device.as_ref() else {
             return Ok(None);
         };
-        if device.device_id != failed_device_id {
-            return Ok(None);
+        if let Some(failed) = failed_device_id {
+            if device.device_id != failed {
+                return Ok(None);
+            }
         }
         let now = Instant::now();
         if state

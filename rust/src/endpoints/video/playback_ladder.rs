@@ -49,3 +49,41 @@ fn ladder_routes_put_the_anonymous_door_first() {
         .collect();
     assert_eq!(tags, vec!["anon", "v5", "model-a", "model-c", "tab-b"]);
 }
+
+#[test]
+fn door_body_without_video_payload_is_a_failure_not_a_success() {
+    // D5: a success envelope with no payload used to stop the ladder
+    // and clear the door's parking as if it had served the episode.
+    for raw in [
+        br#"{"code":0,"data":{}}"#.as_slice(),
+        br#"{"code":0,"data":null}"#.as_slice(),
+        br#"{"success":true}"#.as_slice(),
+        b"<html>challenge</html>".as_slice(),
+    ] {
+        assert_eq!(
+            classify_playback_door_body(raw.to_vec(), "vid-9", "anon"),
+            PlaybackDoorOutcome::Failed,
+            "payload-less body must not count as success: {}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    assert_eq!(
+        classify_playback_door_body(Vec::new(), "vid-9", "anon"),
+        PlaybackDoorOutcome::Empty
+    );
+    assert_eq!(
+        classify_playback_door_body(
+            br#"{"code":10001,"message":"rejected"}"#.to_vec(),
+            "vid-9",
+            "anon"
+        ),
+        PlaybackDoorOutcome::Failed
+    );
+    let with_payload =
+        br#"{"code":0,"data":{"1004":{"vid-9":{"video_list":{"video_1":{"main_url":"https://cdn.example/v.mp4"}}}}}}"#
+            .to_vec();
+    assert_eq!(
+        classify_playback_door_body(with_payload.clone(), "vid-9", "anon"),
+        PlaybackDoorOutcome::Body(with_payload)
+    );
+}

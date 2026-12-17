@@ -339,6 +339,7 @@ fn anonymous_playback_body(video_id: &str) -> ApiResult<Vec<u8>> {
 /// One playback-door attempt: a usable body, an empty (HTTP 200 with zero
 /// bytes) body, or a hard failure. Empty is not an error by itself: the
 /// ladder re-probes the same door once before parking it.
+#[derive(Debug, PartialEq, Eq)]
 enum PlaybackDoorOutcome {
     Body(Vec<u8>),
     Empty,
@@ -402,33 +403,7 @@ async fn fetch_playback_door(
         Door::VideoTab => fetch_video_tab_door(ctx, video_id).await,
     };
     match result {
-        Ok(raw) if !raw.is_empty() => {
-            // A business rejection is this door declining the request, not
-            // a usable body. Counting it as a door failure lets the ladder
-            // walk the remaining doors; otherwise the first door's refusal
-            // (usually the anonymous one) poisons the whole chain and the
-            // later doors never get a chance (F2). Unparseable bodies keep
-            // the Body path: the caller's parse step stays the one place
-            // that judges them.
-            if let Ok(root) = serde_json::from_slice::<Value>(&raw) {
-                if upstream_response_is_failure(&root) {
-                    log::warn!(
-                        "video {video_id}: playback door {} business rejection: {}",
-                        route.tag(),
-                        body_envelope(&root)
-                    );
-                    return PlaybackDoorOutcome::Failed;
-                }
-            }
-            PlaybackDoorOutcome::Body(raw)
-        }
-        Ok(_) => {
-            log::warn!(
-                "video {video_id}: playback door {} empty response body",
-                route.tag()
-            );
-            PlaybackDoorOutcome::Empty
-        }
+        Ok(raw) => classify_playback_door_body(raw, video_id, route.tag()),
         Err(error) => {
             log::warn!(
                 "video {video_id}: playback door {} failed: {}",
@@ -438,6 +413,57 @@ async fn fetch_playback_door(
             PlaybackDoorOutcome::Failed
         }
     }
+}
+
+/// Judges one door's response body (D5).
+///
+/// Only a body that actually carries a video payload counts as
+/// `Body`. The old rule - any non-empty, non-business-rejection body
+/// is a success - let a door answering `{"code":0,"data":{}}` (or an
+/// unparseable challenge page) stop the ladder, clear its parking via
+/// `success()`, and surface as "本集暂无可播放的源" while the
+/// remaining doors never got a chance. A business rejection, a
+/// payload-less success envelope and an unparseable body are all this
+/// door declining: `Failed`, and the ladder walks on.
+fn classify_playback_door_body(
+    raw: Vec<u8>,
+    video_id: &str,
+    door_tag: &str,
+) -> PlaybackDoorOutcome {
+    if raw.is_empty() {
+        log::warn!("video {video_id}: playback door {door_tag} empty response body");
+        return PlaybackDoorOutcome::Empty;
+    }
+    let parsed = match ParsedVideoResponse::parse(&raw, Some(video_id)) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            log::warn!(
+                "video {video_id}: playback door {door_tag} unparseable body ({} bytes)",
+                raw.len()
+            );
+            return PlaybackDoorOutcome::Failed;
+        }
+    };
+    if upstream_response_is_failure(&parsed.root) {
+        log::warn!(
+            "video {video_id}: playback door {door_tag} business rejection: {}",
+            body_envelope(&parsed.root)
+        );
+        return PlaybackDoorOutcome::Failed;
+    }
+    let has_payload = !parsed.models.is_empty()
+        || parsed
+            .root
+            .get("data")
+            .is_some_and(|data| has_compatible_playable_url(data, 0));
+    if !has_payload {
+        log::warn!(
+            "video {video_id}: playback door {door_tag} body has no video payload: {}",
+            body_envelope(&parsed.root)
+        );
+        return PlaybackDoorOutcome::Failed;
+    }
+    PlaybackDoorOutcome::Body(raw)
 }
 
 /// `GET /reading/bookapi/video_tab/multi_video_model/v1/` signed with the
@@ -484,8 +510,85 @@ async fn fetch_video_tab_door(ctx: &Ctx, video_id: &str) -> ApiResult<Vec<u8>> {
     Ok(raw)
 }
 
-async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str, deadline: Instant) -> ApiResult<Vec<u8>> {
+/// Identity rotation after consecutive all-empty rounds, paced by the
+/// route state so a scarce replacement identity is reused. A successful
+/// rotation retries the anonymous door in this same request: the doors
+/// are parked for minutes after an empty round, so without the retry
+/// the fresh identity would never actually be tried.
+///
+/// `anon_device_id` is the identity this round actually used, when the
+/// ladder ran; the all-parked early exit (D2) never reached a door, so
+/// it passes `None` and the cached identity is refreshed instead.
+async fn try_rotate_and_retry_anon(
+    ctx: &Ctx,
+    video_id: &str,
+    body: &[u8],
+    anon_body: &[u8],
+    deadline: Instant,
+    anon_device_id: Option<&str>,
+) -> Option<Vec<u8>> {
     use crate::upstream::playback_routes::{now_ms, with_state, Door, Route};
+    let now = now_ms();
+    if !with_state(|state| state.rotate_due(now, false)) {
+        return None;
+    }
+    let identity = match crate::upstream::playback_identity::shared() {
+        Ok(identity) => identity,
+        Err(error) => {
+            log::warn!("video {video_id}: anonymous identity unavailable: {error}");
+            return None;
+        }
+    };
+    let refreshed = match anon_device_id {
+        Some(device_id) => identity.refresh_after_empty(device_id).await,
+        None => identity.refresh_cached_after_empty().await,
+    };
+    match refreshed {
+        Ok(Some(_)) => {
+            with_state(|state| state.note_rotate(now, true));
+            log::info!(
+                "video {video_id}: anonymous identity rotated after empty round; retrying anonymous door"
+            );
+            let anon_route = Route {
+                door: Door::AnonymousV5,
+                host_index: 0,
+            };
+            let mut retry_device_id: Option<String> = None;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match tokio::time::timeout(
+                remaining,
+                fetch_playback_door(
+                    ctx,
+                    anon_route,
+                    video_id,
+                    body,
+                    anon_body,
+                    &mut retry_device_id,
+                ),
+            )
+            .await
+            {
+                Ok(PlaybackDoorOutcome::Body(raw)) => {
+                    with_state(|state| state.success(anon_route, now_ms()));
+                    Some(raw)
+                }
+                _ => None,
+            }
+        }
+        Ok(None) => None,
+        Err(error) => {
+            with_state(|state| state.note_rotate(now, false));
+            log::warn!("video {video_id}: anonymous identity refresh failed: {error}");
+            None
+        }
+    }
+}
+
+async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str, deadline: Instant) -> ApiResult<Vec<u8>> {
+    use crate::upstream::playback_routes::{now_ms, with_state, Route};
 
     let body = v5_playback_body(video_id)?;
     let anon_body = anonymous_playback_body(video_id)?;
@@ -499,6 +602,21 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str, deadline: Instant) -> A
     // lines. (The empty bodies traced to blacklisted Medusa field21/flags
     // values, fixed in sign::v5; the parking stays as the safety net.)
     if with_state(|state| state.exhausted(now_ms())) {
+        // D2: this early exit used to return before note_round /
+        // rotate_due ever ran again. One all-empty round parks every
+        // door for EMPTY_COOLDOWN (5 min) with empty_rounds == 1
+        // (rotation needs 2), and every later request hit this exit
+        // without counting as another empty round - identity rotation
+        // was unreachable for the whole parking window. Count this
+        // as the next empty round and give rotation its chance
+        // (paced, so repeated parked requests cannot churn identity)
+        // before failing over to the fallback line.
+        with_state(|state| state.note_round(true));
+        if let Some(raw) =
+            try_rotate_and_retry_anon(ctx, video_id, &body, &anon_body, deadline, None).await
+        {
+            return Ok(raw);
+        }
         log::info!("video {video_id}: all playback doors parked on empty bodies; skipping ladder");
         return Err(ApiError::Internal(
             "番茄线路暂时不可用，改走备用线路".to_string(),
@@ -557,60 +675,20 @@ async fn fetch_v5_video_model(ctx: &Ctx, video_id: &str, deadline: Instant) -> A
         }
     }
     with_state(|state| state.note_round(all_empty));
-    // Consecutive all-empty rounds justify one anonymous-identity rotation,
-    // paced by the route state so a scarce replacement identity is reused.
-    // A successful rotation retries the anonymous door in this same request:
-    // the doors are parked for minutes after an empty round, so without the
-    // retry the fresh identity would never actually be tried.
+    // Consecutive all-empty rounds justify one anonymous-identity
+    // rotation (see try_rotate_and_retry_anon).
     if all_empty {
-        if let Some(device_id) = &anon_device_id {
-            let now = now_ms();
-            if with_state(|state| state.rotate_due(now, false)) {
-                match crate::upstream::playback_identity::shared() {
-                    Ok(identity) => match identity.refresh_after_empty(device_id).await {
-                        Ok(Some(_)) => {
-                            with_state(|state| state.note_rotate(now, true));
-                            log::info!(
-                                "video {video_id}: anonymous identity rotated after empty round; retrying anonymous door"
-                            );
-                            let anon_route = Route {
-                                door: Door::AnonymousV5,
-                                host_index: 0,
-                            };
-                            let mut retry_device_id: Option<String> = None;
-                            let remaining = deadline.saturating_duration_since(Instant::now());
-                            if !remaining.is_zero() {
-                                if let Ok(PlaybackDoorOutcome::Body(raw)) = tokio::time::timeout(
-                                    remaining,
-                                    fetch_playback_door(
-                                        ctx,
-                                        anon_route,
-                                        video_id,
-                                        &body,
-                                        &anon_body,
-                                        &mut retry_device_id,
-                                    ),
-                                )
-                                .await
-                                {
-                                    with_state(|state| state.success(anon_route, now_ms()));
-                                    return Ok(raw);
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            with_state(|state| state.note_rotate(now, false));
-                            log::warn!(
-                                "video {video_id}: anonymous identity refresh failed: {error}"
-                            );
-                        }
-                    },
-                    Err(error) => {
-                        log::warn!("video {video_id}: anonymous identity unavailable: {error}");
-                    }
-                }
-            }
+        if let Some(raw) = try_rotate_and_retry_anon(
+            ctx,
+            video_id,
+            &body,
+            &anon_body,
+            deadline,
+            anon_device_id.as_deref(),
+        )
+        .await
+        {
+            return Ok(raw);
         }
     }
     Err(ApiError::Internal("视频取流失败，请稍后重试".to_string()))

@@ -41,6 +41,52 @@ fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
     Some(Duration::from_secs(secs).min(RETRY_AFTER_CAP))
 }
 
+/// Sibling hosts of the fqnovel api cluster (D8): novel/comic content
+/// endpoints hardcode one `api{3,5}-normal-sinfonline{b}.fqnovel.com`
+/// host, so that single host being filtered/DNS-dead killed the whole
+/// novel and comic sections even though the a/c hosts serve the same
+/// cluster (register.rs already rotates b/a for registerKey, and the
+/// playback ladder uses a/c). Signatures cover query+body, not the
+/// host, so the same signed request can be retried on a sibling.
+///
+/// Returns the alternate URLs in rotation order (next letter first),
+/// or an empty vec for any other host.
+pub(crate) fn fqnovel_sibling_urls(url: &str) -> Vec<String> {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Vec::new();
+    };
+    let Some(host) = parsed.host_str() else {
+        return Vec::new();
+    };
+    // api3-normal-sinfonlinea.fqnovel.com / api5-normal-sinfonlineb...
+    let Some(rest) = host
+        .strip_prefix("api3-normal-sinfonline")
+        .or_else(|| host.strip_prefix("api5-normal-sinfonline"))
+    else {
+        return Vec::new();
+    };
+    let Some(letter) = rest.strip_suffix(".fqnovel.com") else {
+        return Vec::new();
+    };
+    if !matches!(letter, "a" | "b" | "c") {
+        return Vec::new();
+    }
+    let prefix = &host[..host.len() - rest.len()];
+    let order: [&str; 2] = match letter {
+        "a" => ["b", "c"],
+        "b" => ["a", "c"],
+        _ => ["a", "b"],
+    };
+    order
+        .iter()
+        .map(|next| {
+            let mut swapped = parsed.clone();
+            let _ = swapped.set_host(Some(&format!("{prefix}{next}.fqnovel.com")));
+            swapped.to_string()
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum ClientError {
     /// A definite auth rejection: triggers device replacement.
@@ -170,7 +216,27 @@ impl UpstreamClient {
         req: &UpstreamRequest,
         body_limit: usize,
     ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
-        self.do_resp(req, Some(body_limit), !req.no_sign).await
+        // D8: the signed (non-device) novel/comic paths (book detail
+        // on api3-...a, directory/search on api5-...b) get the same
+        // cluster failover as the device paths: a transient failure
+        // on one fqnovel host retries the identical signed request on
+        // its siblings. Non-fqnovel hosts keep the old no-retry rule.
+        let mut current = req.clone();
+        let mut siblings = fqnovel_sibling_urls(&req.url);
+        loop {
+            match self
+                .do_resp(&current, Some(body_limit), !current.no_sign)
+                .await
+            {
+                Err(err @ ClientError::Transient { .. }) if !siblings.is_empty() => {
+                    current.url = siblings.remove(0);
+                    if !super::budget::retry_pause(TRANSIENT_BACKOFF).await {
+                        return Err(err);
+                    }
+                }
+                result => return result,
+            }
+        }
     }
 
     async fn do_resp(
@@ -261,12 +327,29 @@ impl UpstreamClient {
     ) -> Result<(Vec<u8>, Vec<(String, String)>), ClientError> {
         let mut attempt = 0;
         let mut delay = TRANSIENT_BACKOFF;
+        // D8: fqnovel cluster siblings, consumed one per transient
+        // retry. A network-dead single host (the novel/comic content
+        // endpoints hardcode one) then fails over to the next host in
+        // the same cluster instead of burning every retry on the dead
+        // host. The mock-origin rewrite happens inside do_resp, after
+        // this swap, so offline tests are unaffected.
+        let mut siblings: Vec<String> = Vec::new();
+        let mut sibling_url: Option<String> = None;
         loop {
-            let req = request_for_attempt()?;
+            let mut req = request_for_attempt()?;
+            if attempt == 0 {
+                siblings = fqnovel_sibling_urls(&req.url);
+            }
+            if let Some(url) = &sibling_url {
+                req.url = url.clone();
+            }
             match self.do_resp(&req, body_limit, auth_is_device_failure).await {
                 Err(err @ ClientError::Transient { retry_after, .. })
                     if attempt < TRANSIENT_RETRIES =>
                 {
+                    if !siblings.is_empty() {
+                        sibling_url = Some(siblings.remove(0));
+                    }
                     if !super::budget::retry_pause(retry_after.unwrap_or(delay)).await {
                         return Err(err);
                     }
@@ -453,7 +536,7 @@ pub fn substitute_device(raw_url: &str, dev: &Device) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_retry_after, substitute_device, RETRY_AFTER_CAP};
+    use super::{fqnovel_sibling_urls, parse_retry_after, substitute_device, RETRY_AFTER_CAP};
     use crate::device::Device;
     use std::time::Duration;
 
@@ -534,5 +617,36 @@ mod tests {
             assert_eq!(parse_retry_after(Some(raw)), None, "{raw}");
         }
         assert_eq!(parse_retry_after(None), None);
+    }
+
+    #[test]
+    fn fqnovel_hosts_rotate_to_cluster_siblings() {
+        // D8: novel/comic content hardcodes the b host; its siblings
+        // are a then c, path and query untouched.
+        assert_eq!(
+            fqnovel_sibling_urls(
+                "https://api5-normal-sinfonlineb.fqnovel.com/reading/reader/batch_full/v?aid=1967&item_ids=1"
+            ),
+            vec![
+                "https://api5-normal-sinfonlinea.fqnovel.com/reading/reader/batch_full/v?aid=1967&item_ids=1",
+                "https://api5-normal-sinfonlinec.fqnovel.com/reading/reader/batch_full/v?aid=1967&item_ids=1",
+            ]
+        );
+        assert_eq!(
+            fqnovel_sibling_urls(
+                "https://api3-normal-sinfonlinea.fqnovel.com/reading/bookapi/detail/v1/?book_id=2"
+            )
+            .len(),
+            2
+        );
+        // Non-cluster hosts never rotate.
+        for url in [
+            "https://reading.snssdk.com/reading/reader/full/v/",
+            "https://api5-normal-sinfonlineb.example.com/x",
+            "https://log5-applog-lq.fqnovel.com/service/2/device_register/",
+            "not a url",
+        ] {
+            assert!(fqnovel_sibling_urls(url).is_empty(), "{url}");
+        }
     }
 }
