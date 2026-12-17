@@ -41,7 +41,6 @@ import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
-import 'pages/music_page.dart';
 import 'actress/actress_nvku_page.dart';
 import 'actress/actress_adapter_repository.dart';
 import 'actress/actress_adapter_store.dart';
@@ -1055,10 +1054,6 @@ class _RootShellState extends State<RootShell>
       'drama' => DramaPage(active: _pageTabIds[_index] == 'drama'),
       'actress' => _actressLibraryTab(),
       'live' => const LivePage(),
-      // 音乐页签（2026-12-16 用户令麦动竖屏合并）：竖屏点歌台，
-      // 音乐源/本地歌曲/已点队列/收藏都在 MusicPage。
-      // 音乐页顶部不挂返回选择页签条（各区同口径已删）。
-      'music' => const MusicPage(),
       // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
       // 切到短剧 tab。
       'library' => LibraryPage(

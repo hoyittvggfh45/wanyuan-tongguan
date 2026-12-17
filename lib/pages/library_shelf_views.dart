@@ -18,9 +18,8 @@ mixin _LibraryShelfViews on _LibraryPageActions {
       return ShelfEmptyHint(
         text: switch (_tab) {
           1 => '暂无漫画',
-          3 => '暂无音乐',
-          4 => '暂无短剧',
-          5 => '暂无影视',
+          3 => '暂无短剧',
+          4 => '暂无影视',
           _ => '暂无听书',
         },
       );

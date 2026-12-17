@@ -29,7 +29,7 @@ void main() {
         expect(kBottomNavHmysOrder, contains(id));
       }
       // 小说/短剧/漫画/听书/网盘都在实验底栏里。
-      for (final id in ['novel', 'drama', 'comic', 'listen', 'music', 'cloud']) {
+      for (final id in ['novel', 'drama', 'comic', 'listen', 'cloud']) {
         expect(kBottomNavHmysOrder, contains(id));
       }
     });
@@ -41,7 +41,7 @@ void main() {
       );
       expect(
         bottomNavVisibleIdsFor(state, adultEnabled: true, hmysTest: true),
-        ['home', 'novel', 'drama', 'film', 'comic', 'listen', 'music', 'cloud', 'mine'],
+        ['home', 'novel', 'drama', 'film', 'comic', 'listen', 'cloud', 'mine'],
       );
       // 默认口径已是测试版界面（正式版同）：隐藏集照单全收。
       final formal = bottomNavVisibleIdsFor(state, adultEnabled: true);
@@ -60,7 +60,6 @@ void main() {
       expect(bottomNavTabDef('film').label, '影视');
       expect(bottomNavTabDef('comic').label, '漫画');
       expect(bottomNavTabDef('listen').label, '听书');
-      expect(bottomNavTabDef('music').label, '音乐');
     });
   });
 }

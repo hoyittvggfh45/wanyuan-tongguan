@@ -398,9 +398,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   List<_ShelfEntry> get _visibleEntries => switch (_tab) {
     1 => _sortShelf(_comics),
     2 => _sortShelf(_audios),
-    3 => _sortShelf(_musics),
-    4 => _sortShelf(_dramas),
-    5 => _sortShelf([
+    3 => _sortShelf(_dramas),
+    4 => _sortShelf([
       for (final entry in _films)
         if (_filmSource.isEmpty || shelfFilmSourceOf(entry.item) == _filmSource)
           entry,
@@ -464,9 +463,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     final current = switch (_tab) {
       1 => _comics,
       2 => _audios,
-      3 => _musics,
-      4 => _dramas,
-      5 => _films,
+      3 => _dramas,
+      4 => _films,
       _ => _novels,
     };
     final selected = [
@@ -502,10 +500,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         case 2:
           _audios = kept;
         case 3:
-          _musics = kept;
-        case 4:
           _dramas = kept;
-        case 5:
+        case 4:
           _films = kept;
         default:
           _novels = kept;

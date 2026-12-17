@@ -685,7 +685,7 @@ class _SearchPageState extends State<SearchPage> {
         return (types: {ContentType.comic}, shortDramaOnly: false);
       case SearchCategory.audio:
         return (
-          types: {ContentType.audio, ContentType.music},
+          types: {ContentType.audio},
           shortDramaOnly: false,
         );
       case SearchCategory.sites:

@@ -158,14 +158,14 @@ void main() {
       }
     });
 
-    test('听书区收 audio 与 music，不收其余', () {
+    test('听书区只收 audio，music 已删不收', () {
       expect(
         readingZoneAcceptsContentType(ReadingZone.audio, ContentType.audio),
         isTrue,
       );
       expect(
         readingZoneAcceptsContentType(ReadingZone.audio, ContentType.music),
-        isTrue,
+        isFalse,
       );
       for (final type in [
         ContentType.novel,
@@ -241,7 +241,7 @@ void main() {
           ReadingZone.audio,
           entry(id: 'd', kind: SourceKind.legadoImport, type: 'music'),
         ),
-        isTrue,
+        isFalse,
       );
       expect(
         readingZoneAcceptsEntry(

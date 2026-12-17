@@ -63,15 +63,13 @@ part 'library_shelf_widgets.dart';
 /// 6.0 以前的版本在这里存的是列数 (2..6)，读取时迁移成宫格。
 const _bookshelfLayoutPreference = 'bookshelf_layout';
 
-/// 顶栏一级 tab：小说 / 漫画 / 听书 / 音乐——只放加入书架的书、漫画、听书，
-/// 按 kind 分流；音乐与听书同是音频 kind，靠条目来源站的内容分型
-/// （ContentType.music）再分一刀。视频类（短剧 / 漫剧）不进书架，追剧仍走
-/// 短剧页收藏频道（同一批 [ShelfStore] 数据）；浏览历史不在书架页设 tab。
-const _tabTitles = ['小说', '漫画', '听书', '音乐', '短剧', '影视'];
+/// 顶栏一级 tab：小说 / 漫画 / 听书 / 短剧 / 影视。音乐 tab
+/// 2026-12-17 用户令全删：存量音乐收藏归入不展示的
+/// [ShelfSection.music] 桶，不再有入口（数据不硬删）。
+const _tabTitles = ['小说', '漫画', '听书', '短剧', '影视'];
 
-/// 音乐条目判据：音频 kind 里，来源站登记的内容分型是音乐的。
-/// 站内条目的 source 形如 `engine:<条目id>`，拿 id 回登记表查分型；
-/// 查不到（核心站 / 番茄条目）一律不算音乐，留在听书 tab。
+/// 音乐条目判据（只作分桶哨兵，无展示入口）：音频 kind 里，
+/// 来源站登记的内容分型是音乐的。
 bool _isMusicItem(MediaItem item) {
   final source = item.source;
   if (!source.startsWith('engine:')) return false;
@@ -169,7 +167,6 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   List<_ShelfEntry> _novels = const [];
   List<_ShelfEntry> _comics = const [];
   List<_ShelfEntry> _audios = const [];
-  List<_ShelfEntry> _musics = const [];
 
   /// 短剧类：kind 为 video/manju（历史自动入架 + 追剧收藏）。
   List<_ShelfEntry> _dramas = const [];
@@ -369,10 +366,6 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         bySection[ShelfSection.audio] ?? const [],
         history,
       );
-      _musics = _shelfEntries(
-        bySection[ShelfSection.music] ?? const [],
-        history,
-      );
       _dramas = _shelfEntries(
         bySection[ShelfSection.drama] ?? const [],
         history,
@@ -395,9 +388,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         for (final entry in switch (_tab) {
           1 => _comics,
           2 => _audios,
-          3 => _musics,
-          4 => _dramas,
-          5 => _films,
+          3 => _dramas,
+          4 => _films,
           _ => _novels,
         })
           entry.selectionKey,
@@ -532,7 +524,7 @@ class _LibraryPageState extends State<LibraryPage>
                 ),
                 if (!_editing) _toolbar(palette),
                 if (!_editing && _openingTitle != null) _openingIndicator(),
-                if (!_editing && _tab == 5 && _filmSources.length > 1)
+                if (!_editing && _tab == 4 && _filmSources.length > 1)
                   _filmSourceBar(palette),
                 Expanded(
                   child: TabSwipeArea(

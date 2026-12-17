@@ -1630,11 +1630,7 @@ Future<void> _openDramaSiteItem(
               title: item.title,
               currentIndex: 0,
               currentSiteId: siteId,
-              types: const {
-                ContentType.audio,
-                ContentType.music,
-                ContentType.mixed,
-              },
+              types: const {ContentType.audio, ContentType.mixed},
             ),
           ),
         ),

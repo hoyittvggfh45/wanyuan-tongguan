@@ -16,7 +16,6 @@ const List<String> kBottomNavFormalOrder = <String>[
   'drama',
   'actress',
   'live',
-  'music',
   'library',
   'cloud',
   'mine',
@@ -35,7 +34,6 @@ const List<String> kBottomNavHmysOrder = <String>[
   'listen',
   'actress',
   'live',
-  'music',
   'library',
   'cloud',
   'mine',
@@ -293,10 +291,9 @@ class BottomNavPrefs extends ChangeNotifier {
 }
 
 /// 底栏分组（2026-12-14 用户定版，2026-12-15 正式版同分组）：
-/// 多媒体包括短剧/点播/演员库/网盘/音乐，阅读包括小说/漫画/
-/// 听书，中间是短剧全屏视频流直达。直播/音乐随多媒体、书架
-/// 随阅读（不丢入口，排在组尾）。音乐 2026-12-16 用户令从
-/// 阅读移到多媒体。
+/// 多媒体包括短剧/点播/演员库/网盘/直播，阅读包括小说/漫画/
+/// 听书，中间是短剧全屏视频流直达。直播随多媒体、书架随阅读
+/// （不丢入口，排在组尾）。音乐 2026-12-17 用户令全删。
 class BottomNavGroup {
   const BottomNavGroup({
     required this.id,
@@ -319,7 +316,7 @@ const List<BottomNavGroup> kBottomNavGroups = <BottomNavGroup>[
   BottomNavGroup(
     id: 'media',
     label: '多媒体',
-    tabIds: ['drama', 'film', 'actress', 'cloud', 'live', 'music'],
+    tabIds: ['drama', 'film', 'actress', 'cloud', 'live'],
     labelOverrides: {'film': '点播'},
   ),
   BottomNavGroup(
@@ -347,7 +344,6 @@ const List<String> kHmysTabPickerIds = <String>[
   'actress',
   'cloud',
   'live',
-  'music',
   'novel',
   'comic',
   'listen',

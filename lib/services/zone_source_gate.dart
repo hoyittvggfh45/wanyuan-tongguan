@@ -107,7 +107,7 @@ extension ReadingZoneFacts on ReadingZone {
 
   /// 本区的代表内容类型（组表与卡片映射用）：小说是 novel、
   /// 听书是 audio、漫画是 comic。归区口径见
-  /// [readingZoneAcceptsContentType]（听书另收 music）。
+  /// [readingZoneAcceptsContentType]。
   ContentType get contentType => switch (this) {
     ReadingZone.novel => ContentType.novel,
     ReadingZone.audio => ContentType.audio,
@@ -131,15 +131,15 @@ extension ReadingZoneFacts on ReadingZone {
 }
 
 /// 某内容类型属不属于这个阅读区（纯函数）：小说只收 novel；
-/// 听书收 audio 与 music（music 是听书的同形态，成人推荐卡映射里
-/// 与 audio 同路）；漫画只收 comic；其余（video / mixed 等）不收
+/// 听书只收 audio；漫画只收 comic；其余（video / mixed / music
+/// 等）不收——音乐 2026-12-17 用户令全删，music 分型只作哨兵
+/// 把存量/市场音乐站挡在各区名单外，不再有音乐入口
 /// ——mixed 不归任何阅读区：区名单按区归位，mixed 的归属判据不在
 /// 类型上（详情页「换源」按内容找源是另一回事，那边口径不动）。
 bool readingZoneAcceptsContentType(ReadingZone zone, ContentType type) =>
     switch (zone) {
       ReadingZone.novel => type == ContentType.novel,
-      ReadingZone.audio =>
-        type == ContentType.audio || type == ContentType.music,
+      ReadingZone.audio => type == ContentType.audio,
       ReadingZone.comic => type == ContentType.comic,
     };
 
