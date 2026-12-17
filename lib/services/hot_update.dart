@@ -46,6 +46,8 @@ class HotUpdateState {
     this.currentPatch,
     this.nextPatch,
     this.message = '',
+    this.progressReceived = 0,
+    this.progressTotal = 0,
   });
 
   final HotUpdatePhase phase;
@@ -57,17 +59,29 @@ class HotUpdateState {
   final int? nextPatch;
   final String message;
 
+  /// 补丁下载进度（字节）：30MB 补丁慢网要下几分钟，没进度
+  /// 界面恒显「正在检查」会被当成下载不了（2026-12-17 截图）。
+  final int progressReceived;
+  final int progressTotal;
+  int? get progressPercent => progressTotal > 0
+      ? (progressReceived * 100 ~/ progressTotal).clamp(0, 100)
+      : null;
+
   HotUpdateState copyWith({
     HotUpdatePhase? phase,
     int? currentPatch,
     int? nextPatch,
     String? message,
+    int? progressReceived,
+    int? progressTotal,
   }) {
     return HotUpdateState(
       phase: phase ?? this.phase,
       currentPatch: currentPatch ?? this.currentPatch,
       nextPatch: nextPatch ?? this.nextPatch,
       message: message ?? this.message,
+      progressReceived: progressReceived ?? this.progressReceived,
+      progressTotal: progressTotal ?? this.progressTotal,
     );
   }
 }
@@ -77,7 +91,7 @@ abstract interface class HotUpdateGateway {
   bool get isAvailable;
   Future<int?> currentPatch();
   Future<bool> hasUpdate();
-  Future<void> download();
+  Future<void> download({void Function(int received, int total)? onProgress});
   Future<int?> nextPatch();
 }
 
@@ -92,7 +106,7 @@ class UnavailableHotUpdateGateway implements HotUpdateGateway {
   @override
   Future<bool> hasUpdate() async => false;
   @override
-  Future<void> download() async {}
+  Future<void> download({void Function(int, int)? onProgress}) async {}
   @override
   Future<int?> nextPatch() async => null;
 }
@@ -214,6 +228,35 @@ bool isArm64ElfHead(List<int> head) {
   return machine == 183;
 }
 
+/// 补丁下载候选序：镜像优先、GitHub 直链垫底。国内直连
+/// github.com Release 常慢/被墙，旧口径直链先试 30 秒超时+
+/// 慢速流不设防，30MB 补丁看着像永远下不完；清单只给一个
+/// 镜像时按直链形状自动补其余加速前缀。SHA-256 验包兜底，
+/// 镜像给错文件过不了校验自动换下一路。
+List<String> hotPatchDownloadUrls(HotPatchEntry entry) {
+  final out = <String>[];
+  void add(String u) {
+    if (u.isNotEmpty && !out.contains(u)) out.add(u);
+  }
+
+  // 清单 mirrors 已在 urls[1:]，先试镜像再试主 url。
+  for (final u in entry.urls.skip(1)) {
+    add(u);
+  }
+  for (final u in entry.urls) {
+    final bare = u.replaceFirst(RegExp(r'^https://gh-proxy[^/]*/'), '');
+    if (bare.startsWith('https://github.com/')) {
+      add('https://gh-proxy.playdreamer.cn/$bare');
+      add('https://gh-proxy.com/$bare');
+      add('https://gh-proxy.org/$bare');
+    }
+  }
+  for (final u in entry.urls) {
+    add(u);
+  }
+  return out;
+}
+
 /// 仓库补丁网关：清单放公开仓 fanren-apk-plugins 的
 /// hotpatch/manifest.json，直连→jsDelivr→加速前缀依次兜底
 /// （与核心市场/插件市场同口径）；补丁文件走同仓 Release 资产。
@@ -291,41 +334,83 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   }
 
   Future<List<HotPatchEntry>> _fetchManifest() async {
+    // 四路并行竞速，不再串行各等 20 秒（raw 被墙时光清单就
+    // 要等一分多钟，界面恒显正在检查）。首个成功后多等 3 秒
+    // 收其余路，取补丁号最新的一份，防 jsDelivr 缓存旧清单
+    // 先到把新补丁判成没有；总上限 12 秒。
+    final results = <List<HotPatchEntry>>[];
+    var failures = 0;
+    var notFounds = 0;
     Object? lastError;
-    var allNotFound = true;
-    for (final url in manifestUrls) {
-      try {
-        final response = await _client
-            .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
-            .timeout(const Duration(seconds: 20));
-        if (response.statusCode == 404) {
-          // 单个镜像 404 先换下一个；全源 404 才是清单还没上架。
-          continue;
+    final done = Completer<void>();
+    Timer? grace;
+    void maybeDone() {
+      if (done.isCompleted) return;
+      if (results.isNotEmpty) {
+        grace ??= Timer(const Duration(seconds: 3), () {
+          if (!done.isCompleted) done.complete();
+        });
+        if (results.length + failures + notFounds >= manifestUrls.length) {
+          grace?.cancel();
+          done.complete();
         }
-        allNotFound = false;
-        if (response.statusCode != 200) {
-          throw HttpException('清单 HTTP ${response.statusCode}');
-        }
-        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-        final patches = decoded is Map ? decoded['patches'] : null;
-        if (patches is! List) return const <HotPatchEntry>[];
-        return patches
-            .map(HotPatchEntry.fromJson)
-            .whereType<HotPatchEntry>()
-            .toList();
-      } catch (error) {
-        allNotFound = false;
-        lastError = error;
+      } else if (failures + notFounds >= manifestUrls.length) {
+        done.complete();
       }
     }
-    // 清单还没上架（仓库里暂无 hotpatch/）：不是故障，当没有
-    // 补丁静默等发布，不刷失败态。
-    if (allNotFound) return const <HotPatchEntry>[];
-    throw lastError ?? StateError('补丁清单拉不到');
+
+    for (final url in manifestUrls) {
+      unawaited(() async {
+        try {
+          final response = await _client
+              .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
+              .timeout(const Duration(seconds: 12));
+          if (response.statusCode == 404) {
+            notFounds++;
+          } else if (response.statusCode != 200) {
+            failures++;
+            lastError = HttpException('清单 HTTP ${response.statusCode}');
+          } else {
+            final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+            final patches = decoded is Map ? decoded['patches'] : null;
+            results.add(
+              patches is List
+                  ? patches
+                        .map(HotPatchEntry.fromJson)
+                        .whereType<HotPatchEntry>()
+                        .toList()
+                  : const <HotPatchEntry>[],
+            );
+          }
+        } catch (error) {
+          failures++;
+          lastError = error;
+        }
+        maybeDone();
+      }());
+    }
+    await done.future.timeout(const Duration(seconds: 15), onTimeout: () {});
+    grace?.cancel();
+    if (results.isEmpty) {
+      if (notFounds >= manifestUrls.length) {
+        return const <HotPatchEntry>[];
+      }
+      throw lastError ?? StateError('补丁清单拉不到');
+    }
+    results.sort((a, b) {
+      int score(List<HotPatchEntry> l) => l.fold(
+        0,
+        (m, e) => e.baseVersionCode * 1000 + e.patch > m
+            ? e.baseVersionCode * 1000 + e.patch
+            : m,
+      );
+      return score(b).compareTo(score(a));
+    });
+    return results.first;
   }
 
   @override
-  Future<void> download() async {
+  Future<void> download({void Function(int, int)? onProgress}) async {
     final entry = _pending;
     if (entry == null) return;
     final dir = await Directory.systemTemp.createTemp('hotpatch_');
@@ -333,9 +418,9 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     try {
       Object? lastError;
       var downloaded = false;
-      for (final url in entry.urls) {
+      for (final url in hotPatchDownloadUrls(entry)) {
         try {
-          await _downloadTo(url, file, entry.size);
+          await _downloadTo(url, file, entry.size, onProgress: onProgress);
           await _verify(file, entry);
           downloaded = true;
           break;
@@ -362,20 +447,35 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     }
   }
 
-  Future<void> _downloadTo(String url, File file, int expectedSize) async {
+  Future<void> _downloadTo(
+    String url,
+    File file,
+    int expectedSize, {
+    void Function(int, int)? onProgress,
+  }) async {
     final request = http.Request('GET', Uri.parse(url));
     final response = await _client
         .send(request)
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {
       throw HttpException('补丁 HTTP ${response.statusCode}');
     }
     final sink = file.openWrite();
     var received = 0;
+    final watch = Stopwatch()..start();
     try {
-      await for (final chunk
-          in response.stream.timeout(const Duration(seconds: 60))) {
+      await for (final chunk in response.stream.timeout(
+        const Duration(seconds: 25),
+      )) {
         received += chunk.length;
+        onProgress?.call(received, expectedSize);
+        // 慢源看门狗：25 秒还下不到 1MB 的源换镜像，不陪它
+        // 磨几十分钟；总时长超 8 分钟同样断开换路。
+        if ((watch.elapsed > const Duration(seconds: 25) &&
+                received < 1024 * 1024) ||
+            watch.elapsed > const Duration(minutes: 8)) {
+          throw StateError('补丁源太慢已换镜像（$received/$expectedSize）');
+        }
         // 边下边计数:坏清单/坏镜像无限供流不能填满手机存储。
         if (received > expectedSize) {
           throw StateError('补丁下载超清单大小 $received > $expectedSize');
@@ -510,7 +610,20 @@ class HotUpdateService {
         );
         return;
       }
-      await _gateway.download();
+      var lastPercent = -1;
+      await _gateway.download(
+        onProgress: (received, total) {
+          final percent = total > 0 ? received * 100 ~/ total : 0;
+          if (percent == lastPercent) return;
+          lastPercent = percent;
+          state.value = state.value.copyWith(
+            phase: HotUpdatePhase.checking,
+            progressReceived: received,
+            progressTotal: total,
+            message: '正在下载补丁 $percent%',
+          );
+        },
+      );
       final next = await _gateway.nextPatch();
       state.value = state.value.copyWith(
         phase: HotUpdatePhase.restartRequired,

@@ -77,7 +77,9 @@ entry = {
     'patch': int(patch),
     'flutter': flutter,
     'url': url,
-    'mirrors': [f'https://gh-proxy.com/{url}'],
+    'mirrors': [f'https://gh-proxy.playdreamer.cn/{url}',
+                f'https://gh-proxy.com/{url}',
+                f'https://gh-proxy.org/{url}'],
     'sha256': hashlib.sha256(data).hexdigest(),
     'size': len(data),
 }

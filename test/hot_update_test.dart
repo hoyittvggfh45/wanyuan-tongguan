@@ -24,7 +24,11 @@ class _FakeGateway implements HotUpdateGateway {
   }
 
   @override
-  Future<void> download() async => downloads++;
+  Future<void> download({void Function(int, int)? onProgress}) async {
+    downloads++;
+    onProgress?.call(50, 100);
+  }
+
   @override
   Future<int?> nextPatch() async => update ? next : 2;
 }
@@ -230,6 +234,27 @@ void main() {
       )?.patch,
       2,
     );
+  });
+
+  test('下载候选序：镜像优先直链垫底，单镜像自动补加速前缀', () {
+    final e = HotPatchEntry(
+      flavor: 'auth',
+      baseVersionCode: 202612148,
+      patch: 2,
+      flutterVersion: '3.50.0',
+      urls: const [
+        'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-2/libapp.so',
+        'https://gh-proxy.com/https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-2/libapp.so',
+      ],
+      sha256: 'a' * 64,
+      size: 1024,
+    );
+    final urls = hotPatchDownloadUrls(e);
+    expect(urls.first, startsWith('https://gh-proxy.com/'));
+    expect(urls, contains(startsWith('https://gh-proxy.playdreamer.cn/')));
+    expect(urls, contains(startsWith('https://gh-proxy.org/')));
+    expect(urls.last, startsWith('https://github.com/'));
+    expect(urls.toSet().length, urls.length);
   });
 
   test('ELF 闸：arm64 头过，错包/半截挡', () {

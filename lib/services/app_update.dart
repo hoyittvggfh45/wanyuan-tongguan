@@ -28,7 +28,7 @@ String get kAppUpdateRepoSlug => kHmysTest
 const String kCoreReleaseTagPrefix = 'core-';
 
 String get appUpdateReleasesApiUrl =>
-    'https://api.github.com/repos/$kAppUpdateRepoSlug/releases?per_page=30';
+    'https://api.github.com/repos/$kAppUpdateRepoSlug/releases?per_page=10';
 
 String get appUpdateReleasesPageUrl =>
     'https://github.com/$kAppUpdateRepoSlug/releases';
@@ -507,7 +507,18 @@ class AppUpdateChecker {
       return null;
     }
     final fromManifest = await _fetchLatestFromManifest();
-    if (fromManifest != null) return _cacheLatest(fromManifest);
+    if (fromManifest != null) {
+      // 清单可能陈旧（曾停在 139，148 机上把 139 当最新版
+      // 显示）：比当前版还旧的清单条目绝不当最新版，宁可报
+      // 检查失败等 API 恢复，也不显假最新。
+      final current = await currentVersion();
+      if (fromManifest.version > current ||
+          (current.major == 0 && current.minor == 0)) {
+        return _cacheLatest(fromManifest);
+      }
+      if (firstError != null) throw firstError;
+      return null;
+    }
     if (firstError != null) throw firstError;
     return null;
   }
