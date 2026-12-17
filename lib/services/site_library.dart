@@ -2499,8 +2499,10 @@ class SiteLibraryService {
         return;
       }
       if (sha256.convert(other.bytes).toString() == primarySha) {
-        // 两份是同一份库（插件装的就是随包同版）：只登记一份，
-        // 不人为造同站双行。
+        // 两份是同一份库（市场装的就是随包同版）：只登记一份，
+        // 但归内置区——此前按插件主槽登记，内置区整表 0、131 个
+        // 成人站全堆扩展区（2026-12-17 用户截图分区乱套定根）。
+        _libraryOrigin = 'bundled';
         _secondaryStations = [];
         _secondaryOrigin = '';
         return;

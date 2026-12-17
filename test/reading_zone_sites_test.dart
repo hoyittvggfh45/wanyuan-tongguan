@@ -83,9 +83,9 @@ void main() {
       SiteGridZone zoneOf(String id) =>
           entries.firstWhere((entry) => entry.id == id).zone;
       expect(zoneOf('seed_legado_a'), SiteGridZone.builtin);
-      expect(zoneOf('plugin:seed_legado_a'), SiteGridZone.plugin);
+      expect(zoneOf('plugin:seed_legado_a'), SiteGridZone.import);
       expect(zoneOf('my_novel'), SiteGridZone.import);
-      expect(zoneOf('wasm_book'), SiteGridZone.plugin);
+      expect(zoneOf('wasm_book'), SiteGridZone.import);
     });
 
     test('成人核心站进成人小说组、普通站进小说组', () {

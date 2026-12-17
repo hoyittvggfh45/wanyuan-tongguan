@@ -53,7 +53,7 @@ List<SiteGridEntry> pluginZoneEntriesFromInstalled(
         (
           id: plugin.entry.siteKey,
           name: plugin.entry.name,
-          zone: SiteGridZone.plugin,
+          zone: SiteGridZone.import,
           group: SiteGridGroup.video,
         ),
   ];
@@ -75,8 +75,7 @@ List<SiteGridEntry> mergePluginZoneEntries({
   final freshIds = {for (final entry in fresh) entry.id};
   return [
     for (final entry in current)
-      if (entry.zone == SiteGridZone.plugin &&
-          !entry.id.startsWith('idj_') &&
+      if (!entry.id.startsWith('idj_') &&
           !isHikerId(entry.id) &&
           !freshIds.contains(entry.id))
         entry,

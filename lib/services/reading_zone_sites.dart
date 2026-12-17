@@ -106,7 +106,7 @@ List<SiteGridEntry> readingZoneSiteEntries(
     // 阅读三区补齐）：登记行按 siteZone 分区——随包站点库行进
     // 内置区、插件库/市场装的行进扩展区、自导行进导入区，
     // 同站双行各在各区不挤一堆。
-    final entryZone = switch (siteZoneOfEntry(entry)) {
+    final entryZone = switch (siteDisplayZoneOfEntry(entry)) {
       'plugin' => SiteGridZone.plugin,
       'builtin' => SiteGridZone.builtin,
       _ => SiteGridZone.import,

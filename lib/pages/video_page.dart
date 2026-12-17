@@ -241,7 +241,7 @@ List<SiteGridEntry> videoZoneSiteEntries(
   final builtinIds = builtinVideoZoneIds(customEntries);
   final pluginIds = <String>{
     for (final entry in customEntries)
-      if (siteZoneOfEntry(entry) == 'plugin') entry.id,
+      if (siteDisplayZoneOfEntry(entry) == 'plugin') entry.id,
   };
   final customById = <String, SourceEntry>{
     for (final entry in customEntries) entry.id: entry,

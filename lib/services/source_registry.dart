@@ -324,6 +324,16 @@ bool isMidnightJarBuiltin(SourceEntry entry) {
 /// 自导。extra['siteZone'] 是权威标记；老行没标记时按来源推：
 /// idj/wasm 插件行与非打包站点库行归 plugin，打包站点库行与
 /// builtin 行归 builtin，其余 import。
+/// 站点列表显示分区（2026-12-17 用户令分区归位）：内置区只放
+/// 内置站，插件市场安装与自导都进导入区，扩展区只放海阔规则
+/// （海阔条目不走登记行、由 hikerPluginZoneEntries 单独组表）。
+/// 内部 siteZone=plugin 仍是市场安装的来源标记（卸载/对账隔开
+/// 靠它），显示时一律归导入区，不再把市场站堆进扩展区。
+String siteDisplayZoneOfEntry(SourceEntry entry) {
+  final zone = siteZoneOfEntry(entry);
+  return zone == 'plugin' ? 'import' : zone;
+}
+
 String siteZoneOfEntry(SourceEntry entry) {
   final zone = entry.extra['siteZone'];
   if (zone == 'builtin' || zone == 'plugin' || zone == 'import') {

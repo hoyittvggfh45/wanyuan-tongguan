@@ -1030,8 +1030,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       final installed = await _pluginStore.listInstalled();
       if (!mounted) return;
       final oldGroups = <String, SiteGridGroup>{
-        for (final entry in _entries)
-          if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
+        for (final entry in _entries) entry.id: entry.group,
       };
       final fresh = [
         for (final entry in pluginZoneEntriesFromInstalled(installed))
@@ -1079,11 +1078,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             : (_) => false,
       );
       setState(() {
-        _entries = [
-          for (final entry in baseEntries)
-            if (entry.zone != SiteGridZone.plugin) entry,
-          ...merged,
-        ];
+        _entries = merged;
         _landOnNonEmptyZone();
       });
     } catch (_) {

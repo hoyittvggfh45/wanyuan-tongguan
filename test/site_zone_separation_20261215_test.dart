@@ -43,7 +43,7 @@ void main() {
     expect(plugin.single.extra['sqlCanon'], 'missav');
   });
 
-  test('双区同表：影视列表内置区与插件区各一份同站', () {
+  test('双区同表：影视列表内置区与导入区各一份同站', () {
     final stations = [station('seed_zzplain1', 'zzplain1', '普通站')];
     final rows = [
       ...buildSqlSiteEntries(stations, bundled: true),
@@ -51,7 +51,7 @@ void main() {
     ];
     final entries = videoZoneSiteEntries(rows);
     final builtin = entries.where((e) => e.zone == SiteGridZone.builtin);
-    final plugin = entries.where((e) => e.zone == SiteGridZone.plugin);
+    final plugin = entries.where((e) => e.zone == SiteGridZone.import);
     expect(builtin.map((e) => e.id), contains('seed_zzplain1'));
     expect(plugin.map((e) => e.id), contains('plugin:seed_zzplain1'));
   });

@@ -32,14 +32,14 @@ void main() {
     ),
   ];
 
-  test('没开18只藏成人站，市场非成人站照常进表且落扩展区', () {
+  test('没开18只藏成人站，市场非成人站照常进表且落导入区', () {
     MidnightGate.activated.value = false;
     final entries = videoZoneSiteEntries(market);
     final byId = {for (final e in entries) e.id: e};
     expect(byId.keys, containsAll(['market-py', 'market-hope']));
     expect(byId.containsKey('market-adult'), isFalse);
-    expect(byId['market-py']!.zone, SiteGridZone.plugin);
-    expect(byId['market-hope']!.zone, SiteGridZone.plugin);
+    expect(byId['market-py']!.zone, SiteGridZone.import);
+    expect(byId['market-hope']!.zone, SiteGridZone.import);
     final visible = visibleSiteGridEntries(entries, adultEnabled: false);
     expect(visible.map((e) => e.id),
         containsAll(['market-py', 'market-hope']));
@@ -49,7 +49,7 @@ void main() {
     MidnightGate.activated.value = true;
     final entries = videoZoneSiteEntries(market);
     final adult = entries.where((e) => e.id == 'market-adult').single;
-    expect(adult.zone, SiteGridZone.plugin);
+    expect(adult.zone, SiteGridZone.import);
     expect(adult.group, SiteGridGroup.midnight);
   });
 }

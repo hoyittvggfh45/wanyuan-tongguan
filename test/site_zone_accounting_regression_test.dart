@@ -73,18 +73,18 @@ void main() {
       expect(at0[SiteGridZone.import] ?? const [], isEmpty);
     });
 
-    test('非打包态：同一批行全进插件区（2026-12-15 分区隔开）', () {
+    test('非打包态：同一批行全进导入区（2026-12-17 分区归位）', () {
       final rows = buildSqlSiteEntries(sampleStations(), bundled: false);
       final at0 = zoneIds(rows);
       expect(
-        at0[SiteGridZone.plugin],
+        at0[SiteGridZone.import],
         containsAll(['plugin:seed_zzplain1', 'plugin:seed_mjv011']),
       );
       expect(at0[SiteGridZone.builtin] ?? const [], isEmpty);
-      expect(at0[SiteGridZone.import] ?? const [], isEmpty);
+      expect(at0[SiteGridZone.plugin] ?? const [], isEmpty);
     });
 
-    test('插件行不吞站点库行：插件区只收插件行，内置区数不变', () {
+    test('插件行不吞站点库行：市场行进导入区，内置区数不变', () {
       final rows = buildSqlSiteEntries(sampleStations(), bundled: true);
       final plugin = SourceEntry(
         id: 'plug_1',
@@ -93,7 +93,7 @@ void main() {
         extra: const {'contentType': 'video'},
       );
       final at0 = zoneIds([...rows, plugin]);
-      expect(at0[SiteGridZone.plugin], ['plug_1']);
+      expect(at0[SiteGridZone.import], ['plug_1']);
       expect(
         at0[SiteGridZone.builtin],
         containsAll(['seed_zzplain1', 'seed_mjv011']),
@@ -111,8 +111,8 @@ void main() {
       // 与 xp 无关——问题在行没进来，不在分类。
       final at0 = zoneIds([plugin]);
       expect(at0[SiteGridZone.builtin] ?? const [], isEmpty);
-      expect(at0[SiteGridZone.import] ?? const [], isEmpty);
-      expect(at0[SiteGridZone.plugin], ['plug_1']);
+      expect(at0[SiteGridZone.plugin] ?? const [], isEmpty);
+      expect(at0[SiteGridZone.import], ['plug_1']);
       expect(videoZoneSiteEntries(const []), isEmpty);
     });
   });

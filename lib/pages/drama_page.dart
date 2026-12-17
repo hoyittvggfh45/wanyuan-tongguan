@@ -1383,7 +1383,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             id: site.id,
             name: site.name,
             zone: SourceRegistry.instance.customById(site.id) != null &&
-                    siteZoneOfEntry(
+                    siteDisplayZoneOfEntry(
                           SourceRegistry.instance.customById(site.id)!,
                         ) ==
                         'plugin'
@@ -1405,7 +1405,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             id: site.id,
             name: site.name,
             zone: SourceRegistry.instance.customById(site.id) != null &&
-                    siteZoneOfEntry(
+                    siteDisplayZoneOfEntry(
                           SourceRegistry.instance.customById(site.id)!,
                         ) ==
                         'plugin'
