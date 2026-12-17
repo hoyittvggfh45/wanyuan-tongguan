@@ -185,7 +185,13 @@ class MarketPluginEntry {
   }
 
   /// app/env 是运行时组件不是插件，市场不再列出（分类已删）。
-  bool get isRemovedCategory => category == 'app' || category == 'env';
+  // 音乐 2026-12-17 用户令全删、2026-12-18 报又添加回来：
+  // 市场 music/音乐分类同 app/env 已删分类，不列不可装不自动更新。
+  bool get isRemovedCategory =>
+      category == 'app' ||
+      category == 'env' ||
+      category == '音乐' ||
+      category == 'music';
 
   /// 市场分类筛选（2026-12-15 用户令「新的插件要分类」）：
   /// Hope 新插件单开「Hope插件」专区，与内容分类双归属——

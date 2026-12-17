@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart';
 import '../services/drama_site_content.dart';
 import '../services/engine_reading_store.dart';
+import '../services/library_store.dart';
+import '../services/media_history_store.dart';
+import '../services/reader_history.dart';
 import '../services/local_media_proxy.dart';
 import '../services/poster_cache.dart';
 import '../services/shell_proxy_url.dart';
@@ -90,6 +93,9 @@ class _EngineReadingDetailPageState extends State<EngineReadingDetailPage> {
   String _synopsis = '';
   int _lastIndex = 0;
 
+  /// 已读到的阅读历史条目：目录后到时靠它按 chapterId 重算续读章。
+  Map<String, dynamic>? _resumeEntry;
+
   /// 当前封面（进来时的列表封面，空时详情回填后更新）。
   late String _cover;
   late Map<String, String> _coverHeaders;
@@ -117,6 +123,17 @@ class _EngineReadingDetailPageState extends State<EngineReadingDetailPage> {
   }
 
   Future<void> _loadProgress() async {
+    // 记忆播放（2026-12-18 用户报添加的小说/漫画没有记忆播放）：
+    // 此前只认 EngineReadingStore 的 lastIndex（退出阅读器才回写，
+    // 被杀/回写失败就回第一章）。权威账是阅读器自己落的历史
+    // （小说 book 作用域、漫画 manga 作用域），先认它，旧账兜底。
+    try {
+      final bookId = 'engine:${widget.siteId}:${widget.seriesId}';
+      final store = _isManga
+          ? scopedHistoryStore(LibraryStore.instance, 'manga')
+          : LibraryStore.instance;
+      _resumeEntry = await ReaderHistory(store).load(bookId);
+    } catch (_) {}
     try {
       final index = await EngineReadingStore.instance.lastIndex(
         widget.siteId,
@@ -127,6 +144,26 @@ class _EngineReadingDetailPageState extends State<EngineReadingDetailPage> {
     } catch (_) {
       // 读不到进度就从第一章开始，不影响详情页。
     }
+    _applyResumeIndex();
+  }
+
+  /// 续读章：历史 chapterId 先认（目录变过下标会漂），认不到认
+  /// episode 下标；目录未到先用下标，目录落定后重算一次。
+  void _applyResumeIndex() {
+    final entry = _resumeEntry;
+    if (entry == null) return;
+    int? index;
+    final chapterId = entry['chapterId']?.toString();
+    if (chapterId != null && chapterId.isNotEmpty && _chapters.isNotEmpty) {
+      final byId = _chapters.indexWhere((c) => c.itemId == chapterId);
+      if (byId >= 0) index = byId;
+    }
+    if (index == null) {
+      final raw = entry['episode'];
+      if (raw is num && raw.isFinite && raw >= 0) index = raw.toInt();
+    }
+    if (index == null || index == _lastIndex) return;
+    setState(() => _lastIndex = index!);
   }
 
   Future<void> _loadSynopsis() async {
@@ -181,6 +218,7 @@ class _EngineReadingDetailPageState extends State<EngineReadingDetailPage> {
           ];
         }
       });
+      _applyResumeIndex();
     } catch (_) {
       if (!mounted) return;
       setState(() {

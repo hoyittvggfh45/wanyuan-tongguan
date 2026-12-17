@@ -240,6 +240,9 @@ List<GlobalSearchTarget> globalSearchTargets({
       continue;
     }
     if (bareKeys.contains(adultSiteIdForUnifiedId(entry.id))) continue;
+    // 音乐全删（2026-12-18 用户报又添加回来）：综合/站源搜索
+    // 不再收 music 站，搜不到也打不开。
+    if (entry.contentType == ContentType.music) continue;
     final type = entry.contentType;
     if (!passesType(type) ||
         !passesScope(entry.id) ||

@@ -39,6 +39,7 @@ import 'player_history.dart';
 import 'player_kernel.dart';
 import 'player_preferences.dart';
 import 'playback_resume.dart';
+import 'audio_history.dart';
 import 'reader_history.dart';
 import 'episode_source_cache.dart';
 import 'drama_detail_cache.dart';
@@ -186,9 +187,10 @@ String? engineReadingKindOf(String siteId) {
     return switch (entry.contentType) {
       ContentType.novel => 'novel',
       ContentType.comic => 'comic',
-      // music 与 audio 同形态（听书区判据同口径），不补则 music
-      // 源进名单却落视频详情/播放器（2026-12-15 全区检查）。
-      ContentType.audio || ContentType.music => 'audio',
+      ContentType.audio => 'audio',
+      // 音乐全删（2026-12-18）：music 源不再按听书进详情/播放器，
+      // 打开入口另有硬拦（openDramaSiteItem/openDramaSitePlayback）。
+      ContentType.music => null,
       _ => null,
     };
   }
@@ -597,6 +599,26 @@ EngineItemRef? engineItemRef(MediaItem item) {
   return EngineItemRef(siteId: siteId, seriesId: seriesId);
 }
 
+/// 添加源（小说/漫画/听书）记忆播放的章节定位（纯函数，可单测）：
+/// 历史 chapterId 先认（目录变过下标会漂），认不到再认 episode 下标；
+/// 都对不上回 -1。听书历史另有 resumeAudioChapterIndex 同口径。
+int engineHistoryChapterIndex(
+  Map<String, dynamic>? saved,
+  List<Chapter> chapters,
+) {
+  if (saved == null || chapters.isEmpty) return -1;
+  final chapterId = saved['chapterId']?.toString();
+  if (chapterId != null && chapterId.isNotEmpty) {
+    final byId = chapters.indexWhere((c) => c.itemId == chapterId);
+    if (byId >= 0) return byId;
+  }
+  final episode = num.tryParse(saved['episode']?.toString() ?? '');
+  if (episode != null && episode.isFinite) {
+    return episode.toInt().clamp(0, chapters.length - 1).toInt();
+  }
+  return -1;
+}
+
 /// 书架 / 历史点站内条目：带着上次看到第几集（章）直接进对应品类的播放页
 /// （听书→番茄听书播放器、漫画→看图、小说→阅读器）。
 ///
@@ -674,6 +696,15 @@ Future<void> openDramaSitePlayback(
   final resolvedSiteId = SourceRegistry.instance.customById(siteId) != null
       ? siteId
       : normalizeReadingSiteId(siteId);
+  // 音乐全删硬拦（2026-12-18 用户报删了又添加回来）：存量书架/
+  // 历史/搜索残留点到 music 站也不再打开，不落视频详情冒充。
+  if (SourceRegistry.instance.customById(resolvedSiteId)?.contentType ==
+      ContentType.music) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('音乐已删除，该站不再打开')));
+    return Future<void>.value();
+  }
   return _openDramaSitePlayback(
     context,
     siteId: resolvedSiteId,
@@ -1133,20 +1164,20 @@ Future<void> _openDramaSitePlayback(
     case PlayUrlKind.novel:
       final engineBookId = 'engine:$siteId:$seriesId';
       var readerStart = safeIndex;
-      try {
-        final saved = await ReaderHistory(
-          LibraryStore.instance,
-        ).load(engineBookId);
-        final chapterId = saved?['chapterId']?.toString();
-        final episode = num.tryParse(saved?['episode']?.toString() ?? '');
-        var historyIndex = chapterId == null
-            ? -1
-            : chapters.indexWhere((c) => c.itemId == chapterId);
-        if (historyIndex < 0 && episode != null && episode.isFinite) {
-          historyIndex = episode.toInt().clamp(0, chapters.length - 1).toInt();
-        }
-        if (historyIndex > readerStart) readerStart = historyIndex;
-      } catch (_) {}
+      // 记忆播放（2026-12-18 用户报添加的小说没有记忆播放）：
+      // 书架/继续入口（resumeFromHistory）或没指定章节（safeIndex 0，
+      // 详情继续按钮的 lastIndex 可能还是旧账 0）时，以阅读历史
+      // 为准定位章节，章内位置由阅读器自己恢复；目录里明确点
+      // 第 N>1 章不被历史顶掉。
+      if (resumeFromHistory || safeIndex == 0) {
+        try {
+          final saved = await ReaderHistory(
+            LibraryStore.instance,
+          ).load(engineBookId);
+          final historyIndex = engineHistoryChapterIndex(saved, chapters);
+          if (historyIndex >= 0) readerStart = historyIndex;
+        } catch (_) {}
+      }
       if (!context.mounted) return;
       await Navigator.push(
         context,
@@ -1189,14 +1220,7 @@ Future<void> _openDramaSitePlayback(
         final saved = await ReaderHistory(
           LibraryStore.instance,
         ).load(engineBookId);
-        final chapterId = saved?['chapterId']?.toString();
-        final episode = num.tryParse(saved?['episode']?.toString() ?? '');
-        var historyIndex = chapterId == null
-            ? -1
-            : chapters.indexWhere((c) => c.itemId == chapterId);
-        if (historyIndex < 0 && episode != null && episode.isFinite) {
-          historyIndex = episode.toInt().clamp(0, chapters.length - 1).toInt();
-        }
+        final historyIndex = engineHistoryChapterIndex(saved, chapters);
         if (historyIndex >= 0) saveIndex(historyIndex);
       } catch (_) {}
     case PlayUrlKind.pics:
@@ -1214,6 +1238,22 @@ Future<void> _openDramaSitePlayback(
       // openDramaSitePlayback 另开一页（与小说分支同行为）；区级
       // 当前源（comic_zone_site_id）仍由首页头像站点网格管，不另立键。
       final comicBookId = 'engine:$siteId:$seriesId';
+      // 记忆播放（2026-12-18 用户报添加的漫画没有记忆播放）：
+      // 此前只靠 EngineReadingStore 的 lastIndex（退出时才回写，
+      // 被杀/历史章 id 对不上就回第一话），且从不预读 manga
+      // 历史。书架/继续入口或没指定章节时先认 manga 历史定位
+      // 章节，话内页位置由漫画阅读器自己恢复。
+      var comicStart = safeIndex;
+      if (resumeFromHistory || safeIndex == 0) {
+        try {
+          final saved = await ReaderHistory(
+            scopedHistoryStore(LibraryStore.instance, 'manga'),
+          ).load(comicBookId);
+          final historyIndex = engineHistoryChapterIndex(saved, chapters);
+          if (historyIndex >= 0) comicStart = historyIndex;
+        } catch (_) {}
+      }
+      if (!context.mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
@@ -1222,7 +1262,7 @@ Future<void> _openDramaSitePlayback(
             title: title,
             cover: effectiveCover,
             chapters: chapters,
-            startIndex: safeIndex,
+            startIndex: comicStart,
             onSwitchSource: (index) => showEngineSourceSwitch(
               context,
               title: title,
@@ -1261,16 +1301,30 @@ Future<void> _openDramaSitePlayback(
         final saved = await ReaderHistory(
           scopedHistoryStore(LibraryStore.instance, 'manga'),
         ).load(comicBookId);
-        final chapterId = saved?['chapterId']?.toString();
-        final historyIndex = chapterId == null
-            ? -1
-            : chapters.indexWhere((c) => c.itemId == chapterId);
+        final historyIndex = engineHistoryChapterIndex(saved, chapters);
         if (historyIndex >= 0) saveIndex(historyIndex);
       } catch (_) {}
     case PlayUrlKind.audio:
       // 内置听书源走番茄听书播放器：大封面 + 智能朗读/真人讲书 + 倍速 +
       // 定时 + 目录 + 边听边读。以前落到 ListenModePage（听视频那套），
       // m3u8 音频还会被判成视频送进视频内核变黑屏。
+      // 记忆播放（2026-12-18 用户报添加的听书没有记忆播放）：
+      // 此前 startIndex 只认 EngineReadingStore，而听书分支从不
+      // 回写该账，书架点开恒第 1 集，集内秒数恢复也因章节对不
+      // 上失效。书架/继续入口或没指定集时先认 AudioHistory 定位
+      // 集，集内位置由听书控制器同章恢复；退出后回写 lastIndex
+      // 与详情「继续收听」同账。
+      var audioStart = safeIndex;
+      if (resumeFromHistory || safeIndex == 0) {
+        try {
+          final saved = await AudioHistory(
+            LibraryStore.instance,
+          ).load(engineAudioBookId(siteId, seriesId));
+          final historyIndex = resumeAudioChapterIndex(saved, chapters);
+          if (historyIndex != null) audioStart = historyIndex;
+        } catch (_) {}
+      }
+      if (!context.mounted) return;
       await openEngineAudioPlayback(
         context,
         siteId: siteId,
@@ -1281,8 +1335,15 @@ Future<void> _openDramaSitePlayback(
         chapters: chapters,
         resolveSource: (chapter) =>
             engineAudioSourceOf(client, siteId, seriesId, chapter),
-        startIndex: safeIndex,
+        startIndex: audioStart,
       );
+      try {
+        final saved = await AudioHistory(
+          LibraryStore.instance,
+        ).load(engineAudioBookId(siteId, seriesId));
+        final historyIndex = resumeAudioChapterIndex(saved, chapters);
+        if (historyIndex != null) saveIndex(historyIndex);
+      } catch (_) {}
     case PlayUrlKind.video:
       // 镜像批件③：首集源带 forceMpv（网盘光盘镜像/ISO/VOB）时
       // 强制 MPV 起播；只有真改道（用户所选核不是 MPV）才出声
@@ -1358,8 +1419,7 @@ Future<void> _openDramaSitePlayback(
 }
 
 /// 登记内容类型 → F3 兜底分流的登记形态：只有阅读三区参与兜底，
-/// video/mixed/未登记一律 null（行为零变化）；music 与书架口径
-/// 一致按音频算（[engineShelfKindFor] 同口径）。
+/// video/mixed/music/未登记一律 null（音乐全删，不按听书打开）。
 RegisteredPlayType? registeredPlayTypeFor(ContentType? type) {
   switch (type) {
     case ContentType.novel:
@@ -1367,8 +1427,11 @@ RegisteredPlayType? registeredPlayTypeFor(ContentType? type) {
     case ContentType.comic:
       return RegisteredPlayType.comic;
     case ContentType.audio:
-    case ContentType.music:
       return RegisteredPlayType.audio;
+    // 音乐全删：music 不再按听书形态打开（2026-12-18 用户报
+    // 删了又添加回来，根源之一就是 music 站被当听书收进来）。
+    case ContentType.music:
+      return null;
     default:
       return null;
   }
@@ -1392,7 +1455,8 @@ String engineShelfKindFor(
     case ContentType.audio:
       return 'audio';
     case ContentType.music:
-      return 'audio';
+      // 音乐全删：kind 记 music 落书架隐藏桶，不冒充听书上架。
+      return 'music';
     default:
       return 'book';
   }
@@ -1475,6 +1539,13 @@ Future<void> openDramaSiteItem(
   final resolvedSiteId = SourceRegistry.instance.customById(siteId) != null
       ? siteId
       : normalizeReadingSiteId(siteId);
+  if (SourceRegistry.instance.customById(resolvedSiteId)?.contentType ==
+      ContentType.music) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('音乐已删除，该站不再打开')));
+    return Future<void>.value();
+  }
   return _openDramaSiteItem(
     context,
     resolvedSiteId,

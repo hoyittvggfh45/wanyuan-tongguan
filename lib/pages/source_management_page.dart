@@ -1225,7 +1225,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                 await _refresh();
               },
               itemBuilder: (_) => [
+                // 音乐全删：改类型不再提供音乐选项。
                 for (final type in ContentType.values)
+                  if (type != ContentType.music)
                   PopupMenuItem(
                     value: type,
                     child: Text(

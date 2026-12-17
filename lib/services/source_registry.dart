@@ -1246,6 +1246,9 @@ class SourceRegistry {
       if (entry.extra['contentType'] == 'live' || entry.extra['live'] == true) {
         continue;
       }
+      // 音乐全删（2026-12-18 用户报又添加回来）：music 站不进
+      // 点播/短剧站表，存量登记只作哨兵不露脸。
+      if (entry.contentType == ContentType.music) continue;
       if (types != null && !types.contains(entry.contentType)) continue;
       if (entry.kind != SourceKind.customMaccms &&
           entry.kind != SourceKind.pyImport &&

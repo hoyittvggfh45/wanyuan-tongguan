@@ -1716,7 +1716,7 @@ class _SearchPageState extends State<SearchPage> {
         ContentType.novel => 'book',
         ContentType.comic => 'manga',
         ContentType.audio => 'audio',
-        ContentType.music => 'audio',
+        ContentType.music => 'music',
         _ => videoCardKindForSite(group.siteId, group.siteName),
       };
 
