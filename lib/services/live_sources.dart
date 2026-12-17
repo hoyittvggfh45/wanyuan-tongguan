@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'gzip_sniff.dart';
+
 enum LiveProtocol { pingtai, list, api }
 
 /// 内置片库源 id：与 services/whos_live_bridge.dart 的桥层共用。
@@ -64,6 +66,48 @@ class LiveSource {
 
   bool get paginated => protocol != LiveProtocol.pingtai;
 }
+
+/// 随包直播内置目录（同步兜底，2026-12-17 用户装完 147 打开
+/// 直播只剩内置片库+哔哩哔哩定根）：27 源的 id/名/协议写死在
+/// 代码里，直播表组装不等 32MB 站点库转储解压抽取、不等支持
+/// 目录落盘、不等影视站点库装载——全新装/覆盖装/装完市场插件
+/// 打开直播弹窗恒 29 源。m3u 清单本体仍在随包站点库资产里，
+/// 端点用 bundledlive://加源id 占位，点开时先走抽取落盘文件，
+/// 抽取失败再直读资产内存解析（loadBuiltinListChannels）。
+/// 本表须与 assets/site_library/roster.json 的直播行逐条对齐，
+/// 单测锁死（改名单必须同步改这里）。
+const bundledLiveCatalog = <LiveSource>[
+  LiveSource(id: 'xiuguo', name: '秀果', description: '主播直播 · 实时开播', protocol: LiveProtocol.pingtai, endpoints: ['http://api.vipmisss.com:81/xcdsw', 'http://api.hclyz.com:81/mf'], adult: true),
+  LiveSource(id: 'maiyoux', name: '欲火聚合', description: '欲火移植 · 平台动态聚合 · 实时开播', protocol: LiveProtocol.pingtai, endpoints: ['http://api.maiyoux.com:81/mf', 'http://api.vipmisss.com:81/xcdsw'], adult: true),
+  LiveSource(id: 'bnzb', name: '百年直播', description: '百年直播 · 多平台聚合 · 实时开播', protocol: LiveProtocol.pingtai, endpoints: ['http://api.vipmisss.com:81/xcdsw'], adult: true),
+  LiveSource(id: 'user_m3u', name: '成人点播', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://user_m3u'], group: '成人点播', adult: true),
+  LiveSource(id: 'm3u_zhubo', name: '主播网红', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_zhubo'], group: '主播网红', adult: true),
+  LiveSource(id: 'm3u_luanlun', name: '乱伦精品', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_luanlun'], group: '乱伦精品', adult: true),
+  LiveSource(id: 'm3u_huayu', name: '华语精品', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_huayu'], group: '华语精品', adult: true),
+  LiveSource(id: 'm3u_guochan', name: '国产精品', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_guochan'], group: '国产精品', adult: true),
+  LiveSource(id: 'm3u_xuesheng', name: '学生合集', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_xuesheng'], group: '学生合集', adult: true),
+  LiveSource(id: 'm3u_tanhua', name: '探花约炮', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_tanhua'], group: '探花约炮', adult: true),
+  LiveSource(id: 'm3u_riben', name: '日本有码', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_riben'], group: '日本有码', adult: true),
+  LiveSource(id: 'm3u_oumei', name: '欧美大屌', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_oumei'], group: '欧美大屌', adult: true),
+  LiveSource(id: 'm3u_heilian', name: '黑料吃瓜', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_heilian'], group: '黑料吃瓜', adult: true),
+  LiveSource(id: 'm3u_community10', name: '社区合集 10', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_community10'], group: '社区合集 10', adult: true),
+  LiveSource(id: 'm3u_community11', name: '社区合集 11', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_community11'], group: '社区合集 11', adult: true),
+  LiveSource(id: 'm3u_wuma', name: '無碼專區', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_wuma'], group: '無碼專區', adult: true),
+  LiveSource(id: 'm3u_wanghong', name: '網紅頭條', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_wanghong'], group: '網紅頭條', adult: true),
+  LiveSource(id: 'm3u_xingba', name: '杏吧原創', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_xingba'], group: '杏吧原創', adult: true),
+  LiveSource(id: 'm3u_chengtou', name: '成人頭條', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_chengtou'], group: '成人頭條', adult: true),
+  LiveSource(id: 'm3u_zhifu', name: '制服絲襪', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_zhifu'], group: '制服絲襪', adult: true),
+  LiveSource(id: 'm3u_qunjiao', name: '群交淫亂', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_qunjiao'], group: '群交淫亂', adult: true),
+  LiveSource(id: 'm3u_mingxing', name: '明星換臉', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_mingxing'], group: '明星換臉', adult: true),
+  LiveSource(id: 'm3u_zipai', name: '自拍偷拍', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_zipai'], group: '自拍偷拍', adult: true),
+  LiveSource(id: 'm3u_avxiongdi', name: 'AV兄弟无码', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_avxiongdi'], group: 'AV兄弟无码', adult: true),
+  LiveSource(id: 'm3u_guochanse', name: '国产色情', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_guochanse'], group: '国产色情', adult: true),
+  LiveSource(id: 'm3u_riben2', name: '日本有码 2', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_riben2'], group: '日本有码 2', adult: true),
+  LiveSource(id: 'm3u_adult_iptv', name: '成人直播合集', description: '内置直播清单 · 点开即播', protocol: LiveProtocol.list, endpoints: ['bundledlive://m3u_adult_iptv'], group: '成人直播合集', adult: true),
+];
+
+/// 目录兜底 m3u 端点前缀：清单本体在随包站点库资产里。
+const bundledLiveScheme = 'bundledlive://';
 
 /// 回看模板（m3u 的 catchup / catchup-source / catchup-replace）：
 /// type 为 default 时 source 本身就是回看地址模板；为 append（或空）
@@ -926,11 +970,21 @@ class LiveSources {
       // 慢路/自愈：直读随包站点库资产，只抽直播行。
       final loadBytes =
           assetBytesLoader ??
-          (a) async => (await rootBundle.load(a)).buffer.asUint8List();
+          (a) async {
+            final data = await rootBundle.load(a);
+            return data.buffer.asUint8List(
+              data.offsetInBytes,
+              data.lengthInBytes,
+            );
+          };
       final gz = await loadBytes(
         'assets/site_library/site_library.sql.gz',
       );
-      final sql = utf8.decode(gzip.decode(gz));
+      // 按内容嗅探解压（同站点库装载口径）：打包链可能把 .gz
+      // 资产摊平成明文进包，写死 gzip.decode 在真机拿到明文必
+      // 抛、27 源整表抽不到只剩原生两源；仓库单测读磁盘真 .gz
+      // 永远测不出这一条。
+      final sql = utf8.decode(maybeGunzipBytes(gz));
       final sources = <LiveSource>[];
       final manifest = <Map<String, dynamic>>[];
       for (final row in liveRows) {
@@ -1167,7 +1221,23 @@ class LiveSources {
     final seen = <String>{};
     final middle = <LiveSource>[];
     final rows = assetBuiltin.isNotEmpty ? assetBuiltin : sqlSources;
+    // 抽取未齐（全新装首开/覆盖装残留/抽取失败/装市场插件后
+    // 站点表被覆盖）时用同步目录补齐缺的内置源，顺序按目录
+    // 出厂序、已抽出的同 id 源优先（落盘文件端点）；抽齐后
+    // 只认抽取结果，不混目录行。直播表自此恒 29 源，不押在
+    // 32MB 转储抽取成败与耗时上（2026-12-17 147 真机定根）。
+    if (!assetBuiltinComplete) {
+      final byId = {for (final src in rows) src.id: src};
+      for (final catalog in bundledLiveCatalog) {
+        if (seen.add(catalog.id)) middle.add(byId[catalog.id] ?? catalog);
+      }
+    }
     for (final src in rows) {
+      // 未抽齐时目录外行不混入：影视站点库/市场合集组出的
+      // 行不是直播内置，装完插件不许把直播表换成别的表。
+      if (!assetBuiltinComplete && !builtinLiveSourceIds.contains(src.id)) {
+        continue;
+      }
       if (seen.add(src.id)) middle.add(src);
     }
     return [
@@ -1200,6 +1270,37 @@ class LiveSources {
     LiveSource source,
   ) async {
     final endpoint = source.endpoint;
+    if (endpoint.startsWith(bundledLiveScheme)) {
+      // 目录兜底源（抽取未齐时上屏的占位行）：先触发抽取，
+      // 抽出同 id 落盘源就走文件；抽取仍失败（支持目录不可
+      // 写/资产形态异常）再直读随包资产、内存解析这一源的
+      // 清单，不落盘也能播。
+      await ensureBuiltinLoaded(force: true);
+      for (final extracted in assetBuiltin) {
+        if (extracted.id == source.id &&
+            !extracted.endpoint.startsWith(bundledLiveScheme)) {
+          return loadBuiltinListChannels(extracted);
+        }
+      }
+      final data = await rootBundle.load(
+        'assets/site_library/site_library.sql.gz',
+      );
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      final sql = utf8.decode(maybeGunzipBytes(bytes));
+      final code = parseStationCodeRow(sql, source.id)?.code;
+      if (code == null || code.isEmpty) {
+        throw StateError('内置直播清单读不到：${source.name}');
+      }
+      return parseM3u(code, sourceId: source.id).map((channel) {
+        return channel.copyWith(
+          group: channel.group.isEmpty ? source.group : channel.group,
+          sourceId: source.id,
+        );
+      }).toList();
+    }
     final String text;
     if (endpoint.startsWith('asset://')) {
       text = await rootBundle.loadString(endpoint.substring('asset://'.length));

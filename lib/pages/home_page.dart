@@ -167,6 +167,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   String? _filmSiteId;
   bool _filmSiteLoading = true;
 
+  /// 影视选站代次：后台装载续跑回来时只认最新一程，旧程
+  /// 结果不许盖掉用户后来切的站。
+  int _filmSiteLoadGeneration = 0;
+
   /// 首页轮播片源：短剧区 + 影视区混合随机洗牌（每次进首页一轮，
   /// 只视频；无视频数据为空、轮播隐藏，不拿小说漫画凑）。
   List<MediaItem> _heroCarouselItems = const [];
@@ -374,23 +378,43 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 第一个站；一个站都没有时保持空，影视 tab 显示空态。登记表读
   /// 不到也不让首页崩：失败就当没有站。
   Future<void> _loadFilmSite() async {
+    final generation = ++_filmSiteLoadGeneration;
     String? picked;
     try {
       // 冷启竞态（2026-12-15 全区检查）：选站前先等 18 开关
       // 读盘（未加载时 activated=false，站表整表空）与站点库
       // 装载对账（插件库副槽解析慢时登记表还没行），否则首屏
-      // 「暂无影视站源」或落首站、停在点播页不自愈。装载带
-      // 超时不无限等，超时按现状选、切站弹窗再对账。
+      // 「暂无影视站源」或落首站、停在点播页不自愈。
+      // 全新装首启装载（614 站导入+落盘）在容器里常超 20 秒：
+      // 超时不许弃选——先用随包名单兜底表选站上屏，装载在
+      // 后台跑完再续跑一程换真登记行（2026-12-17 147 真机
+      // 装完打开点播暂无影视站源定根：超时后 picked=null 且
+      // 无人重试，停在点播页永远空）。
       await MidnightGate.ensureLoaded();
+      var loadTimedOut = false;
       try {
         await SiteLibraryService.instance.ensureLoadedForRead().timeout(
           const Duration(seconds: 20),
         );
         await SourceRegistry.instance.syncSqlSites();
-      } catch (_) {}
+      } catch (_) {
+        loadTimedOut = true;
+      }
+      if (loadTimedOut) {
+        unawaited(() async {
+          try {
+            await SiteLibraryService.instance.ensureLoadedForRead();
+            await SourceRegistry.instance.syncSqlSites();
+          } catch (_) {}
+          if (!mounted || generation != _filmSiteLoadGeneration) return;
+          await _loadFilmSite();
+        }());
+      }
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
-      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
+      final entries = await SourceRegistry.instance
+          .customWithBundledRosterFallback();
+      final sites = visibleVideoZoneSites(entries);
       // 海阔壳内站不在登记表里，单独认：保存的是可壳内一体化的
       // 海阔站就原样恢复（二期），并顺手焐热站名缓存供站名片同步取。
       final savedIsHikerShell = await isHikerShellSiteId(saved);
@@ -405,7 +429,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     } catch (_) {
       picked = null;
     }
-    if (!mounted) return;
+    if (!mounted || generation != _filmSiteLoadGeneration) return;
     setState(() {
       _filmSiteId = picked;
       _filmSiteLoading = false;

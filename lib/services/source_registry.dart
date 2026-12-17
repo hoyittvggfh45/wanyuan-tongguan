@@ -625,7 +625,16 @@ class SourceRegistry {
   /// 屏，不再无声）。
   Future<List<SourceEntry>> customWithBundledRosterFallback() async {
     final base = custom;
-    if (base.any((entry) => entry.extra['sqlManaged'] == true)) {
+    // 只认内置区 sql 行：市场装完插件库先登记、随包内置副槽
+    // 还没装载对账时，登记表里只有 plugin 区 sql 行——旧判据
+    // 「有任一 sql 行就不兜底」让内置影视站整表缺席，点播页
+    // 只剩暂无影视站源（2026-12-17 147 真机定根，装完市场
+    // 插件内置不见同源）。内置行真齐了才不拼兜底。
+    if (base.any(
+      (entry) =>
+          entry.extra['sqlManaged'] == true &&
+          entry.extra['bundled'] == true,
+    )) {
       return base;
     }
     try {
@@ -2599,7 +2608,12 @@ class SourceRegistry {
                   : 'builtin'] =
               service.secondaryStations;
         }
-        loadFailed = !imported && service.loadFailedWithLibraryOnDisk;
+        // 装载正在飞时读到的未导入是中途态（换名窗口/副槽未
+        // 装），与装载失败同口径护栏：存量行保留不撤，等装载
+        // 收尾那程对账再按真站表增减。
+        loadFailed =
+            !imported &&
+            (service.loadFailedWithLibraryOnDisk || service.loadInFlight);
       }
       final wanted = <String, SourceEntry>{};
       final presentZones = <String>{};

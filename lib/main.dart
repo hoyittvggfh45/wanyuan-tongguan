@@ -84,6 +84,7 @@ import 'services/hongguo_route_sync.dart';
 import 'services/library_store.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
+import 'services/live_sources.dart';
 import 'services/site_library.dart';
 import 'services/source_registry.dart';
 import 'services/idj_plugin_store.dart';
@@ -378,6 +379,11 @@ Future<void> _initializeLocalData() async {
   // 载完再对账登记行；顺序串好，避免对账跑在装载前面白跑。
   // 旧的 ensureBuiltinJarSites()/ensureBuiltinImportedSites()
   // 启动调用仍保持解除（种子/jar 行由站点库行取代）。
+  // 直播内置抽取与站点库装载并行起跑、不串行等：目录兜底
+  // 保证直播表恒 29 源，抽取提前跑完点开即落盘清单，不与
+  // 614 站导入抢同一程（2026-12-17 147 装完打开直播没有
+  // 内置源定根之一：抽取被装载拖住、弹窗等满超时只剩两源）。
+  unawaited(LiveSources.ensureBuiltinLoaded());
   unawaited(() async {
     // 走读路径共用的就绪口：与切站弹窗/直播/管理页的补装共
     // 飞同一程（见 SiteLibraryService.ensureLoadedForRead）。

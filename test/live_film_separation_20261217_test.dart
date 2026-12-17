@@ -40,11 +40,19 @@ void main() {
     expect(LiveSources.defaultSource.id, 'xiuguo');
   });
 
-  test('随包抽取整表失败时 sqlSources 只作兜底供数', () {
+  test('随包抽取整表失败时目录兜底补齐 29 源、sqlSources 同 id 优先', () {
+    // 2026-12-17 147 真机：抽取未齐打开直播只剩原生两源。
+    // 新口径同步目录补齐，sqlSources 的同 id 行（落盘端点）
+    // 优先于目录占位行，市场行不混进直播表。
     LiveSources.assetBuiltin = [];
-    LiveSources.sqlSources = [src('xiuguo')];
-    expect(LiveSources.builtin.map((s) => s.id),
-        ['whos_lib', 'xiuguo', 'bilibili']);
+    LiveSources.sqlSources = [src('xiuguo'), src('market_film_row')];
+    final ids = LiveSources.builtin.map((s) => s.id).toList();
+    expect(ids, hasLength(29));
+    expect(ids.first, 'whos_lib');
+    expect(ids[1], 'xiuguo');
+    expect(ids.last, 'bilibili');
+    expect(ids, isNot(contains('market_film_row')));
+    expect(LiveSources.byId('xiuguo')?.endpoint, '/tmp/xiuguo.m3u');
   });
 
   test('影视区硬排除直播内置 id 与 live 类型行', () {

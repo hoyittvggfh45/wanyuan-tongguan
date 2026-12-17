@@ -262,7 +262,7 @@ void main() {
     expect(find.textContaining('本地台甲'), findsWidgets);
   });
 
-  test('装站点插件全链（市场收口）：装前装后内置 28 源+频道可读', () async {
+  test('装站点插件全链（市场收口）：装前装后内置 29 源+频道可读', () async {
     // 主症（2026-12-14 用户再报）：安装完站点插件直播源
     // 又没有了。走真实市场安装收口 PluginMarketStore.install
     // （一键全部/单装/批量同路），不是只调 ensure 函数。
@@ -276,8 +276,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     SourceRegistry.instance.debugResetForTest();
 
-    Future<void> expectBuiltin28(String stage) async {
-      expect(LiveSources.builtin, hasLength(28), reason: stage);
+    Future<void> expectBuiltin29(String stage) async {
+      expect(LiveSources.builtin, hasLength(29), reason: stage);
       expect(LiveSources.assetBuiltinComplete, isTrue, reason: stage);
       final listSource = LiveSources.assetBuiltin.firstWhere(
         (s) => s.protocol == LiveProtocol.list,
@@ -286,9 +286,9 @@ void main() {
       expect(channels, isNotEmpty, reason: '$stage 频道可读');
     }
 
-    // 装前：随包内置真抽齐 28 源。
+    // 装前：随包内置真抽齐 29 源。
     await LiveSources.ensureBuiltinLoaded(force: true);
-    await expectBuiltin28('装前');
+    await expectBuiltin29('装前');
     final victim = LiveSources.assetBuiltin
         .firstWhere((s) => s.protocol == LiveProtocol.list)
         .endpoint;
@@ -308,7 +308,7 @@ void main() {
         })!;
 
     // 单站 py 插件：下载/装载期模拟合集装载冲表（sqlSources
-    // 清空）+ 落盘 m3u 被覆盖清掉，装完收口必须验回 28 源。
+    // 清空）+ 落盘 m3u 被覆盖清掉，装完收口必须验回 29 源。
     final pyBytes = await File(
       'test/fixtures/samples/com_fanren_plugin_py_ai2026.fxp',
     ).readAsBytes();
@@ -323,10 +323,10 @@ void main() {
       entryOf(pyManifest.pluginId, pyBytes),
     );
     expect(pyOutcome.ok, isTrue, reason: pyOutcome.message);
-    await expectBuiltin28('装单站 py 插件后');
+    await expectBuiltin29('装单站 py 插件后');
 
     // 批量串装（一键全部同路逐个 install）：再装直播包，
-    // 内置 28 源不消失、导入源并存。
+    // 内置 29 源不消失、导入源并存。
     final liveBytes = buildFxpPackageBytes(
       pluginId: 'com.fanren.plugin.live.coverdemo',
       name: '覆盖演示直播',
@@ -360,7 +360,7 @@ void main() {
       entryOf('com.fanren.plugin.live.coverdemo', liveBytes),
     );
     expect(liveOutcome.ok, isTrue, reason: liveOutcome.message);
-    await expectBuiltin28('批量串装直播包后');
+    await expectBuiltin29('批量串装直播包后');
     expect(LiveSubscriptionStore.instance.items, hasLength(1));
   });
 }

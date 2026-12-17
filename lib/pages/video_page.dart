@@ -440,8 +440,14 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       await hikerPluginZoneEntries();
     }
     if (!mounted) return;
+    // 内置影视站常在：登记表还没装载出内置行（全新装首启/
+    // 装完市场插件副槽未对账）时用随包名单兜底组表，不让
+    // 影视区空着等装载（2026-12-17 147 真机定根）。
+    final fallbackEntries = await SourceRegistry.instance
+        .customWithBundledRosterFallback();
+    if (!mounted) return;
     final videoZone = visibleVideoZoneSites(
-      withCloudDriveSites(SourceRegistry.instance.custom),
+      withCloudDriveSites(fallbackEntries),
     );
     setState(() {
       _loading = false;
@@ -536,8 +542,13 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         await SourceRegistry.instance.syncSqlSites();
       } catch (_) {}
     }());
+    // 名单兜底先行：内置行未对账时弹窗也恒有内置影视站，
+    // 装载对账在后台跑完后弹窗内刷新换真行。
+    final fallbackEntries = await SourceRegistry.instance
+        .customWithBundledRosterFallback();
+    if (!mounted) return;
     final entries = videoZoneSiteEntries(
-      withCloudDriveSites(SourceRegistry.instance.custom),
+      withCloudDriveSites(fallbackEntries),
     );
     const String? loadFailureHint = null;
     final entriesWithHiker = entries;

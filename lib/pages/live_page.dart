@@ -558,10 +558,11 @@ class _LivePageState extends State<LivePage> {
 
   bool _maybeFallbackToLocalBuiltin(LiveSource failed) {
     if (_fallbackTried || !mounted) return false;
-    for (final candidate in LiveSources.assetBuiltin) {
+    for (final candidate in LiveSources.builtin) {
       if (candidate.id == failed.id ||
           candidate.protocol != LiveProtocol.list ||
-          !candidate.endpoint.startsWith('/')) {
+          !(candidate.endpoint.startsWith('/') ||
+              candidate.endpoint.startsWith(bundledLiveScheme))) {
         continue;
       }
       _fallbackTried = true;
@@ -890,9 +891,12 @@ class _LivePageState extends State<LivePage> {
     // 直播与影视分开（2026-12-17 用户令）：弹窗只等直播
     // 内置抽取，不等影视站点库装载——市场装完影视站表
     // 重装/覆盖不许拖住或清掉直播表。
+    // 目录兜底保证表恒 29 源，抽取只为把占位端点换成落盘
+    // 文件：最多等 3 秒就开弹窗，抽取转后台继续，不再让
+    // 用户等满 30 秒还只看到原生两源（2026-12-17 147 定根）。
     await LiveSources.ensureBuiltinLoaded(
       force: true,
-    ).timeout(const Duration(seconds: 30), onTimeout: () {});
+    ).timeout(const Duration(seconds: 3), onTimeout: () {});
     if (!mounted) return;
     final sources = [
       ...LiveSources.builtin,

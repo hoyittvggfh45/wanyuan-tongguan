@@ -1259,6 +1259,11 @@ class SiteLibraryService {
 
   bool get imported => _imported;
 
+  /// 站点库装载是否正在飞（首启静默装载/读路径补装/市场装
+  /// 完重装）：装载中途盘上库可能正处换名窗口、内存站表还
+  /// 没装出，对账与读盘都不许把这一瞬当「未导入」撤行清表。
+  bool get loadInFlight => _bundledFlight != null || _readReadyFlight != null;
+
   /// 直播源是否组齐（市场装站点合集后判断要不要强制重装用）。
   bool get liveSourcesComplete => _liveSourcesComplete;
 
@@ -1362,6 +1367,14 @@ class SiteLibraryService {
       }
     }
     if (!await dbFile.exists()) {
+      if (loadInFlight) {
+        // 装载正在飞且盘上库正处换名窗口（旧库改 .bak、新库
+        // 未就位）：这一瞬文件不在不等于未导入，清表会把站表
+        // 与直播 sql 源一起冲掉、对账再把登记行全撤落盘，装
+        // 完市场插件内置不见正是这条竞态。保持现状，等装载
+        // 那程收尾自己赋值。
+        return;
+      }
       // 文件不在 = 未导入/已被删，不是装载失败（撤行护栏据此
       // 区分，见 loadFailedWithLibraryOnDisk）。
       _loadFailedWithLibraryOnDisk = false;
