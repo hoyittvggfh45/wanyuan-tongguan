@@ -37,6 +37,9 @@ class BuiltinSiteHotMeta {
     required this.rosterSha256,
     required this.stationCount,
     this.notes = '',
+    this.maxShellVersionCode = 0,
+    this.bundledSqlSha256 = '',
+    this.libraryVersion = '',
   });
 
   /// 热更新版本号，单调递增（发布脚本默认用日期时分，如
@@ -47,12 +50,32 @@ class BuiltinSiteHotMeta {
   final int stationCount;
   final String notes;
 
+  /// 适用整包 versionCode 上限，0=不限（B9：清单条目带了
+  /// 这个值，装完必须落进 meta——此前只在选版时用一次，
+  /// 整包升级越过上限后已装旧热库仍被装载链无条件优先，
+  /// 顶替新随包库）。
+  final int maxShellVersionCode;
+
+  /// 安装当时随包站点库 sql 的 SHA-256（B9）：整包升级换了
+  /// 随包库（sha 变）即证明随包已是另一套，旧热套作废、
+  /// 随包优先，等新热套发布再顶替。空=旧 meta 没记，靠
+  /// [libraryVersion] 与随包名单比对兜底。
+  final String bundledSqlSha256;
+
+  /// 热套名单的 library_version（安装时从 roster 摘）：
+  /// 旧 meta 没记随包 sha 时，与当前随包名单的
+  /// library_version 比大小判新旧。
+  final String libraryVersion;
+
   Map<String, Object?> toJson() => {
     'version': version,
     'sqlSha256': sqlSha256,
     'rosterSha256': rosterSha256,
     'stationCount': stationCount,
     'notes': notes,
+    'maxShellVersionCode': maxShellVersionCode,
+    'bundledSqlSha256': bundledSqlSha256,
+    'libraryVersion': libraryVersion,
   };
 
   static BuiltinSiteHotMeta? fromJson(Object? raw) {
@@ -68,14 +91,85 @@ class BuiltinSiteHotMeta {
       return null;
     }
     if (sqlSha.length != 64 || rosterSha.length != 64) return null;
+    final maxShell = raw['maxShellVersionCode'];
+    final bundledSha = raw['bundledSqlSha256'];
     return BuiltinSiteHotMeta(
       version: version.toInt(),
       sqlSha256: sqlSha.toLowerCase(),
       rosterSha256: rosterSha.toLowerCase(),
       stationCount: count.toInt(),
       notes: raw['notes'] is String ? raw['notes'] as String : '',
+      maxShellVersionCode: maxShell is num ? maxShell.toInt() : 0,
+      bundledSqlSha256: bundledSha is String ? bundledSha.toLowerCase() : '',
+      libraryVersion: raw['libraryVersion'] is String
+          ? raw['libraryVersion'] as String
+          : '',
     );
   }
+}
+
+/// 已装热套对当前整包还适不适用（B9 纯函数）：任一命中即
+/// 作废、装载链回落随包库——
+/// - 整包 versionCode 越过热套声明的适用上限；
+/// - 安装时记的随包 sql sha 与当前随包 sha 不同（整包已
+///   换新随包库，旧热套不许顶替）；
+/// - 旧 meta 没记随包 sha 时，当前随包名单 library_version
+///   不比热套旧（>=，同版也算随包已含这套）。
+/// 判据缺失（当前值取不到）时不作废：取不到随包信息不许
+/// 把能用的热库误杀回更旧的随包库。
+bool builtinSiteHotUsable(
+  BuiltinSiteHotMeta meta, {
+  int shellVersionCode = 0,
+  String? bundledSqlSha256,
+  String? bundledLibraryVersion,
+}) {
+  if (meta.maxShellVersionCode > 0 &&
+      shellVersionCode > meta.maxShellVersionCode) {
+    return false;
+  }
+  if (meta.bundledSqlSha256.isNotEmpty &&
+      bundledSqlSha256 != null &&
+      bundledSqlSha256.isNotEmpty &&
+      meta.bundledSqlSha256 != bundledSqlSha256.toLowerCase()) {
+    return false;
+  }
+  if (meta.bundledSqlSha256.isEmpty &&
+      meta.libraryVersion.isNotEmpty &&
+      bundledLibraryVersion != null &&
+      bundledLibraryVersion.isNotEmpty &&
+      compareSiteLibraryVersions(bundledLibraryVersion, meta.libraryVersion) >=
+          0) {
+    return false;
+  }
+  return true;
+}
+
+/// 站点库 library_version 比较：纯数字段逐段比（20261127、
+/// 2026.11.27 同形），比不出大小回 0（不作废热套）。
+int compareSiteLibraryVersions(String a, String b) {
+  List<int> parts(String value) => [
+    for (final segment in value.split(RegExp(r'[^0-9]+')))
+      if (segment.isNotEmpty) int.tryParse(segment) ?? 0,
+  ];
+  final left = parts(a);
+  final right = parts(b);
+  if (left.isEmpty || right.isEmpty) return 0;
+  final length = left.length > right.length ? left.length : right.length;
+  for (var i = 0; i < length; i++) {
+    final x = i < left.length ? left[i] : 0;
+    final y = i < right.length ? right[i] : 0;
+    if (x != y) return x.compareTo(y);
+  }
+  return 0;
+}
+
+/// 名单文本里摘 library_version（摘不到回空串）。
+String siteLibraryRosterVersionOf(String rosterText) {
+  try {
+    final decoded = jsonDecode(rosterText);
+    if (decoded is Map) return '${decoded['library_version'] ?? ''}';
+  } catch (_) {}
+  return '';
 }
 
 /// 读已装热更新元信息（不验文件内容）：meta 缺失/坏回 null。

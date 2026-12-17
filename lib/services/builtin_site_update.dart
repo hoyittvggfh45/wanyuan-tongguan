@@ -294,11 +294,24 @@ class BuiltinSiteUpdateService {
         message: '',
       );
       final entries = await _fetchManifest();
+      final shellVersionCode = await _shellVersionCodeProvider();
+      final bundledSqlSha = await _bundledSqlShaProvider();
+      // B9：已装热套对当前整包已作废（整包换了随包库/越过
+      // 适用上限）时，选版基线归零——同一版热套若仍适用
+      // 新整包可重装生效，不被「只装比已装大」永久挡住；
+      // 与随包同内容的那套仍被 bundledSqlSha256 判据跳过。
+      final installedUsable =
+          installed == null ||
+          builtinSiteHotUsable(
+            installed,
+            shellVersionCode: shellVersionCode,
+            bundledSqlSha256: bundledSqlSha,
+          );
       final entry = selectBuiltinSiteUpdate(
         entries,
-        installedVersion: installed?.version ?? 0,
-        shellVersionCode: await _shellVersionCodeProvider(),
-        bundledSqlSha256: await _bundledSqlShaProvider(),
+        installedVersion: installedUsable ? (installed?.version ?? 0) : 0,
+        shellVersionCode: shellVersionCode,
+        bundledSqlSha256: bundledSqlSha,
       );
       if (entry == null) {
         state.value = state.value.copyWith(
@@ -320,6 +333,11 @@ class BuiltinSiteUpdateService {
           rosterSha256: entry.roster.sha256,
           stationCount: entry.stationCount,
           notes: entry.notes,
+          // B9：适用上限与安装时随包 sha 落进 meta，整包
+          // 升级后装载链据此判旧热套作废，不顶替新随包库。
+          maxShellVersionCode: entry.maxShellVersionCode,
+          bundledSqlSha256: bundledSqlSha ?? '',
+          libraryVersion: siteLibraryRosterVersionOf(utf8.decode(rosterBytes)),
         ),
       );
       await _applyInstalled();

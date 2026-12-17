@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_log.dart';
+import 'app_update.dart';
 import 'gzip_sniff.dart';
 import 'import_debug_log.dart';
 import 'import_failure_record.dart';
@@ -1161,8 +1162,13 @@ class SiteLibraryService {
     Future<String> Function(String assetPath)? assetLoader,
     Future<ByteData> Function(String assetPath)? assetBytesLoader,
     Future<SharedPreferences> Function()? prefsProvider,
+    Future<int> Function()? shellVersionCodeProvider,
     this.currentCoreVersion = siteLibraryDefaultCoreVersion,
-  }) : _supportDirectoryProvider =
+  }) : _shellVersionCodeProvider =
+           shellVersionCodeProvider ??
+           (() async =>
+               (await AppUpdateBridge.instance.currentVersion()).build),
+       _supportDirectoryProvider =
            supportDirectoryProvider ?? getApplicationSupportDirectory,
        _publicRootProvider = publicRootProvider ?? PublicFolder.publicRoot,
        _importer =
@@ -1202,24 +1208,116 @@ class SiteLibraryService {
   final Future<String> Function(String assetPath) _assetLoader;
   final Future<ByteData> Function(String assetPath) _assetBytesLoader;
   final Future<SharedPreferences> Function() _prefsProvider;
+  final Future<int> Function() _shellVersionCodeProvider;
+
+  /// 随包库 sha/名单版本/整包 versionCode 的会话缓存（B9
+  /// 热套适用性判定用，资产不变不必每程重算 11MB sha）。
+  String? _bundledSqlShaCache;
+  String? _bundledRosterVersionCache;
+  int? _shellVersionCodeCache;
 
   var _imported = false;
   var _bundledLoad = false;
 
-  /// 主槽站点库来源：bundled=随包内置库，plugin=插件市场装的库
-  /// （含手动导入的库）。内置区与插件安装区隔开（2026-12-15
-  /// 用户令）：两份库各装各的、各注册各的，同站互不覆盖。
+  /// 主槽站点库来源：bundled=随包内置库，plugin=插件市场装
+  /// 的合集库，import=用户手动导入的库。内置区只放内置站、
+  /// 市场安装与自导进导入区（分区定版）：plugin/import 显示
+  /// 都归导入区，内部仍分开记来源。
+  ///
+  /// 铁律（B3/B4 串区之根）：本字段只许与 [_stations] 同一
+  /// 时刻赋值（[_adoptStations]），表示「当前站表实际是哪
+  /// 一份库的站」。此前 load() 按盘上有没有插件库文件翻
+  /// origin、站表却还是旧库的：装合集文件已写入、库还没
+  /// 装载时随包站被复制进导入区，卸合集文件已删、站表还
+  /// 是插件站时插件站变内置幽灵。盘上文件存在与否不等于
+  /// 站表来源，禁止再按文件存在性推 origin（唯一例外是
+  /// 无来源记录的存量机首次读盘，见 [_resolveDbOrigin]）。
   var _libraryOrigin = 'bundled';
   String get libraryOrigin => _libraryOrigin;
 
-  /// 副槽站表：主槽是插件库时这里装随包库的站，主槽是随包库
-  /// 时这里装插件库的站。两份库同时存在才有副槽；注册对账按
-  /// 来源分区分开登记（插件行 id 带 plugin: 前缀）。
+  /// 副槽站表：主槽是插件/手动库时这里装随包库的站，主槽
+  /// 是随包库时这里装插件库的站。两份库同时存在才有副槽；
+  /// 注册对账按来源分区分开登记（插件行 id 带 plugin: 前缀）。
   var _secondaryStations = <SiteLibraryStation>[];
   var _secondaryOrigin = '';
+
+  /// 副槽当前站表的内容 sha：同 origin 换了新库（合集更新/
+  /// 热库更新）必须重装副槽，此前只看 origin 相同就跳过，
+  /// 副槽整场会话停在旧站表（B4）。
+  var _secondarySha = '';
+
+  /// 副槽是否已被 ensure 链判定过（含「判定为没有副槽」）：
+  /// 对账据此区分「副槽还没装、另一区存量行先保留」与
+  /// 「副槽已判定不存在、另一区存量行是幽灵该撤」（卸合
+  /// 集/同内容合集时插件行靠这条撤掉，B4）。
+  var _secondaryDetermined = false;
   List<SiteLibraryStation> get secondaryStations =>
       List.unmodifiable(_secondaryStations);
   String get secondaryOrigin => _secondaryOrigin;
+  bool get secondaryDetermined => _secondaryDetermined;
+
+  /// 站表与来源原子落位：任何一程装载成功都走这里，
+  /// origin 永远与站表同源（B3/B4）。
+  void _adoptStations(List<SiteLibraryStation> stations, String origin) {
+    _stations = stations;
+    _libraryOrigin = origin;
+    _bundledLoad = origin == 'bundled';
+  }
+
+  void _clearSecondary({bool determined = false}) {
+    _secondaryStations = [];
+    _secondaryOrigin = '';
+    _secondarySha = '';
+    if (determined) _secondaryDetermined = true;
+  }
+
+  /// 盘上库来源记录文件名（与 site_library.db 同目录）：
+  /// 导入/装载成功时把来源写这里，冷启 load() 读它判区，
+  /// 不再靠插件文件存在性猜（B3/B4）。
+  static const _originFileName = 'site_library_origin.txt';
+
+  Future<void> _writeDbOrigin(Directory dir, String origin) async {
+    try {
+      await File('${dir.path}/$_originFileName')
+          .writeAsString(origin, flush: true);
+    } catch (_) {}
+  }
+
+  /// 读盘上库的来源：记录文件优先；没有记录（本批之前的
+  /// 存量机）才回落推断——插件文件在、且装载戳正好等于
+  /// 插件文件 sha 才算插件库（戳是上次真导入进 db 的那
+  /// 份资产 sha）；插件文件刚写入还没装载时戳对不上，db
+  /// 里仍是随包站，按 bundled 判，不串区。手动导入的存量
+  /// 库无记录时推断不出，按 bundled（与旧口径同），重新
+  /// 导入一次即有记录归导入区。
+  Future<String> _resolveDbOrigin(Directory dir) async {
+    try {
+      final recorded = await File('${dir.path}/$_originFileName')
+          .readAsString();
+      final origin = recorded.trim();
+      if (origin == 'bundled' || origin == 'plugin' || origin == 'import') {
+        return origin;
+      }
+    } catch (_) {}
+    try {
+      for (final name in const [
+        'plugin_site_library.sql.gz',
+        'plugin_site_library.sql',
+      ]) {
+        final file = File('${dir.path}/$name');
+        if (!await file.exists()) continue;
+        final prefs = await _prefsProvider();
+        final stamp = prefs.getString(_bundledAssetStampKey);
+        if (stamp != null &&
+            stamp.isNotEmpty &&
+            stamp == await _streamedSha256(file)) {
+          return 'plugin';
+        }
+        break;
+      }
+    } catch (_) {}
+    return 'bundled';
+  }
 
   /// 直读态标记：本会话的站点是靠包内资产纯 Dart 直读装出
   /// 的（盘上 .db 缺失或 sqflite 装库链在该设备走不通时）。
@@ -1382,13 +1480,12 @@ class SiteLibraryService {
       LiveSources.sqlSources = [];
       return;
     }
-    // 主槽来源：盘上有插件库文件即插件区主槽，否则随包内置。
-    // ensure 链装完会再按实际装的那份校正。
-    _libraryOrigin =
-        await File('${dir.path}/plugin_site_library.sql.gz').exists() ||
-            await File('${dir.path}/plugin_site_library.sql').exists()
-        ? 'plugin'
-        : 'bundled';
+    // 主槽来源认盘上库的来源记录，不认插件文件存在性
+    // （B3/B4：文件已写入/已删除而 db 还是旧库时，按文件
+    // 翻 origin 会把旧站表登记进新区串区重复/变幽灵）。
+    // 本程读出的站表与这个来源原子落位；戳命中/索引复用
+    // 等不换站表的出口不许单独翻 origin。
+    final dbOrigin = await _resolveDbOrigin(dir);
     final stat = await dbFile.stat();
     final stamp = '${stat.modified.millisecondsSinceEpoch}:${stat.size}';
     if (!force && _imported && _stamp == stamp) return;
@@ -1400,7 +1497,7 @@ class SiteLibraryService {
     // 库文件内容指纹（sha256）落盘，这里先验指纹：内容没变
     // 且索引里的代码/ext 文件都在盘上，就免开库直接复用站
     // 表；任一不符穿落下面的全量读（读成后刷新索引）。
-    if (!force && await _tryRestoreDbIndex(dir, dbFile, stat)) {
+    if (!force && await _tryRestoreDbIndex(dir, dbFile, stat, dbOrigin)) {
       try {
         await roster();
       } catch (_) {}
@@ -1467,7 +1564,7 @@ class SiteLibraryService {
       );
       final codeBySite = {for (final row in codeRows) '${row['site_id']}': row};
       final stations = await _materializeAll(dir, stationRows, codeBySite);
-      _stations = stations;
+      _adoptStations(stations, dbOrigin);
       _imported = true;
       _directBundledMode = false;
       _loadFailedWithLibraryOnDisk = false;
@@ -1789,9 +1886,69 @@ class SiteLibraryService {
     try {
       final support = await _supportDirectoryProvider();
       final hot = await readVerifiedBuiltinSiteHotRoster(support);
-      if (hot != null) return hot;
+      if (hot != null) {
+        final meta = await readBuiltinSiteHotMeta(support);
+        // B9：旧热套对当前整包已不适用（整包换了随包库/
+        // 越过适用上限）时名单也回落随包，不许显示旧名单
+        // 配新随包库。
+        if (meta == null || await _hotUsable(meta, hotRosterText: hot)) {
+          return hot;
+        }
+        AppLog.w('site-library', '内置站点热更新已不适用当前整包，名单回落随包');
+      }
     } catch (_) {}
     return _assetLoader('assets/site_library/roster.json');
+  }
+
+  /// 已装热套对当前整包是否仍适用（B9）：判据见
+  /// [builtinSiteHotUsable]；随包 sha 只在 meta 记了安装时
+  /// 随包 sha 时才算（旧 meta 走名单版本比对，不整读资产）。
+  Future<bool> _hotUsable(
+    BuiltinSiteHotMeta meta, {
+    String? hotRosterText,
+  }) async {
+    try {
+      _shellVersionCodeCache ??= await _shellVersionCodeProvider();
+      String? bundledSha;
+      if (meta.bundledSqlSha256.isNotEmpty) {
+        if (_bundledSqlShaCache == null) {
+          final bundled = await _loadBundledAssetFileBytes();
+          if (bundled != null) {
+            _bundledSqlShaCache = sha256.convert(bundled.bytes).toString();
+          }
+        }
+        bundledSha = _bundledSqlShaCache;
+      }
+      String? bundledVersion;
+      if (meta.bundledSqlSha256.isEmpty) {
+        _bundledRosterVersionCache ??= siteLibraryRosterVersionOf(
+          await _assetLoader('assets/site_library/roster.json'),
+        );
+        bundledVersion = _bundledRosterVersionCache;
+      }
+      final effectiveMeta =
+          meta.libraryVersion.isNotEmpty || hotRosterText == null
+          ? meta
+          : BuiltinSiteHotMeta(
+              version: meta.version,
+              sqlSha256: meta.sqlSha256,
+              rosterSha256: meta.rosterSha256,
+              stationCount: meta.stationCount,
+              notes: meta.notes,
+              maxShellVersionCode: meta.maxShellVersionCode,
+              bundledSqlSha256: meta.bundledSqlSha256,
+              libraryVersion: siteLibraryRosterVersionOf(hotRosterText),
+            );
+      return builtinSiteHotUsable(
+        effectiveMeta,
+        shellVersionCode: _shellVersionCodeCache ?? 0,
+        bundledSqlSha256: bundledSha,
+        bundledLibraryVersion: bundledVersion,
+      );
+    } catch (_) {
+      // 判据取不到不误杀热套（见 builtinSiteHotUsable 口径）。
+      return true;
+    }
   }
 
   /// 热更新装完后清名单/副槽缓存，下一程装载读新套文件。
@@ -1799,8 +1956,7 @@ class SiteLibraryService {
     _rosterCache = null;
     _rosterStationsCache = null;
     if (_secondaryOrigin == 'bundled') {
-      _secondaryStations = [];
-      _secondaryOrigin = '';
+      _clearSecondary();
     }
     _noLiveHealDone = false;
   }
@@ -2010,6 +2166,7 @@ class SiteLibraryService {
     Directory dir, {
     required String assetSha,
     required int sizeBytes,
+    required String origin,
   }) async {
     try {
       final file = File('${dir.path}/$_stationCacheFileName');
@@ -2042,9 +2199,8 @@ class SiteLibraryService {
       )) {
         return false;
       }
-      _stations = stations;
+      _adoptStations(stations, origin);
       _imported = true;
-      _bundledLoad = true;
       _directBundledMode = true;
       _libraryVersion = '${raw['version'] ?? ''}';
       _libraryFileSizeBytes = sizeBytes;
@@ -2140,6 +2296,7 @@ class SiteLibraryService {
     Directory dir,
     File dbFile,
     FileStat stat,
+    String origin,
   ) async {
     try {
       final file = File('${dir.path}/$_dbIndexFileName');
@@ -2191,7 +2348,7 @@ class SiteLibraryService {
       )) {
         return false;
       }
-      _stations = stations;
+      _adoptStations(stations, origin);
       _imported = true;
       _directBundledMode = false;
       _libraryVersion = '${raw['version'] ?? ''}';
@@ -2314,6 +2471,7 @@ class SiteLibraryService {
           'site_library.db-shm',
           'stations_index.json',
           'stations_index_db.json',
+          _originFileName,
         ]) {
           final file = File('${dir.path}/$name');
           if (await file.exists()) await file.delete();
@@ -2371,6 +2529,7 @@ class SiteLibraryService {
   Future<bool> _loadBundledDirect({
     ({Uint8List bytes, bool gzipped})? preloadedAsset,
     String? preloadedAssetSha,
+    String origin = 'bundled',
   }) async {
     try {
       // 调用方（ensure）手里已有资产字节与 sha 时直接传进来
@@ -2391,6 +2550,7 @@ class SiteLibraryService {
         dir,
         assetSha: assetSha,
         sizeBytes: bytes.length,
+        origin: origin,
       )) {
         return true;
       }
@@ -2412,9 +2572,8 @@ class SiteLibraryService {
           return '${a['name'] ?? ''}'.compareTo('${b['name'] ?? ''}');
         });
       final stations = await _materializeAll(dir, sortedRows, codeBySite);
-      _stations = stations;
+      _adoptStations(stations, origin);
       _imported = true;
-      _bundledLoad = true;
       _directBundledMode = true;
       _libraryVersion = validated.version;
       _libraryFileSizeBytes = bytes.length;
@@ -2486,19 +2645,52 @@ class SiteLibraryService {
     // 口径不变），另一份进副槽只解析站表供注册对账分开登记，
     // 同站两份都在、互不覆盖。此前单槽插件库顶掉随包库，
     // 内置站整批被插件行覆盖/挤出内置区。
+    // B3/B4：origin 只随站表落位（_adoptStations），本函数
+    // 不再在装载后单独翻 _libraryOrigin——装载失败时站表
+    // 还是旧库的，翻 origin 就把旧站登记进新区。
     final plugin = await _loadPluginSiteLibraryBytes();
-    // 内置站点热更新（2026-12-16 用户令）：热库整套验过才
-    // 顶替随包资产当「内置库」，随包资产留作热库装载失败
-    // 时的兜底；插件库与内置区隔开的口径不变。
+    // 内置站点热更新（2026-12-16 用户令）：热库整套验过且对
+    // 当前整包仍适用才顶替随包资产当「内置库」（B9，见
+    // _loadHotBuiltinBytes），随包资产留作兜底；插件库与
+    // 内置区隔开的口径不变。
     final hot = await _loadHotBuiltinBytes();
     final bundledAsset = await _loadBundledAssetFileBytes();
     final bundled = hot ?? bundledAsset;
+    // 手动导入库主槽（B3/B4）：盘上 db 是用户自导的库且没装
+    // 市场合集时，自导站归导入区、随包站进副槽归内置区，
+    // 两份共存；此前 ensure 按随包主槽把手动站整表登记进
+    // 内置区（或戳命中时 origin 被翻成 bundled 串区）。
+    if (plugin == null && bundled != null) {
+      final dir = await _libraryDir();
+      if (await _resolveDbOrigin(dir) == 'import') {
+        await load();
+        if (_imported && _stations.isNotEmpty) {
+          await _loadSecondaryStations(bundled, 'bundled');
+          // 手动导入的正是随包同版库：站 id 集与副槽全等时
+          // 只登记一份归内置区，不双区重复。
+          if (_secondaryStations.isNotEmpty &&
+              _secondaryStations.length == _stations.length &&
+              _secondaryStations.every(
+                (station) =>
+                    _stations.any((main) => main.siteId == station.siteId),
+              )) {
+            _adoptStations(_stations, 'bundled');
+            _clearSecondary(determined: true);
+          } else {
+            _secondaryDetermined = true;
+          }
+          return;
+        }
+        // 手动库读不出站：穿落随包装载自愈，不留全空。
+      }
+    }
     final asset = plugin ?? bundled;
     if (asset == null) {
       // 2026-12-08：影视区站点剥离后随包不再有站点库，插件的库也还没装。
       // 这时把老机器上导入过的库文件清掉一次（只删库与索引，代码文件
       // 不动，装了插件重装库时照样能用），影视区才不会继续冒出老站点。
       await _purgeStaleLibraryOnce();
+      _clearSecondary(determined: true);
       return;
     }
     final primaryOrigin = plugin != null ? 'plugin' : 'bundled';
@@ -2507,24 +2699,24 @@ class SiteLibraryService {
     final otherOrigin = plugin != null ? 'bundled' : '';
     Future<void> loadSecondary() async {
       if (other == null) {
-        _secondaryStations = [];
-        _secondaryOrigin = '';
+        _clearSecondary(determined: true);
         return;
       }
       if (sha256.convert(other.bytes).toString() == primarySha) {
         // 两份是同一份库（市场装的就是随包同版）：只登记一份，
         // 但归内置区——此前按插件主槽登记，内置区整表 0、131 个
         // 成人站全堆扩展区（2026-12-17 用户截图分区乱套定根）。
-        _libraryOrigin = 'bundled';
-        _secondaryStations = [];
-        _secondaryOrigin = '';
+        // 站表内容与随包逐字节相同，改归内置区不串区；副槽
+        // 判定为无，对账据此撤掉旧插件行不留双份（B4）。
+        _adoptStations(_stations, 'bundled');
+        _clearSecondary(determined: true);
         return;
       }
       await _loadSecondaryStations(other, otherOrigin);
+      _secondaryDetermined = true;
     }
 
-    if (await _ensureWithAsset(asset)) {
-      _libraryOrigin = primaryOrigin;
+    if (await _ensureWithAsset(asset, primaryOrigin)) {
       await loadSecondary();
       // 插件主槽时副槽是热库且装不出（校验/落盘失败）：换
       // 随包资产进副槽，内置区不因热库坏掉整批消失。
@@ -2534,6 +2726,7 @@ class SiteLibraryService {
           _secondaryStations.isEmpty &&
           sha256.convert(bundledAsset.bytes).toString() != primarySha) {
         await _loadSecondaryStations(bundledAsset, 'bundled');
+        _secondaryDetermined = true;
       }
       return;
     }
@@ -2549,15 +2742,18 @@ class SiteLibraryService {
       final candidateSha = sha256.convert(candidate.bytes).toString();
       if (!seenShas.add(candidateSha)) continue;
       AppLog.w('site-library', '站点库主槽装载失败，回落下一份重装');
-      if (await _ensureWithAsset(candidate)) {
-        _libraryOrigin = 'bundled';
+      if (await _ensureWithAsset(candidate, 'bundled')) {
         if (plugin != null) {
           await _loadSecondaryStations(plugin, 'plugin');
+        } else {
+          _clearSecondary(determined: true);
         }
+        _secondaryDetermined = true;
         return;
       }
     }
-    _libraryOrigin = primaryOrigin;
+    // 全失败：站表与 origin 保持实际装着的那份，不翻 origin
+    // （B3/B4）；副槽照常判定，对账按真站表增减。
     await loadSecondary();
   }
 
@@ -2571,7 +2767,11 @@ class SiteLibraryService {
   ) async {
     try {
       final assetSha = sha256.convert(asset.bytes).toString();
-      if (_secondaryOrigin == origin && _secondaryStations.isNotEmpty) {
+      // 同 origin 但内容换了（合集更新/热库更新）必须重装：
+      // 此前只看 origin 相同就跳过，副槽停在旧站表（B4）。
+      if (_secondaryOrigin == origin &&
+          _secondarySha == assetSha &&
+          _secondaryStations.isNotEmpty) {
         return;
       }
       final dir = await _libraryDir();
@@ -2602,6 +2802,7 @@ class SiteLibraryService {
             if (usable && stations.isNotEmpty) {
               _secondaryStations = stations;
               _secondaryOrigin = origin;
+              _secondarySha = assetSha;
               return;
             }
           }
@@ -2626,6 +2827,7 @@ class SiteLibraryService {
       final stations = await _materializeAll(dir, sortedRows, codeBySite);
       _secondaryStations = stations;
       _secondaryOrigin = origin;
+      _secondarySha = assetSha;
       try {
         await cacheFile.writeAsString(
           jsonEncode({
@@ -2641,8 +2843,7 @@ class SiteLibraryService {
       AppLog.i('site-library', '副槽站点库装载完成（$origin，${stations.length} 站）');
     } catch (error) {
       AppLog.w('site-library', '副槽站点库装载失败，只留主槽', error: error);
-      _secondaryStations = [];
-      _secondaryOrigin = '';
+      _clearSecondary();
     }
   }
 
@@ -2653,6 +2854,14 @@ class SiteLibraryService {
       final support = await _supportDirectoryProvider();
       final hot = await readVerifiedBuiltinSiteHotFiles(support);
       if (hot == null) return null;
+      // B9：旧热库不许顶替新随包库——整包升级换了随包库或
+      // 越过热套适用上限时整套作废，回落随包资产，等新热
+      // 套发布（选版侧以作废为基线可重装同版，见
+      // builtin_site_update）。
+      if (!await _hotUsable(hot.meta, hotRosterText: hot.rosterText)) {
+        AppLog.w('site-library', '内置站点热更新已不适用当前整包，回落随包站点库');
+        return null;
+      }
       final bytes = hot.sqlBytes;
       final gzipped = bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
       return (bytes: bytes, gzipped: gzipped);
@@ -2693,7 +2902,10 @@ class SiteLibraryService {
 
   /// 用一份资产字节跑完整装载程（直读快路→戳快路→导入→直读
   /// 兜底），装成（imported 且有站且直播组齐）回 true。
-  Future<bool> _ensureWithAsset(({Uint8List bytes, bool gzipped}) asset) async {
+  Future<bool> _ensureWithAsset(
+    ({Uint8List bytes, bool gzipped}) asset,
+    String origin,
+  ) async {
     try {
       final bytes = asset.bytes;
       final assetSha = sha256.convert(bytes).toString();
@@ -2705,6 +2917,7 @@ class SiteLibraryService {
         if (await _loadBundledDirect(
               preloadedAsset: asset,
               preloadedAssetSha: assetSha,
+              origin: origin,
             ) &&
             await _liveReadyAfterBuiltin()) {
           return true;
@@ -2721,7 +2934,10 @@ class SiteLibraryService {
         if (_imported &&
             _stations.isNotEmpty &&
             await _liveReadyAfterBuiltin()) {
-          _bundledLoad = true;
+          // 戳命中证明 db 内容就是这份资产，来源按这份资产
+          // 落位（内容同源不串区）；手动库同内容时 ensure
+          // 已在前面按 import 主槽+副槽处理，不到这里。
+          _adoptStations(_stations, origin);
           return true;
         }
         // 站在、直播缺（残缺装载/合并文件旧站点段替换）：
@@ -2747,7 +2963,10 @@ class SiteLibraryService {
       await tmp.writeAsBytes(bytes, flush: true);
       String? importFailureReason;
       try {
-        final outcome = await importLocalFile(localPath: tmp.path);
+        final outcome = await importLocalFile(
+          localPath: tmp.path,
+          origin: origin,
+        );
         final declared = outcome.stationCount;
         final verified =
             outcome.ok &&
@@ -2756,7 +2975,6 @@ class SiteLibraryService {
             _stations.length == declared &&
             await _liveReadyAfterBuiltin();
         if (verified) {
-          _bundledLoad = true;
           await prefs.setString(_bundledAssetStampKey, assetSha);
           unawaited(
             ImportFailureStore.clearIfScope(
@@ -2794,6 +3012,7 @@ class SiteLibraryService {
         if (await _loadBundledDirect(
           preloadedAsset: asset,
           preloadedAssetSha: assetSha,
+          origin: origin,
         )) {
           if (await _liveReadyAfterBuiltin()) {
             await prefs.setString(_bundledDirectStampKey, assetSha);
@@ -2847,6 +3066,11 @@ class SiteLibraryService {
     required String localPath,
     void Function(SiteLibraryProgress)? onProgress,
     bool Function()? isCancelled,
+
+    /// 这份库的来源：手动导入默认 import（归导入区），ensure
+    /// 链装随包/合集资产时传 bundled/plugin。导入成功先落
+    /// 来源记录再 load，站表与来源原子对齐（B3/B4）。
+    String origin = 'import',
   }) async {
     final dir = await _libraryDir();
     await dir.create(recursive: true);
@@ -2871,6 +3095,7 @@ class SiteLibraryService {
         );
         if (siteLanded) {
           _stamp = null;
+          await _writeDbOrigin(dir, origin);
           await load(force: true);
         }
         _recordImportOutcome(bundleOutcome);
@@ -2886,6 +3111,7 @@ class SiteLibraryService {
     );
     if (outcome.ok) {
       _stamp = null;
+      await _writeDbOrigin(dir, origin);
       await load(force: true);
     }
     _recordImportOutcome(outcome);
@@ -2924,6 +3150,7 @@ class SiteLibraryService {
       'site_library.db.bak',
       'site_library.db.importing',
       _dbIndexFileName,
+      _originFileName,
     ]) {
       try {
         final file = File('${dir.path}/$name');
@@ -2937,7 +3164,7 @@ class SiteLibraryService {
       }
     } catch (_) {}
     _resetState();
-    _bundledLoad = false;
+    _clearSecondary(determined: true);
     _directBundledMode = false;
     LiveSources.sqlSources = [];
   }
@@ -2946,6 +3173,13 @@ class SiteLibraryService {
     _imported = false;
     _libraryVersion = null;
     _stations = [];
+    _libraryOrigin = 'bundled';
+    _bundledLoad = false;
+    // 主槽已回名单态，副槽旧站表不许残留：下一次主槽装成
+    // 时对账会把残留副槽当另一区真站登记成幽灵（B4）。
+    // determined 不在这里置位：ensure 链判定完才算数，
+    // load 失败一程不许把另一区存量行误撤。
+    _clearSecondary();
     _libraryFileSizeBytes = 0;
     _stamp = null;
     _loadRejectionReason = null;

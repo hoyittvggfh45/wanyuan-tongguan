@@ -61,8 +61,14 @@ class HopeManifest {
   ];
 
   /// 登记成站时的内容类型：小说→novel、漫画/图片→comic、
-  /// 其余（影视/短剧/直播）→video。
-  String get contentType => novel ? 'novel' : (comic ? 'comic' : 'video');
+  /// 直播→live、其余（影视/短剧）→video。直播标记此前被
+  /// 吞成 video，Hope 直播站混进影视区（B6）；登记成 live
+  /// 后影视/短剧/阅读组表一律排除——直播区只认随包内置
+  /// 29 源（2026-12-17 定版），Hope 直播不进直播区、也不
+  /// 许串影视区。短剧标记靠 extra['shortDrama'] 在组表侧
+  /// 消费（contentType 仍 video，短剧本就是视频形态）。
+  String get contentType =>
+      novel ? 'novel' : (comic ? 'comic' : (live ? 'live' : 'video'));
 
   /// manifest settings 的默认值表（host.settings() 的初始值）。
   Map<String, dynamic> get settingDefaults {

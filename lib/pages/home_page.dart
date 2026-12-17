@@ -684,6 +684,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       focusSiteId: landing?.id,
       // 内置/扩展/导入三区分开（同影视/短剧弹窗口径）。
       enablePluginZone: true,
+      // B5：阅读区不并 idj（idj 只有影视/短剧形态，串进来
+      // 会被当阅读源保存）。
+      idjTypes: const {},
       // 「多源合并」是默认态伪项、不是真站，不挂长按删/藏。
       onDeleteSite: (entry) => entry.id == readingZoneMergedSiteId
           ? Future<bool>.value(false)
@@ -882,6 +885,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           SiteGridZone.builtin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
+      idjTypes: const {'video'},
       enableHikerInPluginZone: true,
       entriesRefresher: () =>
           videoZoneSiteEntries(SourceRegistry.instance.custom),
@@ -1114,6 +1118,10 @@ class _HomePageState extends ConsumerState<HomePage> {
         // 短剧表里就回落到第一个短剧站并持久化，短剧区不再接着
         // 播影视站的内容。
         await SourceRegistry.instance.load();
+        // B7：短剧站表已过 18 门，开关还没装载完（默认关）
+        // 时算表会把存过的成人短剧站误判不在表、回落并持久
+        // 化覆盖，先等开关装载。
+        await MidnightGate.ensureLoaded();
         if (!mounted) return;
         final sites = SourceRegistry.instance.visibleShortDramaSites(
           types: {ContentType.video, ContentType.mixed},
@@ -1682,6 +1690,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       initialZone: landing?.zone ?? zoneFor(_dramaSiteId),
       focusSiteId: landing?.id,
       enablePluginZone: true,
+      idjTypes: const {'shortdrama'},
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenDramaList,
       entriesRefresher: () {

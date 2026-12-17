@@ -115,9 +115,16 @@ bool siteGridGroupIsAdult(SiteGridGroup group) =>
 List<SiteGridEntry> visibleSiteGridEntries(
   List<SiteGridEntry> entries, {
   required bool adultEnabled,
+
+  /// 登记行成人标记判定（B7）：条目本身不带成人字段，此前
+  /// 只靠站名关键词/分组判，isAdult 标记站名不带关键词的
+  /// 成人站（市场单站/短剧站）没开 18 也漏。弹窗传登记表
+  /// 查询，单测可注入。
+  bool Function(SiteGridEntry entry)? isAdultEntry,
 }) => [
   for (final entry in entries)
     if (adultEnabled ||
+        !(isAdultEntry?.call(entry) ?? false) &&
             !siteGridAutoAdult(
               name: entry.name,
               groupIsAdult: siteGridGroupIsAdult(entry.group),
@@ -213,6 +220,11 @@ Future<String?> showSiteGridDialog({
   /// 插件管理」页）；其余调用点默认两区。
   bool enablePluginZone = false,
 
+  /// 本区允许并入的 idj 插件类型（B5）：影视 {'video'}、
+  /// 短剧 {'shortdrama'}、阅读三区空集。null=旧口径全收，
+  /// 只留无区概念调用点；生产调用点必须传，防 idj 串区。
+  Set<String>? idjTypes,
+
   /// 插件仓库注入缝：不传用登记表的共用实例；测试 / 预览传假的。
   IdjPluginStore? pluginStore,
 
@@ -262,6 +274,7 @@ Future<String?> showSiteGridDialog({
         thumbFetcher: thumbFetcher,
         thumbImageBuilder: thumbImageBuilder,
         enablePluginZone: enablePluginZone,
+        idjTypes: idjTypes,
         pluginStore: pluginStore,
         enableHikerInPluginZone: enableHikerInPluginZone,
         onUninstallHiker: onUninstallHiker,
@@ -291,6 +304,7 @@ class SiteGridDialog extends StatefulWidget {
     this.thumbFetcher,
     this.thumbImageBuilder,
     this.enablePluginZone = false,
+    this.idjTypes,
     this.pluginStore,
     this.enableHikerInPluginZone = false,
     this.onUninstallHiker,
@@ -325,6 +339,7 @@ class SiteGridDialog extends StatefulWidget {
 
   /// 插件区开关与仓库注入缝（见 [showSiteGridDialog] 同名参数）。
   final bool enablePluginZone;
+  final Set<String>? idjTypes;
   final IdjPluginStore? pluginStore;
 
   /// 海阔并区开关与长按回调（见 [showSiteGridDialog] 同名参数）。
@@ -376,11 +391,20 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
 
   bool _groupIsAdult(SiteGridGroup group) => siteGridGroupIsAdult(group);
 
-  bool _isAdultEntry(SiteGridEntry entry) => _layout.isAdult(
-    id: entry.id,
-    name: entry.name,
-    groupIsAdult: _groupIsAdult(entry.group),
-  );
+  /// 登记行成人标记（B7）：站点库行/市场行/Hope/idj 行的
+  /// isAdult/adult 是第一手口径，站名关键词只是兜底。
+  bool _registryAdultEntry(SiteGridEntry entry) {
+    final row = SourceRegistry.instance.customById(entry.id);
+    return row?.extra['isAdult'] == true || row?.extra['adult'] == true;
+  }
+
+  bool _isAdultEntry(SiteGridEntry entry) =>
+      _registryAdultEntry(entry) ||
+      _layout.isAdult(
+        id: entry.id,
+        name: entry.name,
+        groupIsAdult: _groupIsAdult(entry.group),
+      );
 
   /// 可见条目：回收站里的不显示，一键整理隐藏的重复站不显示。
   List<SiteGridEntry> get _visibleEntries {
@@ -389,6 +413,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       for (final entry in visibleSiteGridEntries(
         _entries,
         adultEnabled: MidnightGate.activated.value,
+        isAdultEntry: _registryAdultEntry,
       ))
         if (!recycled.contains(entry.id) &&
             !_layout.hiddenDuplicates.contains(entry.id))
@@ -918,6 +943,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         thumbFetcher: widget.thumbFetcher,
         thumbImageBuilder: widget.thumbImageBuilder,
         enablePluginZone: widget.enablePluginZone,
+        idjTypes: widget.idjTypes,
         pluginStore: widget.pluginStore,
         enableHikerInPluginZone: widget.enableHikerInPluginZone,
         onUninstallHiker: widget.onUninstallHiker,
@@ -1033,7 +1059,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         for (final entry in _entries) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(installed))
+        for (final entry in pluginZoneEntriesFromInstalled(
+          installed,
+          types: widget.idjTypes,
+        ))
           (
             id: entry.id,
             name: entry.name,

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'gzip_sniff.dart';
+import 'midnight_gate.dart';
 
 enum LiveProtocol { pingtai, list, api }
 
@@ -1254,16 +1255,34 @@ class LiveSources {
     return null;
   }
 
+  /// 当前 18 开关下能露脸的内置直播源（B7）：没开 18 不显示
+  /// 成人站（2026-12-16 用户令）同样管直播——内置 27 源与
+  /// 内置片库全是成人源、成人直播合集 177 频道在其中，没开
+  /// 18 时只剩哔哩哔哩；开 18 后恒 29 源口径不变。[builtin]
+  /// 本体仍是全集（抽取完整性/计数口径不随门禁变），显示与
+  /// 默认选取一律走本口。
+  static List<LiveSource> visibleBuiltin({bool? adultEnabled}) {
+    final enabled = adultEnabled ?? MidnightGate.activated.value;
+    return [
+      for (final source in builtin)
+        if (enabled || !source.adult) source,
+    ];
+  }
+
   /// 进页默认源：登记表里第一个真正的直播源，**不是内置片库**。
   /// 内置片库（whos_lib）进页要先开 44.9 万行的大库再做全表聚合，
   /// 压它当默认源时这条链任何一步慢/挂，直播页就永久「载入中…」
   /// （2026-11-26 诊断第 1 位根因）。片库仍留在登记表里，用户在
   /// 切换源弹窗里点选后才加载；这里只改默认选取，登记表不改。
-  static LiveSource get defaultSource {
-    for (final source in builtin) {
+  /// 没开 18 时默认源不许落成人源（B7），落哔哩哔哩。
+  static LiveSource get defaultSource => defaultSourceFor();
+
+  static LiveSource defaultSourceFor({bool? adultEnabled}) {
+    final visible = visibleBuiltin(adultEnabled: adultEnabled);
+    for (final source in visible) {
       if (source.id != whosLibSourceId) return source;
     }
-    return builtin.first;
+    return visible.isNotEmpty ? visible.first : builtin.first;
   }
 
   static Future<List<LiveChannel>> loadBuiltinListChannels(

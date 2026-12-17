@@ -46,7 +46,10 @@ void main() {
     expect(ids, hasLength(29));
     expect(ids.first, 'whos_lib');
     expect(ids.last, 'bilibili');
-    expect(LiveSources.defaultSource.id, 'xiuguo');
+    // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
+    // 仍恒 29 源）；开 18 默认源仍是秀果。
+    expect(LiveSources.defaultSource.id, 'bilibili');
+    expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
     // 目录 m3u 行是占位端点，点开走资产内存解析/抽取落盘。
     expect(LiveSources.byId('m3u_zhubo')?.endpoint, 'bundledlive://m3u_zhubo');
   });
@@ -69,7 +72,10 @@ void main() {
     final ids = LiveSources.builtin.map((s) => s.id).toList();
     expect(ids, hasLength(29));
     expect(ids, isNot(contains('plugin:market_film')));
-    expect(LiveSources.defaultSource.id, 'xiuguo');
+    // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
+    // 仍恒 29 源）；开 18 默认源仍是秀果。
+    expect(LiveSources.defaultSource.id, 'bilibili');
+    expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
   });
 
   test('抽取残缺时目录补缺、已抽出行优先', () {

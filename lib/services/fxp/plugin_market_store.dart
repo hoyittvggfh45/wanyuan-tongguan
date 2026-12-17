@@ -426,6 +426,46 @@ class MarketInstallOutcome {
 typedef MarketProgress = void Function(double value, String label);
 
 /// 市场数据层。
+/// 市场包重装/更新后要扫掉的旧登记行 id（B8 纯函数）：
+/// 同 pluginId 的 py/jar 行里——
+/// - 带 marketStationId 且已不在新包站表里的（新版删掉的
+///   站）扫掉；
+/// - 同一站身份（marketStationId，旧行没记身份时按
+///   kind+站名）重复登记的只留最后一条（最新装的），
+///   其余扫掉。旧版每次重装都新登记一条，存量机上同站
+///   可堆多条，装一次新版即清干净。
+/// 内置区行与别的插件的行永不扫。
+List<String> marketStaleRowIds(
+  List<SourceEntry> rows, {
+  required String pluginId,
+  required Set<String> keepStationIds,
+}) {
+  final mine = [
+    for (final row in rows)
+      if (row.extra['pluginId'] == pluginId &&
+          (row.kind == SourceKind.pyImport ||
+              row.kind == SourceKind.jarImport) &&
+          siteZoneOfEntry(row) != 'builtin')
+        row,
+  ];
+  final stale = <String>[];
+  final seen = <String>{};
+  for (final row in mine.reversed) {
+    final stationId = row.extra['marketStationId'];
+    if (stationId is String &&
+        stationId.isNotEmpty &&
+        !keepStationIds.contains(stationId)) {
+      stale.add(row.id);
+      continue;
+    }
+    final identity = stationId is String && stationId.isNotEmpty
+        ? 'id:$stationId'
+        : 'name:${row.kind.name}:${row.name}';
+    if (!seen.add(identity)) stale.add(row.id);
+  }
+  return stale;
+}
+
 class PluginMarketStore {
   PluginMarketStore._();
 
@@ -1209,7 +1249,16 @@ class PluginMarketStore {
           source,
           contentType: _contentTypeOf(row.zone),
           fileBaseName: '${manifest.pluginId}_${row.id}',
-          extra: {'siteZone': 'plugin', 'pluginId': manifest.pluginId},
+          extra: {
+            'siteZone': 'plugin',
+            'pluginId': manifest.pluginId,
+            // B8：包内成年标记与站身份此前全丢——成人站没开
+            // 18 也露脸，重装又认不出同站重复登记。
+            'marketStationId': row.id,
+            'isAdult': row.adult,
+            'adult': row.adult,
+            if (row.zone == 'drama') 'shortDrama': true,
+          },
         );
         added++;
       } catch (_) {
@@ -1231,6 +1280,21 @@ class PluginMarketStore {
       ledger[entry.pluginId] = liveSubIds;
       await _writeIdLedger(_liveIdsKey, ledger);
     }
+    // B8：装成后扫本包的重复/过期登记行（旧版重装堆的同
+    // 站多条、新版已删的站），只扫本 pluginId 的行。
+    try {
+      final staleIds = marketStaleRowIds(
+        registry.custom,
+        pluginId: manifest.pluginId,
+        keepStationIds: {
+          for (final row in manifest.stations)
+            if (row.kind == 'pyImport' || row.kind == 'jarImport') row.id,
+        },
+      );
+      for (final id in staleIds) {
+        await registry.removeCustom(id);
+      }
+    } catch (_) {}
     onProgress?.call(0.95, '正在登记站点…');
     final installed = await installedVersions();
     installed[entry.pluginId] = entry.version;
@@ -1333,7 +1397,14 @@ class PluginMarketStore {
         row.ext,
         configId: configId,
         contentType: _contentTypeOf(row.zone),
-        extra: {'siteZone': 'plugin', 'pluginId': manifest.pluginId},
+        extra: {
+          'siteZone': 'plugin',
+          'pluginId': manifest.pluginId,
+          'marketStationId': row.id,
+          'isAdult': row.adult,
+          'adult': row.adult,
+          if (row.zone == 'drama') 'shortDrama': true,
+        },
       );
       return true;
     } catch (_) {

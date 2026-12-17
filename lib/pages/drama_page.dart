@@ -1,5 +1,6 @@
 import '../widgets/video_player_chrome.dart';
 import '../services/desktop_platform.dart';
+import '../services/midnight_gate.dart';
 
 import 'dart:async';
 
@@ -386,10 +387,18 @@ List<DramaChannel> adultGatedChannels(
     (channel) => channel.source == DramaChannelSource.adult,
   );
   if (!poolHasSites) {
-    if (!hasAdult) return channels;
+    // B7：全屏流「成人」档（adultFeed）同受门控——此前只
+    // 摘 adult 档，没开 18 全屏流仍有成人档露名（取数虽被
+    // 池子挡住，频道条与落点都在成人档）。
+    final hasAdultFeed = channels.any(
+      (channel) => channel.source == DramaChannelSource.adultFeed,
+    );
+    if (!hasAdult && !hasAdultFeed) return channels;
     return [
       for (final channel in channels)
-        if (channel.source != DramaChannelSource.adult) channel,
+        if (channel.source != DramaChannelSource.adult &&
+            channel.source != DramaChannelSource.adultFeed)
+          channel,
     ];
   }
   if (hasAdult) return channels;
@@ -787,11 +796,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_hmys) {
       _hmysSiteId = DramaSitePreferences.selectedId;
       _channels = _hmysFullscreen
-          ? hmysFullscreenChannels()
+          ? adultGatedChannels(hmysFullscreenChannels(), _adultPoolHasSites())
           : hmysSiteCategoryChannels(_hmysCategories);
       _channel = 0;
     }
     dramaEntryRequestNotifier.addListener(_onDramaEntryRequest);
+    // 18 开关变化即时摘/恢复成人档（B7：关 18 后成人档不
+    // 许还挂在频道条上、当前成人档内容继续播）。
+    MidnightGate.activated.addListener(_onAdultGateChanged);
     // 重进页面时先把壳层的 dock 肤色对齐到当前频道（默认是推荐，黑）。
     // 放到帧后：initState 发生在壳层 build 期间，直接改 notifier 会触发
     // 壳层的 setState-in-build。
@@ -893,6 +905,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
     WidgetsBinding.instance.removeObserver(this);
     dramaEntryRequestNotifier.removeListener(_onDramaEntryRequest);
+    MidnightGate.activated.removeListener(_onAdultGateChanged);
     _inline.activeVid.removeListener(_onFeedVidChanged);
     _inline.seeked.removeListener(_onFeedSeeked);
     _inline.playing.removeListener(_syncScreenAwake);
@@ -1258,6 +1271,36 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 都可能变，组表点（initState/首帧后/服务端表替换）各过一遍。
   /// 无变化不重建；当前频道被摘掉时落回「推荐」，快照一并作废
   /// （同一套换表规则，见 `_loadChannels` 的清快照注释）。
+  void _onAdultGateChanged() {
+    if (!mounted) return;
+    if (_hmys && _hmysFullscreen) {
+      // 全屏流频道表是本地四档，开关变化整表重算（成人档
+      // 摘掉后落点回短剧档，不停在已摘的成人档上）。
+      setState(() {
+        _channels = adultGatedChannels(
+          hmysFullscreenChannels(),
+          _adultPoolHasSites(),
+        );
+        if (_channel >= _channels.length) _channel = 0;
+        _screenIndex = 0;
+        _channelSnapshots.clear();
+      });
+      if (!MidnightGate.activated.value) {
+        _adultMixItems = const [];
+        _adultMixById = const {};
+        _adultDramaEntries = const [];
+        unawaited(_inline.releaseAll());
+      }
+      return;
+    }
+    _refreshAdultGate();
+    if (!MidnightGate.activated.value) {
+      _adultMixItems = const [];
+      _adultMixById = const {};
+      _adultDramaEntries = const [];
+    }
+  }
+
   void _refreshAdultGate() {
     if (!mounted) return;
     final gated = adultGatedChannels(_channels, _adultPoolHasSites());
@@ -1335,7 +1378,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 切回短剧页签重读本区站选择（各区各显各的，不串站）。
       if (!_hmysFullscreen) _hmysSiteId = DramaSitePreferences.selectedId;
       _channels = _hmysFullscreen
-          ? hmysFullscreenChannels()
+          ? adultGatedChannels(hmysFullscreenChannels(), _adultPoolHasSites())
           : hmysSiteCategoryChannels(_hmysCategories);
       _channel = 0;
       _screenIndex = 0;
@@ -1400,20 +1443,22 @@ class _DramaPageState extends ConsumerState<DramaPage>
           (
             id: site.id,
             name: site.name,
-            zone: SourceRegistry.instance.customById(site.id) != null &&
+            zone:
+                SourceRegistry.instance.customById(site.id) != null &&
                     siteDisplayZoneOfEntry(
                           SourceRegistry.instance.customById(site.id)!,
                         ) ==
                         'plugin'
                 ? SiteGridZone.plugin
                 : builtinIds.contains(site.id)
-                    ? SiteGridZone.builtin
-                    : SiteGridZone.import,
+                ? SiteGridZone.builtin
+                : SiteGridZone.import,
             group: SiteGridGroup.shortDrama,
           ),
       ],
       selectedId: _hmysSiteId,
       enablePluginZone: true,
+      idjTypes: const {'shortdrama'},
       onDeleteSite: deleteSiteGridEntry,
       entriesRefresher: () => [
         for (final site in SourceRegistry.instance.visibleShortDramaSites(

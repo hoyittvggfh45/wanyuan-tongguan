@@ -40,21 +40,31 @@ import 'xp/xp_window_kit.dart';
 /// 已装插件 → 插件区站网格条目：只列启用、未损坏、能当站点用的
 /// （video / shortdrama）；成人与否不影响入列（见文件头注）。
 /// comic / live 已装但不进网格（本批未接内容链，市场行里如实标注）。
+///
+/// [types] 是调用方所在内容区的 idj 类型白名单（B5：切站弹窗
+/// 此前无条件把全部 idj 并进任何区的弹窗，影视/短剧 idj 串进
+/// 小说/听书/漫画阅读区，点开还会被当阅读源保存）。影视区传
+/// {'video'}、短剧区传 {'shortdrama'}、阅读三区传空集（idj
+/// 没有阅读形态）；null 是旧口径全收，只留给无区概念的调用点。
 List<SiteGridEntry> pluginZoneEntriesFromInstalled(
-  List<IdjInstalledPlugin> installed,
-) {
+  List<IdjInstalledPlugin> installed, {
+  Set<String>? types,
+}) {
   return [
     for (final plugin in installed)
       if (!plugin.damaged &&
           plugin.entry.enabled &&
           plugin.entry.siteKey.isNotEmpty &&
           (plugin.manifest?.type == 'video' ||
-              plugin.manifest?.type == 'shortdrama'))
+              plugin.manifest?.type == 'shortdrama') &&
+          (types == null || types.contains(plugin.manifest?.type)))
         (
           id: plugin.entry.siteKey,
           name: plugin.entry.name,
           zone: SiteGridZone.import,
-          group: SiteGridGroup.video,
+          group: plugin.manifest?.type == 'shortdrama'
+              ? SiteGridGroup.shortDrama
+              : SiteGridGroup.video,
         ),
   ];
 }

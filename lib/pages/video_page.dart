@@ -63,6 +63,12 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
                   entry.extra['hasExplore'] == true)) &&
           entry.extra['builtin'] != true &&
           entry.extra['contentType'] != 'live' &&
+          // B6：Hope/idj 的直播与短剧标记在这里消费——直播
+          // 行与短剧行不进影视区（短剧归短剧区、直播只认
+          // 随包内置），此前标记无人读、名字不带「短剧」
+          // 的短剧站与直播站全混影视区。
+          entry.extra['live'] != true &&
+          entry.extra['shortDrama'] != true &&
           entry.enabled &&
           (entry.contentType == ContentType.video ||
               entry.contentType == ContentType.mixed))
@@ -115,6 +121,8 @@ List<SourceEntry> builtinImportedVideoSites(List<SourceEntry> entries) {
     for (final entry in entries)
       if (entry.extra['builtin'] == true &&
           entry.extra['contentType'] != 'live' &&
+          entry.extra['live'] != true &&
+          entry.extra['shortDrama'] != true &&
           (entry.kind == SourceKind.pyImport ||
               entry.kind == SourceKind.legadoImport) &&
           entry.enabled &&
@@ -588,6 +596,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       focusSiteId: landing?.id,
       builtinEmptyHint: loadFailureHint,
       enablePluginZone: true,
+      idjTypes: const {'video'},
       enableHikerInPluginZone: true,
       onUninstallHiker: (entry) => uninstallHikerSite(entry.id),
       onShareHiker: (entry) async =>

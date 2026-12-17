@@ -11,6 +11,7 @@ import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
+import '../services/midnight_gate.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
@@ -217,6 +218,7 @@ class _LivePageState extends State<LivePage> {
     _sleepTimer.addListener(_sleepChanged);
     _sleepTimer.pausePlayback = _pauseInlineHandler;
     LiveSubscriptionStore.instance.addListener(_subscriptionsChanged);
+    MidnightGate.activated.addListener(_onAdultGateChanged);
     unawaited(_store.load());
     // 睡眠定时默认时长：设置里配了默认档，进直播自动起算
     //（计时器已在跑时不重置，见 live_settings.dart）。
@@ -265,16 +267,45 @@ class _LivePageState extends State<LivePage> {
     });
   }
 
+  /// 收藏频道可见表（B7）：没开 18 时，来自成人内置源/
+  /// 成人订阅的收藏频道不显示（收藏本身不删，开 18 恢复）。
+  List<LiveChannel> get _visibleFavourites {
+    if (MidnightGate.activated.value) return _store.favourites;
+    final adultIds = <String>{
+      for (final source in LiveSources.builtin)
+        if (source.adult) source.id,
+      for (final sub in _subscriptions)
+        if (sub.adult) sub.sourceId,
+    };
+    return [
+      for (final channel in _store.favourites)
+        if (!adultIds.contains(channel.sourceId)) channel,
+    ];
+  }
+
   void _storeChanged() {
     if (!mounted) return;
     // 只同步列表内容，不重建播放，否则刚点开的频道会被重置回第一条。
     setState(() {
-      if (_group == _favouritesId) _channels = _store.favourites;
+      if (_group == _favouritesId) _channels = _visibleFavourites;
     });
   }
 
   void _sleepChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 18 开关变化（B7）：关掉时当前源是成人源（内置成人
+  /// 合集/成人订阅）立即切到可见默认源，不许成人频道继续
+  /// 挂着播；收藏表同步刷新。开 18 不擅自切源。
+  void _onAdultGateChanged() {
+    if (!mounted || MidnightGate.activated.value) return;
+    final sub = _subscriptionFor(_source.id);
+    if (_source.adult || (sub?.adult ?? false)) {
+      unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
+    } else if (_group == _favouritesId) {
+      setState(() => _channels = _visibleFavourites);
+    }
   }
 
   @override
@@ -332,6 +363,7 @@ class _LivePageState extends State<LivePage> {
   void dispose() {
     _store.removeListener(_storeChanged);
     LiveSubscriptionStore.instance.removeListener(_subscriptionsChanged);
+    MidnightGate.activated.removeListener(_onAdultGateChanged);
     _sleepTimer.removeListener(_sleepChanged);
     if (_sleepTimer.pausePlayback == _pauseInlineHandler) {
       _sleepTimer.pausePlayback = null;
@@ -558,7 +590,7 @@ class _LivePageState extends State<LivePage> {
 
   bool _maybeFallbackToLocalBuiltin(LiveSource failed) {
     if (_fallbackTried || !mounted) return false;
-    for (final candidate in LiveSources.builtin) {
+    for (final candidate in LiveSources.visibleBuiltin()) {
       if (candidate.id == failed.id ||
           candidate.protocol != LiveProtocol.list ||
           !(candidate.endpoint.startsWith('/') ||
@@ -769,7 +801,7 @@ class _LivePageState extends State<LivePage> {
     final source = _source;
     if (id == _favouritesId) {
       _loadGeneration++;
-      final channels = _store.favourites;
+      final channels = _visibleFavourites;
       _lastGood = (group: id, channels: channels);
       // 切到收藏只换列表，不打断正在播放的频道。
       setState(() {
@@ -872,8 +904,10 @@ class _LivePageState extends State<LivePage> {
 
   /// 切换直播源：调公共站点切换弹窗（与魔蚁 live_screen._pickSource
   /// 同款：sectionName 传“直播”，不传 enableZoneFlip、不分区翻页）。
-  /// 直播页没有 greenMode 概念：全量内置 + 导入，成人源不靠弹窗过滤，
-  /// 门禁已删（12.85 随游戏/修仙一起去掉），整页直接显示源列表。
+  /// 没开 18 成人直播源不显示（B7，2026-12-16 定版「没开
+  /// 18 只不显示成人站点」）：内置只剩非成人源、成人订阅
+  /// 同样藏。注：与 12.85「门禁已删、整页直接显示」旧口径
+  /// 冲突，按最新定版执行，交卷已明示。
   /// 注意：旧弹窗里「导入的频道」那行的副标题（已存频道数 / m3u 地址）
   /// 在公共弹窗里没有位置，随这次对齐去掉，与魔蚁版一致。
   Future<void> _pickSource() async {
@@ -894,15 +928,19 @@ class _LivePageState extends State<LivePage> {
     // 目录兜底保证表恒 29 源，抽取只为把占位端点换成落盘
     // 文件：最多等 3 秒就开弹窗，抽取转后台继续，不再让
     // 用户等满 30 秒还只看到原生两源（2026-12-17 147 定根）。
-    await LiveSources.ensureBuiltinLoaded(
-      force: true,
-    ).timeout(const Duration(seconds: 3), onTimeout: () {});
+    await LiveSources.ensureBuiltinLoaded(force: true)
+        .timeout(const Duration(seconds: 3), onTimeout: () {});
     if (!mounted) return;
-    final sources = [
-      ...LiveSources.builtin,
-      for (final sub in _subscriptions) liveSourceForSubscription(sub),
+    final adultOn = MidnightGate.activated.value;
+    final visibleSubs = [
+      for (final sub in _subscriptions)
+        if (adultOn || !sub.adult) sub,
     ];
-    final grouped = _subscriptions.isNotEmpty;
+    final sources = [
+      ...LiveSources.visibleBuiltin(),
+      for (final sub in visibleSubs) liveSourceForSubscription(sub),
+    ];
+    final grouped = visibleSubs.isNotEmpty;
     final picked = await showSitePickerDialog(
       context,
       sectionName: '直播',
@@ -912,7 +950,7 @@ class _LivePageState extends State<LivePage> {
         SourcePickerGroup(
           title: '直播内置',
           entries: [
-            for (final source in LiveSources.builtin)
+            for (final source in LiveSources.visibleBuiltin())
               SourcePickerEntry(
                 id: source.id,
                 name: source.name,
@@ -925,7 +963,7 @@ class _LivePageState extends State<LivePage> {
           SourcePickerGroup(
             title: '导入源',
             entries: [
-              for (final sub in _subscriptions)
+              for (final sub in visibleSubs)
                 SourcePickerEntry(
                   id: sub.sourceId,
                   name: sub.name,

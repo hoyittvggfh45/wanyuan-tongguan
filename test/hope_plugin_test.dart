@@ -68,11 +68,13 @@ void main() {
         ).single.manifest.contentType,
         'comic',
       );
+      // B6：直播标记登记成 live，不再吞成 video 混进影视区
+      // （直播区只认随包内置 29 源，组表侧排除 live 行）。
       expect(
         parseHopeBundles(
           hopeZip(manifestExtra: {'live': true}),
         ).single.manifest.contentType,
-        'video',
+        'live',
       );
     });
 
