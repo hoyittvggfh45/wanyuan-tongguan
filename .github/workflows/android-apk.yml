@@ -643,6 +643,16 @@ jobs:
             # Tag shape was validated above; strip the leading v.
             version_args=(--expected-version-name "${GITHUB_REF_NAME#v}")
           fi
+          # 包名/versionCode 硬门：按 flavor 期望 applicationId，
+          # versionCode 认 pubspec build 号，混包/旧包过不了门。
+          if [ "${GITHUB_REPOSITORY##*/}" = "hongmeng-yingshi" ] || [ "$HMYS_TEST_VAR" = "1" ]; then
+            expected_package="com.hongmeng.yingshi"
+          else
+            expected_package="com.hongmeng.shijie"
+          fi
+          expected_code="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/.*\+([0-9]+).*/\1/')"
+          version_args+=(--expected-package "$expected_package" \
+            --expected-version-code "$expected_code")
           # The fingerprint is only asserted when a release signature was
           # actually applied. Without the secrets the package is unsigned, so
           # pinning a certificate there could never pass; every other check
@@ -766,16 +776,30 @@ jobs:
                  "$release_title" "$GITHUB_SHA" > "$notes_file"
           cat "$notes_file"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # 重跑残留资产清理（2026-12-17 核查）：--clobber 只
+            # 覆盖同名资产，旧包/测试包/未签名基础包等异名残留
+            # 会一直公开可下。先删不在本次期望清单内的资产
+            # （草稿期删完再转正式，公开期也不留残留窗口外
+            # 的异名包），再上传本次资产。
+            for asset in $(gh release view "$GITHUB_REF_NAME" \
+                --json assets --jq '.assets[].name'); do
+              case "$asset" in
+                "$apk_name"|"$apk_name.sha256"|"build-info.txt") ;;
+                *) gh release delete-asset "$GITHUB_REF_NAME" \
+                     "$asset" --yes ;;
+              esac
+            done
             # Re-run of a tag build: refresh assets AND notes (notes
             # used to stay stale forever on re-runs).
             gh release upload "$GITHUB_REF_NAME" --clobber \
               "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
               "$release_dir/build-info.txt"
             # --draft=false:同 tag 重跑时把旧草稿 Release 一并
-            # 转正式发布,不留草稿口径。
+            # 转正式发布,不留草稿口径；--prerelease=false 同理
+            # 防正式版停在预发布被直下过滤漏掉。
             gh release edit "$GITHUB_REF_NAME" \
               --title "$release_title" --notes-file "$notes_file" \
-              --draft=false
+              --draft=false --prerelease=false
           else
             gh release create "$GITHUB_REF_NAME" \
               --title "$release_title" \

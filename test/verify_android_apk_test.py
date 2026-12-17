@@ -18,7 +18,8 @@ MISSING_MANIFEST = "DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF\n"
 
 class SignatureClassificationTest(unittest.TestCase):
     def run_verifier(self, output=MISSING_MANIFEST, material=None, abi=None,
-                     fixture_abi=None, chaquopy=False):
+                     fixture_abi=None, chaquopy=False,
+                     expected_package=None, expected_version_code=None):
         with tempfile.TemporaryDirectory(prefix="fqapp-apk-signature-") as temporary:
             root = Path(temporary)
             apk = root / "fixture.apk"
@@ -51,7 +52,9 @@ class SignatureClassificationTest(unittest.TestCase):
                                       abi=verify_abi,
                                       allow_unsigned=True, expected_signer_sha256=None,
                                       expected_signers_sha256=None,
-                                      expected_version_name=None)
+                                      expected_version_name=None,
+                                      expected_package=expected_package,
+                                      expected_version_code=expected_version_code)
             report = {"checks": {}}
 
             def command(_arguments, _directory, name, **_kwargs):
@@ -99,6 +102,19 @@ class SignatureClassificationTest(unittest.TestCase):
                        MISSING_MANIFEST + "ERROR: malformed signing block\n"]:
             with self.subTest(output=output), self.assertRaises(verifier.VerificationError):
                 self.run_verifier(output=output)
+
+
+    def test_expected_package_and_version_code_gate(self):
+        report = self.run_verifier(
+            expected_package="com.fanrenxiuxianguanyingchuan",
+            expected_version_code=127)
+        self.assertEqual(report["checks"]["expected_package"], "passed")
+        self.assertEqual(
+            report["checks"]["expected_version_code"], "passed")
+        with self.assertRaises(verifier.VerificationError):
+            self.run_verifier(expected_package="com.hongmeng.shijie")
+        with self.assertRaises(verifier.VerificationError):
+            self.run_verifier(expected_version_code=202612148)
 
 
 if __name__ == "__main__":

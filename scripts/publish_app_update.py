@@ -104,10 +104,11 @@ def main():
                               "prerelease": False,
                           })
     assert status in (200, 201), f"release: {status} {rel.get('message')}"
+    # 重跑残留清理：同名覆盖外，异名旧资产一并删，不留公开
+    # 可下的残留包（2026-12-17 核查）。
     for asset in rel.get("assets", []):
-        if asset["name"] == apk_name:
-            api(token, "DELETE",
-                f"https://api.github.com/repos/{REPO}/releases/assets/{asset['id']}")
+        api(token, "DELETE",
+            f"https://api.github.com/repos/{REPO}/releases/assets/{asset['id']}")
     upload = rel["upload_url"].split("{")[0] + f"?name={apk_name}"
     status, asset = api(token, "POST", upload, data, "application/octet-stream")
     assert status == 201, f"upload: {status} {asset.get('message')}"

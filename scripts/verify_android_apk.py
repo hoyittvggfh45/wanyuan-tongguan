@@ -491,6 +491,25 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
                 f"APK versionName {report['application']['version_name']!r} does not match "
                 f"the expected version {args.expected_version_name!r}; the tag and pubspec disagree")
         report["checks"]["expected_version_name"] = "passed"
+    # 包名/versionCode 硬门（2026-12-17 核查：验签门只验
+    # versionName，测试版包名/旧 versionCode 的包混进正式
+    # Release 也能过门直下给用户）。调用方按 flavor 传期望值。
+    expected_package = getattr(args, "expected_package", None)
+    if expected_package is not None:
+        report["application"]["expected_package"] = expected_package
+        if report["application"]["package_name"] != expected_package:
+            raise VerificationError(
+                f"APK package {report['application']['package_name']!r} "
+                f"does not match expected {expected_package!r}")
+        report["checks"]["expected_package"] = "passed"
+    expected_code = getattr(args, "expected_version_code", None)
+    if expected_code is not None:
+        report["application"]["expected_version_code"] = expected_code
+        if report["application"]["version_code"] != expected_code:
+            raise VerificationError(
+                f"APK versionCode {report['application']['version_code']} "
+                f"does not match expected {expected_code}")
+        report["checks"]["expected_version_code"] = "passed"
 
     if apk.stat().st_size != size or sha256_file(apk) != digest:
         raise VerificationError("APK changed during verification; results cannot be trusted")
@@ -519,6 +538,13 @@ def main() -> int:
                         help=("Require the APK versionName to equal this semver triple, e.g. 1.2.3. "
                               "Tag builds pass the tag name with the leading v stripped; "
                               "branch and PR builds omit it and skip the assertion."))
+    parser.add_argument("--expected-package",
+                        help="Require the APK package name to equal this "
+                             "applicationId (auth com.hongmeng.shijie / "
+                             "test com.hongmeng.yingshi).")
+    parser.add_argument("--expected-version-code", type=int,
+                        help="Require the APK versionCode to equal this "
+                             "integer (pubspec build number).")
     parser.add_argument("--allow-unsigned", action="store_true",
                         help=("Accept a package with no signature and report it as unsigned. "
                               "Every other check still runs. Use only where the release keystore "
