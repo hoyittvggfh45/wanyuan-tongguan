@@ -31,6 +31,8 @@ class _FakeGateway implements HotUpdateGateway {
 
   @override
   Future<int?> nextPatch() async => update ? next : 2;
+  @override
+  String get nextPatchNotes => update ? '修甲、修乙' : '';
 }
 
 void main() {
@@ -50,6 +52,7 @@ void main() {
     expect(service.state.value.phase, HotUpdatePhase.restartRequired);
     expect(service.state.value.currentPatch, 2);
     expect(service.state.value.nextPatch, 3);
+    expect(service.state.value.notes, '修甲、修乙');
     expect(gateway.downloads, 1);
   });
 
@@ -164,6 +167,7 @@ void main() {
     int patch = 1,
     String flutter = '3.50.0',
     String sig = '',
+    String notes = '',
     List<String> urls = const [
       'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-1/libapp.so',
     ],
@@ -175,6 +179,7 @@ void main() {
     urls: urls,
     sha256: 'a' * 64,
     size: 1024,
+    notes: notes,
     sig: sig,
   );
 
@@ -273,11 +278,12 @@ void main() {
     // 发布机私钥签的夹具条目（sig 公开无害）：验签过。
     final signed = entry(
       patch: 5,
+      notes: '弹窗显示更新内容、爬虫工具包上架',
       urls: const [
         'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
         'https://gh-proxy.com/https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
       ],
-      sig: 'jkoswUnoNRwVyjj21kAS7E19t2VJJPdpGP57C-6gs9Qp9H_9gwJDmQiihw67zAhERrUGfncjM8EMM89Jrx1WYQ',
+      sig: 'v6X2uQUlF1qAOPlxx0QPQ13qE1fCAq3yz72FMd5RuaaQUahn7Uh4NQgJPhlVXcuT6Za3PIpYRkKfVQBT_eRO0A',
     );
     expect(verifyHotPatchEntry(signed), isTrue);
     // 篡改 sha256 后签名失效（代理改清单下不了毒补丁）。
@@ -292,6 +298,19 @@ void main() {
       sig: signed.sig,
     );
     expect(verifyHotPatchEntry(tampered), isFalse);
+    // 篡改更新内容文案同样过不了验签（弹窗文案签名覆盖）。
+    final tamperedNotes = HotPatchEntry(
+      flavor: signed.flavor,
+      baseVersionCode: signed.baseVersionCode,
+      patch: signed.patch,
+      flutterVersion: signed.flutterVersion,
+      urls: signed.urls,
+      sha256: signed.sha256,
+      size: signed.size,
+      notes: '假更新内容',
+      sig: signed.sig,
+    );
+    expect(verifyHotPatchEntry(tamperedNotes), isFalse);
     // 挑补丁同闸：无签名补丁5 不选，签名补丁5 选。
     expect(
       selectHotPatch(
@@ -350,4 +369,16 @@ void main() {
     expect(isArm64ElfHead(head), isFalse);
     expect(isArm64ElfHead(head.sublist(0, 10)), isFalse);
   });
+  test('重启弹窗正文带更新内容条目，无 notes 不摆空段', () {
+    final text = hotPatchPromptText(5, '弹窗显示更新内容、爬虫工具包上架；清单签名');
+    expect(text, contains('补丁5 已自动下载完成'));
+    expect(text, contains('更新内容：'));
+    expect(text, contains('· 弹窗显示更新内容'));
+    expect(text, contains('· 爬虫工具包上架'));
+    expect(text, contains('· 清单签名'));
+    expect(text, contains('立即重启'));
+    expect(hotPatchPromptText(5, ''), isNot(contains('更新内容')));
+    expect(hotPatchPromptText(null, ''), contains('新补丁'));
+  });
+
 }

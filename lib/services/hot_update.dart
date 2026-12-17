@@ -69,6 +69,7 @@ class HotUpdateState {
     this.message = '',
     this.progressReceived = 0,
     this.progressTotal = 0,
+    this.notes = '',
   });
 
   final HotUpdatePhase phase;
@@ -84,6 +85,11 @@ class HotUpdateState {
   /// 界面恒显「正在检查」会被当成下载不了（2026-12-17 截图）。
   final int progressReceived;
   final int progressTotal;
+
+  /// 已下载补丁的更新内容（清单 notes，签名覆盖防篡改）：
+  /// 重启弹窗与软件更新页展示，用户要知道更新了什么
+  /// （2026-12-17 用户令「热更新弹窗要加上更新了什么内容」）。
+  final String notes;
   int? get progressPercent => progressTotal > 0
       ? (progressReceived * 100 ~/ progressTotal).clamp(0, 100)
       : null;
@@ -95,6 +101,7 @@ class HotUpdateState {
     String? message,
     int? progressReceived,
     int? progressTotal,
+    String? notes,
   }) {
     return HotUpdateState(
       phase: phase ?? this.phase,
@@ -103,6 +110,7 @@ class HotUpdateState {
       message: message ?? this.message,
       progressReceived: progressReceived ?? this.progressReceived,
       progressTotal: progressTotal ?? this.progressTotal,
+      notes: notes ?? this.notes,
     );
   }
 }
@@ -114,6 +122,9 @@ abstract interface class HotUpdateGateway {
   Future<bool> hasUpdate();
   Future<void> download({void Function(int received, int total)? onProgress});
   Future<int?> nextPatch();
+
+  /// 已下载待重启补丁的更新内容（清单 notes），没有回空串。
+  String get nextPatchNotes;
 }
 
 /// 非 Android 时的网关：恒不可用，全链静默。
@@ -130,6 +141,8 @@ class UnavailableHotUpdateGateway implements HotUpdateGateway {
   Future<void> download({void Function(int, int)? onProgress}) async {}
   @override
   Future<int?> nextPatch() async => null;
+  @override
+  String get nextPatchNotes => '';
 }
 
 /// 仓库补丁清单里的一条补丁。清单格式（hotpatch/manifest.json）：
@@ -225,6 +238,8 @@ String hotPatchEntryCanonical(HotPatchEntry e) => <String>[
   e.sha256,
   '${e.size}',
   ...e.urls,
+  // 更新内容进弹窗展示，签名一并覆盖，代理改不了文案。
+  e.notes,
 ].join('\n');
 
 /// 验清单条目签名。无签名仅过渡豁免内放行（见
@@ -379,6 +394,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
 
   Map<String, Object?>? _status;
   HotPatchEntry? _pending;
+  String _nextNotes = '';
+
+  @override
+  String get nextPatchNotes => _nextNotes;
 
   @override
   bool get isAvailable => Platform.isAndroid;
@@ -424,10 +443,25 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       installedPatch: installed,
       blacklist: blacklist,
     );
-    if (_pending != null) return true;
-    // 已下载待重启的补丁比在跑的新：也算有更新，download 空转，
-    // 服务层据 nextPatch 进待重启弹确认，不误报已是最新。
-    return next > running;
+    if (_pending != null) {
+      _nextNotes = _pending!.notes;
+      return true;
+    }
+    // 已下载待重启的补丁比在跑的新（上个进程下的）：也算有
+    // 更新，download 空转，服务层据 nextPatch 进待重启弹确认，
+    // 不误报已是最新；更新内容从清单里同号条目补回弹窗。
+    if (next > running) {
+      for (final e in entries) {
+        if (e.flavor == _flavor &&
+            e.baseVersionCode == _intOf(status['baseVersionCode']) &&
+            e.patch == next) {
+          _nextNotes = e.notes;
+          break;
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   Future<List<HotPatchEntry>> _fetchManifest() async {
@@ -598,6 +632,21 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   }
 }
 
+/// 重启弹窗正文：补丁号 + 更新内容（清单 notes）+ 生效说明。
+/// notes 是发布时写的一行多项文案，按「、」拆成条目逐行列，
+/// 用户一眼看清这次更新了什么（2026-12-17 用户令）。
+String hotPatchPromptText(int? patch, String notes) {
+  final head = patch == null ? '新补丁已自动下载完成。' : '补丁$patch 已自动下载完成。';
+  const tail = '点「立即重启」就立刻生效，不用重装；选下次打开时生效也可以。';
+  final items = notes
+      .split(RegExp(r'[、；;\n]'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+  if (items.isEmpty) return '$head\n\n$tail';
+  return '$head\n\n更新内容：\n${items.map((e) => '· $e').join('\n')}\n\n$tail';
+}
+
 class HotUpdateService {
   HotUpdateService({HotUpdateGateway? gateway, DateTime Function()? now})
     : _gateway =
@@ -726,6 +775,7 @@ class HotUpdateService {
         phase: HotUpdatePhase.restartRequired,
         currentPatch: current,
         nextPatch: next,
+        notes: _gateway.nextPatchNotes,
         message: '热更新已下载，重启软件即生效，不用重装',
       );
       AppLog.i('hot_update', '补丁已下载 current=$current next=$next');
@@ -761,12 +811,10 @@ class HotUpdateService {
         barrierDismissible: false,
         builder: (dialogContext) => AlertDialog(
           title: const Text('热更新已自动下载'),
-          content: Text(
-            patch == null
-                ? '新补丁已自动下载完成。\n\n点「立即重启」就立刻生效，不用重装；'
-                      '选下次打开时生效也可以。'
-                : '补丁$patch 已自动下载完成。\n\n点「立即重启」就立刻生效，不用重装；'
-                      '选下次打开时生效也可以。',
+          content: SingleChildScrollView(
+            child: Text(
+              hotPatchPromptText(patch, state.value.notes),
+            ),
           ),
           actions: [
             TextButton(

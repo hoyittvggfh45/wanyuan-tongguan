@@ -195,6 +195,7 @@ class MarketPluginEntry {
   bool matchesMarketCategory(String marketCategory) {
     if (marketCategory == '全部插件') return true;
     if (marketCategory == kMarketHopeCategory) return isHope;
+    if (marketCategory == kMarketCrawlerToolCategory) return isCrawlerTool;
     return zone == marketCategory;
   }
 
@@ -262,6 +263,10 @@ class MarketPluginEntry {
 /// Hope 新插件在插件市场的专区名（与内容分类双归属，
 /// 见 [MarketPluginEntry.matchesMarketCategory]）。
 const String kMarketHopeCategory = 'Hope插件';
+
+/// 爬虫工具专区（2026-12-17 用户令 app 内爬虫随热更新上架）：
+/// 工具包单开专区集中找，与内容分类双归属同 Hope 口径。
+const String kMarketCrawlerToolCategory = '爬虫工具';
 
 /// 「新」标签的近期窗口：updatedAt 在最近这么多天内算新上架/新更新
 /// （游戏商城口径，2026-12-09 用户令）。

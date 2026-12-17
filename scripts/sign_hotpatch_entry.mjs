@@ -30,6 +30,7 @@ const canonical = [
   String(entry.sha256).toLowerCase(),
   String(entry.size),
   ...urls,
+  entry.notes ?? '',
 ].join('\n');
 const signer = createSign('SHA256');
 signer.update(canonical);

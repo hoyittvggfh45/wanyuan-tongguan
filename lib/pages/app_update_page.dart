@@ -89,7 +89,8 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             ? '正在检查并下载补丁…'
             : '正在下载补丁 ${hot.progressPercent}%（${(hot.progressReceived / 1048576).toStringAsFixed(1)}/${(hot.progressTotal / 1048576).toStringAsFixed(1)} MB）',
       HotUpdatePhase.restartRequired =>
-        '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装',
+        '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装'
+        '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
       HotUpdatePhase.failed => '检查失败，点检查更新重试',
       HotUpdatePhase.upToDate =>
         hot.currentPatch == null ? '已是最新（基线原码）' : '已是最新（补丁${hot.currentPatch}）',
