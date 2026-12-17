@@ -30,7 +30,7 @@ class _FakeEngine implements MusicPlayerEngine {
   @override
   Stream<Duration> get durationStream => _duration.stream;
   @override
-  Stream<bool> get playingStream => _playing.stream;
+  Stream<bool> get intentStream => _playing.stream;
   @override
   Stream<bool> get completedStream => _completed.stream;
   @override
@@ -51,6 +51,7 @@ class _FakeEngine implements MusicPlayerEngine {
 
   @override
   Future<void> pause() async {
+    pauseCalls++;
     playing = false;
     _playing.add(false);
   }
@@ -62,6 +63,8 @@ class _FakeEngine implements MusicPlayerEngine {
   }
 
   void complete() => _completed.add(true);
+  int pauseCalls = 0;
+  void buffering() {} // isPlaying 掉 false 不进意图流,控制器不受影响
   void tick(Duration position) => _position.add(position);
 
   @override
@@ -112,6 +115,19 @@ void main() {
     expect(player.position, const Duration(seconds: 90));
     await player.seek(const Duration(minutes: 9)); // 钳到时长
     expect(player.position, const Duration(minutes: 3));
+  });
+
+  test('缓冲中暂停键真暂停、加载中也能暂停', () async {
+    final engine = _FakeEngine();
+    final player = _controller(engine);
+    addTearDown(player.dispose);
+    await player.playQueue(const [_a], 0);
+    engine.buffering();
+    await Future<void>.delayed(Duration.zero);
+    expect(player.playing, isTrue);
+    await player.toggle();
+    expect(engine.pauseCalls, 1);
+    expect(player.playing, isFalse);
   });
 
   test('播放模式：顺序队尾停、单曲循环重播、随机切歌', () async {

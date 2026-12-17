@@ -624,10 +624,8 @@ class _MusicPageState extends State<MusicPage> {
                   IconButton(
                     key: const ValueKey('music_bar_toggle'),
                     tooltip: _player.playing ? '暂停' : '播放',
-                    onPressed: _player.loading
-                        ? null
-                        : () => unawaited(_player.toggle()),
-                    icon: _player.loading
+                    onPressed: () => unawaited(_player.toggle()),
+                    icon: _player.loading && !_player.playing
                         ? const SizedBox(
                             width: 22,
                             height: 22,

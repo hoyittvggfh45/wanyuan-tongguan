@@ -29,7 +29,9 @@ extension MusicPlaybackModeLabel on MusicPlaybackMode {
 abstract class MusicPlayerEngine {
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
-  Stream<bool> get playingStream;
+  /// 播放意图（playWhenReady），不是 isPlaying：缓冲时 isPlaying
+  /// 为 false，拿它判暂停会把暂停键变成再点一次播放，停不下来。
+  Stream<bool> get intentStream;
   Stream<bool> get completedStream;
   Stream<Object> get errorStream;
   Future<void> load(String url);
@@ -57,7 +59,7 @@ class NativeMusicEngine implements MusicPlayerEngine {
       ..clear()
       ..add(player.positionStream.listen(_position.add))
       ..add(player.durationStream.listen(_duration.add))
-      ..add(player.playingStream.listen(_playing.add))
+      ..add(player.playWhenReadyStream.listen(_playing.add))
       ..add(player.completedStream.listen(_completed.add))
       ..add(player.errorStream.listen(_error.add));
   }
@@ -67,7 +69,7 @@ class NativeMusicEngine implements MusicPlayerEngine {
   @override
   Stream<Duration> get durationStream => _duration.stream;
   @override
-  Stream<bool> get playingStream => _playing.stream;
+  Stream<bool> get intentStream => _playing.stream;
   @override
   Stream<bool> get completedStream => _completed.stream;
   @override
@@ -129,7 +131,7 @@ class MusicPlayerController extends ChangeNotifier {
         _duration = value;
         notifyListeners();
       }),
-      _engine.playingStream.listen((value) {
+      _engine.intentStream.listen((value) {
         _playing = value;
         notifyListeners();
       }),
@@ -185,6 +187,7 @@ class MusicPlayerController extends ChangeNotifier {
     if (index < 0 || index >= _queue.length) return;
     final generation = ++_generation;
     _index = index;
+    _playing = true;
     _loading = true;
     _error = null;
     _position = Duration.zero;
@@ -212,11 +215,16 @@ class MusicPlayerController extends ChangeNotifier {
   }
 
   Future<void> toggle() async {
-    if (!hasTrack || _loading) return;
+    if (!hasTrack) return;
     if (_playing) {
-      await _engine.pause();
+      // 加载中也要能暂停：作废在飞的起播，免得取流回来又自动出声。
+      _generation++;
+      _loading = false;
       _playing = false;
+      notifyListeners();
+      await _engine.pause();
     } else {
+      if (_loading) return;
       // 播完停在队尾时再点播放，从头重播当前首。
       if (_duration > Duration.zero && _position >= _duration) {
         await _playAt(_index);

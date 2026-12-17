@@ -369,10 +369,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage>
               shape: const CircleBorder(),
               padding: const EdgeInsets.all(18),
             ),
-            onPressed: _player.loading
-                ? null
-                : () => unawaited(_player.toggle()),
-            child: _player.loading
+            onPressed: () => unawaited(_player.toggle()),
+            child: _player.loading && !_player.playing
                 ? const SizedBox(
                     width: 30,
                     height: 30,
