@@ -12,6 +12,7 @@ import '../services/platform_channel.dart';
 import '../services/app_variant.dart';
 import '../services/shell_only.dart';
 import 'auth_seed.dart';
+import 'package_auth.dart';
 import 'tg_auth_config.dart';
 
 /// 官方包名。四壳同步时只改这一行。
@@ -103,6 +104,18 @@ class AuthDecision {
 /// TG 在不在鸿蒙群由 TgGroupAuth 管：未验证通过启动 2 分钟退出计时，
 /// 内置源装载门 + 运行时多点复查。本门通过只代表「包没被改」，
 /// 不代表「人已鉴权」。
+///
+/// 本人证书路（2026-12-17 用户令：不预设签名、未签名基础包，
+/// 鉴权 ID 换成签名证书 30 万机器人分发，证书绑定 TG ID，领取
+/// 用本人证书签名注入私发）：领取包由本人证书签名，自身签名既
+/// 不是官方钥、也不在预设100里，核心改由云端按本人证书指纹
+/// cert_fp 派生生成（格式同 gen_preset100_cores.core_blob 的
+/// ZKA1 blob），base64 后随个人标识 payload v2（cert_id /
+/// cert_fp / core）注入签名块。官方/预设100核心都解不开时走
+/// 本人证书路：payload.cert_fp 必须等于自身签名候选之一，且
+/// core 按 cert_fp 能 decryptCore 解开才放行；cert_fp 与自身
+/// 签名不一致 / 无 core / 解不开仍按改包闪退。官方与预设100
+/// 旧路保留，兼容已装包。
 class AuthGate {
   AuthGate._();
 
@@ -168,17 +181,24 @@ class AuthGate {
     }
 
     AuthBoot? boot;
+    var state = 'ok';
     for (final selfSig in candidates) {
       boot = await _unlockCore(selfSig);
       if (boot != null) break;
     }
     if (boot == null) {
-      // 自身签名不是官方三把钥之一（重签改包），或 TG 公钥常量 /
-      // 种子分片被改删——核心派生断裂，闪退。
+      // 官方/预设100核心都解不开：再走本人证书路（领取包由
+      // 本人证书签名，核心在签名块个人标识 payload v2 里）。
+      boot = await _unlockOwnCertCore(info, candidates);
+      if (boot != null) state = 'own-cert';
+    }
+    if (boot == null) {
+      // 自身签名不是官方钥/预设100/本人证书任一，或 TG 公钥
+      // 常量 / 种子分片被改删——核心派生断裂，闪退。
       return AuthDecision.tamper('core-unlock-failed');
     }
     _boot = boot;
-    return AuthDecision.pass(boot, state: 'ok');
+    return AuthDecision.pass(boot, state: state);
   }
 
   /// 立刻退出进程：不显示界面、不弹提示。
@@ -272,6 +292,64 @@ class AuthGate {
       // 资产缺失（旧包）当没命中，官方钥路已先试过。
     }
     return null;
+  }
+
+  /// 本人证书路：读签名块个人标识 payload v2，校验 cert_fp
+  /// 等于自身签名候选之一、core（base64 的 ZKA1 blob，云端按
+  /// cert_fp 派生生成）能按 cert_fp 解开，才回启动配置。
+  /// cert_fp 不符 / 无 core / base64 坏 / 解不开一律回 null，
+  /// 由 enforce 按改包闪退——把别人的个人包核心抄进自己重签
+  /// 的包，cert_fp 对不上自身签名，过不了这一关。
+  ///
+  /// payload 来源：probe map 带 packageAuth 字段时用它（单测
+  /// 注入；带了就不再回落读文件，注入坏值即按坏值判）；没带
+  /// 时真机走 readOwnPackageAuth(sourceDir) 读本机安装包。
+  Future<AuthBoot?> _unlockOwnCertCore(
+    Map<String, dynamic> info,
+    List<String> candidates,
+  ) async {
+    Map<String, dynamic>? payload;
+    if (info.containsKey('packageAuth')) {
+      final raw = info['packageAuth'];
+      if (raw is Map) {
+        payload = raw.map((key, value) => MapEntry('$key', value));
+      }
+    } else {
+      payload = await readOwnPackageAuth('${info['sourceDir'] ?? ''}');
+    }
+    if (payload == null) return null;
+    final certFp = '${payload['cert_fp'] ?? ''}'.trim().toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(certFp)) return null;
+    if (!candidates.contains(certFp)) return null;
+    final coreText = '${payload['core'] ?? ''}'.trim();
+    if (coreText.isEmpty) return null;
+    final blob = _decodeBase64(coreText);
+    if (blob == null) return null;
+    final plain = decryptCore(blob, certFp);
+    if (plain == null) return null;
+    try {
+      return AuthBoot.parse(utf8.decode(plain));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// base64 解码（容忍空白与 base64url 写法）；坏了回 null 不抛。
+  static Uint8List? _decodeBase64(String text) {
+    final compact = text.replaceAll(RegExp(r'\s+'), '');
+    try {
+      return base64Decode(compact);
+    } catch (_) {
+      // 再按 base64url 试：换回标准字母表并补齐 padding。
+    }
+    try {
+      var normalized = compact.replaceAll('-', '+').replaceAll('_', '/');
+      final remainder = normalized.length % 4;
+      if (remainder != 0) normalized += '=' * (4 - remainder);
+      return base64Decode(normalized);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 解析预设100核心包：ZKP1 + count(u16be) + 每份 len(u16be)+blob。

@@ -684,6 +684,31 @@ jobs:
             "build/app/outputs/flutter-apk/app-arm64-v8a-release.apk" \
             "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
 
+      # 鉴权签名30万（2026-12-17 用户令：不预设签名，构建未签名
+      # 包，鉴权ID换成签名证书30万机器人分发一人一证书绑TG）：
+      # 鉴权版基础包剥成未签名，加密发预设频道/停草稿，领取时
+      # 云端用本人证书签名注入私发。测试版免鉴权照旧签名私发。
+      - name: Strip auth base package to unsigned
+        if: steps.signing.outputs.has_release_signing == 'true'
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY##*/}" = "hongmeng-yingshi" ] || [ "$HMYS_TEST_VAR" = "1" ]; then
+            echo "测试版不剥签名（私有私发口径）"
+            exit 0
+          fi
+          apk="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          python3 scripts/strip_apk_signature.py "$apk" unsigned.apk
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/zipalign" \
+            -f -P 16 4 unsigned.apk "$apk"
+          rm -f unsigned.apk
+          cp "$apk" "build/ci-artifacts/app-arm64-v8a-release.apk"
+          if "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" \
+              verify "$apk" >/dev/null 2>&1; then
+            echo "::error::剥签名后仍验签通过，未签名基础包不成立"
+            exit 1
+          fi
+          echo "鉴权版基础包已剥为未签名，领取用本人证书签名"
+
       - name: Check APK size and Android media boundary
         run: |
           python3 - <<'PY'
@@ -820,7 +845,7 @@ jobs:
           sha="$(sha256sum "$apk_path" | cut -d' ' -f1)"
           size="$(stat -c%s "$apk_path")"
           python3 scripts/base_channel.py pack "$apk_path" base.enc
-          printf '鸿蒙视界 %s 基础包（加密件）\n个人版领取：私聊鉴权机器人点「软件下载」，机器人取包注入你的鉴权 ID 私发。\n此文件为加密件，直接下载无法安装。\nSHA-256（明文）：%s\n' \
+          printf '鸿蒙视界 %s 基础包（加密件）\n个人版领取：私聊鉴权机器人点「软件下载」，机器人取包用你的专属证书签名注入私发。\n此文件为加密件，直接下载无法安装。\nSHA-256（明文）：%s\n' \
             "$GITHUB_REF_NAME" "$sha" > caption.txt
           pip install -q telethon
           out="$(python3 scripts/base_channel.py post base.enc caption.txt)"

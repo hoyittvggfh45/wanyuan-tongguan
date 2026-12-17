@@ -16,6 +16,12 @@ import 'dart:typed_data';
 /// ver=版本 tag、exp=令牌过期秒。令牌本身服务端签发、一次性
 /// nonce + 绑 TG 号，壳首启原样交 /bind/claim-package 验签绑设备，
 /// 提取标识转发等同转发个人包，绑过设备后他机 claim 明示已绑定。
+///
+/// v2（2026-12-17 用户令本人证书分发）增 cert_id=本人证书编号、
+/// cert_fp=本人证书 SHA256 hex、core=云端按 cert_fp 派生生成的
+/// ZKA1 核心 blob 的 base64。领取包由本人证书签名，鉴权门
+/// （auth_gate.dart）官方/预设100核心解不开时校验 cert_fp 等于
+/// 自身签名且 core 能解开才放行。
 const int kPackageAuthBlockId = 0x48534A51; // 'HSJQ'
 
 const _sigBlockMagic = 'APK Sig Block 42';
@@ -42,8 +48,10 @@ Map<String, dynamic>? parsePackageAuth(Uint8List tail, int fileSize) {
   // 签名块 footer 紧贴中央目录前：[uint64 size][magic 16]。
   final footer = cdOffset - 24 - tailStart;
   if (footer < 0 || footer + 24 > tail.length) return null;
-  final magic = ascii.decode(tail.sublist(footer + 8, footer + 24),
-      allowInvalid: true);
+  final magic = ascii.decode(
+    tail.sublist(footer + 8, footer + 24),
+    allowInvalid: true,
+  );
   if (magic != _sigBlockMagic) return null;
   final blockSize = bd.getUint64(footer, Endian.little);
   final blockStart = cdOffset - blockSize - 8;
@@ -57,12 +65,18 @@ Map<String, dynamic>? parsePackageAuth(Uint8List tail, int fileSize) {
     final id = bd.getUint32(pos + 8, Endian.little);
     if (id == kPackageAuthBlockId) {
       try {
-        final text = utf8.decode(
-            tail.sublist(pos + 12, pos + 8 + pairLen));
+        final text = utf8.decode(tail.sublist(pos + 12, pos + 8 + pairLen));
         final decoded = jsonDecode(text);
+        // v1 靠 token 认个人包；v2 本人证书包另带 cert_fp+core，
+        // 任一齐全即认（真伪不在这里判：token 交服务端验签、
+        // core 交鉴权门按自身签名试解，伪造标识过不了那两关）。
         if (decoded is Map<String, dynamic> &&
-            decoded['token'] is String &&
-            (decoded['token'] as String).isNotEmpty) {
+            ((decoded['token'] is String &&
+                    (decoded['token'] as String).isNotEmpty) ||
+                (decoded['cert_fp'] is String &&
+                    (decoded['cert_fp'] as String).isNotEmpty &&
+                    decoded['core'] is String &&
+                    (decoded['core'] as String).isNotEmpty))) {
           return decoded;
         }
       } catch (_) {

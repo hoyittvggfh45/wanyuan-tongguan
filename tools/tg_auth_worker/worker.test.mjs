@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleRequest, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
+import { assignCert, handleRequest, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -2144,7 +2144,8 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
     delay: async (ms) => { genDelays.push(ms); },
     waitUntil: (p) => { bgTasks.push(p); } };
 
-  // 只出最新版：选手机/电视 → 选架构 → 选签名 → 须知。
+  // 只出最新版：选手机/电视 → 选架构 → 须知（不选签名，证书
+  // 机器人自动分发绑 TG）。
   const cb = async (data) => handleRequest(hook({
     callback_query: {
       id: `cb-${data}`, data,
@@ -2165,17 +2166,21 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
   await cb('dl_dev:phone');
   assert.match(lastMsg().text, /选择架构/);
   await cb('dl_arch:arm64-v8a');
-  // 第四步选签名：96 没带100证书核心，只给官方签名并明示；
-  // 硬点预设证书回调被拦，不发装上闪退的包。
-  assert.match(lastMsg().text, /选择签名证书/);
-  assert.match(lastMsg().text, /只能官方签名/);
-  await cb('dl_sign:5');
-  assert.match(sent.map((m) => m.payload.text ?? '').join('\n'),
-    /还不支持预设证书签名/);
-  await cb('dl_sign:0');
+  // 选签名步已摘：选完架构直达须知，全程无 dl_sign 按钮。
   assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 官方签名/);
-  assert.match(lastMsg().text, /可直接覆盖安装旧版，数据保留/);
+  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 专属签名证书/);
+  assert.match(lastMsg().text,
+    /机器人分发你的专属签名证书，一人一证书绑定TG账号，用你的证书签名注入/);
+  assert.match(lastMsg().text, /覆盖装不上官方签名旧版/);
+  assert.match(lastMsg().text, /以后领取同一证书可覆盖装保留数据/);
+  assert.ok(!sent.some((m) => (m.payload.reply_markup?.inline_keyboard ?? [])
+    .flat().some((b) => String(b.callback_data).startsWith('dl_sign'))),
+  '下载流程无选签名按钮');
+  // 旧消息选签名回调点了按新流程走不报错：仍是须知。
+  await cb('dl_sign:88');
+  assert.match(lastMsg().text, /下载须知/);
+  await cb('dl_signpage:2');
+  assert.match(lastMsg().text, /下载须知/);
   // 点同意 → 先发进度消息，后台逐步编辑打勾，跑完才私发按钮。
   await cb('dl_agree');
   const progress = sent.filter((m) => m.url.endsWith('/sendMessage'))
@@ -2206,7 +2211,7 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
   // 机器人回复带生成步骤与更新要点。
   const texts = sent.map((m) => m.payload.text ?? '').join('\n');
   assert.match(texts, /正在准备个人版本/);
-  assert.match(texts, /绑定鉴权 ID/);
+  assert.match(texts, /分发专属签名证书/);
   assert.match(texts, /机器人马上把安装包文件发到本私聊/);
   assert.match(texts, /检查安装包完整性/);
 
@@ -2219,6 +2224,18 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
       { 'x-internal-secret': 'internal-secret' }), env, deps)).json();
   assert.equal(jobRes.ok, true);
   assert.equal(jobRes.job.chat_id, 42);
+  assert.equal(jobRes.job.cert_id, 1, '任务带本人证书号');
+  assert.equal(jobRes.job.sign_id, undefined, '任务不再带 sign_id');
+  assert.match(jobRes.job.caption, /专属签名证书 #1/);
+  assert.match(jobRes.job.caption, /一人一证书绑定TG账号/);
+  assert.match(jobRes.job.caption, /覆盖装不上官方签名旧版/);
+  const payloadV2 = JSON.parse(jobRes.job.payload_text);
+  assert.equal(payloadV2.v, 2);
+  assert.equal(payloadV2.cert_id, 1);
+  assert.equal(payloadV2.sign, undefined);
+  const tokenPayload = JSON.parse(Buffer.from(
+    payloadV2.token.split('.')[0], 'base64url').toString());
+  assert.equal(tokenPayload.cert_id, 1, 'token 签发 payload 带 cert_id');
   const personal = injectPackageAuth(apk, jobRes.job.payload_text);
   const done = await (await handleRequest(
     req('/internal/build-done', { task_id: taskId, ok: true },
@@ -2231,17 +2248,31 @@ test('个人版全链：同意→绑鉴权推云构建→云端注入→首启 c
     plan.existing.start + 12, plan.existing.start + plan.existing.len)));
   assert.equal(ident.tg, 42);
 
-  // 首启 claim：免输入绑设备发凭证；同机重放幂等，他机明示已用。
+  // 首启 claim：免输入绑设备发凭证；壳上报 cert_fp 首次绑定
+  // 写入 certof，同机重放幂等，他机明示已用，指纹不一致拒。
   const device = 'device-1234567890abcdef';
+  const certFp = 'AA:BB:CC:DD:' + '11:22:33:44:'.repeat(6) + '55:66';
   const claim = await (await handleRequest(req('/bind/claim-package', {
-    device_id: device, package_token: ident.token,
+    device_id: device, package_token: ident.token, cert_fp: certFp,
   }), env, deps)).json();
   assert.equal(claim.in_group, true);
   assert.equal(claim.tg_id, 42);
+  const certof = JSON.parse(env.TG_AUTH.map.get('certof:42'));
+  assert.equal(certof.cert_id, 1);
+  assert.equal(certof.fp, certFp.replace(/:/g, '').toLowerCase(),
+    '首次 fp 绑定写入（归一 hex）');
+  assert.equal(env.TG_AUTH.map.get('certowner:1'), '42');
+  assert.equal(env.TG_AUTH.map.get('certpool:next'), '2');
+  const fpMismatch = await (await handleRequest(req('/bind/claim-package', {
+    device_id: device, package_token: ident.token,
+    cert_fp: 'ff'.repeat(32),
+  }), env, deps)).json();
+  assert.equal(fpMismatch.reason, 'cert_mismatch');
   const again = await (await handleRequest(req('/bind/claim-package', {
     device_id: device, package_token: ident.token,
+    cert_fp: certFp.replace(/:/g, '').toLowerCase(),
   }), env, deps)).json();
-  assert.equal(again.in_group, true);
+  assert.equal(again.in_group, true, '同证指纹不同写法不误拒');
   const other = await (await handleRequest(req('/bind/claim-package', {
     device_id: 'device-9999999999999999', package_token: ident.token,
   }), env, deps)).json();
@@ -2287,16 +2318,83 @@ test('面板点下载个人版：只触发机器人私发选择，面板不回�
   assert.match(lastMsg().text, /选择设备类型/);
   await cb('dl_dev:phone');
   await cb('dl_arch:arm64-v8a');
-  assert.match(lastMsg().text, /选择签名证书/);
-  await cb('dl_sign:0');
-  assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 官方签名/);
+  assert.match(lastMsg().text, /下载须知/, '选架构直达须知不选签名');
+  assert.match(lastMsg().text, /v2026\.12\.96 · 手机版 · arm64-v8a · 专属签名证书/);
+  assert.ok(!sent.some((m) => (m.payload.reply_markup?.inline_keyboard ?? [])
+    .flat().some((b) => String(b.callback_data).startsWith('dl_sign'))),
+  '面板触发的下载流程也无选签名按钮');
 });
 
-test('预设100证书：142选签名分页、须知覆盖口径、任务带sign_id', async () => {
+test('专属证书分发：142选架构直达须知、任务带cert_id、重复领取同号', async () => {
   const { env } = await makeEnv();
-  env.GH_BUILD_TOKEN = 'gh-test-token';
+  env.GH_BUILD_TOKEN = 'gh-test';
   env.INTERNAL_SECRET = 'internal-secret';
+  const sent = [];
+  const bgTasks = [];
+  const deps = { fetch: makeFetch({ sent, rel142: true }),
+    now: () => 1_700_000_000, delay: async () => {},
+    waitUntil: (p) => { bgTasks.push(p); } };
+  const cb = async (data, uid = 42) => handleRequest(hook({
+    callback_query: {
+      id: `cb-${data}-${uid}`, data,
+      from: { id: uid }, message: { chat: { id: uid, type: 'private' } },
+    },
+  }), env, deps);
+  const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
+  const claimOnce = async (uid) => {
+    await cb('download', uid);
+    await cb('dl_dev:phone', uid);
+    await cb('dl_arch:arm64-v8a', uid);
+    assert.match(lastMsg().text, /下载须知/);
+    assert.match(lastMsg().text,
+      /机器人分发你的专属签名证书，一人一证书绑定TG账号，用你的证书签名注入/);
+    assert.match(lastMsg().text, /覆盖装不上官方签名旧版/);
+    assert.match(lastMsg().text, /须先卸载旧版再装、数据不保留/);
+    assert.match(lastMsg().text, /以后领取同一证书可覆盖装保留数据/);
+    await cb('dl_agree', uid);
+    await Promise.all(bgTasks.splice(0));
+    const dispatch = sent.filter((m) =>
+      m.url.includes('personal-package.yml/dispatches')).at(-1);
+    assert.ok(dispatch, '应派发注入任务');
+    const jobRes = await (await handleRequest(
+      req('/internal/build-job', { task_id: dispatch.payload.inputs.task_id },
+        { 'x-internal-secret': 'internal-secret' }), env, deps)).json();
+    await handleRequest(req('/internal/build-done',
+      { task_id: dispatch.payload.inputs.task_id, ok: true },
+      { 'x-internal-secret': 'internal-secret' }), env, deps);
+    return jobRes.job;
+  };
+  const job1 = await claimOnce(42);
+  assert.equal(job1.cert_id, 1);
+  assert.equal(job1.sign_id, undefined);
+  assert.equal(JSON.parse(job1.payload_text).v, 2);
+  assert.equal(JSON.parse(job1.payload_text).cert_id, 1);
+  assert.match(job1.caption, /专属签名证书 #1/);
+  assert.match(job1.caption, /用你的证书签名注入/);
+  assert.ok(!sent.some((m) => (m.payload.reply_markup?.inline_keyboard ?? [])
+    .flat().some((b) => String(b.callback_data).startsWith('dl_sign'))),
+  '下载流程无 dl_sign 按钮');
+  // 重复领取同一人恒同一张证书（以后覆盖装保留数据的前提）。
+  const job2 = await claimOnce(42);
+  assert.equal(job2.cert_id, 1, '重复领取同号');
+  assert.equal(env.TG_AUTH.map.get('certpool:next'), '2', '不重复耗号');
+  // 两人不同号。
+  const job3 = await claimOnce(43);
+  assert.equal(job3.cert_id, 2, '两人不同号');
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('certof:42')).cert_id, 1);
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('certof:43')).cert_id, 2);
+  assert.equal(env.TG_AUTH.map.get('certowner:1'), '42');
+  assert.equal(env.TG_AUTH.map.get('certowner:2'), '43');
+  assert.equal(env.TG_AUTH.map.get('certpool:next'), '3');
+  // 旧选签名回调无选择时按新流程回最新版选设备，不报错。
+  await cb('dl_sign:5', 99);
+  assert.match(lastMsg().text, /选择设备类型/);
+});
+
+test('证书池满领取明示：不派发、不发普通包', async () => {
+  const { env } = await makeEnv();
+  env.GH_BUILD_TOKEN = 'gh-test';
+  env.TG_AUTH.map.set('certpool:next', '300001');
   const sent = [];
   const bgTasks = [];
   const deps = { fetch: makeFetch({ sent, rel142: true }),
@@ -2308,37 +2406,96 @@ test('预设100证书：142选签名分页、须知覆盖口径、任务带sign_
       from: { id: 42 }, message: { chat: { id: 42, type: 'private' } },
     },
   }), env, deps);
-  const lastMsg = () => sent.filter((m) => m.payload.text).at(-1).payload;
   await cb('download');
-  assert.match(lastMsg().text, /最新版 v2026\.12\.142/);
   await cb('dl_dev:phone');
   await cb('dl_arch:arm64-v8a');
-  assert.match(lastMsg().text, /选择签名证书/);
-  assert.match(lastMsg().text, /预设证书001–100/);
-  assert.match(lastMsg().text, /须先卸载旧版再装、数据不保留/);
-  let btns = lastMsg().reply_markup.inline_keyboard.flat();
-  assert.ok(btns.some((b) => b.callback_data === 'dl_sign:20'));
-  assert.ok(!btns.some((b) => b.callback_data === 'dl_sign:21'));
-  await cb('dl_signpage:4');
-  btns = lastMsg().reply_markup.inline_keyboard.flat();
-  assert.ok(btns.some((b) => b.callback_data === 'dl_sign:100'));
-  await cb('dl_sign:88');
-  assert.match(lastMsg().text, /下载须知/);
-  assert.match(lastMsg().text, /预设证书 088/);
-  assert.match(lastMsg().text, /覆盖装不上官方签名旧版/);
-  assert.equal(env.TG_AUTH.map.get('signpref:42'), '88');
   await cb('dl_agree');
   await Promise.all(bgTasks);
-  const dispatch = sent.find((m) =>
-    m.url.includes('personal-package.yml/dispatches'));
-  assert.ok(dispatch, '应派发注入任务');
-  const jobRes = await (await handleRequest(
-    req('/internal/build-job', { task_id: dispatch.payload.inputs.task_id },
-      { 'x-internal-secret': 'internal-secret' }), env, deps)).json();
-  assert.equal(jobRes.job.sign_id, 88);
-  assert.equal(JSON.parse(jobRes.job.payload_text).sign, 88);
-  assert.match(jobRes.job.caption, /预设证书 088/);
-  assert.match(jobRes.job.caption, /须先卸载旧版再装/);
+  const texts = sent.map((m) => m.payload.text ?? '').join('\n');
+  assert.match(texts, /专属签名证书池已满/);
+  assert.ok(!sent.some((m) => m.url.includes('dispatches')), '池满不派发');
+  assert.equal(env.TG_AUTH.map.get('certof:42'), undefined);
+});
+
+test('assignCert：一人一证书、池满明示、owner竞态复核换号', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const a = await assignCert(env, 42, now);
+  assert.deepEqual(a, { cert_id: 1, fp: null, assigned_at: 1_700_000_000 });
+  assert.equal((await assignCert(env, 42, now)).cert_id, 1, '已有直接回');
+  assert.equal((await assignCert(env, 43, now)).cert_id, 2, '两人不同号');
+  assert.equal(env.TG_AUTH.map.get('certpool:next'), '3');
+  assert.equal(env.TG_AUTH.map.get('certowner:2'), '43');
+  // 最后一张可分，分完池满明示抛错不重发旧号。
+  env.TG_AUTH.map.set('certpool:next', '300000');
+  assert.equal((await assignCert(env, 44, now)).cert_id, 300000);
+  assert.equal(env.TG_AUTH.map.get('certpool:next'), '300001');
+  await assert.rejects(() => assignCert(env, 45, now),
+    /cert_pool_exhausted/, '池满明示');
+  assert.equal(env.TG_AUTH.map.get('certof:45'), undefined);
+  // 已有证书的人池满后照常回原号。
+  assert.equal((await assignCert(env, 42, now)).cert_id, 1);
+  // 竞态：占号写后 owner 被并发覆盖成别人，读回复核换下一号。
+  const { env: env2 } = await makeEnv();
+  const origPut = env2.TG_AUTH.put.bind(env2.TG_AUTH);
+  let raced = false;
+  env2.TG_AUTH.put = async (k, v, opts) => {
+    if (k === 'certowner:1' && !raced) {
+      raced = true;
+      return origPut(k, '999', opts);
+    }
+    return origPut(k, v, opts);
+  };
+  const c = await assignCert(env2, 42, now);
+  assert.equal(c.cert_id, 2, 'owner 不是本人换下一号');
+  assert.equal(JSON.parse(env2.TG_AUTH.map.get('certof:42')).cert_id, 2);
+  assert.equal(env2.TG_AUTH.map.get('certowner:2'), '42');
+  assert.equal(env2.TG_AUTH.map.get('certpool:next'), '3');
+});
+
+test('claim证书对账：cert_id不一致拒、旧令牌无cert_id放行', async () => {
+  const { env } = await makeEnv();
+  env.INTERNAL_SECRET = 'internal-secret';
+  const sent = [];
+  const deps = { fetch: makeFetch({ sent }), now: () => 1_700_000_000 };
+  const issue = async (extra) => (await (await handleRequest(
+    req('/internal/issue', { kind: 'pkg_sign', tg_id: 42, ...extra },
+      { 'x-internal-secret': 'internal-secret' }), env, deps)).json());
+  const device = 'device-1234567890abcdef';
+  // 令牌带 cert_id 但 certof 没绑/绑的不是这张 → cert_mismatch。
+  const mismatched = await issue({ cert_id: 7 });
+  const tokenPayload = JSON.parse(Buffer.from(
+    mismatched.package_token.split('.')[0], 'base64url').toString());
+  assert.equal(tokenPayload.cert_id, 7, 'token 签发 payload 带 cert_id');
+  let res = await (await handleRequest(req('/bind/claim-package', {
+    device_id: device, package_token: mismatched.package_token,
+  }), env, deps)).json();
+  assert.equal(res.reason, 'cert_mismatch');
+  env.TG_AUTH.map.set('certof:42', JSON.stringify(
+    { cert_id: 8, fp: null, assigned_at: 1_700_000_000 }));
+  res = await (await handleRequest(req('/bind/claim-package', {
+    device_id: device, package_token: mismatched.package_token,
+  }), env, deps)).json();
+  assert.equal(res.reason, 'cert_mismatch', '与绑定号不一致拒');
+  // 绑对号 + 首次上报 fp → 放行并绑定 fp。
+  env.TG_AUTH.map.set('certof:42', JSON.stringify(
+    { cert_id: 7, fp: null, assigned_at: 1_700_000_000 }));
+  res = await (await handleRequest(req('/bind/claim-package', {
+    device_id: device, package_token: mismatched.package_token,
+    cert_fp: 'ab'.repeat(32),
+  }), env, deps)).json();
+  assert.equal(res.in_group, true);
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('certof:42')).fp,
+    'ab'.repeat(32), '首次 fp 绑定写入');
+  // 旧 payload 无 cert_id 照旧放行兼容（不带 cert_fp）。
+  const legacy = await issue({});
+  const legacyPayload = JSON.parse(Buffer.from(
+    legacy.package_token.split('.')[0], 'base64url').toString());
+  assert.equal(legacyPayload.cert_id, undefined);
+  res = await (await handleRequest(req('/bind/claim-package', {
+    device_id: device, package_token: legacy.package_token,
+  }), env, deps)).json();
+  assert.equal(res.in_group, true, '旧令牌无 cert_id 放行');
 });
 
 test('吐包并行：孤儿单救回并行派发不取消不串行排队', async () => {

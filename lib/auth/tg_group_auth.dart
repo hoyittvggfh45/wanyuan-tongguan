@@ -137,6 +137,10 @@ class TgGroupAuth {
   final ValueNotifier<String?> packageAuthHint = ValueNotifier(null);
   Map<String, dynamic>? _packageAuth;
   bool _packageAuthLoaded = false;
+
+  /// 本包签名证书指纹（鉴权签名30万：本人证书即鉴权，claim 时
+  /// 上报服务端与绑定 TG 的证书对账，转发包证书对不上拒绑）。
+  String _ownCertFp = '';
   bool _packageClaimDead = false;
   int _packageClaimLastTrySec = 0;
 
@@ -878,6 +882,7 @@ class TgGroupAuth {
           final info = await const AppMethodChannel('fqapp/auth')
               .invokeMapMethod<dynamic, dynamic>('packageInfo')
               .timeout(const Duration(milliseconds: 500));
+          _ownCertFp = '${info?['signature'] ?? ''}'.toLowerCase();
           _packageAuth =
               await readOwnPackageAuth('${info?['sourceDir'] ?? ''}');
         } catch (_) {
@@ -897,12 +902,14 @@ class TgGroupAuth {
     final res = await _post('/bind/claim-package', {
       'device_id': await deviceId(),
       'package_token': token,
+      if (_ownCertFp.isNotEmpty) 'cert_fp': _ownCertFp,
       if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
     }, continueReasons: const {
       'invalid_package',
       'expired_package',
       'used_package',
       'already_bound',
+      'cert_mismatch',
       'quota_exceeded',
       'lookup_failed',
     });
@@ -918,12 +925,14 @@ class TgGroupAuth {
       'expired_package',
       'used_package',
       'already_bound',
+      'cert_mismatch',
       'not_member',
     }.contains(reason)) {
       _packageClaimDead = true;
       packageAuthHint.value = switch (reason) {
         'already_bound' =>
           '这个个人包的账号已绑定其他设备：私聊机器人点「软件下载」确认换设备后重新下载个人版，或填注册 ID 验证。',
+        'cert_mismatch' => '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」用你的专属证书重新下载。',
         'not_member' => '个人包账号不在鸿蒙群内，进群后私聊机器人重新下载个人版。',
         'expired_package' => '个人包鉴权标识已过期，私聊机器人重新下载个人版即可免输入。',
         'used_package' => '个人包鉴权标识已被使用，私聊机器人重新下载个人版。',

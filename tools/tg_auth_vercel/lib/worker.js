@@ -65,6 +65,13 @@
 //   visits         → {day, today, total, ids:[今日已记 tg_id]}
 //                    面板访问计数（2026-12-14 面板改版）：每人每天
 //                    只记一次、一次一写，重复打开零写不烧额度。
+//   certof:<tg_id> → {cert_id, fp, assigned_at}
+//                    专属签名证书绑定（2026-12-17 用户令不预设签名、
+//                    鉴权 ID 换签名证书 30 万）：机器人分发、一人一
+//                    证书绑定 TG 账号，重复领取恒同一张；fp 为壳首次
+//                    claim 上报的自身签名指纹，绑定后不一致拒。
+//   certowner:<cert_id> → <tg_id>  证书主人（防一证发两人，竞态复核）
+//   certpool:next  → 下一张待分发 cert_id（1..300000，超池明示已满）
 //   notified:release → {tag, at}  新版群通知已发标记（防重复发同一版）
 //   feedback:log   → {items:[{id,tg_id,name,username,text,photo_file_id,
 //                    version,device,source,at}]}  用户反馈/bug 收集
@@ -400,6 +407,113 @@ function randomNonce() {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ---------------------------------------------------------------------------
+// 专属签名证书分发（2026-12-17 用户令）：不预设签名（摘领取选签名
+// 步），基础包未签名；鉴权 ID 换成签名证书 30 万，机器人分发签名、
+// 证书绑定 TG ID，领取注入后用本人证书签名私发。一人一证书：已有
+// certof 直接回原号（重复领取恒同一张、以后可覆盖装保留数据），
+// 没有才从 certpool:next 顺序取号。KV 无 CAS，并发竞态靠
+// certowner 复核：先占 owner、推进计数器、读回 owner 不是本人说明
+// 被并发领取抢先写入，换下一号重试（上限 CERT_ASSIGN_MAX_ATTEMPTS
+// 次，超了明示失败不发重复证）。池满抛 cert_pool_exhausted 明示。
+const CERT_POOL_SIZE = 300000;
+const CERT_ASSIGN_MAX_ATTEMPTS = 32;
+
+function validCertId(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= CERT_POOL_SIZE ? n : null;
+}
+
+async function readCertOf(env, tgId) {
+  try {
+    const rec = JSON.parse(await safeGet(env, `certof:${tgId}`) || 'null');
+    const certId = validCertId(rec?.cert_id);
+    if (!certId) return null;
+    return {
+      cert_id: certId,
+      fp: typeof rec.fp === 'string' && rec.fp.trim() ? rec.fp.trim() : null,
+      assigned_at: Number(rec.assigned_at) || null,
+    };
+  } catch (_) { return null; }
+}
+
+/// 推进证书计数器到 next+1；并发已推进更远不写回去（防倒退
+/// 重发）。回写是否成功（已更远算成功）。
+async function advanceCertPool(env, next) {
+  const cur = Number(await safeGet(env, 'certpool:next'));
+  if (Number.isInteger(cur) && cur > next) return true;
+  return safePut(env, 'certpool:next', String(next + 1));
+}
+
+/// 分发/回读本人专属证书。now 可选（秒级函数，单测注入）。
+export async function assignCert(env, tgId, now) {
+  const nowSec = typeof now === 'function'
+    ? now : () => Math.floor(Date.now() / 1000);
+  for (let attempt = 0; attempt < CERT_ASSIGN_MAX_ATTEMPTS; attempt++) {
+    const existing = await readCertOf(env, tgId);
+    if (existing) return existing;
+    const rawNext = await safeGet(env, 'certpool:next');
+    let next = Number(rawNext);
+    if (!Number.isInteger(next) || next < 1) next = 1;
+    if (next > CERT_POOL_SIZE) throw new Error('cert_pool_exhausted');
+    // 计数器落后于已占号（竞态/旧数据）：该号已有人，推进计数器
+    // 跳过，绝不把同一张证发给第二个人。
+    const owner = await safeGet(env, `certowner:${next}`);
+    if (owner !== null && owner !== undefined && owner !== '') {
+      if (String(owner) === String(tgId)) {
+        // 上次分发写了 owner 没写成 certof：补写回读，不换号。
+        const rec = { cert_id: next, fp: null, assigned_at: nowSec() };
+        if (!await safePut(env, `certof:${tgId}`, JSON.stringify(rec))) {
+          throw new Error('cert_assign_failed');
+        }
+        if (!await advanceCertPool(env, next)) {
+          throw new Error('cert_assign_failed');
+        }
+        return rec;
+      }
+      await advanceCertPool(env, next);
+      continue;
+    }
+    // 占号三键：owner 先占、计数器推进、certof 落绑；写后读回
+    // owner 复核，不是本人即竞态输了，换下一号重试且不留 certof。
+    if (!await safePut(env, `certowner:${next}`, String(tgId))) {
+      throw new Error('cert_assign_failed');
+    }
+    if (!await advanceCertPool(env, next)) {
+      throw new Error('cert_assign_failed');
+    }
+    if (String(await safeGet(env, `certowner:${next}`)) !== String(tgId)) {
+      continue;
+    }
+    // 同一 TG 并发领取可能已绑另一张：以先落绑的为准，本号作废
+    // 不复用（owner 仍记本人，池里少一张不重发）。
+    const raced = await readCertOf(env, tgId);
+    if (raced) return raced;
+    const rec = { cert_id: next, fp: null, assigned_at: nowSec() };
+    if (!await safePut(env, `certof:${tgId}`, JSON.stringify(rec))) {
+      throw new Error('cert_assign_failed');
+    }
+    // 落绑后再复核 owner 与 certof：owner 被并发覆盖则撤掉本条
+    // certof 换下一号；certof 被同号并发写成别的号以那条为准。
+    if (String(await safeGet(env, `certowner:${next}`)) !== String(tgId)) {
+      const cur = await readCertOf(env, tgId);
+      if (cur?.cert_id === next) await safeDelete(env, `certof:${tgId}`);
+      continue;
+    }
+    const saved = await readCertOf(env, tgId);
+    if (saved) return saved;
+  }
+  throw new Error('cert_assign_conflict');
+}
+
+/// 壳上报签名指纹归一：hex64 口径去分隔符小写比对；非 hex 原样
+/// 去空白。首次绑定存归一值，后续同证不同写法不误拒。
+function normalizeCertFp(fp) {
+  const t = String(fp ?? '').trim();
+  const hex = t.replace(/[:\s-]/g, '').toLowerCase();
+  return /^[0-9a-f]{32,}$/.test(hex) ? hex : t;
+}
+
 /// 签个人包令牌 + 下载链接令牌。Vercel 版签名钥在 CF 时经
 /// /internal/issue kind=pkg_sign 代理签（同 issueUnlock 口径）。
 async function issuePackageTokens(env, tgId, release, now, fetchImpl) {
@@ -408,6 +522,7 @@ async function issuePackageTokens(env, tgId, release, now, fetchImpl) {
   const apkName = release?.apk?.name ?? 'hongmeng.apk';
   const device = release?.device ?? 'phone';
   const arch = release?.arch ?? 'arm64-v8a';
+  const certId = validCertId(release?.cert_id);
   if (env.SIGN_PROXY_URL && env.INTERNAL_SECRET) {
     const res = await fetchImpl(env.SIGN_PROXY_URL, {
       method: 'POST',
@@ -419,6 +534,7 @@ async function issuePackageTokens(env, tgId, release, now, fetchImpl) {
       body: JSON.stringify({
         kind: 'pkg_sign', tg_id: tgId, ver, apk_url: apkUrl,
         apk_name: apkName, device, arch,
+        ...(certId ? { cert_id: certId } : {}),
       }),
     });
     const data = await res.json().catch(() => null);
@@ -431,6 +547,7 @@ async function issuePackageTokens(env, tgId, release, now, fetchImpl) {
   const exp = now() + PACKAGE_TOKEN_TTL_SECONDS;
   const packageToken = await signCredential(env, {
     kind: 'pkg', tg_id: tgId, nonce, ver, device, arch, exp,
+    ...(certId ? { cert_id: certId } : {}),
   });
   const dlToken = await signCredential(env, {
     kind: 'dl', tg_id: tgId, nonce, ver, device, arch, apk_url: apkUrl,
@@ -455,14 +572,17 @@ const BUILD_JOB_TTL_SECONDS = 2 * 3600;
 
 async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, taskId) {
   if (!env.GH_BUILD_TOKEN) throw new Error('build_dispatch_unconfigured');
-  // 先绑定鉴权 ID 到用户：签个人令牌（nonce 一次性、绑 TG 号）。
-  const tokens = await issuePackageTokens(env, tgId, rel, now, fetchImpl);
+  // 先分发专属签名证书绑 TG（一人一证书、重复领取同一张，池满
+  // 明示抛错不发包），再签个人令牌（nonce 一次性、绑 TG 号+证书）。
+  const cert = await assignCert(env, tgId, now);
+  const tokens = await issuePackageTokens(
+    env, tgId, { ...rel, cert_id: cert.cert_id }, now, fetchImpl);
   const payloadText = JSON.stringify({
-    v: 1,
+    v: 2,
     token: tokens.package_token,
     tg: tgId,
     ver: rel.tag ?? null,
-    sign: Number(rel.sign) || 0,
+    cert_id: cert.cert_id,
     exp: tokens.pkg_exp ?? (now() + PACKAGE_TOKEN_TTL_SECONDS),
   });
   // 预设频道基础包（2026-12-17 用户令改频道取包注入）：构建完
@@ -483,15 +603,15 @@ async function createPersonalBuildJob(env, fetchImpl, now, tgId, chatId, rel, ta
     tag: rel.tag,
     device: rel.device ?? 'phone',
     arch: rel.arch ?? 'arm64-v8a',
-    sign_id: Number(rel.sign) || 0,
+    cert_id: cert.cert_id,
     apk_name: rel.apk?.name ?? 'hongmeng.apk',
     apk_url: rel.apk?.url ?? null,
     payload_text: payloadText,
-    caption: `鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch} · ${dlSignLabel(rel.sign)}\n` +
-      '个人版本：你的鉴权已注入安装包，一人一包勿转发，转发装不上你的账号。' +
-      ((Number(rel.sign) || 0) > 0
-        ? '\n签名口径：所选预设证书签名，覆盖装不上官方签名旧版，须先卸载旧版再装、数据不保留；以后选同一张证书可覆盖装保留数据。'
-        : '\n签名口径：官方签名，可覆盖安装旧版，数据保留。') +
+    caption: `鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch} · 专属签名证书 #${cert.cert_id}\n` +
+      '个人版本：机器人分发你的专属签名证书，一人一证书绑定TG账号，' +
+      '用你的证书签名注入，一人一包勿转发，转发装不上你的账号。' +
+      '\n签名口径：本人证书包覆盖装不上官方签名旧版，须先卸载旧版' +
+      '再装、数据不保留；以后领取同一证书可覆盖装保留数据。' +
       packageShellNote(rel.tag) +
       (rel.notes ? `\n\n更新要点：\n${rel.notes}` : ''),
     created_at: now(),
@@ -718,8 +838,11 @@ async function verifySignedPayload(env, token, now) {
   return null;
 }
 
-/// 个人包 claim：验令牌 → 查在群 → 一号一设备门 → 绑设备发凭证。
-/// 同设备重放幂等补发（响应丢失/覆盖装重开），他机重放明示已用。
+/// 个人包 claim：验令牌 → 查在群 → 证书对账 → 一号一设备门 →
+/// 绑设备发凭证。同设备重放幂等补发（响应丢失/覆盖装重开），
+/// 他机重放明示已用。证书对账（2026-12-17）：令牌带 cert_id 时
+/// 须与 certof 绑定一致；壳上报 cert_fp 时 certof.fp 为空首次
+/// 绑定写入、不一致拒 cert_mismatch；旧令牌无 cert_id 照旧放行。
 async function claimPackage(env, body, now, fetchImpl) {
   const payload = await verifySignedPayload(env, body.package_token, now);
   if (!payload || payload.kind !== 'pkg' || !payload.nonce) {
@@ -736,11 +859,38 @@ async function claimPackage(env, body, now, fetchImpl) {
   const member = await checkMember(env, tgId, fetchImpl);
   if (!member.ok) return { in_group: false, reason: 'lookup_failed' };
   if (!member.inGroup) return { in_group: false, reason: 'not_member', tg_id: tgId };
+  // 证书对账：payload.cert_id 存在须与机器人分发绑定一致，
+  // 对不上（转发包/换证/伪造）明示 cert_mismatch 不绑设备。
+  const hasCertId = payload.cert_id !== undefined &&
+    payload.cert_id !== null && payload.cert_id !== '';
+  const certRec = (hasCertId || body.cert_fp)
+    ? await readCertOf(env, tgId) : null;
+  if (hasCertId && certRec?.cert_id !== validCertId(payload.cert_id)) {
+    return { in_group: false, reason: 'cert_mismatch', tg_id: tgId };
+  }
+  const reportedFp = typeof body.cert_fp === 'string' && body.cert_fp.trim()
+    ? normalizeCertFp(body.cert_fp) : null;
+  if (reportedFp && certRec?.fp &&
+      normalizeCertFp(certRec.fp) !== reportedFp) {
+    return { in_group: false, reason: 'cert_mismatch', tg_id: tgId };
+  }
+  // 首次 fp 绑定延到设备门过后才写（防转发包抢先毒化指纹）；
+  // 无 certof 的旧令牌不绑 fp 照旧放行。
+  const bindCertFp = async () => {
+    if (!reportedFp || !certRec || certRec.fp) return true;
+    return safePut(env, `certof:${tgId}`, JSON.stringify({
+      cert_id: certRec.cert_id, fp: reportedFp,
+      assigned_at: certRec.assigned_at,
+    }));
+  };
   const doneRaw = await safeGet(env, `pkgdone:${payload.nonce}`);
   if (doneRaw) {
     const done = JSON.parse(doneRaw);
     if (done.device_id !== body.device_id) {
       return { in_group: false, reason: 'used_package', tg_id: tgId };
+    }
+    if (!await bindCertFp()) {
+      return { in_group: false, reason: 'quota_exceeded', tg_id: tgId };
     }
     return withCheckin(env,
       await issueUnlock(env, body.device_id, tgId, now, fetchImpl),
@@ -749,6 +899,9 @@ async function claimPackage(env, body, now, fetchImpl) {
   const bound = await boundRecord(env, tgId);
   if (bound && bound.device_id !== body.device_id) {
     return { in_group: false, reason: 'already_bound', tg_id: tgId };
+  }
+  if (!await bindCertFp()) {
+    return { in_group: false, reason: 'quota_exceeded', tg_id: tgId };
   }
   const wrote = await bindDevice(env, body.device_id, tgId, now, body.device_name);
   if (!wrote) return { in_group: false, reason: 'quota_exceeded' };
@@ -2195,27 +2348,16 @@ const DL_ARCHES = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
 const dlDeviceLabel = (id) =>
   DL_DEVICES.find((d) => d.id === id)?.label ?? '手机版';
 
-// 预设100签名证书（2026-12-17 用户令）：机器人预设100个签名
-// 证书支持软件签名并鉴权ID注入，用户领取可选签名。0=官方签名
-// （可覆盖装旧版数据保留）；1..100=预设证书，云端用所选证书
-// 重签后再注入鉴权 ID。换签名覆盖装不上官方签名旧版，须卸载
-// 重装数据不保留；以后每次选同一张可覆盖装保留数据，机器人记
-// 上次选择。壳核心按签名指纹派生，100 证书核心资产随 142 起
-// 进包（core_preset100.bin），141 及以前选预设证书装上闪退，
-// 故只对 142+ 开放，旧版只给官方签名并明示。
-const DL_SIGN_COUNT = 100;
-const DL_SIGN_MIN_TAG = 'v2026.12.142';
-const dlSignLabel = (sign) => {
-  const n = Number(sign) || 0;
-  return n >= 1 && n <= DL_SIGN_COUNT
-    ? `预设证书 ${String(n).padStart(3, '0')}` : '官方签名';
-};
-function dlSignAllowed(tag) {
-  const m = String(tag ?? '').match(/v?(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return false;
-  const ver = Number(m[1]) * 1000000 + Number(m[2]) * 1000 + Number(m[3]);
-  return ver >= 2026012142; // 2026*10^6+12*10^3+142
-}
+// 专属签名证书（2026-12-17 用户令取代预设100选签名）：不预设
+// 签名、领取不选证书，机器人按 TG 账号自动分发 30 万池里的一张
+// 专属证书绑定本人（assignCert），未签名基础包注入后用本人证书
+// 签名私发。覆盖装口径：本人证书包覆盖装不上官方签名旧版，须
+// 卸载重装、数据不保留；以后领取同一证书可覆盖装保留数据。
+const CERT_CLAIM_TEXT =
+  '机器人分发你的专属签名证书，一人一证书绑定TG账号，用你的证书签名注入。';
+const CERT_COVER_TEXT =
+  '本人证书包覆盖装不上官方签名旧版，须先卸载旧版再装、数据不保留；' +
+  '以后领取同一证书可覆盖装保留数据。';
 
 /// 资产名判设备/架构：名带 tv/leanback 是电视版，其余手机版；
 /// 架构认 arm64-v8a/armeabi-v7a/x86_64/universal，名里没写架构
@@ -2317,6 +2459,7 @@ async function putDownloadSel(env, tgId, now, patch) {
     ...patch,
     exp: now() + DL_SEL_TTL_SECONDS,
   };
+  delete sel.sign; // 选签名步已摘，旧选择残留 sign 一并清掉
   await safePut(env, `dl:sel:${tgId}`, JSON.stringify(sel),
     { expirationTtl: DL_SEL_TTL_SECONDS });
   return sel;
@@ -3100,7 +3243,7 @@ async function startDownloadSelection(env, fetchImpl, now, tgId) {
     return { rel, sent };
   }
   const sel = await putDownloadSel(env, tgId, now,
-    { tag: list[0].tag, device: null, arch: null, sign: null });
+    { tag: list[0].tag, device: null, arch: null });
   const { sent } = await sendDeviceSelection(env, fetchImpl, now, tgId, sel);
   return { rel: list[0], sent };
 }
@@ -3122,7 +3265,7 @@ async function sendDeviceSelection(env, fetchImpl, now, tgId, sel) {
   const sent = await tgApi(env, 'sendMessage', {
     chat_id: tgId,
     text: `最新版 ${release.tag}\n` +
-      '机器人把你的鉴权注入安装包私发给你，一人一包、安装打开自动绑定免输入。\n' +
+      CERT_CLAIM_TEXT + '一人一包、安装打开自动绑定免输入。\n' +
       '选择设备类型：',
     reply_markup: { inline_keyboard: rows },
   }, fetchImpl);
@@ -3149,72 +3292,18 @@ async function sendArchSelection(env, fetchImpl, now, tgId, sel) {
 }
 
 
-/// 选择第四步：选签名（2026-12-17 用户令预设100证书）。
-/// 官方签名可覆盖装旧版数据保留；预设证书换签名须卸载重装
-/// 数据不保留，以后选同一张可覆盖装。100 张分页选，记上次。
-async function sendSignSelection(env, fetchImpl, now, tgId, sel, page = 0) {
-  const allowed = dlSignAllowed(sel?.tag);
-  const last = Number(await safeGet(env, `signpref:${tgId}`)) || 0;
-  const rows = [[{
-    text: `官方签名（可覆盖装旧版，数据保留）${last === 0 ? ' ⭐上次' : ''}`,
-    callback_data: 'dl_sign:0',
-  }]];
-  let text = `已选 ${sel.tag} · ${dlDeviceLabel(sel.device)} · ${sel.arch}\n` +
-    '选择签名证书：\n' +
-    '· 官方签名：可直接覆盖安装旧版，数据保留。\n';
-  if (!allowed) {
-    text += `· 预设100证书：${DL_SIGN_MIN_TAG} 起的版本才支持` +
-      '（旧版没带100证书核心，换签名装上会闪退），本版只能官方签名。';
-  } else {
-    text += '· 预设证书001–100：换签名安装，覆盖装不上官方签名旧版，' +
-      '须先卸载旧版再装、数据不保留；以后每次选同一张证书' +
-      '可覆盖安装、数据保留。记下你选的编号。';
-    const perPage = 20;
-    const pages = Math.ceil(DL_SIGN_COUNT / perPage);
-    const p = Math.min(Math.max(0, page), pages - 1);
-    for (let r = 0; r < perPage / 5; r++) {
-      const row = [];
-      for (let c = 0; c < 5; c++) {
-        const n = p * perPage + r * 5 + c + 1;
-        if (n > DL_SIGN_COUNT) break;
-        row.push({
-          text: `${String(n).padStart(3, '0')}${n === last ? '⭐' : ''}`,
-          callback_data: `dl_sign:${n}`,
-        });
-      }
-      if (row.length) rows.push(row);
-    }
-    rows.push([
-      ...(p > 0 ? [{ text: '⬅ 上一页', callback_data: `dl_signpage:${p - 1}` }] : []),
-      { text: `证书 ${p * perPage + 1}–${Math.min(DL_SIGN_COUNT, (p + 1) * perPage)} / 100`,
-        callback_data: 'dl_signpage:noop' },
-      ...(p < pages - 1
-        ? [{ text: '下一页 ➡', callback_data: `dl_signpage:${p + 1}` }] : []),
-    ]);
-  }
-  rows.push([
-    { text: '↩ 重选架构', callback_data: `dl_dev:${sel.device}` },
-    { text: '↩ 重新开始', callback_data: 'dl_back_ver' },
-  ]);
-  await tgApi(env, 'sendMessage', {
-    chat_id: tgId, text, reply_markup: { inline_keyboard: rows },
-  }, fetchImpl);
-}
-
-/// 个人版下载须知（机器人私发）：选完版本/设备/架构/签名且组合
-/// 有真包才发须知，同意后生成注入个人包。
+/// 个人版下载须知（机器人私发）：选完最新版/设备/架构且组合有
+/// 真包才发须知（不选签名，证书机器人自动分发），同意后生成。
 async function sendDownloadNotice(env, fetchImpl, now, tgId, sel, release) {
   const bound = await boundRecord(env, tgId);
   const sent = await tgApi(env, 'sendMessage', {
     chat_id: tgId,
     text: '下载须知\n' +
-      `鸿蒙视界 ${release.tag} · ${dlDeviceLabel(sel.device)} · ${sel.arch} · ${dlSignLabel(sel.sign)}\n` +
-      ((Number(sel.sign) || 0) > 0
-        ? '签名口径：本包用所选预设证书签名，覆盖装不上官方签名旧版，' +
-          '须先卸载旧版再装、数据不保留；以后每次选同一张证书可覆盖装保留数据。\n'
-        : '签名口径：官方签名，可直接覆盖安装旧版，数据保留。\n') +
+      `鸿蒙视界 ${release.tag} · ${dlDeviceLabel(sel.device)} · ${sel.arch} · 专属签名证书\n` +
+      CERT_CLAIM_TEXT + '\n' +
+      '签名口径：' + CERT_COVER_TEXT + '\n' +
       '个人版本采用云端授权注入：生成时把你本人的鉴权写入安装包，' +
-      '一人一包、鉴权 ID 各不相同，安装打开自动绑定，免输入注册 ID。' +
+      '一人一包、证书各不相同，安装打开自动绑定，免输入注册 ID。' +
       '该机制仅为了防止被大量分发。\n\n' +
       '个人分发包限制如下：\n' +
       '1. 一个 TG 号只绑一台设备；\n' +
@@ -3224,7 +3313,9 @@ async function sendDownloadNotice(env, fetchImpl, now, tgId, sel, release) {
       '4. 只有在鸿蒙群内私聊机器人才能分发，不在群不发包。' +
       (bound
         ? `\n\n你已绑定（${bound.device_name || '已绑定设备'}）：` +
-          '个人包覆盖装到这台设备免输入；换新手机先点「换设备重新绑定」再下载。'
+          '这台设备若装的是官方签名旧版，须先卸载再装本人证书包、' +
+          '数据不保留；已装本人证书版可直接覆盖装免输入保留数据；' +
+          '换新手机先点「换设备重新绑定」再下载。'
         : '') +
       '\n\n如不接受上述说明，请点击拒绝按钮。',
     reply_markup: { inline_keyboard: [[
@@ -3263,9 +3354,9 @@ function packageShellNote(tag) {
 const DL_GEN_STEPS = [
   '检查用户与任务队列',
   '校验基础版本',
-  '绑定鉴权 ID',
+  '分发专属签名证书',
   '频道取基础包',
-  '所选证书签名',
+  '本人证书签名',
   '注入个人标识',
   '整理安装文件',
   '检查安装包完整性',
@@ -3278,7 +3369,7 @@ function dlGenProgressText(rel, done, taskId) {
   const lines = DL_GEN_STEPS.slice(0, done).map((s) => `✓ ${s}`);
   if (done < DL_GEN_STEPS.length) lines.push(`… ${DL_GEN_STEPS[done]}`);
   return '<b>正在准备个人版本</b>\n' +
-    `${esc(rel.tag)} · ${esc(dlDeviceLabel(rel.device))} · ${esc(rel.arch)} · ${esc(dlSignLabel(rel.sign))}\n` +
+    `${esc(rel.tag)} · ${esc(dlDeviceLabel(rel.device))} · ${esc(rel.arch)} · 专属签名证书\n` +
     `<blockquote>${lines.join('\n')}</blockquote>\n` +
     `任务： ${taskId}`;
 }
@@ -3320,8 +3411,11 @@ async function runDownloadGeneration(env, fetchImpl, now, tgId, chatId, rel) {
         if (res.e) {
           await edit(0);
           await botReply(env, fetchImpl, chatId,
-            '个人版本生成失败（服务器忙），没发普通包。' +
-            '稍后再点「软件下载」重新生成。');
+            res.e?.message === 'cert_pool_exhausted'
+              ? '专属签名证书池已满（300000 张已分发完），暂时没法生成' +
+                '个人版，没发普通包。联系管理员扩池后再点「软件下载」。'
+              : '个人版本生成失败（服务器忙），没发普通包。' +
+                '稍后再点「软件下载」重新生成。');
           return;
         }
         tokens = res.v; // build job 已派发云构建
@@ -3332,12 +3426,11 @@ async function runDownloadGeneration(env, fetchImpl, now, tgId, chatId, rel) {
     // 本体私发到本私聊（personal-package.yml 本地 Bot API 发文件）。
     await tgApi(env, 'sendMessage', {
       chat_id: chatId,
-      text: `✅ 鉴权已绑定，机器人从预设频道取包注入：鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch} · ${dlSignLabel(rel.sign)}\n` +
-        '✓ 检查用户与任务队列\n✓ 校验基础版本\n✓ 绑定鉴权 ID\n' +
+      text: `✅ 鉴权已绑定，机器人从预设频道取包注入：鸿蒙视界 ${rel.tag} · ${dlDeviceLabel(rel.device)} · ${rel.arch} · 专属签名证书${tokens?.cert_id ? ` #${tokens.cert_id}` : ''}\n` +
+        '✓ 检查用户与任务队列\n✓ 校验基础版本\n✓ 分发专属签名证书\n' +
         '✓ 频道取基础包\n' +
-        ((Number(rel.sign) || 0) > 0
-          ? `… 用${dlSignLabel(rel.sign)}签名并注入个人标识生成安装包\n\n`
-          : '… 注入个人标识生成安装包（官方签名不失效）\n\n') +
+        '… 用你的专属证书签名并注入个人标识生成安装包\n' +
+        CERT_COVER_TEXT + '\n\n' +
         '机器人马上把安装包文件发到本私聊，请等文件消息，' +
         '不用点任何链接。个人包勿转发，转发装不上你的账号。' +
         packageShellNote(rel.tag) +
@@ -3461,7 +3554,8 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
     return true;
   }
   if (action === 'download' || action === 'dl_back_ver') {
-    // 个人版分发：只出最新版，选设备/架构/签名，须知同意后私发注入个人包。
+    // 个人版分发：只出最新版，选设备/架构（不选签名，证书自动
+    // 分发绑 TG），须知同意后本人证书签名注入私发。
     await startDownloadSelection(env, fetchImpl, now, tgId);
     if (fromGroup) {
       await tgApi(env, 'sendMessage', {
@@ -3491,7 +3585,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       return true;
     }
     const sel = await putDownloadSel(env, tgId, now,
-      { device, arch: null, sign: null });
+      { device, arch: null });
     await sendArchSelection(env, fetchImpl, now, tgId, sel);
     return true;
   }
@@ -3503,7 +3597,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       await startDownloadSelection(env, fetchImpl, now, tgId);
       return true;
     }
-    const sel = await putDownloadSel(env, tgId, now, { arch, sign: null });
+    const sel = await putDownloadSel(env, tgId, now, { arch });
     const list = await releaseList(env, fetchImpl, now);
     const release = list.find((r) => r.tag === sel.tag);
     if (!release || !findSelAsset(release, sel)) {
@@ -3519,49 +3613,25 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       }, fetchImpl);
       return true;
     }
-    await sendSignSelection(env, fetchImpl, now, tgId, sel);
-    return true;
-  }
-  if (action.startsWith('dl_signpage:')) {
-    const cur = await getDownloadSel(env, tgId, now);
-    if (!cur?.tag || !cur?.device || !cur?.arch) {
-      await startDownloadSelection(env, fetchImpl, now, tgId);
-      return true;
-    }
-    const page = Number(action.slice(12));
-    if (Number.isInteger(page)) {
-      await sendSignSelection(env, fetchImpl, now, tgId, cur, page);
-    }
-    return true;
-  }
-  if (action.startsWith('dl_sign:')) {
-    const sign = Number(action.slice(8));
-    if (!Number.isInteger(sign) || sign < 0 || sign > DL_SIGN_COUNT) {
-      return true;
-    }
-    const cur = await getDownloadSel(env, tgId, now);
-    if (!cur?.tag || !cur?.device || !cur?.arch) {
-      await startDownloadSelection(env, fetchImpl, now, tgId);
-      return true;
-    }
-    // 旧版没带100证书核心，选预设证书装上闪退：拦下明示，
-    // 只许官方签名（不能漏、不能发装上闪退的包）。
-    if (sign > 0 && !dlSignAllowed(cur.tag)) {
-      await botReply(env, fetchImpl, chatId,
-        `${cur.tag} 还不支持预设证书签名（${DL_SIGN_MIN_TAG} 起才支持），` +
-        '本版请选官方签名。');
-      await sendSignSelection(env, fetchImpl, now, tgId, cur);
-      return true;
-    }
-    const sel = await putDownloadSel(env, tgId, now, { sign });
-    await safePut(env, `signpref:${tgId}`, String(sign));
-    const list = await releaseList(env, fetchImpl, now);
-    const release = list.find((r) => r.tag === sel.tag);
-    if (!release || !findSelAsset(release, sel)) {
-      await startDownloadSelection(env, fetchImpl, now, tgId);
-      return true;
-    }
     await sendDownloadNotice(env, fetchImpl, now, tgId, sel, release);
+    return true;
+  }
+  if (action.startsWith('dl_signpage:') || action.startsWith('dl_sign:')) {
+    // 旧消息选签名按钮（选签名步已摘）：不报错、不认所选证书，
+    // 按新流程走——选择齐全直接发须知（证书机器人自动分发绑
+    // TG），选择不全回最新版重选设备/架构。
+    const cur = await getDownloadSel(env, tgId, now);
+    if (!cur?.tag || !cur?.device || !cur?.arch) {
+      await startDownloadSelection(env, fetchImpl, now, tgId);
+      return true;
+    }
+    const list = await releaseList(env, fetchImpl, now);
+    const release = list.find((r) => r.tag === cur.tag);
+    if (!release || !findSelAsset(release, cur)) {
+      await startDownloadSelection(env, fetchImpl, now, tgId);
+      return true;
+    }
+    await sendDownloadNotice(env, fetchImpl, now, tgId, cur, release);
     return true;
   }
   if (action === 'dl_refuse') {
@@ -3572,10 +3642,9 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
   }
   if (action === 'dl_agree') {
     const sel = await getDownloadSel(env, tgId, now);
-    if (!sel?.tag || !sel?.device || !sel?.arch ||
-        sel.sign === null || sel.sign === undefined) {
+    if (!sel?.tag || !sel?.device || !sel?.arch) {
       await botReply(env, fetchImpl, chatId,
-        '下载选择已过期，重新选设备、架构和签名。');
+        '下载选择已过期，重新选设备和架构。');
       await startDownloadSelection(env, fetchImpl, now, tgId);
       return true;
     }
@@ -3591,7 +3660,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       return true;
     }
     const rel = { ...found, apk: asset, device: sel.device,
-      arch: sel.arch, sign: Number(sel.sign) || 0 };
+      arch: sel.arch };
     await runDownloadGeneration(env, fetchImpl, now, tgId, chatId, rel);
     return true;
   }
@@ -4408,6 +4477,7 @@ async function handleRequestInner(request, env, deps = {}) {
         tag: body.ver ?? null,
         apk: { url: body.apk_url ?? null, name: body.apk_name ?? 'hongmeng.apk' },
         device: body.device ?? 'phone', arch: body.arch ?? 'arm64-v8a',
+        cert_id: body.cert_id ?? null,
       }, now, fetchImpl));
     }
     if (!validDeviceId(body.device_id) || !body.tg_id) {
@@ -4616,7 +4686,7 @@ async function handleRequestInner(request, env, deps = {}) {
     if (url.pathname === '/api/download-personal') {
       // 面板点「下载个人版」只触发机器人私发：initData 验签 +
       // 查在群 → 用打开面板的那个机器人把下载须知私发本人，
-      // 只出最新版选设备/架构/签名、须知同意、生成步骤/更新要点/注入个人包全在私聊里发。
+      // 只出最新版选设备/架构（不选签名、证书自动分发绑 TG）、须知同意、生成步骤/更新要点/注入个人包全在私聊里发。
       // 面板不回下载链接、不弹下载框（用户 2026-12-16 截图令）。
       const member = await checkMember(env, user.id, fetchImpl,
         { cachePositive: true });

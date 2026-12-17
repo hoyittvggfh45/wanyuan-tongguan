@@ -51,19 +51,52 @@ Uint8List fakeApk({Map<String, dynamic>? auth}) {
 
 void main() {
   test('个人包签名块标识解析：有标识读出令牌', () {
-    final apk = fakeApk(auth: {
-      'v': 1,
-      'token': 'abc.def',
-      'tg': 42,
-      'ver': 'v2026.12.140',
-      'exp': 1799999999,
-    });
+    final apk = fakeApk(
+      auth: {
+        'v': 1,
+        'token': 'abc.def',
+        'tg': 42,
+        'ver': 'v2026.12.140',
+        'exp': 1799999999,
+      },
+    );
     final parsed = parsePackageAuth(apk, apk.length);
     expect(parsed?['token'], 'abc.def');
     expect(parsed?['tg'], 42);
     // 只读尾部（tail 起始偏移非 0）同样解析。
     final tail = Uint8List.sublistView(apk, 50);
     expect(parsePackageAuth(tail, apk.length)?['token'], 'abc.def');
+  });
+
+  test('v2 本人证书标识解析：cert_id/cert_fp/core 读出', () {
+    final apk = fakeApk(
+      auth: {
+        'v': 2,
+        'token': 'abc.def',
+        'tg': 42,
+        'ver': 'v2026.12.142',
+        'exp': 1799999999,
+        'cert_id': 123456,
+        'cert_fp': 'c' * 64,
+        'core': 'WktBMQ==',
+      },
+    );
+    final parsed = parsePackageAuth(apk, apk.length);
+    expect(parsed?['cert_id'], 123456);
+    expect(parsed?['cert_fp'], 'c' * 64);
+    expect(parsed?['core'], 'WktBMQ==');
+    // 无 token、只有 cert_fp+core 的 v2 标识同样认（真伪由
+    // 鉴权门按自身签名试解 core 把关，不在解析层判）。
+    final noToken = fakeApk(
+      auth: {
+        'v': 2,
+        'tg': 42,
+        'cert_id': 123456,
+        'cert_fp': 'c' * 64,
+        'core': 'WktBMQ==',
+      },
+    );
+    expect(parsePackageAuth(noToken, noToken.length)?['cert_fp'], 'c' * 64);
   });
 
   test('普通包无个人标识回 null 不抛错', () {
