@@ -104,6 +104,16 @@ const groupIdCache = new WeakMap();
 const memberCache = new WeakMap();
 const releaseMemCache = new WeakMap();
 const releaseListMemCache = new WeakMap();
+// GitHub 拉取失败负缓存（2026-12-17 群反馈下不了定根）：失败后
+// 60 秒内直接回旧缓存/兜底，不再每单现拉锤 GitHub 触发限流
+// 自我维持（限流后每单都失败、每单都现拉）。
+const releaseFailCache = new WeakMap();
+const RELEASE_FAIL_CACHE_SECONDS = 60;
+// 外部请求超时兜底：TG/GitHub 串行链无超时时一环挂住整接口
+// 挂到面板 25 秒 abort 报「接口超时」，其它走缓存接口却正常。
+function timeoutSignal(ms) {
+  try { return AbortSignal.timeout(ms); } catch (_) { return undefined; }
+}
 const notifiedMemCache = new WeakMap();
 const INITDATA_MAX_AGE_SECONDS = 24 * 3600;
 // 面板直达 Vercel（2026-12-13 用户报面板 1027）：CF 额度满时
@@ -221,15 +231,22 @@ export function isInChat(member) {
 }
 
 async function tgApi(env, method, payload, fetchImpl) {
-  const res = await fetchImpl(
-    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-  );
-  return res.json();
+  try {
+    const res = await fetchImpl(
+      `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: timeoutSignal(10000),
+      },
+    );
+    return await res.json();
+  } catch (_) {
+    // 超时/断连按 TG 调用失败回，调用方走既有失败口径，
+    // 不让整接口挂死到面板超时。
+    return { ok: false, description: 'tg_api_timeout_or_network' };
+  }
 }
 
 async function sha256Hex(text) {
@@ -539,7 +556,9 @@ async function enqueueBuildTask(env, taskId) {
 
 async function dispatchBuildTask(env, fetchImpl, taskId) {
   const repo = env.BUILD_REPO || env.RELEASE_REPO || DEFAULT_RELEASE_REPO;
-  const res = await fetchImpl(
+  let res;
+  try {
+    res = await fetchImpl(
     `https://api.github.com/repos/${repo}/actions/workflows/` +
       'personal-package.yml/dispatches',
     {
@@ -555,8 +574,14 @@ async function dispatchBuildTask(env, fetchImpl, taskId) {
         ref: env.BUILD_REF || 'main',
         inputs: { task_id: taskId },
       }),
+      signal: timeoutSignal(10000),
     },
-  );
+    );
+  } catch (_) {
+    // 派发超时/断连按派发失败回，pump 把本单回队首等重试，
+    // 不抛错丢单、不让领取接口挂死。
+    return false;
+  }
   return res.status === 204;
 }
 
@@ -2039,7 +2064,7 @@ async function panelVisitStats(env, tgId, now) {
   return { today: visits.today, total: visits.total, first_at: firstAt };
 }
 
-export async function latestRelease(env, fetchImpl, now) {
+export async function latestRelease(env, fetchImpl, now, opts = {}) {
   const repo = env.RELEASE_REPO || DEFAULT_RELEASE_REPO;
   const fallback = {
     repo,
@@ -2068,8 +2093,17 @@ export async function latestRelease(env, fetchImpl, now) {
       // 缓存坏了就现拉。
     }
   }
+  // 失败负缓存内直接回旧缓存/兜底，不现拉（见 releaseFailCache）。
+  const failAt = releaseFailCache.get(env.TG_AUTH) ?? 0;
+  if (now() - failAt < RELEASE_FAIL_CACHE_SECONDS) {
+    return stale ?? fallback;
+  }
   try {
-    if (env.GH_BUILD_TOKEN) {
+    // opts.fromList：releaseList 兜底回调本函数时禁止再走列表路，
+    // 否则列表拉不到→兜底→列表→兜底无限递归锤 GitHub，接口挂
+    // 到面板超时、令牌限流自我维持（2026-12-17 群反馈下不了、
+    // 面板下载接口超时其它接口好定根，本地 mock 403 已复现）。
+    if (env.GH_BUILD_TOKEN && !opts.fromList) {
       // 最新版停草稿不发布时 releases/latest 读不到：带令牌读
       // 列表第一条带 APK 的（含草稿）作最新版。
       const list = await releaseList(env, fetchImpl, now);
@@ -2080,6 +2114,12 @@ export async function latestRelease(env, fetchImpl, now) {
         releaseMemCache.set(env.TG_AUTH, { at: now(), data });
         return data;
       }
+      // 列表路已试过且兜底也失败（负缓存已落）：不再重复拉
+      // releases/latest，一次失败总共最多两次 GitHub 调用。
+      if (now() - (releaseFailCache.get(env.TG_AUTH) ?? 0) <
+          RELEASE_FAIL_CACHE_SECONDS) {
+        return stale ?? fallback;
+      }
     }
     const res = await fetchImpl(
       `https://api.github.com/repos/${repo}/releases/latest`,
@@ -2088,9 +2128,13 @@ export async function latestRelease(env, fetchImpl, now) {
           'user-agent': 'hongmeng-tg-auth-worker',
           accept: 'application/vnd.github+json',
         },
+        signal: timeoutSignal(8000),
       },
     );
-    if (res.status !== 200) return stale ?? fallback; // GitHub 限流/抽风先显旧缓存，不显读取失败
+    if (res.status !== 200) {
+      releaseFailCache.set(env.TG_AUTH, now());
+      return stale ?? fallback; // GitHub 限流/抽风先显旧缓存，不显读取失败
+    }
     const rel = await res.json();
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const apk = assets.find((a) => /\.apk$/i.test(a.name ?? ''));
@@ -2130,6 +2174,7 @@ export async function latestRelease(env, fetchImpl, now) {
     } catch (_) {}
     return data;
   } catch (_) {
+    releaseFailCache.set(env.TG_AUTH, now());
     return stale ?? fallback;
   }
 }
@@ -2230,6 +2275,7 @@ async function releaseList(env, fetchImpl, now) {
           ...(env.GH_BUILD_TOKEN
             ? { authorization: `Bearer ${env.GH_BUILD_TOKEN}` } : {}),
         },
+        signal: timeoutSignal(8000),
       },
     );
     if (res.status === 200) {
@@ -2246,7 +2292,9 @@ async function releaseList(env, fetchImpl, now) {
       }
     }
   } catch (_) { /* 落到最新版兜底 */ }
-  const latest = await latestRelease(env, fetchImpl, now);
+  // fromList 防与 latestRelease 互相递归（2026-12-17 定根）。
+  const latest = await latestRelease(env, fetchImpl, now,
+    { fromList: true });
   if (!latest?.tag || !latest.apk?.url) return [];
   return [{
     ...latest,

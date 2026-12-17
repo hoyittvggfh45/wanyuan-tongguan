@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleRequest, injectPackageAuth, injectPackageAuthStream, isInChat, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
+import { handleRequest, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -2396,4 +2396,24 @@ test('预设频道基础包登记：base-register 落 KV 坏参数拒', async ()
     msg_id: 1, sha256: sha,
   }, { 'x-internal-secret': 'wrong' }), env, deps);
   assert.equal(res.status, 403, '无内部密钥拒登记');
+});
+
+test('GitHub 限流时 latestRelease 不与 releaseList 无限递归', async () => {
+  // 2026-12-17 群反馈下不了定根：带 GH_BUILD_TOKEN 时列表拉不到
+  // （403 限流）→ releaseList 兜底调 latestRelease → 又走列表路
+  // 无限递归锤 GitHub，面板下载接口挂到超时、其它接口正常。
+  const { env } = await makeEnv();
+  env.GH_BUILD_TOKEN = 'gh-test';
+  let calls = 0;
+  const fetch403 = async () => {
+    calls++;
+    return { status: 403, json: async () => ({ message: 'rate limit' }) };
+  };
+  const rel = await latestRelease(env, fetch403, () => 1_700_000_000);
+  assert.equal(rel.tag, null, '拉不到回兜底不挂死');
+  assert.ok(calls <= 2, `GitHub 调用应封顶，实际 ${calls}`);
+  // 失败负缓存：60 秒内再查不现拉 GitHub。
+  const again = await latestRelease(env, fetch403, () => 1_700_000_030);
+  assert.equal(again.tag, null);
+  assert.ok(calls <= 2, `负缓存内不应再拉，实际 ${calls}`);
 });
