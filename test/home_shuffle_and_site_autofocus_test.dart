@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/source_registry.dart';
 import 'package:fqapp/widgets/home_shuffle_rail.dart';
 import 'package:fqapp/widgets/site_grid_dialog.dart';
 
@@ -27,6 +28,47 @@ void main() {
 
   group('首页随机推荐轨道', () {
     setUp(HomeShuffleFilmRail.clearCacheForTest);
+
+    test('轮播候选认内置站、平行行去重、残行与未开18成人站不进', () {
+      SourceEntry entry(
+        String id,
+        String name, {
+        Map<String, dynamic> extra = const {},
+      }) => SourceEntry(
+        id: id,
+        name: name,
+        kind: SourceKind.pyImport,
+        extra: {'contentType': 'video', 'path': '/tmp/$id.py', ...extra},
+      );
+
+      final entries = [
+        entry('seed_film', '内置影视', extra: {'builtin': true, 'seedId': 'film'}),
+        entry('film', '内置影视平行行', extra: {'sqlCanon': 'film'}),
+        entry(
+          'plugin:film',
+          '市场影视',
+          extra: {'siteZone': 'plugin', 'sqlCanon': 'film'},
+        ),
+        entry('residual', '残行', extra: {'path': ''}),
+        entry('adult', '🔞成人站'),
+        entry('novel', '小说站', extra: {'contentType': 'novel'}),
+      ];
+
+      expect(
+        homeShuffleCandidateEntries(
+          entries,
+          adultEnabled: false,
+        ).map((e) => e.id),
+        ['seed_film', 'plugin:film'],
+      );
+      expect(
+        homeShuffleCandidateEntries(
+          entries,
+          adultEnabled: true,
+        ).map((e) => e.id),
+        ['seed_film', 'plugin:film', 'adult'],
+      );
+    });
     testWidgets('有数据时按条出卡，点卡回调同一条', (tester) async {
       final opened = <String>[];
       await tester.pumpWidget(
@@ -56,9 +98,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: CustomScrollView(
-              slivers: [
-                HomeShuffleFilmRail(loader: () async => const []),
-              ],
+              slivers: [HomeShuffleFilmRail(loader: () async => const [])],
             ),
           ),
         ),

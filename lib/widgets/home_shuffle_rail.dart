@@ -8,13 +8,12 @@ import '../cloud_drive/cloud_drive_factory.dart' show CloudDriveFactory;
 import '../cloud_drive/cloud_providers.dart' show cloudDriveDisplayNames;
 import '../cloud_drive/pan_media_wall.dart'
     show PanMediaWallEntry, buildPanMediaWall;
-import '../cloud_drive/pan_scrape_auto_queue.dart'
-    show PanScrapeAutoQueue;
-import '../cloud_drive/pan_scrape_settings.dart'
-    show PanScrapeSettingsStore;
+import '../cloud_drive/pan_scrape_auto_queue.dart' show PanScrapeAutoQueue;
+import '../cloud_drive/pan_scrape_settings.dart' show PanScrapeSettingsStore;
 import '../models/media_item.dart';
 import '../services/drama_site_content.dart';
 import '../services/midnight_gate.dart';
+import '../services/site_id_utils.dart';
 import '../services/source_registry.dart';
 import 'home/home_shelf.dart' show HomeSectionHeader;
 import 'series_detail/moyi_detail_theme.dart';
@@ -96,10 +95,11 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
       });
     }
     try {
-      final items = await (widget.loader != null
-              ? widget.loader!()
-              : loadShuffleFilmItems(limit: widget.limit))
-          .timeout(widget.loadTimeout);
+      final items =
+          await (widget.loader != null
+                  ? widget.loader!()
+                  : loadShuffleFilmItems(limit: widget.limit))
+              .timeout(widget.loadTimeout);
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -238,6 +238,44 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
   }
 }
 
+/// 首页随机影视候选站（纯函数，供测试）：内置、市场与自导
+/// 视频站都可进轮播/随机推荐，不能再把随包内置整批排除——
+/// 全新装还没装市场站时旧口径候选恒空，首页轮播整段消失。
+/// 只收能真建客户端的行；同站平行行按区+归一 id 去重，插件
+/// 行与内置行仍各算一份。没开 18 时成人站不进候选，也不许
+/// 在候选为空时被兜底捞回。
+List<SourceEntry> homeShuffleCandidateEntries(
+  Iterable<SourceEntry> entries, {
+  required bool adultEnabled,
+}) {
+  final seen = <String>{};
+  final out = <SourceEntry>[];
+  for (final entry in entries) {
+    if (!entry.enabled ||
+        (entry.contentType != ContentType.video &&
+            entry.contentType != ContentType.mixed) ||
+        isMidnightJarBuiltin(entry) ||
+        !SourceRegistry.entryCanBuildClient(entry)) {
+      continue;
+    }
+    final isAdult =
+        entry.extra['isAdult'] == true || MidnightGate.isAdultName(entry.name);
+    if (isAdult && !adultEnabled) continue;
+    final canon =
+        (entry.extra['sqlCanon'] as String?)?.trim().isNotEmpty == true
+        ? entry.extra['sqlCanon'] as String
+        : (entry.extra['seedId'] as String?)?.trim().isNotEmpty == true
+        ? entry.extra['seedId'] as String
+        : adultSiteIdForUnifiedId(entry.id);
+    // 内置裸行/seed/sql 平行行推导区可能不同，候选去重只把
+    // 市场插件行单独算一份，其余同归一 id 只留第一条能播的行。
+    final zone = siteZoneOfEntry(entry) == 'plugin' ? 'plugin' : 'local';
+    final key = '$zone:$canon';
+    if (seen.add(key)) out.add(entry);
+  }
+  return out;
+}
+
 /// 取「随机推荐」的影片：成人站 + 随机影视站，混排打散。
 ///
 /// 站与条目都随机会让每次进首页不一样，靠的是 [random]（测试可注入固定种子）。
@@ -249,22 +287,17 @@ Future<List<MediaItem>> loadShuffleFilmItems({
   Duration overallTimeout = const Duration(seconds: 10),
 }) async {
   final rng = random ?? Random();
+  await MidnightGate.ensureLoaded();
   try {
-    await SourceRegistry.instance.load().timeout(
-      const Duration(seconds: 8),
-    );
+    await SourceRegistry.instance.load().timeout(const Duration(seconds: 8));
   } catch (_) {
     // 登记表装载慢就用已装载部分继续，不把整轨拖死。
   }
   final registry = SourceRegistry.instance;
-  final candidates = [
-    for (final entry in registry.custom)
-      if (entry.enabled &&
-          entry.extra['builtin'] != true &&
-          (entry.contentType == ContentType.video ||
-              entry.contentType == ContentType.mixed))
-        entry,
-  ];
+  final candidates = homeShuffleCandidateEntries(
+    registry.custom,
+    adultEnabled: MidnightGate.activated.value,
+  );
   // 网盘刮削视频混入推荐（12.89 用户令）：与站点推荐同轨
   // 混排打散、不单独开区；只推刮到的视频（文件夹/未识别/
   // 广告组不进），点开种条目直达详情播放不进网盘。刮削库
@@ -275,8 +308,8 @@ Future<List<MediaItem>> loadShuffleFilmItems({
       entry.extra['isAdult'] == true || MidnightGate.isAdultName(entry.name);
 
   final adult = MidnightGate.activated.value
-        ? (candidates.where(isAdult).toList()..shuffle(rng))
-        : <SourceEntry>[];
+      ? (candidates.where(isAdult).toList()..shuffle(rng))
+      : <SourceEntry>[];
   final normal = candidates.where((entry) => !isAdult(entry)).toList()
     ..shuffle(rng);
 
@@ -284,7 +317,6 @@ Future<List<MediaItem>> loadShuffleFilmItems({
   // 成人站最多混 2 个（用户要的是"混进来"，不是整屏成人）。
   picked.addAll(adult.take(2));
   picked.addAll(normal.take(extraStations));
-  if (picked.isEmpty) picked.addAll(candidates.take(extraStations));
 
   Future<List<MediaItem>> fetchOne(SourceEntry entry) async {
     try {
@@ -302,12 +334,15 @@ Future<List<MediaItem>> loadShuffleFilmItems({
         // 分类/标签 folder）不进推荐，先滤再取数，不占名额；
         // 不够就少推，不拿文件夹凑。
         return [
-          for (final item in page.items
-              .where((item) =>
-                  !item.isFolder &&
-                  item.id.isNotEmpty &&
-                  item.title.isNotEmpty)
-              .take(8))
+          for (final item
+              in page.items
+                  .where(
+                    (item) =>
+                        !item.isFolder &&
+                        item.id.isNotEmpty &&
+                        item.title.isNotEmpty,
+                  )
+                  .take(8))
             _shuffleItem(item, entry),
         ];
       }
@@ -363,7 +398,6 @@ MediaItem _shuffleItem(DramaSiteItem item, SourceEntry entry) => MediaItem(
   source: 'engine:${entry.id}',
 );
 
-
 /// 首页推荐混入的网盘刮削视频（12.89）：读刮削缓存组墙，
 /// 只取刮到成果的视频条目（非文件夹、带原文件名可直达），
 /// 成人分类在 18 开关关时不进。source 打 engine:cloud:<盘>，
@@ -397,9 +431,7 @@ List<MediaItem> filterRecommendByLoggedInDrives(
 Future<Set<String>> _loggedInProviderIds() async {
   try {
     final store = await CloudDriveFactory.credentialStore();
-    return store
-        .loggedInProviderIds(cloudDriveDisplayNames.keys)
-        .toSet();
+    return store.loggedInProviderIds(cloudDriveDisplayNames.keys).toSet();
   } catch (_) {
     return const {};
   }
@@ -409,8 +441,9 @@ Future<List<PanMediaWallEntry>> _loadScrapedPool() async {
   final loggedIn = await _loggedInProviderIds();
   if (loggedIn.isEmpty) return const [];
   final settings = await PanScrapeSettingsStore().load();
-  final records =
-      await PanScrapeAutoQueue.sharedCacheFor(settings).allRecords();
+  final records = await PanScrapeAutoQueue.sharedCacheFor(
+    settings,
+  ).allRecords();
   if (records.isEmpty) return const [];
   var latestAt = 0;
   for (final record in records.values) {
@@ -428,8 +461,13 @@ Future<List<PanMediaWallEntry>> _loadScrapedPool() async {
   final scope = loggedIn;
   final wall = buildPanMediaWall(records: records, providerScope: scope);
   const adultCategories = {
-    'coded', 'uncensored', 'fc2', 'domestic_adult',
-    'western', 'amateur', 'actress',
+    'coded',
+    'uncensored',
+    'fc2',
+    'domestic_adult',
+    'western',
+    'amateur',
+    'actress',
   };
   final seen = <String>{};
   final entries = [
@@ -470,9 +508,7 @@ Future<List<MediaItem>> loadScrapedRecommendItems({
     final pool = await _loadScrapedPool();
     if (pool.isEmpty) return const [];
     final sample = [...pool]..shuffle(rng ?? Random());
-    return [
-      for (final entry in sample.take(limit)) _scrapedMediaItem(entry),
-    ];
+    return [for (final entry in sample.take(limit)) _scrapedMediaItem(entry)];
   } catch (_) {
     return const [];
   }

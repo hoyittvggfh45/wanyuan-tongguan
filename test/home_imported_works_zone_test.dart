@@ -4,8 +4,12 @@ import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/services/midnight_gate.dart';
 import 'package:fqapp/widgets/home/home_imported_works_zone.dart';
 
-WhosLocalWork work(String id, String title, {String code = '', String playUrl = ''}) =>
-    WhosLocalWork(id: id, title: title, code: code, playUrl: playUrl);
+WhosLocalWork work(
+  String id,
+  String title, {
+  String code = '',
+  String playUrl = '',
+}) => WhosLocalWork(id: id, title: title, code: code, playUrl: playUrl);
 
 void main() {
   test('dedupeImportedWorks 同番号只留第一条、无番号按标题去重', () {
@@ -17,6 +21,14 @@ void main() {
       work('5', '丁', code: 'IPX-002'),
     ]);
     expect(rows.map((w) => w.id), ['1', '3', '5']);
+  });
+
+  test('homeImportedWorkItem 可进首页轮播且保留导入库路由标记', () {
+    final item = homeImportedWorkItem(work('42', '轮播作品', code: 'SSIS-042'));
+    expect(item.kind, 'film');
+    expect(item.source, 'imported:42');
+    expect(item.seriesId, '42');
+    expect(item.ep, 'SSIS-042');
   });
 
   test('importedWorkPreviewable 只认 http(s) 直链', () {

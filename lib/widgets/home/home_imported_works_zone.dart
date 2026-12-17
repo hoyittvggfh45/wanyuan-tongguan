@@ -60,6 +60,58 @@ List<WhosLocalWork> dedupeImportedWorks(List<WhosLocalWork> works) {
 bool importedWorkPreviewable(String playUrl) =>
     playUrl.startsWith('http://') || playUrl.startsWith('https://');
 
+/// 首页导入库共用取数：导入库段与首页轮播兜底读同一批作品。
+/// 18 未开、未导入或库不可用时回空，不让轮播绕过成人门禁。
+Future<List<WhosLocalWork>> loadHomeImportedWorks({
+  int limit = homeImportedWorksLimit,
+  WhosLocalLibrary? library,
+  Future<List<WhosLocalWork>> Function()? loader,
+}) async {
+  await MidnightGate.ensureLoaded();
+  if (!MidnightGate.activated.value) return const [];
+  final List<WhosLocalWork> rows;
+  if (loader != null) {
+    rows = await loader();
+  } else {
+    final localLibrary = library ?? WhosLocalLibrary.shared;
+    if (!await localLibrary.ensureLoaded()) return const [];
+    rows = await localLibrary.pageAsync(
+      category: whosLocalNewCategory,
+      page: 1,
+      pageSize: limit,
+    );
+  }
+  return dedupeImportedWorks(rows).take(limit).toList();
+}
+
+/// 导入库作品转首页轮播条目。`imported:` 前缀让首页点开时
+/// 回到演员库标准详情，不误进番茄详情。
+MediaItem homeImportedWorkItem(WhosLocalWork work) => MediaItem(
+  id: work.id,
+  title: work.displayTitle,
+  cover: work.cover,
+  author: '',
+  badge: '',
+  ep: work.code,
+  kind: 'film',
+  seriesId: work.id,
+  source: 'imported:${work.id}',
+);
+
+/// 打开导入库作品的标准详情（导入库段与首页轮播共用）。
+Future<void> openHomeImportedWork(
+  BuildContext context,
+  WhosLocalWork work,
+) async {
+  await openActressWorkDrama(
+    context,
+    drama: whosLocalToDrama(work, source: 'nvku'),
+    database: SqfliteActressDatabase.instance,
+    repository: XiuxianAppRepository.shared,
+    store: LocalStore.instance,
+  );
+}
+
 class _HomeImportedWorksZoneState extends State<HomeImportedWorksZone> {
   List<WhosLocalWork> _works = const [];
 
@@ -84,39 +136,18 @@ class _HomeImportedWorksZoneState extends State<HomeImportedWorksZone> {
 
   Future<void> _load() async {
     try {
-      await MidnightGate.ensureLoaded();
-      if (!MidnightGate.activated.value) return;
-      final List<WhosLocalWork> rows;
-      final loader = widget.loader;
-      if (loader != null) {
-        rows = await loader();
-      } else {
-        final library = widget.library ?? WhosLocalLibrary.shared;
-        if (!await library.ensureLoaded()) return;
-        rows = await library.pageAsync(
-          category: whosLocalNewCategory,
-          page: 1,
-          pageSize: homeImportedWorksLimit,
-        );
-      }
+      final rows = await loadHomeImportedWorks(
+        library: widget.library,
+        loader: widget.loader,
+      );
       if (!mounted) return;
-      setState(() {
-        _works = dedupeImportedWorks(rows).take(homeImportedWorksLimit).toList();
-      });
+      setState(() => _works = rows);
     } catch (_) {
       // 库坏/未导入静默不显示，不拖累首页其余区。
     }
   }
 
-  Future<void> _open(WhosLocalWork work) async {
-    await openActressWorkDrama(
-      context,
-      drama: whosLocalToDrama(work, source: 'nvku'),
-      database: SqfliteActressDatabase.instance,
-      repository: XiuxianAppRepository.shared,
-      store: LocalStore.instance,
-    );
-  }
+  Future<void> _open(WhosLocalWork work) => openHomeImportedWork(context, work);
 
   @override
   Widget build(BuildContext context) {
