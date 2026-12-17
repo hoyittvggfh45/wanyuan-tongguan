@@ -299,3 +299,38 @@ async fn get_prefers_a_usable_device_over_re_registering_an_empty_key_one() {
     assert!(!device.secret_key.is_empty());
     upstream.shutdown();
 }
+
+#[tokio::test]
+async fn get_on_empty_pool_registers_one_device_in_foreground() {
+    // 2026-12-17 user report: core drama/novel/comic/audio all dead.
+    // An empty pool used to register MIN_POOL_SIZE devices sequentially
+    // in the foreground (each with pacing sleeps and host timeouts)
+    // before handing anything out. One usable device must be enough;
+    // the rest refills in the background.
+    let upstream = MockUpstream::start(|recorded| match recorded.path.as_str() {
+        "/service/2/device_register/" => MockReply::json(serde_json::json!({
+            "device_id_str": "7276663560427471412",
+            "install_id_str": "7276663560427471000",
+        })),
+        "/reading/crypt/registerkey" => MockReply::json(serde_json::json!({
+            "data": { "key": REGISTERKEY_INPUT_B64 },
+        })),
+        _ => MockReply::status(200),
+    })
+    .await;
+    let dir = TempDir::new("pool-empty-get-one");
+    let pool = DevicePool::with_mock_origin(dir.join("device_pool.json"), upstream.origin.clone())
+        .await
+        .expect("pool");
+
+    let started = std::time::Instant::now();
+    let device = pool.get().await.expect("one usable device");
+    assert!(!device.secret_key.is_empty());
+    // One registration pays the 2s pacing sleep; five would pay 10s+.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(6),
+        "foreground get waited for the full top-up: {:?}",
+        started.elapsed()
+    );
+    upstream.shutdown();
+}

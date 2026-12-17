@@ -402,7 +402,9 @@ impl Registrar {
                 &self.target(&req_url),
                 &headers,
                 None,
-                None,
+                // Best-effort step: a filtered ichannel host must not add
+                // the transport's full 30s to every registration.
+                Some(std::time::Duration::from_secs(5)),
                 Some(API_BODY_LIMIT_BYTES),
             )
             .await;
@@ -451,7 +453,8 @@ impl Registrar {
                 &self.target(&req_url),
                 &[],
                 Some(body_json),
-                None,
+                // Best-effort step, same reasoning as app_alert_check.
+                Some(std::time::Duration::from_secs(5)),
                 Some(API_BODY_LIMIT_BYTES),
             )
             .await;
@@ -474,16 +477,27 @@ impl Registrar {
         ];
         parts.sort();
         let param_string = parts.join("&");
-        let req_url =
-            format!("https://reading.snssdk.com/reading/crypt/registerkey?{param_string}");
 
         let post_json =
             serde_json::to_vec(&json!({ "content": content })).map_err(|e| e.to_string())?;
         let compressed = gzip(&post_json);
         let sig_headers = self.sign.generate_headers(&param_string, Some(&compressed));
 
+        // reading.snssdk.com alone is the same single-host trap as
+        // log.snssdk.com in device_register: where snssdk is filtered,
+        // registration "succeeds" with an empty secret key and every
+        // core section fails to decrypt (2026-12-17 user report: drama/
+        // novel/comic/audio all dead). The fqnovel api5 hosts serve the
+        // same /reading/... tree, so fall back to them; signature
+        // headers cover the query string only and carry over unchanged.
+        const REGISTER_KEY_HOSTS: [&str; 3] = [
+            "reading.snssdk.com",
+            "api5-normal-sinfonlineb.fqnovel.com",
+            "api5-normal-sinfonlinea.fqnovel.com",
+        ];
         let mut last_err = String::new();
-        for _attempt in 0..3 {
+        for host in REGISTER_KEY_HOSTS {
+            let req_url = format!("https://{host}/reading/crypt/registerkey?{param_string}");
             let mut headers = vec![
                 ("User-Agent".to_string(), "com.dragon.read".to_string()),
                 ("Content-Encoding".to_string(), "gzip".to_string()),
@@ -500,7 +514,9 @@ impl Registrar {
                     &self.target(&req_url),
                     &headers,
                     Some(compressed.clone()),
-                    None,
+                    // Per-host budget: a filtered host must not eat the
+                    // transport's full 30s before the fallback is tried.
+                    Some(std::time::Duration::from_secs(10)),
                     Some(API_BODY_LIMIT_BYTES),
                 )
                 .await

@@ -333,8 +333,16 @@ impl DevicePool {
         };
         let mut refill_err = None;
         if empty {
-            // Nothing to hand out: this caller waits for at least one device.
-            refill_err = self.check_and_refill().await.err();
+            // Nothing to hand out: this caller waits for ONE device, not
+            // the whole MIN_POOL_SIZE top-up. Registration is several
+            // round trips plus pacing sleeps, and on a network where a
+            // registration host is filtered each attempt can burn its
+            // full timeout - five sequential registrations in the
+            // foreground made every core section (drama/novel/comic/
+            // audio share this pool) hang or fail together
+            // (2026-12-17 user report). The rest refills in background.
+            refill_err = self.check_and_refill_capped(1).await.err();
+            self.schedule_refill();
         } else if below_min {
             self.schedule_refill();
         }
@@ -642,7 +650,8 @@ impl DevicePool {
             .min(MAX_POOL_SIZE.saturating_sub(s.devices.len()))
     }
 
-    async fn check_and_refill(&self) -> Result<(), String> {
+    /// Foreground refill capped at `cap` registrations; see `get()`.
+    async fn check_and_refill_capped(&self, cap: usize) -> Result<(), String> {
         // The need check happens before `maintenance_lock` is taken: a healthy
         // pool must not queue behind a slow registration. The count is checked
         // again under the lock because another maintenance path may have
@@ -651,7 +660,7 @@ impl DevicePool {
             return Ok(());
         }
         let _maintenance = self.maintenance_lock.lock().await;
-        self.refill_to_min().await
+        self.refill_to_min_capped(cap).await
     }
 
     /// Queues a top-up while the caller keeps using the device it has.
@@ -675,7 +684,11 @@ impl DevicePool {
     /// Registers devices until the pool reaches `MIN_POOL_SIZE`. Callers must
     /// hold `maintenance_lock`.
     async fn refill_to_min(&self) -> Result<(), String> {
-        let need = self.missing_devices().await;
+        self.refill_to_min_capped(usize::MAX).await
+    }
+
+    async fn refill_to_min_capped(&self, cap: usize) -> Result<(), String> {
+        let need = self.missing_devices().await.min(cap);
         if need == 0 {
             return Ok(());
         }
