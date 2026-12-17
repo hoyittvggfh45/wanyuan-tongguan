@@ -425,6 +425,14 @@ async fn fetch_playback_door(
 /// remaining doors never got a chance. A business rejection, a
 /// payload-less success envelope and an unparseable body are all this
 /// door declining: `Failed`, and the ladder walks on.
+///
+/// A decided codec rejection is a payload, not a decline: the phoenix
+/// `video_info_list_map` shape carries no `video_model`, so it never
+/// lands in `parsed.models`, and its bytevc2-only tiers have no
+/// *compatible* URL either. Judging it payload-less made every door
+/// "fail" and downgraded the terminal 该视频暂不支持播放 to the
+/// generic chain-failure message. The extraction verdict is therefore
+/// payload evidence alongside the model/compatible-URL checks.
 fn classify_playback_door_body(
     raw: Vec<u8>,
     video_id: &str,
@@ -452,6 +460,7 @@ fn classify_playback_door_body(
         return PlaybackDoorOutcome::Failed;
     }
     let has_payload = !parsed.models.is_empty()
+        || extract_parsed_video_url(&parsed).is_terminal()
         || parsed
             .root
             .get("data")

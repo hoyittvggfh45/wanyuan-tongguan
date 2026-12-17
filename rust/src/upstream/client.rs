@@ -87,6 +87,22 @@ pub(crate) fn fqnovel_sibling_urls(url: &str) -> Vec<String> {
         .collect()
 }
 
+/// `url` with only its host taken from `sibling_url`; path and query
+/// stay the caller's. A retry must swap the host onto the attempt it
+/// just rebuilt, never replay the first attempt's whole signed URL:
+/// the v5 playback signer re-signs per attempt (fresh `_rticket` and
+/// envelope), and D8's whole-URL replacement silently discarded that
+/// re-signing, sending the identical signed query twice.
+fn with_sibling_host(url: &str, sibling_url: &str) -> String {
+    let (Ok(mut parsed), Ok(sibling)) = (url::Url::parse(url), url::Url::parse(sibling_url)) else {
+        return url.to_string();
+    };
+    if parsed.set_host(sibling.host_str()).is_err() {
+        return url.to_string();
+    }
+    parsed.to_string()
+}
+
 #[derive(Debug, Clone)]
 pub enum ClientError {
     /// A definite auth rejection: triggers device replacement.
@@ -229,7 +245,7 @@ impl UpstreamClient {
                 .await
             {
                 Err(err @ ClientError::Transient { .. }) if !siblings.is_empty() => {
-                    current.url = siblings.remove(0);
+                    current.url = with_sibling_host(&current.url, &siblings.remove(0));
                     if !super::budget::retry_pause(TRANSIENT_BACKOFF).await {
                         return Err(err);
                     }
@@ -331,8 +347,12 @@ impl UpstreamClient {
         // retry. A network-dead single host (the novel/comic content
         // endpoints hardcode one) then fails over to the next host in
         // the same cluster instead of burning every retry on the dead
-        // host. The mock-origin rewrite happens inside do_resp, after
-        // this swap, so offline tests are unaffected.
+        // host. Only the host is swapped onto the freshly built
+        // attempt (see with_sibling_host): request_for_attempt
+        // re-signs per attempt, and replaying the first attempt's
+        // signed URL would discard that. The mock-origin rewrite
+        // happens inside do_resp, after this swap, so offline tests
+        // are unaffected.
         let mut siblings: Vec<String> = Vec::new();
         let mut sibling_url: Option<String> = None;
         loop {
@@ -340,8 +360,8 @@ impl UpstreamClient {
             if attempt == 0 {
                 siblings = fqnovel_sibling_urls(&req.url);
             }
-            if let Some(url) = &sibling_url {
-                req.url = url.clone();
+            if let Some(sibling) = &sibling_url {
+                req.url = with_sibling_host(&req.url, sibling);
             }
             match self.do_resp(&req, body_limit, auth_is_device_failure).await {
                 Err(err @ ClientError::Transient { retry_after, .. })
@@ -536,7 +556,10 @@ pub fn substitute_device(raw_url: &str, dev: &Device) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{fqnovel_sibling_urls, parse_retry_after, substitute_device, RETRY_AFTER_CAP};
+    use super::{
+        fqnovel_sibling_urls, parse_retry_after, substitute_device, with_sibling_host,
+        RETRY_AFTER_CAP,
+    };
     use crate::device::Device;
     use std::time::Duration;
 
@@ -648,5 +671,22 @@ mod tests {
         ] {
             assert!(fqnovel_sibling_urls(url).is_empty(), "{url}");
         }
+    }
+
+    #[test]
+    fn sibling_retry_swaps_only_the_host_onto_the_fresh_attempt() {
+        // The retry attempt is re-signed (fresh _rticket); swapping in
+        // the first attempt's whole sibling URL replayed its signed
+        // query verbatim. Only the host may come from the sibling.
+        let fresh = "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1?aid=8662&_rticket=2000";
+        let first_attempt_sibling = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1?aid=8662&_rticket=1000";
+        assert_eq!(
+            with_sibling_host(fresh, first_attempt_sibling),
+            "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1?aid=8662&_rticket=2000"
+        );
+        assert_eq!(
+            with_sibling_host("not a url", first_attempt_sibling),
+            "not a url"
+        );
     }
 }

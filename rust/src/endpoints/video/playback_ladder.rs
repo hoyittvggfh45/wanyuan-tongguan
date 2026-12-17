@@ -87,3 +87,30 @@ fn door_body_without_video_payload_is_a_failure_not_a_success() {
         PlaybackDoorOutcome::Body(with_payload)
     );
 }
+
+#[test]
+fn door_body_with_decided_codec_rejection_is_a_payload_not_a_failure() {
+    // The phoenix shape carries no video_model, and a bytevc2-only
+    // tier list has no compatible URL: D5 judged it payload-less, so
+    // every door "failed" and the terminal codec rejection surfaced
+    // as the generic chain-failure message instead of
+    // 该视频暂不支持播放.
+    let rejected = br#"{"data":{"video_info_list_map":{"vid-9":[
+        {"play_info_list":[{"main_url":"https://cdn.example/v.mp4","codec_type":"bytevc2"}]}
+    ]}}}"#
+        .to_vec();
+    assert_eq!(
+        classify_playback_door_body(rejected.clone(), "vid-9", "v5"),
+        PlaybackDoorOutcome::Body(rejected)
+    );
+    // The same shape with no tiers at all is still payload-less and
+    // must keep walking the ladder.
+    let empty = br#"{"data":{"video_info_list_map":{"vid-9":[
+        {"play_info_list":[]}
+    ]}}}"#
+        .to_vec();
+    assert_eq!(
+        classify_playback_door_body(empty, "vid-9", "v5"),
+        PlaybackDoorOutcome::Failed
+    );
+}
