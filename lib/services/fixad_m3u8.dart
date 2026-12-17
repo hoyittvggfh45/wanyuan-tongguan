@@ -10,7 +10,7 @@ import 'fixad_algorithm.dart';
 import 'local_media_proxy.dart';
 
 /// 智能去广告开关（FIXAD）：全局单布尔，键名与 DS 侧 Pref 键
-/// 逐字一致（`m3u8FixAd`），**默认关**。规则全内置于
+/// 逐字一致（`m3u8FixAd`），**默认开**（2026-12-17 用户报每个视频都有广告字幕：本地库 m3u8 贴片广告段烧在画面里，默认关等于没去广告；用户显式关过才关）。规则全内置于
 /// [fixAdM3u8Ai] 的 Dart 移植（指纹表硬编码），无远程下发、
 /// 无用户可编辑规则、无分站开关——与交接口径一致。
 /// 形态照本树 AdBlockPreference：SharedPreferences 持久化 +
@@ -21,12 +21,12 @@ class FixAdPreference {
   static const String enabledKey = 'm3u8FixAd';
 
   static final ValueNotifier<bool> enabledListenable = ValueNotifier<bool>(
-    false,
+    true,
   );
 
   static Future<bool> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final value = prefs.getBool(enabledKey) ?? false;
+    final value = prefs.getBool(enabledKey) ?? true;
     enabledListenable.value = value;
     return value;
   }
@@ -152,6 +152,7 @@ class FixAdService {
         !(url.startsWith('http://') || url.startsWith('https://'))) {
       req.response.statusCode = 400;
       req.response.write('bad url');
+      await req.response.close();
       return;
     }
     Map<String, String> headers;
@@ -162,7 +163,7 @@ class FixAdService {
     }
     // 非 GET（HEAD 等）不跑清洗，直接透传
     if (req.method != 'GET') {
-      _redirectPassthrough(req, url, headers, passthroughUrlFor);
+      await _redirectPassthrough(req, url, headers, passthroughUrlFor);
       return;
     }
 
@@ -200,7 +201,7 @@ class FixAdService {
       await _writeM3u8(req, out);
     } catch (e) {
       debugPrint('[fixad] degrade to passthrough: $e');
-      _redirectPassthrough(req, url, headers, passthroughUrlFor);
+      await _redirectPassthrough(req, url, headers, passthroughUrlFor);
     }
   }
 
@@ -241,18 +242,19 @@ class FixAdService {
       )
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
     req.response.write(body);
+    await req.response.close();
   }
 
   /// 302 到本机代理透传（路由闸）；透传地址拿不到时退而 302 到
   /// 原始地址本身（播放器直连上游，带广告但能播）。
-  void _redirectPassthrough(
+  Future<void> _redirectPassthrough(
     HttpRequest req,
     String url,
     Map<String, String> headers,
     String? Function(String url, Map<String, String> headers) passthroughUrlFor,
-  ) {
+  ) async {
     final target = passthroughUrlFor(url, headers) ?? url;
-    req.response.redirect(Uri.parse(target), status: 302);
+    await req.response.redirect(Uri.parse(target), status: 302);
   }
 
   static Map<String, String> _parseHeaders(String raw) {
@@ -318,6 +320,35 @@ class FixAdService {
     for (final variant in source.variants) {
       final variantRaw = _wrappedRaw[variant.url];
       if (variantRaw != null) _bypassOnce.add(variantRaw);
+    }
+  }
+
+  /// 单地址收口（演员库/挂载库内嵌起播用）：此前这两面绕过
+  /// EpisodeSourceCache、直链原样递播放器，本地库 m3u8 的贴片
+  /// 广告段（棋牌广告+「下一个旋转手」烧字）每部都在。守卫与
+  /// [applyToSource] 同口径，不命中原样回地址，绝不挡起播。
+  Future<String> applyToUrl(String url, Map<String, String> headers) async {
+    try {
+      if (!await FixAdPreference.load()) return url;
+      if (!url.startsWith('http')) return url;
+      final uri = Uri.tryParse(url);
+      if (uri == null) return url;
+      if (uri.host == '127.0.0.1' || uri.host == 'localhost') return url;
+      if (!isM3u8Url(url)) return url;
+      if (_bypassOnce.remove(url)) return url;
+      final proxy = LocalMediaProxy.instance;
+      if (!await proxy.ensureStarted()) return url;
+      final port = proxy.port;
+      if (port == null) return url;
+      final wrapped = buildFixAdUrl(url, headers, port);
+      _wrappedRaw[wrapped] = url;
+      while (_wrappedRaw.length > 64) {
+        _wrappedRaw.remove(_wrappedRaw.keys.first);
+      }
+      return wrapped;
+    } catch (e) {
+      debugPrint('[fixad] applyToUrl skipped: $e');
+      return url;
     }
   }
 

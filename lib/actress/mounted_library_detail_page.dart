@@ -41,6 +41,7 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart' show Chapter;
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../services/library_store.dart' show LibraryStore;
+import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/play_route_save.dart' show PlayRouteRecord;
@@ -645,8 +646,8 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       return;
     }
     if (!mounted) return;
-    var url = plan.url;
-    if (plan.headers.isNotEmpty) {
+    var url = await FixAdService.instance.applyToUrl(plan.url, plan.headers);
+    if (url == plan.url && plan.headers.isNotEmpty) {
       url = await LocalMediaProxy.instance.register(
         targetUrl: plan.url,
         headers: plan.headers,

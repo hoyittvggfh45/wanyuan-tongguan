@@ -23,6 +23,7 @@ import '../services/drama_playback.dart' show DramaPlaySource;
 import '../services/episode_source_cache.dart' show EpisodeSource;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
+import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/play_route_save.dart';
@@ -804,7 +805,13 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _Line(id: 'local-by-code', label: '本地', resolver: _resolveLocalByCode),
       );
     }
+    // 本地直链在场不后台搜在线（2026-12-17 本地优先）：在线线
+    // 只留 resolver 作播死换线备选，免得被墙站点白搜白报错。
+    final hasLocalDirect = _lines.any(
+      (line) => line.id.startsWith('local-') && line.target != null,
+    );
     for (final line in _lines) {
+      if (hasLocalDirect && !line.id.startsWith('local-')) continue;
       if (line.resolver != null && line.status == _LineStatus.searching) {
         unawaited(_runLineSearch(line));
       }
@@ -2187,15 +2194,17 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 胜出。总闸到点时已有候选就用候选。
     final savedRoute = _savedRoute;
     int tierOf(_Line line) {
-      // 保存的实际链接最高层：打开直接播它，不等在线搜索。
-      if (line.id.startsWith('saved:')) return -1;
+      // 本地优先（2026-12-17 用户令本地播放线路优先、在线被墙
+      // 不报错）：本地直链恒最高层，保存的在线链接次之——此前
+      // 保存线 -1 压过本地，在线被机器人验证拦就报错给用户看。
       if (line.id.startsWith('local-')) return 0;
+      if (line.id.startsWith('saved:')) return 1;
       if (savedRoute != null &&
           normalizePlayRouteId(line.id) == savedRoute.routeId) {
-        return 1;
+        return 2;
       }
-      if (line.id.startsWith(_cacheLinePrefix)) return 2;
-      return 3;
+      if (line.id.startsWith(_cacheLinePrefix)) return 3;
+      return 4;
     }
 
     final remaining = <int, int>{};
@@ -2296,13 +2305,20 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       // 可播线路」；全部线都探空（确实没有）才报暂无。
       // 海报播放键即重试入口（失败线会重搜，见 _playBest
       // 开头）。
+      // 在线被墙不报错（2026-12-17 用户令）：失败原因只认本地/
+      // 保存线，在线站人机校验之类不许上屏吓用户。
       final failed = _lines
-          .where((line) => line.status == _LineStatus.failed)
+          .where(
+            (line) =>
+                line.status == _LineStatus.failed &&
+                (line.id.startsWith('local-') ||
+                    line.id.startsWith('saved:')),
+          )
           .toList();
       setState(() {
         _playError = failed.isNotEmpty
             ? '线路查找失败：${failed.first.note}，点播放键重试'
-            : '暂无可播线路';
+            : '暂无可播线路，点播放键重试';
       });
       return;
     }
@@ -2365,6 +2381,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final prep =
         widget.playUrlPrep ??
         (String url, Map<String, String> headers) async {
+          // 去广告收口（2026-12-17 用户报每个视频都有广告字幕）：
+          // 本地库 m3u8 贴片广告段此前直链原样播、从没过清洗；
+          // m3u8 先包 /fixad（请求头随包带），非 m3u8 带头走代理。
+          final cleaned = await FixAdService.instance.applyToUrl(url, headers);
+          if (cleaned != url) return cleaned;
           if (headers.isEmpty) return url;
           return LocalMediaProxy.instance.register(
             targetUrl: url,

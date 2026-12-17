@@ -96,7 +96,7 @@ Future<void> _until(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('全线查找失败报失败原因、不冒充暂无可播线路', (tester) async {
+  testWidgets('全线查找失败不报在线被墙原因、只报暂无可播线路', (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(420, 2600);
     tester.view.devicePixelRatio = 1.0;
@@ -129,15 +129,15 @@ void main() {
       ),
     );
 
-    // 竞速全灭后：文案是「线路查找失败…点播放键重试」，
-    // 不是「暂无可播线路」（那是全部探空才用的）。
+    // 竞速全灭后（2026-12-17 本地优先令）：在线被墙原因不上屏，
+    // 只报「暂无可播线路，点播放键重试」。
     await _until(
       tester,
-      () => find.textContaining('线路查找失败').evaluate().isNotEmpty,
+      () => find.textContaining('暂无可播线路').evaluate().isNotEmpty,
       rounds: 120,
     );
-    expect(find.textContaining('线路查找失败'), findsWidgets);
-    expect(find.text('暂无可播线路'), findsNothing);
+    expect(find.textContaining('暂无可播线路'), findsWidgets);
+    expect(find.textContaining('线路查找失败'), findsNothing);
     expect(
       player.calls.any((c) => c.startsWith('create:')),
       isFalse,

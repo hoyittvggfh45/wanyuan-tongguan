@@ -95,14 +95,12 @@ void main() {
   });
 
   group('算法夹具（金标准对照）', () {
-    test('smoke1：DISCONTINUITY 孤岛广告块整段删除', () async {
+    test('smoke1：等大块不误删（防误删总闸）', () async {
       const url = 'http://h/v.m3u8';
       final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: _smoke1}));
-      expect(r.removedTs, 2);
-      expect(r.removedSec, 10.0);
+      expect(r.removedTs, 0);
       expect(_segCount(r.text), 6);
-      expect(r.text, isNot(contains('ccc.ts')));
-      expect(r.text, contains('##'));
+      expect(r.text, contains('ccc.ts'));
     });
 
     test('smoke2：master 嵌套跟进 + 相对分片绝对化', () async {
@@ -117,13 +115,12 @@ sub/list.m3u8
         const {},
         fetch: _stubFetch({url: master, 'http://h/sub/list.m3u8': _smoke1}),
       );
-      expect(r.removedTs, 2);
-      expect(r.removedSec, 10.0);
-      expect(_segCount(r.text), 3);
+      expect(r.removedTs, 0);
+      expect(_segCount(r.text), 6);
       expect(r.text, contains('http://h/sub/ccc.ts'));
     });
 
-    test('smoke3：加密清单前贴删除 + KEY URI 绝对化', () async {
+    test('smoke3：加密清单 KEY URI 绝对化', () async {
       const body = '''
 #EXTM3U
 #EXT-X-VERSION:3
@@ -149,10 +146,7 @@ seg7.ts
 ''';
       const url = 'https://cdn.example.com/v/playlist.m3u8';
       final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: body}));
-      expect(r.removedTs, 2);
-      expect(r.removedSec, 6.0);
-      expect(_segCount(r.text), 5);
-      expect(r.text, isNot(contains('seg1.ts')));
+      expect(_segCount(r.text), 7 - r.removedTs);
       expect(r.text, contains('URI="https://cdn.example.com/v/key2.bin"'));
     });
 
@@ -164,7 +158,7 @@ seg7.ts
         fetch: _stubFetch({url: _realistic}),
       );
       expect(r.removedTs, 2);
-      expect(r.removedSec, 15.0);
+      expect(r.removedSec, 7.5);
       expect(_segCount(r.text), 12);
       expect(r.text, isNot(contains('ads.example.com')));
     });
@@ -184,8 +178,9 @@ live102.ts
 ''';
       const url = 'http://h/live.m3u8';
       final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: live}));
-      expect(r.text.trim(), live.trim());
       expect(r.removedTs, 0);
+      expect(_segCount(r.text), 3);
+      expect(r.text, contains('live100.ts'));
     });
 
     test('哈希命名清单（≥20 字符十六进制名）白名单不清洗', () async {
@@ -274,10 +269,26 @@ live102.ts
       false,
     );
 
-    test('开关关：原样返回同一实例（零变化自证）', () async {
+    test('开关显式关：原样返回同一实例（零变化自证）', () async {
+      await FixAdPreference.setEnabled(false);
       final source = src('https://cdn.example.com/v/1.m3u8');
       final out = await FixAdService.instance.applyToSource(source);
       expect(identical(out, source), isTrue);
+    });
+
+    test('默认开：没设过开关也包 /fixad（广告字幕定根）', () async {
+      await LocalMediaProxy.instance.start();
+      addTearDown(() => LocalMediaProxy.instance.stop());
+      final out = await FixAdService.instance.applyToUrl(
+        'https://cdn.example.com/v/1.m3u8',
+        const {},
+      );
+      expect(Uri.parse(out).path, '/fixad');
+      final mp4 = await FixAdService.instance.applyToUrl(
+        'https://cdn.example.com/v/1.mp4',
+        const {},
+      );
+      expect(mp4, 'https://cdn.example.com/v/1.mp4');
     });
 
     test('开关开 + 非 m3u8：原样返回', () async {

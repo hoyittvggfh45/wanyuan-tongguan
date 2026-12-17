@@ -314,13 +314,15 @@ tl = 0;
 if (tl > 0) {
 // 302 探针：广告首段若跳转回正片同源地址，说明差异判定误伤，
 // 整级回滚。读不到 Location（跟随关）即按未命中处理。
-final data = await fetch(
-adUrls[0],
-headers,
-followRedirects: false,
-);
+// 探针取不到（被墙/超时）不许拖垮整级清洗：按未命中处理。
+({int statusCode, Map<String, String> headers, String body})? data;
+try {
+data = await fetch(adUrls[0], headers, followRedirects: false);
+} catch (_) {
+data = null;
+}
 String? sLoc;
-for (final entry in data.headers.entries) {
+for (final entry in (data?.headers ?? const <String, String>{}).entries) {
 if (entry.key.toLowerCase() == 'location') {
 sLoc = entry.value;
 break;
@@ -345,7 +347,7 @@ var adCount = adUrls.length;
 
 if (adCount < 1) {
 logs.add('----处理时间广告----');
-ss = await _durationStage(ss, logs);
+ss = _durationStage(ss, logs);
 }
 
 // ：前置逻辑未剔除任何广告时触发
@@ -666,6 +668,18 @@ if (targetMatch!= null) {
 targetDuration = double.parse(targetMatch.group(1)!);
 }
 
+// 防误删总闸（2026-12-17 广告字幕定根：原 SSAI 规则把等大块
+// 逐个判广告、正片删掉大半）：只删少数派短块——块分片数不超过
+// 最大块一半、总时长 ≤90 秒，且累计删除不超过全清单 35%。
+final blockScans = [
+for (final seg in segmentsRaw) scanSeg(_segLinesOf(seg)),
+];
+final maxBlockTs = blockScans.fold<int>(
+0,
+(a, b) => b.numTs > a ? b.numTs : a,
+);
+final totalTs = blockScans.fold<int>(0, (a, b) => a + b.numTs);
+var removedTsSoFar = 0;
 for (var idx = 0; idx < segmentsRaw.length; idx++) {
 final segLines = _segLinesOf(segmentsRaw[idx]);
 if (segLines.isEmpty) continue;
@@ -675,14 +689,22 @@ ssaiNewSegments.add(segLines.join('\n'));
 continue;
 }
 var isAd = false;
+final blockDur = scan.durations.fold<double>(0, (a, b) => a + b);
+final minorityShort =
+scan.numTs * 2 <= maxBlockTs &&
+blockDur <= 90 &&
+totalTs > 0 &&
+(removedTsSoFar + scan.numTs) / totalTs <= 0.35;
 final lastDur = scan.durations.isEmpty
 ? null
 : scan.durations[scan.durations.length - 1];
 // 尾段时长明显小于 Target Duration
 // （容差 0.1s），且绝对排除最后一个区块（正片片尾正常带碎片）
-if (lastDur!= null &&
+if (minorityShort &&
+lastDur!= null &&
 lastDur < targetDuration - 0.1 &&
 idx!= segmentsRaw.length - 1) {
+removedTsSoFar += scan.numTs;
 logs.add(
 '精准拦截 SSAI 广告区块 -> 切片数: ${scan.numTs} | 尾部暴露残破时长: ${lastDur}s',
 );

@@ -58,7 +58,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
   bool _dohEnabled = true;
 
   /// 智能去广告（FIXAD）开关的页面态：与播放器菜单写同一个 Pref
-  /// （m3u8FixAd，默认关），进页加载落盘值。
+  /// （m3u8FixAd，默认开），进页加载落盘值。
   bool _fixAdEnabled = false;
 
   /// Device-pool size reported by `/health`; null until the first answer.
