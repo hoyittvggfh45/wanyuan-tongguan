@@ -51,7 +51,12 @@ class _FakeExec implements SiteLibrarySqlExecutor {
       }
       return [data.manifest];
     }
-    if (sql.contains('FROM station_code')) return data.codes;
+    if (sql.contains('FROM station_code')) {
+      if (data.omitCodeTable) {
+        throw StateError('no such table: station_code');
+      }
+      return data.codes;
+    }
     if (sql.contains('FROM stations')) return data.stations;
     return [];
   }
@@ -66,6 +71,7 @@ class _FixtureData {
     this.badSignature = false,
     this.omitAssetsTable = false,
     this.omitManifestVersionColumns = false,
+    this.omitCodeTable = false,
   }) {
     final demoCode = "# demo spider\nprint('hi')\n";
     final m3uCode = '#EXTM3U\n#EXTINF:-1,台一\nhttp://x/1.m3u8\n';
@@ -114,7 +120,7 @@ class _FixtureData {
       },
     ];
     stations = allStations.take(stationCount).toList();
-    codes = allCodes.take(stationCount).toList();
+    codes = omitCodeTable ? [] : allCodes.take(stationCount).toList();
     assets = omitAssetsTable
         ? []
         : [
@@ -168,6 +174,7 @@ class _FixtureData {
   final bool badSignature;
   final bool omitAssetsTable;
   final bool omitManifestVersionColumns;
+  final bool omitCodeTable;
   late final List<Map<String, Object?>> stations;
   late final List<Map<String, Object?>> codes;
   late final List<Map<String, Object?>> assets;
@@ -351,5 +358,18 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(await ImportFailureStore.read(), isNull);
+  });
+
+  test('缺 station_code 整表：容忍装载成功', () async {
+    final slim = _FakeExec(_FixtureData(omitCodeTable: true));
+    var importRuns = 0;
+    final service = makeService(
+      readFactory: (_) async => slim,
+      importFactory: writingFactory(slim, () => importRuns++),
+    );
+    await service.ensureBundledSiteLibraryLoaded();
+    expect(importRuns, 1);
+    expect(service.imported, isTrue);
+    expect(service.stations, hasLength(2));
   });
 }

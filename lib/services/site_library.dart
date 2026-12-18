@@ -510,13 +510,114 @@ final _insertHeadPattern = RegExp(
 );
 
 /// 解析一条 INSERT ... VALUES 语句尾部的元组列：从 [start]
-/// （第一个 '(' 处）起逐个读 (...)，字面量只认字符串（'' 转
-/// 义）/NULL/数字——站点库转储由自家生成器产出，形态封闭；
-/// 认不出的字面量抛 FormatException，由调用方按「文件可能
-/// 被改过」拒掉整份。
+/// （第一个 '(' 处）起逐个读 (...)，字面量认字符串（'' 转
+/// 义）/NULL/数字，以及生成器把代码文本换行编码成的
+/// replace('...\\n...','\\n',char(10)) 表达式（随包库 271 行
+/// code_text 是这形态——此前解析器不认 replace，直读兜底
+/// 对真随包库恒抛「字面量认不出」，sqflite 导入一失败就
+/// 无路可走、整页「内置站点装载失败」，2026-12-18 截图
+/// 定根）。认不出的字面量抛 FormatException，由调用方按
+/// 「文件可能被改过」拒掉整份。
 List<List<Object?>> _parseSqlValueTuples(String text, int start) {
   final tuples = <List<Object?>>[];
   var i = start;
+
+  void skipWs() {
+    while (i < text.length &&
+        (text[i] == ' ' ||
+            text[i] == '\t' ||
+            text[i] == '\n' ||
+            text[i] == '\r')) {
+      i++;
+    }
+  }
+
+  String parseString() {
+    // 调用方保证 text[i] 是起始引号。快路：indexOf 找下一个
+    // 引号整段 substring，只有 '' 转义处分段拼接。
+    i++;
+    final buffer = StringBuffer();
+    while (true) {
+      final q = text.indexOf("'", i);
+      if (q < 0) throw const FormatException('VALUES 字符串未闭合');
+      if (q + 1 < text.length && text[q + 1] == "'") {
+        buffer.write(text.substring(i, q));
+        buffer.write("'");
+        i = q + 2;
+        continue;
+      }
+      buffer.write(text.substring(i, q));
+      i = q + 1;
+      return buffer.toString();
+    }
+  }
+
+  Object? parseValue() {
+    skipWs();
+    if (i >= text.length) throw const FormatException('VALUES 元组未闭合');
+    final ch = text[i];
+    if (ch == "'") return parseString();
+    // 标识符：NULL / replace(...) / char(...)。
+    final idMatch = RegExp(r'[A-Za-z_][A-Za-z0-9_]*').matchAsPrefix(text, i);
+    if (idMatch != null) {
+      final name = idMatch.group(0)!.toLowerCase();
+      i = idMatch.end;
+      if (name == 'null') return null;
+      skipWs();
+      if (i >= text.length || text[i] != '(') {
+        throw FormatException('VALUES 字面量认不出：$name');
+      }
+      i++;
+      final args = <Object?>[];
+      while (true) {
+        skipWs();
+        if (i < text.length && text[i] == ')') {
+          i++;
+          break;
+        }
+        args.add(parseValue());
+        skipWs();
+        if (i < text.length && text[i] == ',') {
+          i++;
+          continue;
+        }
+        if (i < text.length && text[i] == ')') {
+          i++;
+          break;
+        }
+        throw FormatException('VALUES 函数参数分隔符不对（偏移 $i）');
+      }
+      if (name == 'replace' && args.length == 3) {
+        final src = args[0];
+        if (src == null) return null;
+        return '$src'.replaceAll('${args[1] ?? ''}', '${args[2] ?? ''}');
+      }
+      if (name == 'char') {
+        return String.fromCharCodes([
+          for (final a in args)
+            if (a is num) a.toInt(),
+        ]);
+      }
+      throw FormatException('VALUES 字面量认不出：$name(...)');
+    }
+    // 数字裸字面量：读到分隔符为止。
+    final begin = i;
+    while (i < text.length && text[i] != ',' && text[i] != ')') {
+      i++;
+    }
+    final token = text.substring(begin, i).trim();
+    if (token.isEmpty) {
+      throw FormatException('VALUES 出现空字面量（偏移 $begin）');
+    }
+    final asInt = int.tryParse(token);
+    if (asInt != null) return asInt;
+    final asDouble = double.tryParse(token);
+    if (asDouble == null) {
+      throw FormatException('VALUES 字面量认不出：$token');
+    }
+    return asDouble;
+  }
+
   while (i < text.length) {
     final c = text[i];
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',') {
@@ -530,85 +631,20 @@ List<List<Object?>> _parseSqlValueTuples(String text, int start) {
     i++;
     final row = <Object?>[];
     while (true) {
-      // 跳过元组内空白。
-      while (i < text.length &&
-          (text[i] == ' ' ||
-              text[i] == '\t' ||
-              text[i] == '\n' ||
-              text[i] == '\r')) {
-        i++;
-      }
+      skipWs();
       if (i >= text.length) {
         throw const FormatException('VALUES 元组未闭合');
       }
-      final ch = text[i];
-      if (ch == "'") {
-        i++;
-        // 快路（2026-12-05 加载优化）：字符串字面量是大头
-        // （code_text 动辄几十 KB），逐字写 StringBuffer 在
-        // 45MB 转储上要几秒。改用 indexOf 找下一个引号、整段
-        // substring 拷贝；只有 '' 转义处才分段拼接，语义与逐
-        // 字版逐字一致（无引号/以 '' 结尾等边界同判）。
-        final buffer = StringBuffer();
-        var closed = false;
-        while (true) {
-          final q = text.indexOf("'", i);
-          if (q < 0) break; // 没有闭合引号：closed 保持 false，下方抛错
-          if (q + 1 < text.length && text[q + 1] == "'") {
-            buffer.write(text.substring(i, q));
-            buffer.write("'");
-            i = q + 2;
-            continue;
-          }
-          buffer.write(text.substring(i, q));
-          i = q + 1;
-          closed = true;
-          break;
-        }
-        if (!closed) {
-          throw const FormatException('VALUES 字符串未闭合');
-        }
-        row.add(buffer.toString());
-      } else if (ch == ')') {
+      if (text[i] == ')') {
         i++;
         break;
-      } else if (ch == ',') {
+      }
+      if (text[i] == ',') {
         i++;
         continue;
-      } else {
-        // 数字 / NULL / 其他裸字面量：读到分隔符为止。
-        final begin = i;
-        while (i < text.length && text[i] != ',' && text[i] != ')') {
-          i++;
-        }
-        final token = text.substring(begin, i).trim();
-        if (token.isEmpty) {
-          throw FormatException('VALUES 出现空字面量（偏移 $begin）');
-        }
-        if (token.toUpperCase() == 'NULL') {
-          row.add(null);
-        } else {
-          final asInt = int.tryParse(token);
-          if (asInt != null) {
-            row.add(asInt);
-          } else {
-            final asDouble = double.tryParse(token);
-            if (asDouble == null) {
-              throw FormatException('VALUES 字面量认不出：$token');
-            }
-            row.add(asDouble);
-          }
-        }
-        continue;
       }
-      // 字符串读完后跳过空白，吃掉逗号或闭合括号。
-      while (i < text.length &&
-          (text[i] == ' ' ||
-              text[i] == '\t' ||
-              text[i] == '\n' ||
-              text[i] == '\r')) {
-        i++;
-      }
+      row.add(parseValue());
+      skipWs();
       if (i < text.length && text[i] == ',') {
         i++;
         continue;
@@ -861,7 +897,14 @@ class SiteLibraryImporter {
     final tempPath = '$dbPath.importing';
     final tempFile = File(tempPath);
     try {
-      if (await tempFile.exists()) await tempFile.delete();
+      // 旧残留整套清掉：只删 .importing 本体、留 -wal/-shm/
+      // -journal 时，sqflite 打开新临时库会把旧 WAL 恢复进来，
+      // 半成品结构（缺表缺列）污染本程校验（2026-12-18 截图
+      // 「站点库结构不完整」定根之一：进程被杀/闪退后残留）。
+      for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+        final residue = File('$tempPath$suffix');
+        if (await residue.exists()) await residue.delete();
+      }
     } catch (_) {
       return const SiteLibraryImportOutcome(
         ok: false,
@@ -1021,7 +1064,10 @@ class SiteLibraryImporter {
         await executor?.close();
       } catch (_) {}
       try {
-        if (await tempFile.exists()) await tempFile.delete();
+        for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+          final residue = File('$tempPath$suffix');
+          if (await residue.exists()) await residue.delete();
+        }
       } catch (_) {}
     }
   }
@@ -1077,15 +1123,32 @@ class SiteLibraryImporter {
         'signature FROM manifest WHERE id=1',
       );
     }
+    // stations 本体与 site_id 是真必备；kind/name 是可选列
+    // （旧版/合集库可能只有 site_id），缺列按空串进 payload
+    // 验签——签名材料对不上仍整库拒，不放松验签。
+    // station_code 整表可选（代码走文件分发的合集库无此表），
+    // code_sha256/code_text 列同样可选，缺失按空处理。
     try {
       stationRows = await executor.query(
         'SELECT site_id, kind, name FROM stations',
       );
-      codeRows = await executor.query(
-        'SELECT site_id, code_sha256, code_text FROM station_code',
-      );
     } catch (_) {
-      throw StateError('站点库结构不完整：缺表或缺列，不是完整的站点库');
+      try {
+        stationRows = await executor.query('SELECT site_id FROM stations');
+      } catch (_) {
+        throw StateError('站点库结构不完整：缺表或缺列，不是完整的站点库');
+      }
+    }
+    codeRows = await queryOrEmpty(
+      'SELECT site_id, code_sha256, code_text FROM station_code',
+    );
+    if (codeRows.isEmpty) {
+      codeRows = await queryOrEmpty(
+        'SELECT site_id, code_sha256 FROM station_code',
+      );
+    }
+    if (codeRows.isEmpty) {
+      codeRows = await queryOrEmpty('SELECT site_id FROM station_code');
     }
     final assetRows = await queryOrEmpty(
       'SELECT asset_id, md5 FROM station_assets',
@@ -1107,7 +1170,10 @@ class SiteLibraryImporter {
       final codeText = row['code_text'];
       if (codeText == null) continue;
       final actual = sha256.convert(utf8.encode('$codeText')).toString();
-      if (actual != '${row['code_sha256']}') {
+      final declaredSha = row['code_sha256'];
+      if (declaredSha != null &&
+          '$declaredSha'.isNotEmpty &&
+          actual != '$declaredSha') {
         throw StateError('代码哈希对不上：${row['site_id']}，已拒绝整库');
       }
     }
@@ -1118,17 +1184,20 @@ class SiteLibraryImporter {
         for (final row in stationRows)
           (
             siteId: '${row['site_id']}',
-            kind: '${row['kind']}',
-            name: '${row['name']}',
+            kind: '${row['kind'] ?? ''}',
+            name: '${row['name'] ?? ''}',
           ),
       ],
       codes: [
         for (final row in codeRows)
-          (siteId: '${row['site_id']}', codeSha256: '${row['code_sha256']}'),
+          (
+            siteId: '${row['site_id']}',
+            codeSha256: '${row['code_sha256'] ?? ''}',
+          ),
       ],
       assets: [
         for (final row in assetRows)
-          (assetId: '${row['asset_id']}', md5: '${row['md5']}'),
+          (assetId: '${row['asset_id']}', md5: '${row['md5'] ?? ''}'),
       ],
       manifest: (
         formatVersion: '${formatVersion ?? ''}',
@@ -1596,17 +1665,37 @@ class SiteLibraryService {
         );
         return;
       }
-      final stationRows = await queryFallback(
-        'SELECT site_id, canon_id, name, kind, zone, content_type, '
-            'is_adult, sort_order, verify_note FROM stations '
-            'ORDER BY sort_order, name',
-        'SELECT site_id, name, kind FROM stations ORDER BY name',
-      );
-      final codeRows = await queryFallback(
-        'SELECT site_id, file_name, code_text, code_sha256, ext, '
-            'class_name, jar_asset_id FROM station_code',
-        'SELECT site_id, code_text, code_sha256 FROM station_code',
-      );
+      List<Map<String, Object?>> stationRows;
+      try {
+        stationRows = await queryFallback(
+          'SELECT site_id, canon_id, name, kind, zone, content_type, '
+              'is_adult, sort_order, verify_note FROM stations '
+              'ORDER BY sort_order, name',
+          'SELECT site_id, name, kind FROM stations ORDER BY name',
+        );
+      } catch (_) {
+        stationRows = await executor.query(
+          'SELECT site_id FROM stations ORDER BY site_id',
+        );
+      }
+      // station_code 整表可选：无此表按无代码行装载，站表照常
+      // 出，不再整库读盘失败回名单态。
+      List<Map<String, Object?>> codeRows;
+      try {
+        codeRows = await queryFallback(
+          'SELECT site_id, file_name, code_text, code_sha256, ext, '
+              'class_name, jar_asset_id FROM station_code',
+          'SELECT site_id, code_text, code_sha256 FROM station_code',
+        );
+      } catch (_) {
+        try {
+          codeRows = await executor.query(
+            'SELECT site_id, code_sha256 FROM station_code',
+          );
+        } catch (_) {
+          codeRows = const [];
+        }
+      }
       final codeBySite = {for (final row in codeRows) '${row['site_id']}': row};
       final stations = await _materializeAll(dir, stationRows, codeBySite);
       _adoptStations(stations, dbOrigin);
@@ -3089,6 +3178,43 @@ class SiteLibraryService {
         )) {
           if (await _liveReadyAfterBuiltin()) {
             await prefs.setString(_bundledDirectStampKey, assetSha);
+            return true;
+          }
+          return false;
+        }
+        // 自动修复重装一程（2026-12-18 截图「内置站点装载
+        // 失败…缺表或缺列」+「重试」按钮）：旧库残留（站表
+        // 索引缓存/内容戳/临时库 WAL）可能把两条路一起毒化，
+        // 清掉派生残留后直读全量重装一次，不让用户点重试。
+        // 只清派生产物，不动用户导入库本体与代码文件。
+        AppLog.w('site-library', '内置站点装载失败，自动清残留重装一程');
+        await prefs.remove(_bundledAssetStampKey);
+        await prefs.remove(_bundledDirectStampKey);
+        for (final name in [
+          _stationCacheFileName,
+          _dbIndexFileName,
+          'site_library.db.importing',
+          'site_library.db.importing-wal',
+          'site_library.db.importing-shm',
+          'site_library.db.importing-journal',
+        ]) {
+          try {
+            final residue = File('${dir.path}/$name');
+            if (await residue.exists()) await residue.delete();
+          } catch (_) {}
+        }
+        if (await _loadBundledDirect(
+          preloadedAsset: asset,
+          preloadedAssetSha: assetSha,
+          origin: origin,
+        )) {
+          if (await _liveReadyAfterBuiltin()) {
+            await prefs.setString(_bundledDirectStampKey, assetSha);
+            unawaited(
+              ImportFailureStore.clearIfScope(
+                ImportFailureStore.scopeBundledLoad,
+              ),
+            );
             return true;
           }
           return false;

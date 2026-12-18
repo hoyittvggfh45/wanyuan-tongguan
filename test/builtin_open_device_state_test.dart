@@ -254,6 +254,20 @@ INSERT INTO "station_assets" VALUES('jar:z','jar','z.jar','md5x','shax',42,NULL)
     expect(station['content_type'], isNull);
     expect(station['sort_order'], -3);
     expect(dump.codeRows.single['code_text'], "print('x,y')");
+
+    // 随包库 code_text 真形态：replace('...\\n...','\\n',char(10))
+    // 此前解析器不认，直读兜底对真随包库恒失败（2026-12-18
+    // 截图内置站点装载失败定根）。
+    final replaceSql = '''
+INSERT INTO "station_code" VALUES('seed_b','b.py',replace('line1\\nline2, with comma\\nprint(1)','\\n',char(10)), 'sha', NULL, NULL, NULL, 12);
+''';
+    final replaceDump = await parseSiteLibrarySqlDump(
+      Stream.value(gzip.encode(utf8.encode(replaceSql))),
+    );
+    expect(
+      replaceDump.codeRows.single['code_text'],
+      'line1\nline2, with comma\nprint(1)',
+    );
     expect(dump.assetRows.single['size_bytes'], 42);
   });
 }
