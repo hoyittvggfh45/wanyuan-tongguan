@@ -46,6 +46,19 @@ from Crypto.Cipher import AES
     expect(plan.bundled, containsAll(['requests', 'bs4', 'Crypto', 'json']));
     expect(plan.autoInstall, ['pyyaml']);
     expect(plan.unknown, ['some_unknown_lib']);
+    // 2026-12-18 统计定版：框架垫片不判 unknown、curl_cffi 不谎报随包、
+    // PIL/execjs 走原生明示。
+    final plan2 = pyDependencyPlanOf('''
+from base.spider import BaseSpider
+import curl_cffi
+from PIL import Image
+import execjs
+import rsa
+''');
+    expect(plan2.bundled, contains('base'));
+    expect(plan2.unknown, isEmpty);
+    expect(plan2.autoInstall, ['rsa']);
+    expect(plan2.nativeOnly.length, 3);
   });
 
   test('取页降级链：装 curl 优先没装与原链一致', () {
@@ -124,6 +137,20 @@ from Crypto.Cipher import AES
     expect(
       await shielded.fetch('https://127.0.0.1:1/', minLength: 5000),
       isNull,
+    );
+  });
+
+  test('一键跑脚本：没装 node/python 明示、后缀不对拒', () async {
+    final tmp = await Directory.systemTemp.createTemp('crawler_script_test');
+    addTearDown(() => tmp.delete(recursive: true));
+    final runtime = CrawlerToolRuntime(rootOverride: tmp);
+    await expectLater(
+      runtime.runScriptFile('a.js', 'console.log(1)'),
+      throwsStateError,
+    );
+    await expectLater(
+      runtime.runScriptFile('a.txt', 'x'),
+      throwsFormatException,
     );
   });
 

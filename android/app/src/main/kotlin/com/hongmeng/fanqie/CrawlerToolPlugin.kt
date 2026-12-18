@@ -144,6 +144,10 @@ class CrawlerToolPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             put("PATH", File(rootDir, "bin").absolutePath + ":/system/bin")
             put("LD_LIBRARY_PATH", File(rootDir, "lib").absolutePath)
             put("SSL_CERT_FILE", File(rootDir, "lib/cacert.pem").absolutePath)
+            // node 全局模块与 python 标准库都落在工具根 lib/ 下
+            put("NODE_PATH", File(rootDir, "lib/node_modules").absolutePath)
+            put("PYTHONHOME", rootDir.absolutePath)
+            put("PYTHONPATH", File(rootDir, "lib").absolutePath)
             remove("LD_PRELOAD")
         }
         val process = builder.start()
@@ -190,7 +194,7 @@ class CrawlerToolPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private const val DEFAULT_TIMEOUT_MS = 30_000L
         private const val MAX_OUTPUT_CHARS = 256 * 1024
         private val WHITELIST = setOf(
-            "curl", "sqlite3", "node", "git", "openssl", "ca-certificates",
+            "curl", "sqlite3", "node", "git", "openssl", "ca-certificates", "python",
         )
     }
 }

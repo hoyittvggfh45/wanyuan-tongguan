@@ -969,7 +969,9 @@ class PluginMarketStore {
     final target = base.resolve(entry.url).toString();
     for (final url in <String>[
       target,
-      if (!entry.url.startsWith('http'))
+      // jsDelivr 单文件 20MB 上限：node 工具包 34MB 走它必失败，
+      // 大包跳过该路直接走代理（2026-12-18 node 集成）。
+      if (!entry.url.startsWith('http') && entry.size <= 20 * 1024 * 1024)
         'https://cdn.jsdelivr.net/gh/hoyittvggfh45/fanren-apk-plugins@main/${entry.url}',
       for (final proxy in kPluginMarketProxies) '$proxy$target',
     ]) {
@@ -977,7 +979,10 @@ class PluginMarketStore {
         onProgress?.call(0.1, '正在下载…');
         final res = await http
             .get(Uri.parse(url))
-            .timeout(const Duration(seconds: 45));
+            // 大包（node 34MB）45 秒下不完：按大小放宽，每 MB 多 3 秒。
+            .timeout(
+              Duration(seconds: 45 + (entry.size ~/ (1024 * 1024)) * 3),
+            );
         if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
           onProgress?.call(0.5, '下载完成');
           return res.bodyBytes;

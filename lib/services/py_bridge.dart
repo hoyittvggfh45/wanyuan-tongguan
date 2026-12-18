@@ -27,12 +27,18 @@ class PyValidation {
     required this.hasSpider,
     required this.missing,
     required this.error,
+    this.mode = 'full',
+    this.methods = const [],
   });
 
   final bool ok;
   final bool hasSpider;
   final List<String> missing;
   final String error;
+
+  /// full=完整蜘蛛；playOnly=只有播放方法、爬不了列表。
+  final String mode;
+  final List<String> methods;
 
   factory PyValidation.fromJson(Map<String, dynamic> json) => PyValidation(
     ok: json['ok'] == true,
@@ -41,6 +47,10 @@ class PyValidation {
         .map((value) => value.toString())
         .toList(),
     error: json['error'] as String? ?? '',
+    mode: json['mode'] as String? ?? 'full',
+    methods: (json['methods'] as List? ?? const [])
+        .map((value) => value.toString())
+        .toList(),
   );
 }
 

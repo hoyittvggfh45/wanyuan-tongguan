@@ -58,6 +58,12 @@ const Map<String, CrawlerToolSpec> kCrawlerToolCatalog = {
     purpose: '真 Node.js 跑站点脚本',
     dependencies: ['openssl', 'ca-certificates'],
   ),
+  'python': CrawlerToolSpec(
+    name: 'python',
+    license: 'PSF-2.0',
+    purpose: '真 Python 跑 Termux 通用脚本（TVBox 蜘蛛走随包 Chaquopy）',
+    dependencies: ['openssl', 'ca-certificates'],
+  ),
   'git': CrawlerToolSpec(
     name: 'git',
     license: 'GPL-2.0',
@@ -206,28 +212,49 @@ class CrawlerToolManifest {
 /// 随包已有的 Python 模块（chaquopy pip 清单 + 标准库常用项）：
 /// 蜘蛛 import 到这些不算缺依赖。
 const Set<String> kBundledPyModules = {
-  'requests', 'Crypto', 'bs4', 'lxml', 'pyquery', 'cloudscraper',
-  'websocket', 'httpx', 'urllib3', 'certifi', 'charset_normalizer',
-  'idna', 'soupsieve', 'cssselect', 'curl_cffi',
+  // 框架垫片（宿主注入，261/261 自家站必 import，2026-12-18 统计）
+  'base', 'spider',
+  // chaquopy 随包 pip 直装
+  'requests', 'Crypto', 'Cryptodome', 'bs4', 'lxml', 'pyquery',
+  'cloudscraper', 'websocket', 'httpx',
+  // 上面随包包的传递依赖
+  'urllib3', 'certifi', 'charset_normalizer', 'idna', 'soupsieve',
+  'cssselect',
+  // 注：curl_cffi 不在此列——Android 无轮子装不了，宿主 try 降级，
+  // 指纹取页走 curl 工具包+cloudscraper（旧表谎报随包已摘）。
 };
 
 /// 模块名 → PyPI 包名（纯 Python 可自动装的才进表；带原生扩展
 /// 的不在表内，缺了明示走随包/工具运行时，不假装能 pip 装）。
 const Map<String, String> kPyModulePackages = {
-  'bs4': 'beautifulsoup4',
-  'Crypto': 'pycryptodome',
-  'websocket': 'websocket-client',
   'yaml': 'pyyaml',
-  'PIL': 'pillow',
-  'Crypto2': 'pycryptodome',
   'fake_useragent': 'fake-useragent',
-  'execjs': 'PyExecJS',
   'demjson3': 'demjson3',
   'jsonpath': 'jsonpath',
   'parsel': 'parsel',
   'w3lib': 'w3lib',
   'tldextract': 'tldextract',
+  'rsa': 'rsa',
+  'pyDes': 'pyDes',
 };
+
+/// 原生/运行时类依赖：pip 自动装解决不了，明示走哪条路，
+/// 不假装能装（2026-12-18 站点 py 依赖统计定版）。
+const Map<String, String> kPyNativeOnlyModules = {
+  'PIL': 'pillow 须随整包 chaquopy 集成',
+  'execjs': '要 JS 引擎：装 node 工具包或走壳内 QuickJS',
+  'curl_cffi': 'Android 无轮子：指纹取页走 curl 工具包',
+  'cryptography': '原生扩展须随整包集成',
+};
+
+/// 常用依赖环境清单（爬取窗口展示）：随包 Python 模块 +
+/// 工具包 + JS 引擎，用户一眼看清环境齐不齐。
+const List<String> kCrawlerCommonEnv = [
+  'Python 3.11 随包：requests/pycryptodome/bs4/lxml/pyquery/'
+      'cloudscraper/websocket/httpx + base.spider 框架垫片',
+  '工具包：curl/sqlite3/git/openssl/ca-certificates/node/python',
+  'JS：壳内 QuickJS（Hope/海阔）+ node 工具包（真 Node API）',
+];
 
 const Set<String> _pyStdlib = {
   'abc', 'ast', 'asyncio', 'base64', 'binascii', 'collections', 'concurrent',
@@ -239,7 +266,9 @@ const Set<String> _pyStdlib = {
   'urllib', 'uuid', 'xml', 'zipfile', 'zlib', 'inspect', 'operator',
   'pprint', 'secrets', 'subprocess', 'tempfile', 'textwrap', 'warnings',
   'weakref', 'ctypes', 'multiprocessing', 'platform', 'signal', 'stat',
-  'tarfile', 'unittest', 'urllib3',
+  'tarfile', 'unittest', 'glob', 'email', 'zipimport', 'argparse',
+  'codecs', 'locale', 'mimetypes', 'numbers', 'sched', 'select',
+  'smtplib', 'stringprep',
 };
 
 class PyDependencyPlan {
@@ -247,6 +276,7 @@ class PyDependencyPlan {
     required this.bundled,
     required this.autoInstall,
     required this.unknown,
+    this.nativeOnly = const [],
   });
 
   /// 已随包/标准库，什么都不用装。
@@ -257,6 +287,10 @@ class PyDependencyPlan {
 
   /// 不认识的模块：明示，不猜包名乱装。
   final List<String> unknown;
+
+  /// 原生/运行时类：明示走随包整包或工具包，见
+  /// [kPyNativeOnlyModules]。
+  final List<String> nativeOnly;
 }
 
 /// 扫 py 蜘蛛源码 import，给自动安装依赖计划（爬虫改善：
@@ -281,9 +315,12 @@ PyDependencyPlan pyDependencyPlanOf(String source) {
   final bundled = <String>[];
   final auto = <String>{};
   final unknown = <String>[];
+  final nativeOnly = <String>[];
   for (final mod in modules) {
     if (_pyStdlib.contains(mod) || kBundledPyModules.contains(mod)) {
       bundled.add(mod);
+    } else if (kPyNativeOnlyModules.containsKey(mod)) {
+      nativeOnly.add('$mod（${kPyNativeOnlyModules[mod]}）');
     } else if (kPyModulePackages.containsKey(mod)) {
       auto.add(kPyModulePackages[mod]!);
     } else {
@@ -292,10 +329,12 @@ PyDependencyPlan pyDependencyPlanOf(String source) {
   }
   bundled.sort();
   unknown.sort();
+  nativeOnly.sort();
   return PyDependencyPlan(
     bundled: bundled,
     autoInstall: auto.toList()..sort(),
     unknown: unknown,
+    nativeOnly: nativeOnly,
   );
 }
 
@@ -511,6 +550,42 @@ class CrawlerToolRuntime {
         if (await out.exists()) await out.delete();
       } catch (_) {}
     }
+  }
+
+  /// 一键跑导入的脚本文件（免输命令）：源码落工具目录
+  /// scripts/ 后用对应工具直接跑——.js 走 node、.py 走
+  /// python 工具包；工具没装明示去市场装，不假装能跑。
+  /// TVBox 蜘蛛 py 不走这里（走随包 Chaquopy 桥）。
+  Future<CrawlerToolResult> runScriptFile(
+    String fileName,
+    String source, {
+    Duration timeout = const Duration(seconds: 120),
+  }) async {
+    final lower = fileName.toLowerCase();
+    final tool = lower.endsWith('.js')
+        ? 'node'
+        : lower.endsWith('.py')
+        ? 'python'
+        : null;
+    if (tool == null) {
+      throw FormatException('只支持 .py / .js 脚本一键运行：$fileName');
+    }
+    final installed = await installedTools();
+    if (!installed.contains(tool)) {
+      throw StateError(
+        '工具 $tool 还没装：去插件市场「爬虫工具」专区装上再一键运行',
+      );
+    }
+    final dir = await root();
+    final scripts = Directory('${dir.path}/scripts');
+    await scripts.create(recursive: true);
+    final safe = fileName.split('/').last.replaceAll(
+      RegExp(r'[^A-Za-z0-9._-]'),
+      '_',
+    );
+    final file = File('${scripts.path}/$safe');
+    await file.writeAsString(source, flush: true);
+    return run(tool, [file.path], timeout: timeout);
   }
 
   /// 跑白名单工具：参数数组直传不拼 shell，超时杀进程、

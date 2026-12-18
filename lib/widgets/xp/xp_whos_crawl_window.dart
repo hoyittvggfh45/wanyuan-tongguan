@@ -8,6 +8,10 @@ import '../../actress/whos_crawl_settings.dart';
 import '../../actress/whos_parse.dart' show WhosActressEntry;
 import '../../pages/video_page.dart' show visibleVideoZoneSites;
 import '../../services/crawler_tool_runtime.dart';
+import '../../services/engine_site_content.dart'
+    show parseTvboxCategories, parseTvboxItems;
+import '../../services/file_text_picker.dart';
+import '../../services/py_bridge.dart';
 import '../../services/source_registry.dart';
 import 'xp_import_progress_dialog.dart';
 import 'xp_window_kit.dart';
@@ -261,6 +265,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
   final _toolCmdCtrl = TextEditingController();
   Set<String> _installedTools = const {};
   bool _toolRunning = false;
+  bool _importRunning = false;
   final _logScroll = ScrollController();
   final _watch = Stopwatch();
   Timer? _ticker;
@@ -1137,6 +1142,37 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             '装了 curl 爬取自动优先用它取页；下面可直接敲命令跑工具，输出打进日志框。',
             style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
           ),
+          for (final line in kCrawlerCommonEnv)
+            Text(
+              line,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF888888)),
+            ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              XpSilverButton(
+                label: _importRunning ? '导入运行中…' : '导入py一键爬',
+                width: 128,
+                enabled: !_importRunning,
+                onTap: () => unawaited(_importPyOneClick()),
+                buttonKey: const ValueKey('whos-import-py'),
+              ),
+              XpSilverButton(
+                label: '导入js一键跑(node)',
+                width: 150,
+                enabled: !_importRunning,
+                onTap: () => unawaited(_importScriptOneClick()),
+                buttonKey: const ValueKey('whos-import-js'),
+              ),
+            ],
+          ),
+          const Text(
+            'TVBox/Termux 的 .py 蜘蛛选进来自动校验、查依赖、注册、'
+            '自检分类列表后直接开爬，不用输命令；通用 .js 脚本走 node 工具包一键跑。',
+            style: TextStyle(fontSize: 11.5, color: Color(0xFF888888)),
+          ),
           const SizedBox(height: 6),
           Row(
             children: [
@@ -1206,6 +1242,145 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
     } finally {
       if (mounted) setState(() => _toolRunning = false);
     }
+  }
+
+
+  /// 导入 py 一键爬（2026-12-18 用户令：支持 Termux/TVBox
+  /// py 导入一键运行免输命令）：选 .py → 校验 Spider →
+  /// 依赖计划明示 → 注册 → 选中目标站 → 自检分类/列表 →
+  /// 自动开爬。任一步失败停在日志说明，不注册坏站不开爬。
+  Future<void> _importPyOneClick() async {
+    if (_importRunning) return;
+    setState(() => _importRunning = true);
+    try {
+      final picked = await pickTextFile(label: 'Python 蜘蛛', extensions: ['py']);
+      if (picked == null) return;
+      final name = picked.name.replaceAll(RegExp(r'\.py$', caseSensitive: false), '');
+      if (picked.content.length > 8 * 1024 * 1024) {
+        _service.appendLog('导入py：文件超过 8MB，疑似选错文件，已拦下。');
+        return;
+      }
+      _service.appendLog('导入py：${picked.name}，先校验…');
+      final validation = await PyBridge.validate(picked.content);
+      if (validation == null) {
+        _service.appendLog('导入py：当前包无 Python 桥，跑不了蜘蛛。');
+        return;
+      }
+      if (!validation.hasSpider) {
+        // 通用 Termux 脚本（无 Spider 类）：有 python 工具包就一键跑，
+        // 没有明示装包，不假装当蜘蛛爬。
+        _service.appendLog('导入py：没有 class Spider，按通用脚本走 python 工具包…');
+        await _runGenericScript(picked.name, picked.content);
+        return;
+      }
+      if (!validation.ok) {
+        _service.appendLog('导入py：校验没过：${validation.error}');
+        return;
+      }
+      if (validation.mode == 'playOnly') {
+        _service.appendLog('导入py：只有播放方法（playOnly），爬不了分类列表，已拦下。');
+        return;
+      }
+      final plan = pyDependencyPlanOf(picked.content);
+      if (plan.autoInstall.isNotEmpty) {
+        _service.appendLog('导入py：缺纯Python依赖 ${plan.autoInstall.join('、')}（随整包集成口径，运行时缺了会降级）');
+      }
+      if (plan.nativeOnly.isNotEmpty) {
+        _service.appendLog('导入py：原生依赖 ${plan.nativeOnly.join('；')}');
+      }
+      if (plan.unknown.isNotEmpty) {
+        _service.appendLog('导入py：不认识的模块 ${plan.unknown.join('、')}，运行时可能缺依赖');
+      }
+      final outcomes = await SourceRegistry.instance.addPyImportBatch([
+        PyImportBatchItem(name: name, source: picked.content, fileBaseName: name),
+      ]);
+      final entry = outcomes.firstOrNull?.entry;
+      if (entry == null) {
+        _service.appendLog('导入py：注册失败：${outcomes.firstOrNull?.error ?? '未知'}');
+        return;
+      }
+      _service.appendLog('导入py：已注册站「${entry.name}」，自检分类/列表…');
+      final path = entry.extra['path']?.toString() ?? '';
+      final home = await PyBridge.call(
+        path,
+        {'action': 'categories', 'extend': '', 'siteKey': entry.id},
+        stepTimeout: const Duration(seconds: 45),
+      );
+      final cats = parseTvboxCategories(home);
+      var items = parseTvboxItems(home);
+      _service.appendLog('导入py：自检分类 ${cats.length} 个、首页条目 ${items.length} 条');
+      if (items.isEmpty && cats.isNotEmpty) {
+        final page = await PyBridge.call(
+          path,
+          {'action': 'catalog', 'category': cats.first.id, 'page': 1, 'extend': '', 'siteKey': entry.id},
+          stepTimeout: const Duration(seconds: 45),
+        );
+        items = parseTvboxItems(page);
+        _service.appendLog('导入py：首分类「${cats.first.name}」列表 ${items.length} 条');
+      }
+      if (cats.isEmpty && items.isEmpty) {
+        _service.appendLog('导入py：自检没拿到分类和列表，不开爬（站已注册，可在站点列表里查）。');
+        return;
+      }
+      // 刷新目标清单并选中新站；清单里找不到（门禁/类型判读）
+      // 就手工插入，保证选得中能爬。
+      var sites = await loadDefaultWhosCrawlTargetSites();
+      if (!sites.any((e) => e.id == entry.id)) {
+        sites = [
+          ...sites,
+          WhosCrawlTargetSite(
+            id: entry.id,
+            name: entry.name,
+            engine: WhosCrawlEngine.python,
+          ),
+        ];
+      }
+      if (!mounted) return;
+      setState(() {
+        _targetSites = sites;
+        _settings.targetSiteId = entry.id;
+        _settings.targetSiteName = entry.name;
+        _settings.targetEngine = WhosCrawlEngine.python;
+      });
+      _service.appendLog('导入py：自检通过，自动开爬「${entry.name}」…');
+      await _start();
+    } catch (e) {
+      _service.appendLog('导入py失败：${e.toString().split('\n').first}');
+    } finally {
+      if (mounted) setState(() => _importRunning = false);
+    }
+  }
+
+  /// 导入通用脚本一键跑：.js 走 node、.py 通用脚本走 python
+  /// 工具包，免输命令，输出进日志框。
+  Future<void> _importScriptOneClick() async {
+    if (_importRunning) return;
+    setState(() => _importRunning = true);
+    try {
+      final picked = await pickTextFile(
+        label: '爬虫脚本',
+        extensions: ['js', 'py'],
+      );
+      if (picked == null) return;
+      await _runGenericScript(picked.name, picked.content);
+    } catch (e) {
+      _service.appendLog('导入脚本失败：${e.toString().split('\n').first}');
+    } finally {
+      if (mounted) setState(() => _importRunning = false);
+    }
+  }
+
+  Future<void> _runGenericScript(String name, String source) async {
+    _service.appendLog('一键运行脚本：$name …');
+    final result = await CrawlerToolRuntime().runScriptFile(name, source);
+    for (final line in result.output.trim().split('\n').take(80)) {
+      if (line.trim().isNotEmpty) _service.appendLog(line);
+    }
+    _service.appendLog(
+      result.ok ? '脚本 $name 跑完（退出码 0）' : '脚本 $name 退出码 ${result.exitCode}',
+    );
+    final refreshed = await CrawlerToolRuntime().installedTools();
+    if (mounted) setState(() => _installedTools = refreshed);
   }
 
   Widget _buildLogBox({double height = 170}) {

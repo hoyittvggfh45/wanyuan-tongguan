@@ -26,6 +26,16 @@ chaquopy {
             install("cloudscraper")
             install("websocket-client")
             install("httpx")
+            // 2026-12-18 用户令集成常用依赖：站点 py 统计实耗
+            // requests/Crypto 已随包，以下给外部导入站储备
+            // （纯 Python/chaquopy 有轮子的才加，整包生效）。
+            install("pyyaml")
+            install("pillow")
+            install("tldextract")
+            install("w3lib")
+            install("parsel")
+            install("fake-useragent")
+            install("rsa")
             // 注：2026-12-06 用户令，tdtg（TG短剧）整套下线——随包的
             // libtdjson / libmihomo 和内置离线依赖都已移除，这里不需要
             // telethon，别再加回来。
