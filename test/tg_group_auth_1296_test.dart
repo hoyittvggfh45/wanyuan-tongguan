@@ -316,7 +316,7 @@ void main() {
       probe: () async => {
         'packageName': kAuthOfficialPackage,
         'signature':
-            '125853244920f7ae668c78858530c306cfc1e5e75dde9a69be60033da9ba8125',
+            '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c' // 2026-12-18 新钥，core_v3,
       },
       android: true,
     );

@@ -8,7 +8,13 @@ import 'package:fqapp/auth/auth_gate.dart';
 import 'package:fqapp/auth/tg_auth_config.dart';
 import 'package:pointycastle/export.dart' as pc;
 
-/// 云端发布钥（CN=Hongmeng Tomato）：core.bin 按这把钥生成。
+/// 2026-12-18 新钥 hongmeng-release-20261218：149 起单签，
+/// core_v3.bin 按这把钥生成，旧核心已摘除、不覆盖安装。
+const newSig =
+    '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c';
+
+/// 云端发布钥（CN=Hongmeng Tomato）：旧 core.bin 按这把钥生成，
+/// 149 已摘除，只作旧钥解不开新核心的反例。
 const cloudSig =
     '0e8a277963a0f4955b630c0949dff0bb84c15c9cb55b265331b9eae1e631415b';
 
@@ -60,7 +66,7 @@ void main() {
   group('鉴权门判定（原 feed 签名链已移除，只剩承重启动链）', () {
     Future<AuthDecision> run({
       String packageName = kAuthOfficialPackage,
-      String selfSig = rotationSig,
+      String selfSig = newSig,
     }) {
       return AuthGate.instance.enforce(
         probe: () async => {'packageName': packageName, 'signature': selfSig},
@@ -68,15 +74,17 @@ void main() {
       );
     }
 
-    test('官方签名（新钥）→ 放行并解锁核心，启动链不断', () async {
+    test('官方签名（2026-12-18 新钥）→ 放行并解锁核心，启动链不断', () async {
       final decision = await run();
       expect(decision.verdict, AuthVerdict.allowed);
       expect(decision.boot, isNotNull);
       expect(AuthGate.instance.requireBoot().seed.length, 64);
     });
 
-    test('轮换新钥（v3.1 当前签名者）→ 放行', () async {
-      expect((await run(selfSig: rotationV2Sig)).allowed, isTrue);
+    test('旧钥（12.85/20261215 轮换钥）→ 核心已摘，解不开闪退', () async {
+      expect((await run(selfSig: rotationSig)).verdict, AuthVerdict.tampered);
+      AuthGate.instance.resetBootForTest();
+      expect((await run(selfSig: rotationV2Sig)).verdict, AuthVerdict.tampered);
     });
 
     test('lineage 历史多签名逐个试解：当前读数陌生、历史含官方钥 → 放行', () async {
@@ -84,17 +92,17 @@ void main() {
         probe: () async => {
           'packageName': kAuthOfficialPackage,
           'signature': 'f' * 64,
-          'signatures': [rotationSig, rotationV2Sig],
+          'signatures': [rotationSig, newSig],
         },
         android: true,
       );
       expect(decision.allowed, isTrue);
     });
 
-    test('云端/本地钥各解各的核心 → 放行', () async {
-      expect((await run(selfSig: cloudSig)).allowed, isTrue);
+    test('云端/本地旧钥核心已摘 → 解不开闪退', () async {
+      expect((await run(selfSig: cloudSig)).verdict, AuthVerdict.tampered);
       AuthGate.instance.resetBootForTest();
-      expect((await run(selfSig: localSig)).allowed, isTrue);
+      expect((await run(selfSig: localSig)).verdict, AuthVerdict.tampered);
     });
 
     test('预设100证书签名 → 对应核心解开放行', () async {
@@ -201,13 +209,11 @@ void main() {
   });
 
   group('鉴权核心三路派生（自身签名+TG 公钥指纹+种子）', () {
-    test('四份核心各被对应签名解开，交叉解不开', () async {
+    test('core_v3 只被 2026-12-18 新钥解开，旧钥全解不开', () async {
       final cases = {
-        'assets/auth/core.bin': cloudSig,
-        'assets/auth/core_1285.bin': rotationSig,
-        'assets/auth/core_v2.bin': rotationV2Sig,
-        'assets/auth/core_local.bin': localSig,
+        'assets/auth/core_v3.bin': newSig,
       };
+      final oldSigs = [cloudSig, localSig, rotationSig, rotationV2Sig];
       for (final entry in cases.entries) {
         final blob = await File(entry.key).readAsBytes();
         final ok = AuthGate.decryptCore(Uint8List.fromList(blob), entry.value);
@@ -215,7 +221,7 @@ void main() {
         final boot = AuthBoot.parse(utf8.decode(ok!));
         expect(boot, isNotNull);
         expect(boot!.seed.length, 64);
-        for (final other in cases.values.where((s) => s != entry.value)) {
+        for (final other in oldSigs) {
           expect(
             AuthGate.decryptCore(Uint8List.fromList(blob), other),
             isNull,
@@ -226,10 +232,10 @@ void main() {
     });
 
     test('改一位密文 → MAC 校验失败', () async {
-      final blob = await File('assets/auth/core_1285.bin').readAsBytes();
+      final blob = await File('assets/auth/core_v3.bin').readAsBytes();
       final tampered = Uint8List.fromList(blob);
       tampered[tampered.length - 1] ^= 0x01;
-      expect(AuthGate.decryptCore(tampered, rotationSig), isNull);
+      expect(AuthGate.decryptCore(tampered, newSig), isNull);
     });
 
     test('TG 公钥指纹参与派生：改公钥常量派生即变（删改鉴权核心断）', () {

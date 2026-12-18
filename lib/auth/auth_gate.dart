@@ -19,14 +19,13 @@ import 'tg_auth_config.dart';
 const String kAuthOfficialPackage = 'com.hongmeng.shijie';
 
 /// 鉴权核心候选文件：按自身签名命中哪把钥各自解密。
-/// core.bin = 云端发布钥；core_local.bin = 本地构建钥；
-/// core_1285.bin = 12.85 钥（轮换旧钥，v2 段）；
-/// core_v2.bin = 2026-12-15 轮换新钥（v3.1 段，lineage 覆盖装）。
+/// 2026-12-18 用户令下一版换签名、不覆盖安装：149 起单签新钥
+/// hongmeng-release-20261218（指纹 0797dd07…cb81c），核心只留
+/// core_v3.bin（按新指纹派生）；旧核心 core/core_1285/core_v2/
+/// core_local 随 149 摘除，旧钥重签的新代码包解不开核心，
+/// 换签名斩断旧路。预设100核心包去留待用户裁决，暂保留。
 const List<String> kAuthCoreAssets = <String>[
-  'assets/auth/core_v2.bin',
-  'assets/auth/core.bin',
-  'assets/auth/core_1285.bin',
-  'assets/auth/core_local.bin',
+  'assets/auth/core_v3.bin',
 ];
 
 /// 机器人预设100签名证书核心包（2026-12-17 用户令：机器人预设
@@ -254,11 +253,9 @@ class AuthGate {
   }
 
   Future<AuthBoot?> _unlockCore(String selfSig) async {
-    // 按自身签名命中哪把发布钥，去解对应的那份核心文件：
-    // core_v2.bin（2026-12-15 轮换新钥）/ core.bin（云端钥）/
-    // core_1285.bin（轮换旧钥）/ core_local.bin（本地钥）。
-    // 解不开就试下一份，全部解不开
-    // 才算改包——本地包和云端包各走各的那份。
+    // 按自身签名命中发布钥，去解对应的核心文件：149 起只剩
+    // core_v3.bin（2026-12-18 新钥单签，旧核心已摘除）。
+    // 解不开就试下一份，全部解不开才算改包。
     for (final path in kAuthCoreAssets) {
       try {
         final data = await rootBundle.load(path);

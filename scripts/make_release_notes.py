@@ -116,8 +116,22 @@ def main():
         lines += [f"- {b}" for b in bullets]
     else:
         lines.append("- 本版修复与改进（提交明细见仓库）")
-    lines += ["",
-              "**可覆盖安装**：签名 lineage 双签，可直接覆盖安装旧版，数据保留。"]
+    # 2026-12-18 用户令换签名不覆盖安装：149 起单签新钥，
+    # 说明必须明示卸载重装；148 及以前仍是 lineage 双签覆盖装。
+    def _ver(tag):
+        try:
+            return tuple(int(x) for x in tag.lstrip("v").split("."))
+        except ValueError:
+            return (0,)
+    if _ver(args.tag) >= (2026, 12, 149):
+        install_line = ("**换签名，不能覆盖安装**：须先卸载旧版再装本版，"
+                        "直接覆盖会报签名冲突；卸载清数据（书架/历史/收藏/"
+                        "已装站点/网盘登录态/鉴权绑定），装前先导出备份"
+                        "（MYTV/db）装后导回；装完打开自动注册、ID 自动填，"
+                        "须重新绑定（一号一台，旧绑定作废）。")
+    else:
+        install_line = "**可覆盖安装**：签名 lineage 双签，可直接覆盖安装旧版，数据保留。"
+    lines += ["", install_line]
     sys.stdout.write("\n".join(lines) + "\n")
 
 
