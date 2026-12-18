@@ -62,6 +62,13 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
   /// 只有搜索、没有发现页的书源（WASM 插件未声明 discover /
   /// Legado 没给发现规则）：本页直接给站内搜索框，搜到的书
   /// 照常进详情、阅读器与自带朗读，不再整页报能力错误。
+  /// 伪分类 'all' 兜底后真正取数的分类（2026-12-18 听书不能
+  /// 翻页选书）：选源落地先喂 'all'，一批听书源对 'all' 回空/
+  /// 抛错，分类条又要等分类接口回来才切真分类，期间整格空着
+  /// 没书可选、更谈不上翻页。网格自己换首个真实分类重试并
+  /// 记住它，翻页接着同一真分类取，不回 'all'。
+  String? _effectiveCategoryId;
+
   bool _searchOnly = false;
   bool _searching = false;
   bool _searched = false;
@@ -95,6 +102,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     }
     if (oldWidget.siteId != widget.siteId ||
         oldWidget.categoryId != widget.categoryId) {
+      _effectiveCategoryId = null;
       unawaited(_loadFirst());
     }
   }
@@ -105,6 +113,54 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     client ??= await SourceRegistry.instance.clientFor(widget.siteId);
     _client = client;
     return client;
+  }
+
+  /// 取一页目录：'all'/空伪分类首屏空回包或抛错时，换本站
+  /// 首个真实分类重试一次并记住（同点播网格口径，翻页接着
+  /// 真分类取）；真分类也空才如实回空/抛错，不吞站方故障。
+  Future<DramaSiteCatalogPage> _catalog(
+    DramaSiteContentClient client,
+    int page,
+  ) async {
+    final categoryId = _effectiveCategoryId ?? widget.categoryId;
+    if (page != 1 || (categoryId != 'all' && categoryId.isNotEmpty)) {
+      return client
+          .catalog(categoryId, page)
+          .timeout(const Duration(seconds: 45));
+    }
+    DramaSiteCatalogPage? first;
+    Object? firstError;
+    try {
+      first = await client
+          .catalog(categoryId, page)
+          .timeout(const Duration(seconds: 45));
+      if (first.items.isNotEmpty) return first;
+    } catch (e) {
+      firstError = e;
+    }
+    try {
+      final categories = await client.categories().timeout(
+        const Duration(seconds: 45),
+      );
+      for (final category in categories) {
+        if (category.id.isEmpty ||
+            category.id == 'all' ||
+            category.id == 'author') {
+          continue;
+        }
+        final retry = await client
+            .catalog(category.id, page)
+            .timeout(const Duration(seconds: 45));
+        if (retry.items.isNotEmpty) {
+          _effectiveCategoryId = category.id;
+          return retry;
+        }
+      }
+    } catch (_) {
+      if (firstError != null) throw firstError;
+    }
+    if (first != null) return first;
+    throw firstError ?? StateError('该站源当前不可用');
   }
 
   /// 24 小时缓存键：区 + 站 + 分类（2026-12-14 用户令，六板块
@@ -180,9 +236,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
         });
         return;
       }
-      final page = await client
-          .catalog(widget.categoryId, 1)
-          .timeout(const Duration(seconds: 45));
+      final page = await _catalog(client, 1);
       if (!mounted) return;
       if (page.items.isEmpty && _items.isNotEmpty) {
         setState(() => _loading = false);
@@ -233,19 +287,27 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       final client = await _resolveClient();
       if (!mounted) return;
       if (client == null) throw StateError('该站源当前不可用');
-      final next = _page + 1;
-      final page = await client
-          .catalog(widget.categoryId, next)
-          .timeout(const Duration(seconds: 45));
-      if (!mounted) return;
+      // 整页都是已见条目（站方翻页回第一页/游标不动）时自动
+      // 续取下一页，最多连取 3 页：停在原地看着就是「不能
+      // 翻页」。空 id 条目不占去重位，免得第一条空 id 把后面
+      // 全挡掉。
+      var next = _page;
+      var hasMore = _hasMore;
+      final fresh = <DramaSiteItem>[];
+      for (var attempt = 0; attempt < 3 && hasMore; attempt++) {
+        next += 1;
+        final page = await _catalog(client, next);
+        if (!mounted) return;
+        hasMore = page.hasMore;
+        for (final item in page.items) {
+          if (item.id.isEmpty || _seenIds.add(item.id)) fresh.add(item);
+        }
+        if (fresh.isNotEmpty) break;
+      }
       setState(() {
         _page = next;
-        _hasMore = page.hasMore;
-        _items = [
-          ..._items,
-          for (final item in page.items)
-            if (_seenIds.add(item.id)) item,
-        ];
+        _hasMore = hasMore;
+        _items = [..._items, ...fresh];
         _loadingMore = false;
       });
     } catch (_) {
@@ -430,12 +492,24 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
                     // 核心阅读站传 readingCore：hongguo 听书与视频
                     // 站撞 id，不传会拿视频客户端打听书详情必失败
                     // （2026-12-15 全区检查，搜索路早已传、网格漏）。
-                    onTap: () => openDramaSiteItem(
-                      context,
-                      widget.siteId,
-                      item,
-                      readingCore: coreReadingSiteIds.contains(widget.siteId),
-                    ),
+                    onTap: () {
+                      // 空 id 条目点开详情必失败且看着像没反应：
+                      // 明示换一本，不静默。
+                      if (item.id.isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('这本书条目不完整，换一本试试')),
+                        );
+                        return;
+                      }
+                      openDramaSiteItem(
+                        context,
+                        widget.siteId,
+                        item,
+                        readingCore: coreReadingSiteIds.contains(
+                          widget.siteId,
+                        ),
+                      );
+                    },
                   );
                 }, childCount: _items.length),
               ),
@@ -475,7 +549,84 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
             ),
           ),
         ),
+        // 触底自动翻页哨兵（2026-12-18 听书不能翻页）：此前
+        // 阅读网格只有底部一颗小「加载更多」按钮，滑到底不
+        // 自动取下一页，与点播/短剧网格口径不一致，看着就是
+        // 不能翻页。滑近底部自动取，按钮保留给短列表。
+        SliverToBoxAdapter(
+          child: _ReadingAutoLoadSentinel(
+            enabled: _hasMore && !_loadingMore && !_loadMoreFailed,
+            onNearBottom: _loadMore,
+          ),
+        ),
       ],
     );
   }
+}
+
+/// 触底哨兵：监听所在滚动位置，离底部不足 400 时回调取下一
+/// 页；连锁上限防短页/重复页无限自动取。内容不满一屏不触发，
+/// 短列表仍由「加载更多」按钮翻页（同点播网格哨兵口径）。
+class _ReadingAutoLoadSentinel extends StatefulWidget {
+  const _ReadingAutoLoadSentinel({
+    required this.enabled,
+    required this.onNearBottom,
+  });
+
+  final bool enabled;
+  final VoidCallback onNearBottom;
+
+  @override
+  State<_ReadingAutoLoadSentinel> createState() =>
+      _ReadingAutoLoadSentinelState();
+}
+
+class _ReadingAutoLoadSentinelState extends State<_ReadingAutoLoadSentinel> {
+  static const _nearBottomThreshold = 400.0;
+  static const _maxChainedLoads = 5;
+
+  ScrollPosition? _position;
+  var _chained = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.of(context).position;
+    if (position != _position) {
+      _position?.removeListener(_check);
+      _position = position;
+      _position?.addListener(_check);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+  }
+
+  @override
+  void didUpdateWidget(_ReadingAutoLoadSentinel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.enabled && widget.enabled) _chained = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_check);
+    super.dispose();
+  }
+
+  void _check() {
+    if (!widget.enabled || !mounted) return;
+    final position = _position;
+    if (position == null || !position.hasContentDimensions) return;
+    if (position.maxScrollExtent <= 0) return;
+    if (position.extentAfter >= _nearBottomThreshold) {
+      _chained = 0;
+      return;
+    }
+    if (_chained >= _maxChainedLoads) return;
+    _chained++;
+    widget.onNearBottom();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }

@@ -203,6 +203,86 @@ void main() {
     expect(find.text('点开书籍即可阅读、听读'), findsOneWidget);
   });
 
+  testWidgets('听书伪分类 all 空回包：换首个真实分类出书，翻页接着真分类', (tester) async {
+    // 2026-12-18 用户报听书不能翻页选书：选源落地先喂 'all'，
+    // 听书源对 'all' 回空、分类条等分类接口，整格没书可选。
+    final client = _FakeReadingClient({
+      ('xuanhuan', 1): ['听书第一页'],
+      ('xuanhuan', 2): ['听书第二页'],
+    });
+    await tester.pumpWidget(
+      _host(
+        ReadingSiteGrid(
+          siteId: 'tingyou',
+          zone: ReadingZone.audio,
+          categoryId: 'all',
+          gridWidth: 360,
+          client: client,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('听书第一页'), findsOneWidget);
+
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('听书第二页'), findsOneWidget);
+    expect(client.catalogCalls, [
+      ('all', 1),
+      ('xuanhuan', 1),
+      ('xuanhuan', 2),
+    ]);
+  });
+
+  testWidgets('翻页整页重复时自动续取下一页不停在原地', (tester) async {
+    final client = _FakeReadingClient({
+      ('all', 1): ['同一本书'],
+      ('all', 2): ['同一本书'],
+      ('all', 3): ['新的一本书'],
+    });
+    await tester.pumpWidget(
+      _host(
+        ReadingSiteGrid(
+          siteId: 'tingyou',
+          zone: ReadingZone.audio,
+          categoryId: 'all',
+          gridWidth: 360,
+          client: client,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('新的一本书'), findsOneWidget);
+    expect(client.catalogCalls, [('all', 1), ('all', 2), ('all', 3)]);
+  });
+
+  testWidgets('滑到底自动翻页，不用点加载更多', (tester) async {
+    final client = _FakeReadingClient({
+      ('all', 1): [for (var i = 0; i < 30; i++) '第一页书$i'],
+      ('all', 2): ['第二页的书'],
+    });
+    await tester.pumpWidget(
+      _host(
+        ReadingSiteGrid(
+          siteId: 'tingyou',
+          zone: ReadingZone.audio,
+          categoryId: 'all',
+          gridWidth: 360,
+          client: client,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(client.catalogCalls, [('all', 1)]);
+
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, -4000), 4000);
+    await tester.pumpAndSettle();
+    expect(client.catalogCalls, contains(('all', 2)));
+  });
+
   testWidgets('目录为空时给空态，不冒充有内容', (tester) async {
     final client = _FakeReadingClient({});
     await tester.pumpWidget(

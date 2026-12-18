@@ -2915,6 +2915,12 @@ class _HomePageState extends ConsumerState<HomePage> {
         cover: item.cover,
         remark: item.ep,
       ),
+      // 合并态/成人轨道的核心阅读卡（听书/小说/漫画）同样传
+      // readingCore（2026-12-18 听书不能选书）：hongguo 等 id
+      // 与视频站撞名，不传会拿视频客户端打听书详情、落视频
+      // 详情页暂无剧集，看着就是选不了书。单源网格与搜索路
+      // 早已传，合并点卡漏了这一处。
+      readingCore: coreReadingSiteIds.contains(siteId),
     );
   }
 
