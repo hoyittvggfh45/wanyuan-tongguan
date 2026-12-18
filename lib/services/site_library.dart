@@ -1046,28 +1046,50 @@ class SiteLibraryImporter {
     if (meta['format'] != 'site_library') {
       throw StateError('不是站点库（format 不对）');
     }
+    // 结构容忍（2026-12-18 用户截图定根）：插件合集/旧版站
+    // 点库可能没有 station_assets 表（无 jar 资产时整表省
+    // 略）或 manifest 缺 format_version/core_version 列
+    // （版本字段本就不设门），此前一律抛「缺表或缺列」整库
+    // 拒装、每次冷启重记失败卡。可选表/列缺失按空/空串
+    // 处理，payload 与验签照常全量比对——签名材料对不上
+    // 仍整库拒，容忍不放松验签。stations/station_code 本
+    // 体缺失才是真结构不完整。
+    Future<List<Map<String, Object?>>> queryOrEmpty(String sql) async {
+      try {
+        return await executor.query(sql);
+      } catch (_) {
+        return const [];
+      }
+    }
+
     List<Map<String, Object?>> manifestRows;
     List<Map<String, Object?>> stationRows;
     List<Map<String, Object?>> codeRows;
-    List<Map<String, Object?>> assetRows;
     try {
       manifestRows = await executor.query(
         'SELECT library_version, station_count, payload_sha256, '
         'signature, format_version, core_version '
         'FROM manifest WHERE id=1',
       );
+    } catch (_) {
+      manifestRows = await queryOrEmpty(
+        'SELECT library_version, station_count, payload_sha256, '
+        'signature FROM manifest WHERE id=1',
+      );
+    }
+    try {
       stationRows = await executor.query(
         'SELECT site_id, kind, name FROM stations',
       );
       codeRows = await executor.query(
         'SELECT site_id, code_sha256, code_text FROM station_code',
       );
-      assetRows = await executor.query(
-        'SELECT asset_id, md5 FROM station_assets',
-      );
     } catch (_) {
       throw StateError('站点库结构不完整：缺表或缺列，不是完整的站点库');
     }
+    final assetRows = await queryOrEmpty(
+      'SELECT asset_id, md5 FROM station_assets',
+    );
     if (manifestRows.isEmpty) {
       throw StateError('站点库缺清单行（manifest），已拒绝');
     }
@@ -1282,8 +1304,9 @@ class SiteLibraryService {
 
   Future<void> _writeDbOrigin(Directory dir, String origin) async {
     try {
-      await File('${dir.path}/$_originFileName')
-          .writeAsString(origin, flush: true);
+      await File(
+        '${dir.path}/$_originFileName',
+      ).writeAsString(origin, flush: true);
     } catch (_) {}
   }
 
@@ -1296,8 +1319,9 @@ class SiteLibraryService {
   /// 导入一次即有记录归导入区。
   Future<String> _resolveDbOrigin(Directory dir) async {
     try {
-      final recorded = await File('${dir.path}/$_originFileName')
-          .readAsString();
+      final recorded = await File(
+        '${dir.path}/$_originFileName',
+      ).readAsString();
       final origin = recorded.trim();
       if (origin == 'bundled' || origin == 'plugin' || origin == 'import') {
         return origin;
@@ -1532,9 +1556,24 @@ class SiteLibraryService {
         );
         return;
       }
-      final manifestRows = await executor.query(
+      // 列容忍（同 _validate 口径）：旧版/合集库缺可选列时
+      // 退到必备列查询，缺的字段在组装时走默认值，不再整库
+      // 读盘失败回名单态并重记失败卡。
+      Future<List<Map<String, Object?>>> queryFallback(
+        String full,
+        String minimal,
+      ) async {
+        try {
+          return await executor!.query(full);
+        } catch (_) {
+          return executor!.query(minimal);
+        }
+      }
+
+      final manifestRows = await queryFallback(
         'SELECT library_version, format_version, core_version '
-        'FROM manifest WHERE id=1',
+            'FROM manifest WHERE id=1',
+        'SELECT library_version FROM manifest WHERE id=1',
       );
       final version = manifestRows.isEmpty
           ? null
@@ -1557,14 +1596,16 @@ class SiteLibraryService {
         );
         return;
       }
-      final stationRows = await executor.query(
+      final stationRows = await queryFallback(
         'SELECT site_id, canon_id, name, kind, zone, content_type, '
-        'is_adult, sort_order, verify_note FROM stations '
-        'ORDER BY sort_order, name',
+            'is_adult, sort_order, verify_note FROM stations '
+            'ORDER BY sort_order, name',
+        'SELECT site_id, name, kind FROM stations ORDER BY name',
       );
-      final codeRows = await executor.query(
+      final codeRows = await queryFallback(
         'SELECT site_id, file_name, code_text, code_sha256, ext, '
-        'class_name, jar_asset_id FROM station_code',
+            'class_name, jar_asset_id FROM station_code',
+        'SELECT site_id, code_text, code_sha256 FROM station_code',
       );
       final codeBySite = {for (final row in codeRows) '${row['site_id']}': row};
       final stations = await _materializeAll(dir, stationRows, codeBySite);
@@ -1595,6 +1636,12 @@ class SiteLibraryService {
         // 全量读成才落索引（失败路径在 catch 里，绝不写——加载
         // 失败不得落「已加载」标记，下次打开照常重试全量读）。
         unawaited(_writeDbIndexCache(dir, dbFile, stations, version));
+        // 装载真成功清旧失败记录（2026-12-18 定根：此前只有
+        // 导入/直读成功清，读盘/戳命中/回落成功都不清，旧失
+        // 败卡在站点已恢复后还挂着，用户清掉又被下一程重记）。
+        unawaited(
+          ImportFailureStore.clearIfScope(ImportFailureStore.scopeBundledLoad),
+        );
       }
     } catch (error, stack) {
       // 库打不开/结构不对：回名单态，不让坏库拖死启动。但绝
@@ -2361,6 +2408,9 @@ class SiteLibraryService {
       _loadRejectionReason = null;
       _stamp = '${stat.modified.millisecondsSinceEpoch}:${stat.size}';
       await _assembleLiveSources();
+      unawaited(
+        ImportFailureStore.clearIfScope(ImportFailureStore.scopeBundledLoad),
+      );
       AppLog.i('site-library', '站表索引（DB 指纹）装载完成（${stations.length} 站）');
       return true;
     } catch (error) {
@@ -2669,10 +2719,7 @@ class SiteLibraryService {
       if (await _resolveDbOrigin(dir) == 'import') {
         await load();
         if (_imported && _stations.isNotEmpty) {
-          final secondaryOk = await _loadSecondaryStations(
-            bundled,
-            'bundled',
-          );
+          final secondaryOk = await _loadSecondaryStations(bundled, 'bundled');
           // 手动导入的正是随包同版库：站 id 集与副槽全等时
           // 只登记一份归内置区，不双区重复。
           if (_secondaryStations.isNotEmpty &&
@@ -2725,6 +2772,10 @@ class SiteLibraryService {
     }
 
     if (await _ensureWithAsset(asset, primaryOrigin)) {
+      // 主槽装成清旧失败卡（回落/戳命中等成功路同口径）。
+      unawaited(
+        ImportFailureStore.clearIfScope(ImportFailureStore.scopeBundledLoad),
+      );
       await loadSecondary();
       // 插件主槽时副槽是热库且装不出（校验/落盘失败）：换
       // 随包资产进副槽，内置区不因热库坏掉整批消失。
@@ -2752,6 +2803,11 @@ class SiteLibraryService {
       if (!seenShas.add(candidateSha)) continue;
       AppLog.w('site-library', '站点库主槽装载失败，回落下一份重装');
       if (await _ensureWithAsset(candidate, 'bundled')) {
+        // 回落装成同样清旧失败卡：主槽失败记录不许在站点已
+        // 恢复后继续挂着（2026-12-18 用户清了又出现定根）。
+        unawaited(
+          ImportFailureStore.clearIfScope(ImportFailureStore.scopeBundledLoad),
+        );
         if (plugin != null) {
           if (await _loadSecondaryStations(plugin, 'plugin')) {
             _secondaryDetermined = true;
@@ -2950,6 +3006,11 @@ class SiteLibraryService {
           // 落位（内容同源不串区）；手动库同内容时 ensure
           // 已在前面按 import 主槽+副槽处理，不到这里。
           _adoptStations(_stations, origin);
+          unawaited(
+            ImportFailureStore.clearIfScope(
+              ImportFailureStore.scopeBundledLoad,
+            ),
+          );
           return true;
         }
         // 站在、直播缺（残缺装载/合并文件旧站点段替换）：

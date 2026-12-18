@@ -54,6 +54,45 @@ void main() {
       expect(await ImportFailureStore.read(), isNull);
     });
 
+    test('用户清除后同一次失败重复触发不重记，新原因照常记', () async {
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点库结构不完整：缺表或缺列',
+      );
+      await ImportFailureStore.clear();
+      expect(await ImportFailureStore.read(), isNull);
+      // 冷启装载重跑同一次失败：不许生成新时间戳记录。
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点库结构不完整：缺表或缺列',
+      );
+      expect(await ImportFailureStore.read(), isNull);
+      // 原因变了是新失败：照常可见。
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点库签名不对，已拒绝',
+      );
+      final record = await ImportFailureStore.read();
+      expect(record, isNotNull);
+      expect(record!.reasonZh, contains('签名不对'));
+    });
+
+    test('成功清记录后同原因再失败重新可见', () async {
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点库结构不完整：缺表或缺列',
+      );
+      await ImportFailureStore.clear();
+      await ImportFailureStore.clearIfScope(
+        ImportFailureStore.scopeBundledLoad,
+      );
+      await ImportFailureStore.record(
+        scopeZh: ImportFailureStore.scopeBundledLoad,
+        reasonZh: '站点库结构不完整：缺表或缺列',
+      );
+      expect(await ImportFailureStore.read(), isNotNull);
+    });
+
     test('没记录时读回 null', () async {
       expect(await ImportFailureStore.read(), isNull);
     });
@@ -99,9 +138,7 @@ void main() {
     });
 
     test('纯英文整句换总括中文，绝不透原文', () {
-      final out = sanitizeImportFailureReason(
-        'something went terribly wrong',
-      );
+      final out = sanitizeImportFailureReason('something went terribly wrong');
       expect(out, '导入失败，现有数据库没有改动');
     });
 

@@ -40,6 +40,17 @@ class ImportFailureStore {
   static const String _keyReason = 'import_failure_reason_v1';
   static const String _keyAt = 'import_failure_at_v1';
 
+  /// 用户手动清除过的失败指纹（范围+原因，2026-12-18 用户报
+  /// 「失败记录我清除了，下次进入又出现了」定根）：清除本身
+  /// 落盘了，但装载每次冷启重跑、同一次失败又重新 record
+  /// 一条新时间戳记录，看着像没清掉。清除时把指纹记下，
+  /// 同范围同原因的重复失败不再重记；原因变了（新失败）照
+  /// 常记；该范围真正成功后指纹一并清掉，之后同原因再失
+  /// 败算新失败重新可见。
+  static const String _keyDismissedScope = 'import_failure_dismissed_scope_v1';
+  static const String _keyDismissedReason =
+      'import_failure_dismissed_reason_v1';
+
   /// 测试注入口：缺省走 SharedPreferences 本体。
   static Future<SharedPreferences> Function() preferencesProvider =
       SharedPreferences.getInstance;
@@ -50,11 +61,14 @@ class ImportFailureStore {
   }) async {
     try {
       final prefs = await preferencesProvider();
+      final reason = sanitizeImportFailureReason(reasonZh);
+      // 用户清过同一次失败：重复触发不再重记（见指纹注释）。
+      if (prefs.getString(_keyDismissedScope) == scopeZh &&
+          prefs.getString(_keyDismissedReason) == reason) {
+        return;
+      }
       await prefs.setString(_keyScope, scopeZh);
-      await prefs.setString(
-        _keyReason,
-        sanitizeImportFailureReason(reasonZh),
-      );
+      await prefs.setString(_keyReason, reason);
       await prefs.setInt(_keyAt, DateTime.now().millisecondsSinceEpoch);
     } catch (_) {
       // 记录存不下不反噬主流程。
@@ -77,9 +91,17 @@ class ImportFailureStore {
     }
   }
 
+  /// 用户手动清除：删记录并记下指纹，同一次失败重复触发
+  /// 不再重记（新原因照常记）。
   static Future<void> clear() async {
     try {
       final prefs = await preferencesProvider();
+      final scope = prefs.getString(_keyScope);
+      final reason = prefs.getString(_keyReason);
+      if (scope != null && reason != null && reason.isNotEmpty) {
+        await prefs.setString(_keyDismissedScope, scope);
+        await prefs.setString(_keyDismissedReason, reason);
+      }
       await prefs.remove(_keyScope);
       await prefs.remove(_keyReason);
       await prefs.remove(_keyAt);
@@ -87,12 +109,21 @@ class ImportFailureStore {
   }
 
   /// 只清指定范围的记录：某范围成功后清掉它自己的旧失败，
-  /// 不误清另一个范围还没解决的失败。
+  /// 不误清另一个范围还没解决的失败。成功同时清掉该范围的
+  /// 清除指纹——之后同原因再失败是新失败，要重新可见。
   static Future<void> clearIfScope(String scopeZh) async {
-    final current = await read();
-    if (current != null && current.scopeZh == scopeZh) {
-      await clear();
-    }
+    try {
+      final prefs = await preferencesProvider();
+      if (prefs.getString(_keyScope) == scopeZh) {
+        await prefs.remove(_keyScope);
+        await prefs.remove(_keyReason);
+        await prefs.remove(_keyAt);
+      }
+      if (prefs.getString(_keyDismissedScope) == scopeZh) {
+        await prefs.remove(_keyDismissedScope);
+        await prefs.remove(_keyDismissedReason);
+      }
+    } catch (_) {}
   }
 }
 
@@ -122,8 +153,7 @@ String sanitizeImportFailureReason(String raw) {
       text.contains('errno = 28')) {
     return '文件读写失败（可能是存储空间不足或文件正被占用），现有数据库没有改动';
   }
-  if (text.contains('SqliteException') ||
-      text.contains('DatabaseException')) {
+  if (text.contains('SqliteException') || text.contains('DatabaseException')) {
     return '数据库文件有问题或已损坏，导入已停止（现有数据库没有改动）';
   }
   text = text.replaceFirst(

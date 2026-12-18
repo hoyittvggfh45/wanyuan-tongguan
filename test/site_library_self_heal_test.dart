@@ -38,10 +38,21 @@ class _FakeExec implements SiteLibrarySqlExecutor {
         for (final e in data.meta.entries) {'key': e.key, 'value': e.value},
       ];
     }
-    if (sql.contains('FROM manifest')) return [data.manifest];
+    if (sql.contains('FROM station_assets')) {
+      // 合集/旧库无资产表：真机 sqflite 在此抛 no such table。
+      if (data.omitAssetsTable) {
+        throw StateError('no such table: station_assets');
+      }
+      return data.assets;
+    }
+    if (sql.contains('FROM manifest')) {
+      if (data.omitManifestVersionColumns && sql.contains('format_version')) {
+        throw StateError('no such column: format_version');
+      }
+      return [data.manifest];
+    }
     if (sql.contains('FROM station_code')) return data.codes;
     if (sql.contains('FROM stations')) return data.stations;
-    if (sql.contains('FROM station_assets')) return data.assets;
     return [];
   }
 
@@ -50,7 +61,12 @@ class _FakeExec implements SiteLibrarySqlExecutor {
 }
 
 class _FixtureData {
-  _FixtureData({this.stationCount = 2, this.badSignature = false}) {
+  _FixtureData({
+    this.stationCount = 2,
+    this.badSignature = false,
+    this.omitAssetsTable = false,
+    this.omitManifestVersionColumns = false,
+  }) {
     final demoCode = "# demo spider\nprint('hi')\n";
     final m3uCode = '#EXTM3U\n#EXTINF:-1,台一\nhttp://x/1.m3u8\n';
     final allStations = <Map<String, Object?>>[
@@ -99,9 +115,14 @@ class _FixtureData {
     ];
     stations = allStations.take(stationCount).toList();
     codes = allCodes.take(stationCount).toList();
-    assets = [
-      {'asset_id': 'jar:zakatv', 'md5': 'fd800a963fde845dd0a5fe797d7d7516'},
-    ];
+    assets = omitAssetsTable
+        ? []
+        : [
+            {
+              'asset_id': 'jar:zakatv',
+              'md5': 'fd800a963fde845dd0a5fe797d7d7516',
+            },
+          ];
     final payload = computeSiteLibraryPayloadSha256(
       stations: [
         for (final r in stations)
@@ -116,11 +137,12 @@ class _FixtureData {
           (siteId: '${r['site_id']}', codeSha256: '${r['code_sha256']}'),
       ],
       assets: [
-        for (final r in assets) (assetId: '${r['asset_id']}', md5: '${r['md5']}'),
+        for (final r in assets)
+          (assetId: '${r['asset_id']}', md5: '${r['md5']}'),
       ],
       manifest: (
-        formatVersion: '1',
-        coreVersion: '2026.11.27',
+        formatVersion: omitManifestVersionColumns ? '' : '1',
+        coreVersion: omitManifestVersionColumns ? '' : '2026.11.27',
         libraryVersion: '20261128',
       ),
     );
@@ -131,8 +153,8 @@ class _FixtureData {
       'signature': badSignature
           ? 'deadbeef'
           : computeSiteLibrarySignature(payload),
-      'format_version': '1',
-      'core_version': '2026.11.27',
+      if (!omitManifestVersionColumns) 'format_version': '1',
+      if (!omitManifestVersionColumns) 'core_version': '2026.11.27',
     };
     meta = {
       'format': 'site_library',
@@ -144,6 +166,8 @@ class _FixtureData {
 
   final int stationCount;
   final bool badSignature;
+  final bool omitAssetsTable;
+  final bool omitManifestVersionColumns;
   late final List<Map<String, Object?>> stations;
   late final List<Map<String, Object?>> codes;
   late final List<Map<String, Object?>> assets;
@@ -197,10 +221,7 @@ void main() {
 
   Future<void> seedStampAndDbFile() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'site_library_bundled_asset_sha256_v1',
-      assetSha(),
-    );
+    await prefs.setString('site_library_bundled_asset_sha256_v1', assetSha());
     final dir = Directory('${root.path}/site_library');
     await dir.create(recursive: true);
     await File('${dir.path}/site_library.db').writeAsString('BROKENDB');
@@ -246,10 +267,7 @@ void main() {
     expect(service.stations, hasLength(2));
     expect(service.isBundledLoad, isTrue);
     final prefs = await SharedPreferences.getInstance();
-    expect(
-      prefs.getString('site_library_bundled_asset_sha256_v1'),
-      assetSha(),
-    );
+    expect(prefs.getString('site_library_bundled_asset_sha256_v1'), assetSha());
   });
 
   test('戳在+文件在+读得出站：快路不重装', () async {
@@ -305,5 +323,33 @@ void main() {
     expect(record, isNotNull);
     expect(record!.scopeZh, ImportFailureStore.scopeBundledLoad);
     expect(record.reasonZh, isNot(contains('StateError')));
+  });
+
+  test('缺 station_assets 表与 manifest 版本列：容忍装载成功清旧失败卡', () async {
+    // 2026-12-18 用户截图：合集/旧库缺可选表列被判「结构
+    // 不完整」整库拒装，失败卡清了冷启又重记。验签材料按
+    // 空资产/空版本列签的库应正常装成，旧失败记录自动清。
+    await ImportFailureStore.record(
+      scopeZh: ImportFailureStore.scopeBundledLoad,
+      reasonZh: '导入失败（站点数据导入）：站点库结构不完整：缺表或缺列',
+    );
+    final slim = _FakeExec(
+      _FixtureData(omitAssetsTable: true, omitManifestVersionColumns: true),
+    );
+    var importRuns = 0;
+    final service = makeService(
+      readFactory: (_) async => slim,
+      importFactory: writingFactory(slim, () => importRuns++),
+    );
+    await service.ensureBundledSiteLibraryLoaded();
+    expect(importRuns, 1);
+    expect(service.imported, isTrue);
+    expect(service.stations, hasLength(2));
+    // 成功清记录是 unawaited，轮询等落盘。
+    for (var i = 0; i < 50; i++) {
+      if (await ImportFailureStore.read() == null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(await ImportFailureStore.read(), isNull);
   });
 }
