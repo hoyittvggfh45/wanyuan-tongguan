@@ -310,7 +310,9 @@ Future<DramaPlaySource> _proxyIfNeeded(
       return query.isEmpty ? session : '$session?$query';
     }
     if (url.startsWith('http') &&
-        (headers.isNotEmpty || TokenSigner.hasDescriptor(url))) {
+        (headers.isNotEmpty ||
+            isMissavShieldCdnUrl(url) ||
+            TokenSigner.hasDescriptor(url))) {
       return proxy.register(targetUrl: url, headers: headers);
     }
     return url;

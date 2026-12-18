@@ -45,7 +45,7 @@ import '../services/drama_site_content.dart'
         DramaSiteDetail,
         DramaSiteEpisode,
         DramaSiteItem;
-import '../services/local_media_proxy.dart' show LocalMediaProxy;
+import '../services/local_media_proxy.dart' show LocalMediaProxy, isMissavShieldCdnUrl;
 import '../services/source_registry.dart' show SourceRegistry;
 import 'actress_adapter_models.dart'
     show
@@ -329,7 +329,7 @@ class XiuxianAppRepository extends AppRepository {
       // 试同一条链）。站内集同款口径见下面的 _proxyIfNeeded，
       // 直链分支此前漏了这一跳。代理关着/起不来时 register 原
       // 样回原地址，不拦播放。
-      final url = headers.isEmpty
+      final url = headers.isEmpty && !isMissavShieldCdnUrl(direct)
           ? direct
           : await LocalMediaProxy.instance.register(
               targetUrl: direct,
@@ -409,7 +409,8 @@ class XiuxianAppRepository extends AppRepository {
       // 播放器自身报错，不在这里伪造地址。
       return url;
     }
-    if (source.headers.isNotEmpty && url.startsWith('http')) {
+    if ((source.headers.isNotEmpty || isMissavShieldCdnUrl(url)) &&
+        url.startsWith('http')) {
       return LocalMediaProxy.instance.register(
         targetUrl: url,
         headers: source.headers,

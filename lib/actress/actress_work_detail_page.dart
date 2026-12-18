@@ -24,7 +24,7 @@ import '../services/episode_source_cache.dart' show EpisodeSource;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
 import '../services/fixad_m3u8.dart' show FixAdService;
-import '../services/local_media_proxy.dart' show LocalMediaProxy;
+import '../services/local_media_proxy.dart' show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/play_route_save.dart';
 import '../services/player_history.dart' show PlayerHistory;
@@ -2516,6 +2516,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           // 去广告收口（2026-12-17 用户报每个视频都有广告字幕）：
           // 本地库 m3u8 贴片广告段此前直链原样播、从没过清洗；
           // m3u8 先包 /fixad（请求头随包带），非 m3u8 带头走代理。
+          // surrit 盾 CDN：不包 fixad（清洗清单分片裸链必 403），
+          // 强制本机中继带头转发+过盾通道。
+          if (isMissavShieldCdnUrl(url)) {
+            return LocalMediaProxy.instance.register(
+              targetUrl: url,
+              headers: missavShieldHeaders(headers),
+            );
+          }
           final cleaned = await FixAdService.instance.applyToUrl(url, headers);
           if (cleaned != url) return cleaned;
           if (headers.isEmpty) return url;

@@ -127,6 +127,29 @@ bool looksLikeCloudflareBlocked(
   return cfHeader;
 }
 
+/// MissAV 片源 CDN（surrit.com 及子域）：按客户端指纹挡直连，
+/// 2026-12-18 用户实报 5 条 surrit m3u8 手机不能播放。裸链进
+/// 播放器必 403，必须经本机中继 /r/ 带 Referer/UA 转发，
+/// 中继上游再被挡时换 cloudscraper 过盾通道取 playlist 与分片。
+bool isMissavShieldCdnUrl(String url) {
+  final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+  return host == 'surrit.com' || host.endsWith('.surrit.com');
+}
+
+/// surrit 中转默认头：调用方已带的不覆盖。
+Map<String, String> missavShieldHeaders(Map<String, String> headers) {
+  final out = Map<String, String>.from(headers);
+  bool has(String name) =>
+      out.keys.any((k) => k.toLowerCase() == name.toLowerCase());
+  if (!has('Referer')) out['Referer'] = 'https://missav.ws/';
+  if (!has('User-Agent')) {
+    out['User-Agent'] =
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+  }
+  return out;
+}
+
 class LocalMediaProxy {
   LocalMediaProxy._();
 
@@ -294,11 +317,14 @@ class LocalMediaProxy {
     // 真正的上游地址去掉尾巴。没挂的原样走老路。
     final described = TokenSigner.parse(targetUrl);
     final effectiveUrl = described?.url ?? targetUrl;
+    final shieldCdn = isMissavShieldCdnUrl(effectiveUrl);
+    final sessionHeaders =
+        shieldCdn ? missavShieldHeaders(headers) : headers;
     final token = _randomToken();
     _sessions[token] = _ProxySession(
-      Map<String, String>.from(headers),
+      Map<String, String>.from(sessionHeaders),
       signer: described?.signer,
-    );
+    )..cfFallback = shieldCdn;
     _order.add(token);
     while (_order.length > 200) {
       _sessions.remove(_order.removeAt(0));
@@ -608,11 +634,12 @@ class LocalMediaProxy {
       if (res.statusCode != HttpStatus.ok) {
         // 盾站兜底：换个通道取一次，取到就照常进缓存。
         if (res.statusCode >= 400 &&
-            looksLikeCloudflareBlocked(
+            (isMissavShieldCdnUrl(target) ||
+                looksLikeCloudflareBlocked(
               res.statusCode,
               res.headers,
               res.bodyBytes,
-            )) {
+                ))) {
           final cf = await CfFetchBridge.fetchBytes(target, headers);
           if (cf != null && epoch == _epoch) {
             if (_isHlsContentType(cf.contentType) ||
@@ -1168,11 +1195,12 @@ class LocalMediaProxy {
           // 缓冲没有代价）；读完就不再当流用，走下面统一缓冲分支。
           final probe = await upstream.stream.toBytes();
           var translated = false;
-          if (looksLikeCloudflareBlocked(
-            upstream.statusCode,
-            upstream.headers,
-            probe,
-          )) {
+          if (isMissavShieldCdnUrl(target) ||
+              looksLikeCloudflareBlocked(
+                upstream.statusCode,
+                upstream.headers,
+                probe,
+              )) {
             final viaShield = await CfFetchBridge.fetchBytes(target, headers);
             if (viaShield != null) {
               session.cfFallback = true;

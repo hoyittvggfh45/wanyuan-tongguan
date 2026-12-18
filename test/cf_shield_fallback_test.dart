@@ -200,4 +200,21 @@ void main() {
       );
     });
   });
+  group('surrit 中转代理', () {
+    test('surrit 及子域认盾 CDN，其余不认', () {
+      expect(isMissavShieldCdnUrl('https://surrit.com/x/playlist.m3u8'), isTrue);
+      expect(isMissavShieldCdnUrl('https://c.surrit.com/x/842x480/video.m3u8'), isTrue);
+      expect(isMissavShieldCdnUrl('https://example.com/x.m3u8'), isFalse);
+      expect(isMissavShieldCdnUrl('https://notsurrit.com/x.m3u8'), isFalse);
+    });
+    test('中转补 Referer/UA，已带不覆盖', () {
+      final h = missavShieldHeaders(const {});
+      expect(h['Referer'], 'https://missav.ws/');
+      expect(h['User-Agent'], contains('Chrome'));
+      final kept = missavShieldHeaders(const {'referer': 'https://a/'});
+      expect(kept['referer'], 'https://a/');
+      expect(kept.containsKey('Referer'), isFalse);
+    });
+  });
+
 }
