@@ -32,7 +32,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../pages/site_browse_page.dart';
 import '../services/drama_site_content.dart';
+import '../services/midnight_gate.dart';
+import '../source_picker_sheet.dart';
+import '../widgets/film_strip/film_strip_preview.dart' show FilmStripSource;
 import '../services/film_detail_fill.dart' show seedFilmFillOverlayFromScrape;
 import '../services/library_store.dart';
 import '../services/drama_site_play.dart';
@@ -966,6 +970,130 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   // 交互
   // --------------------------------------------------------------------------
 
+  /// 墙条目预览取流：与点卡直达同口径先种条目，再走
+  /// resolveSitePreviewSource 统一取流（本地网盘线路
+  /// 优先、失败回 null 留封面，不报错上屏）。
+  Future<FilmStripSource?> _previewSourceOf(PanMediaWallEntry entry) async {
+    try {
+      DramaSiteContentClient? client;
+      try {
+        client = await SourceRegistry.instance.clientFor(
+          'cloud:${entry.providerId}',
+        );
+      } catch (_) {
+        client = null;
+      }
+      if (client is CloudDriveContentClient) {
+        final seeded = await client.seedFileEntry(
+          fileId: _wallFileIdOf(entry.itemId),
+          fileName: entry.fileName,
+          isFolder: false,
+        );
+        if (!seeded) return null;
+      }
+      final source = await resolveSitePreviewSource(
+        'cloud:${entry.providerId}',
+        DramaSiteItem(id: entry.itemId, title: entry.title, cover: entry.cover),
+      );
+      return source == null
+          ? null
+          : FilmStripSource(source.url, keyHex: source.keyHex);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 站源类型标签（录屏版式全部/猫源/PY/HTML/网盘…）：
+  /// 按登记行真实形态映射，不编造。
+  static String _sourceTypeLabel(SourceEntry entry) => switch (entry.kind) {
+    SourceKind.cloudDrive => '网盘',
+    SourceKind.pyImport => 'PY',
+    SourceKind.htmlImport => 'HTML',
+    SourceKind.jsImport || SourceKind.idjPlugin => '猫源',
+    SourceKind.jarImport => 'Jar',
+    SourceKind.xbpqImport => 'XBPQ',
+    SourceKind.hopePlugin => 'Hope',
+    SourceKind.customMaccms || SourceKind.remoteJson => '在线',
+    _ => '本地',
+  };
+
+  /// 站源选择弹窗（搜索＋类型筛选＋列表打勾）：网盘选
+  /// 范围过滤刮削墙（全部网盘/单盘），在线/本地站源点
+  /// 选进站浏览。没登录的网盘不出现（登录才显定版）；
+  /// 没开 18 成人站不进弹窗。
+  Future<void> _pickSource() async {
+    final adultOn = MidnightGate.activated.value;
+    final online = <SourcePickerEntry>[];
+    for (final entry in SourceRegistry.instance.custom) {
+      if (!entry.enabled || isBookSourceEntry(entry)) continue;
+      if (entry.contentType == ContentType.music) continue;
+      if (!adultOn &&
+          (entry.name.trimLeft().startsWith('🔞') ||
+              entry.extra['isAdult'] == true ||
+              entry.extra['adult'] == true)) {
+        continue;
+      }
+      online.add(
+        SourcePickerEntry(
+          id: 'site:${entry.id}',
+          name: entry.name,
+          deletable: false,
+          typeLabel: _sourceTypeLabel(entry),
+        ),
+      );
+    }
+    final picked = await showSitePickerDialog(
+      context,
+      sectionName: '多媒体',
+      currentId: 'drive:$_selectedSource',
+      groups: [
+        SourcePickerGroup(
+          title: '网盘刮削',
+          entries: [
+            const SourcePickerEntry(
+              id: 'drive:',
+              name: '全部网盘',
+              deletable: false,
+              typeLabel: '网盘',
+            ),
+            for (final drive in _drives)
+              SourcePickerEntry(
+                id: 'drive:${_providerIdOf(drive)}',
+                name: drive.name,
+                deletable: false,
+                typeLabel: '网盘',
+              ),
+          ],
+        ),
+        if (online.isNotEmpty) SourcePickerGroup(title: '站源', entries: online),
+      ],
+    );
+    if (!mounted || picked == null) return;
+    if (picked.startsWith('drive:')) {
+      final providerId = picked.substring('drive:'.length);
+      if (providerId == _selectedSource) return;
+      setState(() {
+        _selectedSource = providerId;
+        _drillStack.clear();
+        _pageCache.clear();
+      });
+      unawaited(_load(dropCache: true));
+      unawaited(_loadWall());
+      return;
+    }
+    if (picked.startsWith('site:')) {
+      final siteId = picked.substring('site:'.length);
+      final entry = SourceRegistry.instance.customById(siteId);
+      if (entry == null) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              SiteBrowsePage(siteId: entry.id, siteName: entry.name),
+        ),
+      );
+    }
+  }
+
   void _onTapEntry(_PanEntry entry) {
     // 12.88：刮削条目只进详情/播放，folder: 形条目不下钻浏览。
     if (entry.isFolder) return;
@@ -1083,6 +1211,17 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         for (final e in panActressWorksIndex(data).entries)
           e.key: e.value.length,
       },
+      // 轮播/卡片自动预览：种条目后走统一取流链，取不到
+      // 留封面；文件夹与缺文件名不预览。
+      previewResolverFor: _fakePipeline
+          ? null
+          : (entry) => entry.isFolder || entry.fileName.isEmpty
+                ? null
+                : () => _previewSourceOf(entry),
+      sourceLabel: _selectedSource.isEmpty
+          ? '全部网盘'
+          : _driveName(_selectedSource),
+      onPickSource: () => unawaited(_pickSource()),
     );
   }
 }

@@ -17,6 +17,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
+import '../widgets/cover_preview.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import 'cloud_drive_types.dart';
@@ -445,7 +446,8 @@ PanMediaWallData buildPanMediaWall({
       // 不是视频扩展名且无大小/时长的是刮削文件夹（夹内
       // mp4 才是正片），此前只认 folder: 前缀、刮削键永不
       // 带它，文件夹全被当文件种、详情无集不能播。
-      isFolder: record.isFolder ||
+      isFolder:
+          record.isFolder ||
           itemId.startsWith('folder:') ||
           (record.fileName.isNotEmpty &&
               kindFromExtension(record.fileName) != CloudFileKind.video &&
@@ -683,11 +685,100 @@ String? panWallSubtitle(PanMediaWallEntry entry) {
 typedef PanMediaWallTap = void Function(PanMediaWallEntry entry);
 typedef PanContinueTap = void Function(PanContinueWatchingEntry entry);
 
-/// 爆米花式分类首页：轮播 → 继续观看 → 最近加入 → 按真实
-/// 类别分段（电影/电视剧/动漫/纪录片/综艺/有码/无码/FC2/
-/// 国产成人/欧美/素人/女优作品/其他，只显数据里真有的段）
-/// → 未识别 → 广告组。每段段头带数量与「全部 ›」，点开在
-/// 本页原地展开网格看全段（不跳文件夹浏览），再点收起。
+/// 分类页签一条（2026-12-18 用户录屏令：115 刮削与多媒体
+/// 同版式——顶部轮播、分类页签横排、下方分类标题＋双列
+/// 网格）。页签只从真实刮削数据派生：推荐/中文字幕/最近
+/// 入库/新作上市/各归档分类，数据里没有的页签不出现、
+/// 不编造。
+class PanMediaWallTab {
+  const PanMediaWallTab({
+    required this.id,
+    required this.label,
+    required this.entries,
+  });
+
+  final String id;
+  final String label;
+  final List<PanMediaWallEntry> entries;
+}
+
+/// 墙数据 → 分类页签（纯函数，可单测）。
+///
+/// - 推荐：最近入库打头、其余分类补齐去重（轮播同源）；
+/// - 中文字幕：标题/文件名/标签真带中文字幕标记才进；
+/// - 最近入库：刮削落缓存时间倒序（recent 原样）；
+/// - 新作上市：发行日真值倒序，无发行日不进、无数据无页签；
+/// - 其余照归档分类组序（有码/无码/FC2/国产成人/欧美/
+///   素人/女优作品/电影…），未识别与广告组靠后。
+List<PanMediaWallTab> panMediaWallTabs(PanMediaWallData data) {
+  final all = <PanMediaWallEntry>[];
+  final seen = <String>{};
+  void addAll(Iterable<PanMediaWallEntry> entries) {
+    for (final entry in entries) {
+      if (seen.add(entry.itemKey)) all.add(entry);
+    }
+  }
+
+  addAll(data.recent);
+  for (final group in data.groups) {
+    addAll(group.entries);
+  }
+
+  bool hasChineseSubtitle(PanMediaWallEntry entry) {
+    final meta = entry.meta;
+    final haystack = [
+      entry.title,
+      entry.fileName,
+      if (meta != null) ...meta.tags,
+      if (meta != null) meta.title,
+    ].join(' ');
+    return haystack.contains('中文字幕') ||
+        haystack.contains('中文') ||
+        haystack.toLowerCase().contains('chinese subtitle');
+  }
+
+  final chinese = all.where(hasChineseSubtitle).toList();
+  final dated =
+      all.where((e) => (e.meta?.releaseDate ?? '').trim().isNotEmpty).toList()
+        ..sort((a, b) => b.meta!.releaseDate.compareTo(a.meta!.releaseDate));
+
+  return [
+    if (all.isNotEmpty)
+      PanMediaWallTab(id: 'recommend', label: '推荐', entries: all),
+    if (chinese.isNotEmpty)
+      PanMediaWallTab(id: 'chinese_subtitle', label: '中文字幕', entries: chinese),
+    if (data.recent.isNotEmpty)
+      PanMediaWallTab(id: 'recent', label: '最近入库', entries: data.recent),
+    if (dated.isNotEmpty)
+      PanMediaWallTab(id: 'new_release', label: '新作上市', entries: dated),
+    for (final group in data.groups)
+      if (group.entries.isNotEmpty)
+        PanMediaWallTab(
+          id: 'group:${group.id}',
+          label: group.label,
+          entries: group.entries,
+        ),
+    if (data.unidentified.isNotEmpty)
+      PanMediaWallTab(
+        id: 'unidentified',
+        label: '未识别',
+        entries: data.unidentified,
+      ),
+    if (data.ads.isNotEmpty)
+      PanMediaWallTab(
+        id: 'ads',
+        label: panAdCollectionLabel,
+        entries: data.ads,
+      ),
+  ];
+}
+
+/// 分类版式首页（2026-12-18 用户录屏令，只借版式行为、
+/// 名称内容用咱们自己的、原生实现）：顶部大图轮播自动
+/// 预览播放＋标题时长 → 分类页签横排（推荐/中文字幕/
+/// 最近入库/新作上市/有码/无码…只显真实数据有的）→
+/// 分类标题＋双列封面卡网格。继续观看段保留在轮播下。
+/// 站源选择入口在页签行右侧（页面传入回调才显）。
 class PanMediaWallView extends StatefulWidget {
   const PanMediaWallView({
     super.key,
@@ -697,6 +788,9 @@ class PanMediaWallView extends StatefulWidget {
     this.onTapContinue,
     this.providerNameOf,
     this.actressWorkCounts = const {},
+    this.previewResolverFor,
+    this.sourceLabel = '',
+    this.onPickSource,
   });
 
   final PanMediaWallData data;
@@ -714,13 +808,25 @@ class PanMediaWallView extends StatefulWidget {
   /// 「N 部作品」，不再是没数据的空卡（2026-12-14）。
   final Map<String, int> actressWorkCounts;
 
+  /// 封面/轮播自动预览取流（页面注入：种条目后走统一
+  /// 取流链；文件夹/缺文件名回 null 留封面）。全局并发
+  /// 协调一次播 6 部口径不变。
+  final CoverPreviewResolver? Function(PanMediaWallEntry entry)?
+  previewResolverFor;
+
+  /// 当前来源名（全部网盘/115网盘…）：站源按钮文案。
+  final String sourceLabel;
+
+  /// 点站源按钮打开来源选择弹窗（搜索＋类型筛选＋打勾）。
+  final VoidCallback? onPickSource;
+
   @override
   State<PanMediaWallView> createState() => _PanMediaWallViewState();
 }
 
 class _PanMediaWallViewState extends State<PanMediaWallView> {
-  /// 已原地展开看全部的段 id。
-  final _expandedSections = <String>{};
+  /// 当前分类页签 id；数据变化后页签消失自动回落首个。
+  String _selectedTabId = 'recommend';
 
   PanMediaWallData get data => widget.data;
 
@@ -750,11 +856,15 @@ class _PanMediaWallViewState extends State<PanMediaWallView> {
 
   @override
   Widget build(BuildContext context) {
-    // 轮播保持 12.88 样子：hero 为空时用最近刮到的正记录
-    // 兜底进轮播，刮削库不因缺封面整页空白。
+    // 轮播：hero 为空时用最近刮到的正记录兜底进轮播，
+    // 刮削库不因缺封面整页空白。
     final heroEntries = data.hero.isNotEmpty ? data.hero : data.recent;
-    // 段序：轮播 → 继续观看 → 最近加入 → 按真实类别分段
-    // （爆米花式，只显数据里真有的类别）→ 未识别 → 广告组。
+    final tabs = panMediaWallTabs(data);
+    final selected =
+        tabs.where((t) => t.id == _selectedTabId).firstOrNull ??
+        (tabs.isEmpty ? null : tabs.first);
+    // 版式：轮播预览 → 继续观看 → 分类页签横排（右侧站源
+    // 按钮）→ 分类标题＋双列封面卡网格。
     return SingleChildScrollView(
       key: const ValueKey('pan-media-wall'),
       child: Column(
@@ -764,39 +874,115 @@ class _PanMediaWallViewState extends State<PanMediaWallView> {
             PanMediaHeroCarousel(
               entries: heroEntries,
               onTapEntry: widget.onTapEntry,
+              previewResolverFor: widget.previewResolverFor,
             ),
           if (data.continueWatching.isNotEmpty) _continueSection(context),
-          if (data.recent.isNotEmpty)
-            _section(
-              context,
-              sectionId: '__recent',
-              title: '最近加入',
-              entries: data.recent,
-            ),
-          for (final group in data.groups)
-            _section(
-              context,
-              sectionId: group.id,
-              title: group.label,
-              entries: group.entries,
-            ),
-          if (data.unidentified.isNotEmpty)
-            _section(
-              context,
-              sectionId: 'unidentified',
-              title: '未识别',
-              entries: data.unidentified,
-            ),
-          if (data.ads.isNotEmpty)
-            _section(
-              context,
-              sectionId: '__ads',
-              title: panAdCollectionLabel,
-              entries: data.ads,
-            ),
+          if (tabs.isNotEmpty) _categoryTabs(context, tabs, selected),
+          if (selected != null) _categoryGrid(context, selected),
           const SizedBox(height: 12),
         ],
       ),
+    );
+  }
+
+  /// 分类页签横排＋站源按钮：页签只显真实数据有的分类，
+  /// 选中打亮；站源按钮显当前来源、点开选择弹窗。
+  Widget _categoryTabs(
+    BuildContext context,
+    List<PanMediaWallTab> tabs,
+    PanMediaWallTab? selected,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(homeGutter, 14, homeGutter, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey('pan-media-wall-tabs'),
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final tab in tabs)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        key: ValueKey('pan-media-wall-tab-${tab.id}'),
+                        label: Text(tab.label),
+                        selected: tab.id == selected?.id,
+                        onSelected: (_) =>
+                            setState(() => _selectedTabId = tab.id),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.onPickSource != null)
+            TextButton.icon(
+              key: const ValueKey('pan-media-wall-source'),
+              onPressed: widget.onPickSource,
+              icon: const Icon(Icons.swap_horiz, size: 18),
+              label: Text(
+                widget.sourceLabel.isEmpty ? '站源' : widget.sourceLabel,
+                style: TextStyle(color: colors.primary),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 分类标题＋数量＋双列封面卡网格（录屏版式）。
+  Widget _categoryGrid(BuildContext context, PanMediaWallTab tab) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 8),
+          child: Row(
+            children: [
+              Text(
+                tab.label,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${tab.entries.length}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const columns = 2;
+            final gridCardWidth =
+                (constraints.maxWidth -
+                    homeGutter * 2 -
+                    (columns - 1) * homeGridGap) /
+                columns;
+            return Padding(
+              key: ValueKey('pan-media-wall-grid-${tab.label}'),
+              padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+              child: Wrap(
+                spacing: homeGridGap,
+                runSpacing: 20,
+                children: [
+                  for (final entry in tab.entries)
+                    _entryCard(context, entry, gridCardWidth),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -877,100 +1063,11 @@ class _PanMediaWallViewState extends State<PanMediaWallView> {
             kind: 'film',
           ),
           coverWidth: cardWidth,
+          previewResolver: widget.previewResolverFor?.call(entry),
+          previewId: 'pan-wall:${entry.itemKey}',
           onTap: () => widget.onTapEntry(entry),
         ),
       ),
-    );
-  }
-
-  Widget _section(
-    BuildContext context, {
-    required String sectionId,
-    required String title,
-    required List<PanMediaWallEntry> entries,
-  }) {
-    final expanded = _expandedSections.contains(sectionId);
-    const cardWidth = 104.0;
-    final scaler = MediaQuery.textScalerOf(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(homeGutter, 14, homeGutter, 6),
-          child: Row(
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${entries.length}',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const Spacer(),
-              TextButton(
-                key: ValueKey('pan-media-wall-seeall-$title'),
-                onPressed: () => setState(() {
-                  if (expanded) {
-                    _expandedSections.remove(sectionId);
-                  } else {
-                    _expandedSections.add(sectionId);
-                  }
-                }),
-                child: Text(expanded ? '收起' : '全部 ›'),
-              ),
-            ],
-          ),
-        ),
-        if (expanded)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const columns = 3;
-              final gridCardWidth =
-                  (constraints.maxWidth -
-                      homeGutter * 2 -
-                      (columns - 1) * homeGridGap) /
-                  columns;
-              return Padding(
-                key: ValueKey('pan-media-wall-grid-$title'),
-                padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-                child: Wrap(
-                  spacing: homeGridGap,
-                  runSpacing: 20,
-                  children: [
-                    for (final entry in entries)
-                      _entryCard(context, entry, gridCardWidth),
-                  ],
-                ),
-              );
-            },
-          )
-        else
-          SizedBox(
-            height: homeCardExtent(context, cardWidth, scaler),
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-              itemCount: entries.length,
-              itemBuilder: (context, index) {
-                final entry = entries[index];
-                return Padding(
-                  padding: EdgeInsets.only(
-                    right: index == entries.length - 1 ? 0 : homeGridGap,
-                  ),
-                  child: _entryCard(context, entry, cardWidth),
-                );
-              },
-            ),
-          ),
-      ],
     );
   }
 }
@@ -1083,10 +1180,16 @@ class PanMediaHeroCarousel extends StatefulWidget {
     super.key,
     required this.entries,
     required this.onTapEntry,
+    this.previewResolverFor,
   });
 
   final List<PanMediaWallEntry> entries;
   final PanMediaWallTap onTapEntry;
+
+  /// 当前页自动预览播放取流（静音、全局并发协调）；
+  /// 取不到留大图，不挡轮播与点击进详情。
+  final CoverPreviewResolver? Function(PanMediaWallEntry entry)?
+  previewResolverFor;
 
   @override
   State<PanMediaHeroCarousel> createState() => _PanMediaHeroCarouselState();
@@ -1184,6 +1287,12 @@ class _PanMediaHeroCarouselState extends State<PanMediaHeroCarousel> {
                       )
                     else
                       coverImage('', 1080),
+                    if (index == _index &&
+                        widget.previewResolverFor?.call(entry) != null)
+                      CoverPreviewLayer(
+                        previewId: 'pan-hero:${entry.itemKey}',
+                        resolve: widget.previewResolverFor!.call(entry)!,
+                      ),
                     const DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -1256,6 +1365,8 @@ class _PanMediaHeroCarouselState extends State<PanMediaHeroCarousel> {
                                   [
                                     if (entry.year.isNotEmpty) entry.year,
                                     panWallCategoryLabel(entry.categoryId),
+                                    if ((entry.meta?.durationMinutes ?? 0) > 0)
+                                      '${entry.meta!.durationMinutes}分钟',
                                   ].join(' · '),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,

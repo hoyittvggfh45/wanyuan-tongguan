@@ -24,11 +24,17 @@ class SourcePickerEntry {
     required this.name,
     this.deletable = true,
     this.iconUrls = const [],
+    this.typeLabel = '',
   });
 
   final String id;
   final String name;
   final bool deletable;
+
+  /// 类型筛选标签（全部/猫源/PY/HTML/网盘/在线…，
+  /// 2026-12-18 录屏版式）：调用方按真实站源形态填，
+  /// 空＝不参与类型筛选、只在「全部」里出现。
+  final String typeLabel;
 
   /// 调用方给定的站标候选地址（按序尝试）。最小集不联网取图标，
   /// 字段只留着与魔蚁版接口对齐，完整版接 SiteIcon 时再用。
@@ -140,6 +146,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
   final _searchController = TextEditingController();
   final _currentKey = GlobalKey();
   String _query = '';
+  String _typeFilter = '';
   bool _scrolledToCurrent = false;
   int _scrollSteps = 0;
   double _lastMaxExtent = -1;
@@ -298,11 +305,13 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
     final zoneGroups = _flipEnabled ? _zoneGroups(_zoneIndex) : _groups;
     final visible = <({String title, List<SourcePickerEntry> entries})>[];
     for (final group in zoneGroups) {
-      final entries = searching
-          ? group.entries
-                .where((entry) => entry.name.toLowerCase().contains(_query))
-                .toList()
-          : group.entries;
+      final entries = group.entries
+          .where(
+            (entry) =>
+                (_typeFilter.isEmpty || entry.typeLabel == _typeFilter) &&
+                (!searching || entry.name.toLowerCase().contains(_query)),
+          )
+          .toList();
       if (entries.isEmpty) continue;
       visible.add((title: group.title, entries: entries));
     }
@@ -377,6 +386,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
                   ),
                 ),
               ),
+              _typeFilterChips(zoneGroups),
               if (_editMode) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -424,6 +434,51 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 类型筛选横排（全部＋数据里真有的类型，带数量）：
+  /// 录屏版式「全部/猫源/PY/HTML/网盘」，类型由调用方
+  /// 按站源真实形态填，本弹窗不编造类型。
+  Widget _typeFilterChips(List<_EditableGroup> zoneGroups) {
+    final counts = <String, int>{};
+    var total = 0;
+    for (final group in zoneGroups) {
+      for (final entry in group.entries) {
+        total++;
+        if (entry.typeLabel.isNotEmpty) {
+          counts[entry.typeLabel] = (counts[entry.typeLabel] ?? 0) + 1;
+        }
+      }
+    }
+    if (counts.isEmpty) return const SizedBox.shrink();
+    final types = counts.keys.toList()..sort();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: SingleChildScrollView(
+        key: const ValueKey('site-picker-type-filters'),
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            ChoiceChip(
+              key: const ValueKey('site-picker-type-all'),
+              label: Text('全部 $total'),
+              selected: _typeFilter.isEmpty,
+              onSelected: (_) => setState(() => _typeFilter = ''),
+            ),
+            for (final type in types)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: ChoiceChip(
+                  key: ValueKey('site-picker-type-$type'),
+                  label: Text('$type ${counts[type]}'),
+                  selected: _typeFilter == type,
+                  onSelected: (_) => setState(() => _typeFilter = type),
+                ),
+              ),
+          ],
         ),
       ),
     );

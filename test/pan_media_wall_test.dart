@@ -15,6 +15,7 @@ import 'package:fqapp/cloud_drive/pan_media_wall.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_cache.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_models.dart';
 import 'package:fqapp/services/source_registry.dart';
+import 'package:fqapp/source_picker_sheet.dart';
 
 PanScrapedMeta meta({
   String title = '',
@@ -24,6 +25,8 @@ PanScrapedMeta meta({
   String releaseDate = '',
   String code = '',
   int tmdbId = 0,
+  List<String> tags = const [],
+  int durationMinutes = 0,
 }) => PanScrapedMeta(
   title: title,
   cover: cover,
@@ -32,6 +35,8 @@ PanScrapedMeta meta({
   releaseDate: releaseDate,
   code: code,
   tmdbId: tmdbId,
+  tags: tags,
+  durationMinutes: durationMinutes,
 );
 
 PanScrapeCacheRecord record({
@@ -86,12 +91,20 @@ void main() {
           'pan115|f-coded': record(
             at: 200,
             idk: 'code:SSIS-001',
-            meta: meta(title: '有码作', cover: 'https://x/a.jpg', code: 'SSIS-001'),
+            meta: meta(
+              title: '有码作',
+              cover: 'https://x/a.jpg',
+              code: 'SSIS-001',
+            ),
           ),
           'pan115|f-fc2': record(
             at: 400,
             idk: 'code:FC2-PPV-1234567',
-            meta: meta(title: 'FC2作', cover: 'https://x/f.jpg', code: 'FC2-PPV-1234567'),
+            meta: meta(
+              title: 'FC2作',
+              cover: 'https://x/f.jpg',
+              code: 'FC2-PPV-1234567',
+            ),
           ),
           'pan115|f-cid': record(
             at: 500,
@@ -101,17 +114,23 @@ void main() {
         },
         providerScope: {'pan115'},
       );
-      expect(
-        data.groups.map((g) => g.id).toList(),
-        ['movie', 'tv', 'coded', 'fc2', 'amateur'],
-      );
+      expect(data.groups.map((g) => g.id).toList(), [
+        'movie',
+        'tv',
+        'coded',
+        'fc2',
+        'amateur',
+      ]);
       expect(data.groups.first.entries.single.title, '得胜');
       expect(data.scrapedCount, 5);
       // 最近更新：全体正记录按落缓存时间倒序。
-      expect(
-        data.recent.map((e) => e.title).toList(),
-        ['素人作', 'FC2作', '牧神记', '有码作', '得胜'],
-      );
+      expect(data.recent.map((e) => e.title).toList(), [
+        '素人作',
+        'FC2作',
+        '牧神记',
+        '有码作',
+        '得胜',
+      ]);
     });
 
     test('同稳定钥匙多文件去重，只留最新一条', () {
@@ -120,12 +139,20 @@ void main() {
           'pan115|old': record(
             at: 100,
             idk: 'code:SSIS-001',
-            meta: meta(title: '旧文件', cover: 'https://x/1.jpg', code: 'SSIS-001'),
+            meta: meta(
+              title: '旧文件',
+              cover: 'https://x/1.jpg',
+              code: 'SSIS-001',
+            ),
           ),
           'pan115|new': record(
             at: 900,
             idk: 'code:SSIS-001',
-            meta: meta(title: '新文件', cover: 'https://x/2.jpg', code: 'SSIS-001'),
+            meta: meta(
+              title: '新文件',
+              cover: 'https://x/2.jpg',
+              code: 'SSIS-001',
+            ),
           ),
         },
         providerScope: {'pan115'},
@@ -177,7 +204,10 @@ void main() {
         providerScope: {'pan115'},
       );
       expect(data.groups, isEmpty);
-      expect(data.unidentified.map((e) => e.title).toList(), ['佚名之作', 'CWPBD-079']);
+      expect(data.unidentified.map((e) => e.title).toList(), [
+        '佚名之作',
+        'CWPBD-079',
+      ]);
       expect(data.unidentified.every((e) => !e.scraped), isTrue);
       expect(data.unidentified.every((e) => e.cover.isEmpty), isTrue);
     });
@@ -188,19 +218,30 @@ void main() {
           'pan115|ad1': record(
             at: 100,
             idk: 'code:SSIS-001',
-            meta: meta(title: '广告片', cover: 'https://x/ad.jpg', code: 'SSIS-001'),
+            meta: meta(
+              title: '广告片',
+              cover: 'https://x/ad.jpg',
+              code: 'SSIS-001',
+            ),
           ),
           'pan115|ad2': record(at: 200, idk: 'code:ADS-002'),
           'pan115|ok': record(
             at: 300,
             idk: 'code:SSIS-002',
-            meta: meta(title: '正常片', cover: 'https://x/ok.jpg', code: 'SSIS-002'),
+            meta: meta(
+              title: '正常片',
+              cover: 'https://x/ok.jpg',
+              code: 'SSIS-002',
+            ),
           ),
         },
         providerScope: {'pan115'},
         virtualDisposedKeys: {'pan115|ad1', 'pan115|ad2'},
       );
-      expect(data.ads.map((e) => e.itemKey).toList(), ['pan115|ad2', 'pan115|ad1']);
+      expect(data.ads.map((e) => e.itemKey).toList(), [
+        'pan115|ad2',
+        'pan115|ad1',
+      ]);
       expect(data.scrapedCount, 1);
       expect(data.unidentified, isEmpty);
       expect(data.hero.single.title, '正常片');
@@ -212,7 +253,11 @@ void main() {
           'pan115|folder:fld1': record(
             at: 100,
             idk: 'code:SSIS-001',
-            meta: meta(title: '番号夹', cover: 'https://x/d.jpg', code: 'SSIS-001'),
+            meta: meta(
+              title: '番号夹',
+              cover: 'https://x/d.jpg',
+              code: 'SSIS-001',
+            ),
           ),
           'pan115|partial': record(
             at: 200,
@@ -222,9 +267,13 @@ void main() {
         },
         providerScope: {'pan115'},
       );
-      final folderEntry = data.recent.firstWhere((e) => e.itemId == 'folder:fld1');
+      final folderEntry = data.recent.firstWhere(
+        (e) => e.itemId == 'folder:fld1',
+      );
       expect(folderEntry.isFolder, isTrue);
-      final other = data.groups.singleWhere((g) => g.id == panMediaWallOtherGroupId);
+      final other = data.groups.singleWhere(
+        (g) => g.id == panMediaWallOtherGroupId,
+      );
       expect(other.entries.single.itemKey, 'pan115|partial');
     });
   });
@@ -268,10 +317,7 @@ void main() {
         ],
         providerScope: {'pan115'},
       );
-      expect(entries.map((e) => e.itemId).toList(), [
-        'pan115:f2',
-        'pan115:f1',
-      ]);
+      expect(entries.map((e) => e.itemId).toList(), ['pan115:f2', 'pan115:f1']);
       expect(entries.first.episodeIndex, 2);
       expect(entries.first.progress, closeTo(600 / 3600, 1e-9));
       expect(entries.first.itemKey, 'pan115|pan115:f2');
@@ -321,6 +367,9 @@ void main() {
       String cover = '',
       String backdrop = '',
       String categoryId = 'movie',
+      List<String> tags = const [],
+      int durationMinutes = 0,
+      String releaseDate = '',
     }) => PanMediaWallEntry(
       itemKey: itemKey,
       providerId: 'pan115',
@@ -335,7 +384,13 @@ void main() {
       atMs: 100,
       scraped: true,
       isFolder: false,
-      meta: meta(title: title, rating: rating),
+      meta: meta(
+        title: title,
+        rating: rating,
+        tags: tags,
+        durationMinutes: durationMinutes,
+        releaseDate: releaseDate,
+      ),
     );
 
     Widget scene(PanMediaWallData data, {PanMediaWallTap? onTap}) {
@@ -370,7 +425,10 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.byKey(const ValueKey('pan-media-hero-rating')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pan-media-hero-rating')),
+        findsOneWidget,
+      );
       expect(find.text('★ 8.0'), findsOneWidget);
       expect(find.text('高分片'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -417,7 +475,10 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.byKey(const ValueKey('pan-media-hero-poster')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pan-media-hero-poster')),
+        findsOneWidget,
+      );
       expect(find.text('只有竖封面'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
 
@@ -482,7 +543,9 @@ void main() {
       expect(find.text('看到一半的剧'), findsOneWidget);
       expect(find.text('第 3 集 · 看到 10:00 / 1:00:00'), findsOneWidget);
       await tester.tap(
-        find.byKey(const ValueKey('pan-media-continue-wrap-pan115|cloud:pan115:f1')),
+        find.byKey(
+          const ValueKey('pan-media-continue-wrap-pan115|cloud:pan115:f1'),
+        ),
       );
       expect(continued.single.itemId, 'cloud:pan115:f1');
       await tester.pumpWidget(const SizedBox.shrink());
@@ -527,16 +590,32 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('有码'), findsOneWidget);
-      expect(find.text('有码作品'), findsOneWidget);
-      expect(find.text('未识别'), findsOneWidget);
+      // 分类页签版式：推荐页签双列网格先出有码作品，
+      // 未识别在自己的页签里，点页签切换。
+      expect(find.byKey(const ValueKey('pan-media-wall-tabs')), findsOneWidget);
+      expect(find.text('有码作品'), findsWidgets);
+      expect(find.text('CWPBD-079'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('pan-media-wall-tab-unidentified')),
+      );
+      await tester.pump();
       expect(find.text('CWPBD-079'), findsOneWidget);
-      await tester.tap(find.text('有码作品'));
+      await tester.tap(
+        find.byKey(const ValueKey('pan-media-wall-tab-recommend')),
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('pan-media-wall-wrap-pan115|c1')),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('pan-media-wall-wrap-pan115|c1')),
+      );
       expect(tapped.single.itemKey, 'pan115|c1');
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('爆米花式分类段：段头数量/全部展开/未识别广告组靠后', (tester) async {
+    testWidgets('分类页签版式：页签横排/双列网格/切换分类', (tester) async {
       final tapped = <PanMediaWallEntry>[];
       PanMediaWallEntry e(String k, String t, String c) =>
           entry(itemKey: k, title: t, cover: 'https://x/$k.jpg', categoryId: c);
@@ -546,13 +625,19 @@ void main() {
             hero: const [],
             recent: [e('pan115|r1', '最近的片', 'movie')],
             groups: [
-              PanMediaWallGroup(id: 'movie', label: '电影', entries: [
-                e('pan115|m1', '电影一', 'movie'),
-                e('pan115|m2', '电影二', 'movie'),
-              ]),
-              PanMediaWallGroup(id: 'tv', label: '电视剧', entries: [
-                e('pan115|t1', '剧一', 'tv'),
-              ]),
+              PanMediaWallGroup(
+                id: 'movie',
+                label: '电影',
+                entries: [
+                  e('pan115|m1', '电影一', 'movie'),
+                  e('pan115|m2', '电影二', 'movie'),
+                ],
+              ),
+              PanMediaWallGroup(
+                id: 'tv',
+                label: '电视剧',
+                entries: [e('pan115|t1', '剧一', 'tv')],
+              ),
             ],
             unidentified: [e('pan115|u1', '没刮到的', 'unidentified')],
             ads: [e('pan115|a1', '广告条目', 'unidentified')],
@@ -562,28 +647,153 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('最近加入'), findsOneWidget);
-      expect(find.text('电影'), findsOneWidget);
-      expect(find.text('电视剧'), findsOneWidget);
-      expect(find.text('未识别'), findsOneWidget);
-      expect(find.text('2'), findsWidgets);
+      // 页签：推荐/最近入库/电影/电视剧/未识别，默认推荐双列网格。
       expect(
-        tester.getTopLeft(find.text('电影')).dy,
-        lessThan(tester.getTopLeft(find.text('未识别')).dy),
+        find.byKey(const ValueKey('pan-media-wall-tab-recommend')),
+        findsOneWidget,
       );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('pan-media-wall-seeall-电影')),
+      expect(
+        find.byKey(const ValueKey('pan-media-wall-tab-recent')),
+        findsOneWidget,
       );
-      await tester.tap(find.byKey(const ValueKey('pan-media-wall-seeall-电影')));
+      expect(
+        find.byKey(const ValueKey('pan-media-wall-tab-group:movie')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('pan-media-wall-grid-推荐')),
+        findsOneWidget,
+      );
+      expect(find.text('最近的片'), findsWidgets);
+      // 切电影页签：分类标题＋双列网格只显电影。
+      await tester.tap(
+        find.byKey(const ValueKey('pan-media-wall-tab-group:movie')),
+      );
       await tester.pump();
       expect(
         find.byKey(const ValueKey('pan-media-wall-grid-电影')),
         findsOneWidget,
       );
-      expect(find.text('收起'), findsOneWidget);
-      await tester.tap(find.text('电影二').last);
+      expect(find.text('电影二'), findsOneWidget);
+      expect(find.text('剧一'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('pan-media-wall-wrap-pan115|m2')),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('pan-media-wall-wrap-pan115|m2')),
+      );
       expect(tapped.single.itemKey, 'pan115|m2');
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    test('分类页签纯函数：中文字幕/新作上市只认真实数据', () {
+      final sub = entry(
+        itemKey: 'pan115|s1',
+        title: '字幕作品',
+        categoryId: 'coded',
+        tags: const ['中文字幕'],
+        releaseDate: '2026-12-01',
+      );
+      final plain = entry(
+        itemKey: 'pan115|p1',
+        title: '普通作品',
+        categoryId: 'coded',
+      );
+      final tabs = panMediaWallTabs(
+        PanMediaWallData(
+          hero: const [],
+          recent: [plain, sub],
+          groups: [
+            PanMediaWallGroup(id: 'coded', label: '有码', entries: [sub, plain]),
+          ],
+          unidentified: const [],
+          ads: const [],
+          scrapedCount: 2,
+        ),
+      );
+      expect(
+        tabs.map((t) => t.label),
+        containsAll(['推荐', '中文字幕', '最近入库', '新作上市', '有码']),
+      );
+      expect(
+        tabs
+            .singleWhere((t) => t.id == 'chinese_subtitle')
+            .entries
+            .single
+            .itemKey,
+        'pan115|s1',
+      );
+      expect(
+        tabs.singleWhere((t) => t.id == 'new_release').entries.single.itemKey,
+        'pan115|s1',
+      );
+    });
+
+    testWidgets('站源弹窗类型筛选：全部/PY/网盘带数量打勾', (tester) async {
+      String? picked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  picked = await showSitePickerDialog(
+                    context,
+                    sectionName: '多媒体',
+                    currentId: 'drive:',
+                    groups: const [
+                      SourcePickerGroup(
+                        title: '网盘刮削',
+                        entries: [
+                          SourcePickerEntry(
+                            id: 'drive:',
+                            name: '全部网盘',
+                            deletable: false,
+                            typeLabel: '网盘',
+                          ),
+                        ],
+                      ),
+                      SourcePickerGroup(
+                        title: '站源',
+                        entries: [
+                          SourcePickerEntry(
+                            id: 'site:py1',
+                            name: 'PY站一',
+                            deletable: false,
+                            typeLabel: 'PY',
+                          ),
+                          SourcePickerEntry(
+                            id: 'site:html1',
+                            name: 'HTML站一',
+                            deletable: false,
+                            typeLabel: 'HTML',
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('site-picker-type-all')),
+        findsOneWidget,
+      );
+      expect(find.text('全部 3'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('site-picker-type-PY')));
+      await tester.pumpAndSettle();
+      expect(find.text('PY站一'), findsOneWidget);
+      expect(find.text('HTML站一'), findsNothing);
+      await tester.tap(find.text('PY站一'));
+      await tester.pumpAndSettle();
+      expect(picked, 'site:py1');
     });
   });
 
@@ -604,7 +814,11 @@ void main() {
             kind: 'folder',
             folderId: 'fld1',
           ),
-          Drama(id: 'cloud:pan115:f1', source: 'cloud:pan115', title: '某部电影.mkv'),
+          Drama(
+            id: 'cloud:pan115:f1',
+            source: 'cloud:pan115',
+            title: '某部电影.mkv',
+          ),
         ]),
       });
       await tester.pumpWidget(
@@ -623,18 +837,30 @@ void main() {
                   CloudDriveContentClient(providerId: id, gateway: gateway),
               coverFetcher: (_) async => '',
               metadataFetcher:
-                  ({required String title, String? year, String? typeHint}) async =>
-                      null,
+                  ({
+                    required String title,
+                    String? year,
+                    String? typeHint,
+                  }) async => null,
             ),
           ),
         ),
       );
       await settle(tester);
-      expect(find.byKey(const ValueKey('pan-multimedia-view-folder')), findsNothing);
-      expect(find.byKey(const ValueKey('pan-multimedia-view-wall')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('pan-multimedia-view-folder')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('pan-multimedia-view-wall')),
+        findsNothing,
+      );
       expect(find.byKey(const ValueKey('pan-multimedia-search')), findsNothing);
       expect(
-        find.byKey(const ValueKey('pan-media-wall-empty')).evaluate().isNotEmpty ||
+        find
+                .byKey(const ValueKey('pan-media-wall-empty'))
+                .evaluate()
+                .isNotEmpty ||
             find.byKey(const ValueKey('pan-media-wall')).evaluate().isNotEmpty,
         isTrue,
       );
