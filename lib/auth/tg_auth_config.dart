@@ -7,16 +7,20 @@
 /// 鉴权常量与承重启动链绑死，不是可随手摘掉的开关。
 library;
 
+import '../security/hardening.dart';
+
 /// TG 鉴权服务器地址三路（2026-12-13 用户令三路鉴权）：Vercel
 /// 直达主路（不经 CF、不用改 DNS）、CF 兜底。顺序即尝试顺序，
 /// 一路连不上/5xx 自动切下一路。
-const List<String> kTgAuthServerUrls = <String>[
-  'https://hongmeng-tg-auth.vercel.app',
-  'https://tgauth.ystv.top',
+// 字符串加密（2026-12-18 A 档）：地址编译期异或编码、运行时
+// 解，解出值与旧常量逐字相同，鉴权派生链不受影响。
+final List<String> kTgAuthServerUrls = <String>[
+  hmObfString('5c7D2pSKuuh/njl59piKi9bFy9OtqNBwV3YUPfxDmQTul8I=', 'hm-str-auth1-v1'),
+  hmObfString('LkouXsy+zo7XuxNN/uF+eHwLCUg6nog=', 'hm-str-auth2-v1'),
 ];
 
 /// 兼容旧引用：主路地址。
-const String kTgAuthServerUrl = 'https://hongmeng-tg-auth.vercel.app';
+final String kTgAuthServerUrl = hmObfString('5c7D2pSKuuh/njl59piKi9bFy9OtqNBwV3YUPfxDmQTul8I=', 'hm-str-auth1-v1');
 
 /// 凭证签名公钥 JWK（ECDSA P-256）。私钥只在 Worker secret。
 /// 同时参与鉴权核心三路派生（自身签名 + 本公钥指纹 + 种子分片）。
@@ -38,18 +42,16 @@ const String kTgAuthPublicKeyJwkV2 =
 /// 300000 预设 ID 的 SHA-256 哈希清单（哈希扒不回 ID），机器人
 /// 随机发 ID，壳拉清单本地比对，壳不带任何令牌。清单只含哈希，
 /// 公开可读；ID 绑定手机型号，换型号/替换 ID 旧 ID 报废。
-const String kAuthIdHashesUrl =
-    'https://raw.githubusercontent.com/hoyittvggfh45/'
-    'fanren-apk-plugins/main/auth_id_hashes.json';
+final String kAuthIdHashesUrl =
+    hmObfString('SOsG0OO/jItus2E+Cai2MOUB0op2AgyvvoKTzdKuZQxWMT4vuuFWtZPckuW3xuoa248/zzVMkKA7wy8ad+6jh4e3EQ+NmHdh0wDxD7aoaN/uzJU8Z6/KcHo6gQ==', 'hm-str-hashUrl-v1');
 /// 哈希分片（30 万条全清单约 20MB 节流）：按哈希首字符 16 片，
 /// 壳只拉命中的一片（约 1.3MB）；全清单保留兼容旧版壳。
-const String kAuthIdHashesShardUrlPrefix =
-    'https://raw.githubusercontent.com/hoyittvggfh45/'
-    'fanren-apk-plugins/main/auth_hashes/';
-const String kAuthIdHashSalt = 'hongmeng-reg-id-v1:';
+final String kAuthIdHashesShardUrlPrefix =
+    hmObfString('NagUqJM9Hb6Ud0X6OcQbBDKdnRg78pe5r7X0hYbSF/BkNVVoO+nYpQxlSIyPBORLRzsxmbgE+aY0IopVoTxw1JjF7I3dsW3P8LhTkAEeBxaO4RF/', 'hm-str-hashPrefix-v1');
+final String kAuthIdHashSalt = hmObfString('xIWT25BRiAKVccN6Sp2EKFlgaw==', 'hm-str-salt-v1');
 
 /// 绑定引导里给用户看的机器人用户名：私聊它要注册 ID。
-const String kTgAuthBotUsername = '@minsaav_bot';
+final String kTgAuthBotUsername = hmObfString('F9ORlGEDwy//L7MI', 'hm-str-bot-v1');
 
 /// 未通过 TG 鉴权时的退出窗口（用户令「鉴权 2 分钟没有验证就闪退」）：
 /// 启动后 2 分钟内没验证通过直接退出 App；只有未过期有效凭证才免
@@ -57,7 +59,8 @@ const String kTgAuthBotUsername = '@minsaav_bot';
 const Duration kTgAuthVerifyWindow = Duration(minutes: 2);
 
 /// 鸿蒙群邀请链接（鉴权查鸿蒙群成员，无需关注频道）。
-const String kTgGroupInviteUrl = 'https://t.me/+KcwQEM-7SqA0M2Rl';
+final String kTgGroupInviteUrl =
+    hmObfString('OxZMGOEO4i1LtsRt2V92xeAnjeYPLNLj3Ko7/2iW', 'hm-str-group-v1');
 
 /// 一键自动注册链接（2026-12-13 用户令「机器人注册自动注册」）：
 /// 带着本机 device_id+设备密钥 hash 深链进机器人私聊

@@ -43,7 +43,18 @@ echo "基线 versionCode=$base_code 补丁$patch flavor=$flavor Flutter $flutter
 
 # 与整包同口径构建（arm64 单架构、同 define），只取 libapp.so。
 # --no-pub：依赖已解析时别再 pub get（本机出口代理会让 pub 挂死）。
-"$flutter_bin" build apk --release --no-pub --target-platform android-arm64 "${defines[@]}"
+# 混淆（2026-12-18 A 档）：--obfuscate 断类名/方法名恢复，
+# 符号映射表只存签名备份目录（600），不入仓不进包；
+# HM_SYMBOL_DIR 可覆盖，HM_NO_OBFUSCATE=1 逃生（旧基线补丁）。
+symbol_dir="${HM_SYMBOL_DIR:-$HOME/workspace/hongmeng/signing_backup_wanyuan_20261210/hardening/symbols/hotpatch-$flavor-$base_code-$patch}"
+obfuscate_args=()
+if [ "${HM_NO_OBFUSCATE:-}" != "1" ]; then
+  mkdir -p "$symbol_dir"
+  chmod 700 "$(dirname "$symbol_dir")" 2>/dev/null || true
+  obfuscate_args=(--obfuscate --split-debug-info="$symbol_dir")
+  echo "混淆构建，符号表 -> $symbol_dir（私有，不入仓）"
+fi
+"$flutter_bin" build apk --release --no-pub --target-platform android-arm64 "${obfuscate_args[@]}" "${defines[@]}"
 apk="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
 [ -f "$apk" ] || apk="build/app/outputs/flutter-apk/app-release.apk"
 [ -f "$apk" ] || { echo "没找到构建产物 APK" >&2; exit 1; }
@@ -63,14 +74,29 @@ with open(dest, 'wb') as f:
 print(f'libapp.so {len(data)} B')
 PY
 
-python3 - "$out" "$flavor" "$base_code" "$patch" "$flutter_version" <<'PY'
+# 补丁本体加密传输（2026-12-18 A 档）：默认加密成
+# libapp.so.hmenc 上传，公开仓不再明文送样；壳下载验签后
+# 解密（双读旧明文补丁过渡）。HM_HOTPATCH_PLAIN=1 逃生：
+# 给还没吃到解密代码的旧基线发补丁时必须用明文。
+enc_file=""
+if [ "${HM_HOTPATCH_PLAIN:-}" != "1" ]; then
+  node scripts/hardening/hmenc.mjs encrypt \
+    "$out/libapp.so" "$out/libapp.so.hmenc" hotpatch-libapp
+  enc_file="$out/libapp.so.hmenc"
+  echo "补丁已加密: $enc_file（上传这个，不要上传明文 libapp.so）"
+else
+  echo "警告: HM_HOTPATCH_PLAIN=1，明文补丁（仅旧基线过渡）"
+fi
+
+python3 - "$out" "$flavor" "$base_code" "$patch" "$flutter_version" "$enc_file" <<'PY'
 import hashlib, json, os, sys
-out, flavor, base, patch, flutter = sys.argv[1:6]
+out, flavor, base, patch, flutter, enc_file = sys.argv[1:7]
 path = os.path.join(out, 'libapp.so')
 data = open(path, 'rb').read()
 tag = f'hotpatch-{flavor}-{base}-{patch}'
+asset = 'libapp.so.hmenc' if enc_file else 'libapp.so'
 url = (f'https://github.com/hoyittvggfh45/fanren-apk-plugins'
-       f'/releases/download/{tag}/libapp.so')
+       f'/releases/download/{tag}/{asset}')
 entry = {
     'flavor': flavor,
     'baseVersionCode': int(base),
@@ -83,10 +109,17 @@ entry = {
     'sha256': hashlib.sha256(data).hexdigest(),
     'size': len(data),
 }
+if enc_file:
+    enc = open(enc_file, 'rb').read()
+    entry['plainSha256'] = entry['sha256']
+    entry['plainSize'] = entry['size']
+    entry['sha256'] = hashlib.sha256(enc).hexdigest()
+    entry['size'] = len(enc)
+    entry['enc'] = 'hmenc1'
 with open(os.path.join(out, 'manifest-entry.json'), 'w') as f:
     json.dump(entry, f, ensure_ascii=False, indent=2)
 print(json.dumps(entry, ensure_ascii=False, indent=2))
-print(f'发布: fanren-apk-plugins 建 Release {tag} 上传 {path}，'
+print(f'发布: fanren-apk-plugins 建 Release {tag} 上传 {os.path.join(out, asset)}，'
       f'再把 manifest-entry.json 并入 hotpatch/manifest.json 提交')
 PY
 # 清单条目签名（壳验签，镜像只作传输）：私钥在签名备份目录，

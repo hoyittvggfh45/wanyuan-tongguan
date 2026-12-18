@@ -227,7 +227,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                       ),
               ),
               const SizedBox(height: 16),
-              const Text(
+              Text(
                 '绑定说明（打开软件自动注册，一次即可）：\n'
                 '① 未绑定时软件会自动跳到 Telegram 机器人面板，'
                 '在面板里点一下就绑好，回来自动解锁——不用复制、'

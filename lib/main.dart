@@ -1,6 +1,7 @@
 import 'services/app_variant.dart';
 import 'services/shell_only.dart';
 import 'auth/auth_gate.dart';
+import 'security/hardening.dart';
 import 'auth/tg_group_auth.dart';
 import 'auth/tg_group_auth_page.dart';
 import 'services/audio_downloader.dart';
@@ -276,6 +277,9 @@ Future<void> _initializeLocalData() async {
   // 凭证未绑定/锁定，内置模块不装载，2 分钟倒计时已在 main 武装，
   // 断网不宽限。
   await TgGroupAuth.instance.ensureStartupState();
+  // 完整性自检点（启动+鉴权后）：签名/关键文件哈希/软检测
+  // 只记录降级，不挡启动不硬崩（2026-12-18 A 档）。
+  unawaited(HardeningService.instance.check('startup-auth'));
   await BuiltinSiteModules.load();
 
   await Future.wait<void>([

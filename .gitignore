@@ -93,3 +93,9 @@ _sessionzip/
 /native/plugin_host/target/
 
 # 热更新 app_id 现生成不入仓（scripts/hot_update.sh）
+
+# 壳加密加固（2026-12-18）：密钥/符号表只存签名备份目录，永不入仓；
+# .hmenc 是构建 staging 产物（CI/本地脚本生成后删明文打包），不提交。
+**/hardening-key.bin
+**/hm-symbols/
+*.hmenc

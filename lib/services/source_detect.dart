@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart' show rootBundle;
 
 import 'drama_site_content.dart';
+import '../security/hardening.dart';
 import 'source_registry.dart';
 
 /// 源检测：把「源检测」那套 101 条风险规则与四步有效性链搬进壳里，
@@ -186,7 +186,7 @@ class DetectRules {
   static Future<List<DetectRule>> load() async {
     final cached = _cache;
     if (cached != null) return cached;
-    final raw = await rootBundle.loadString('assets/detect/rules.json');
+    final raw = await HardeningAssets.loadString('assets/detect/rules.json');
     final decoded = jsonDecode(raw);
     final rules = <DetectRule>[];
     if (decoded is Map) {

@@ -159,6 +159,23 @@ object HotPatchStore {
                 }
                 File(dir(context), ATTEMPTS).writeText(attempts.toString())
             }
+            // B 精简版：补丁加密存放（active.enc=hmenc1）且开关开时
+            // 原生解密短窗文件交引擎；开关关/解密失败回包内代码，
+            // 绝不把密文路径交引擎（必崩）。默认关时此路不走，
+            // Dart 侧默认落明文补丁，行为与从前一致。
+            if (active.optString("enc", "") == "hmenc1") {
+                val plain = HardeningNative.decryptLibAppToShortWindow(
+                    context,
+                    lib.readBytes(),
+                    "hotpatch-libapp",
+                )
+                if (plain == null) {
+                    Log.w(TAG, "加密补丁$patch 短窗解密不可用（开关关/失败），走包内")
+                    return null
+                }
+                runningPatch = patch
+                return "--aot-shared-library-name=${plain.absolutePath}"
+            }
             runningPatch = patch
             "--aot-shared-library-name=${lib.absolutePath}"
         } catch (e: Exception) {
@@ -188,16 +205,28 @@ object HotPatchStore {
         flavor: String,
         sha256: String,
         tempPath: String,
+        enc: String = "",
     ): Boolean {
         val src = File(tempPath)
         if (!src.isFile || src.length() == 0L) return false
         if (baseVersionCode != versionCodeOf(context)) return false
         if (flavor != flavorOf(context)) return false
-        if (!isArm64Elf(src)) return false
-        val rel = "patch-$patch/libapp.so"
+        // B 精简版加密存放：验容器魔数代替 ELF（明文已由 Dart
+        // 下载后解密验过 plainSha+ELF 再交密文落盘）。
+        val encrypted = enc == "hmenc1"
+        if (encrypted) {
+            val head = ByteArray(64)
+            val read = src.inputStream().use { it.read(head) }
+            if (read < 45 || !HardeningNative.isContainer(head.copyOf(read))) {
+                return false
+            }
+        } else if (!isArm64Elf(src)) {
+            return false
+        }
+        val rel = if (encrypted) "patch-$patch/libapp.so.hmenc" else "patch-$patch/libapp.so"
         val dest = File(dir(context), rel)
         dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "libapp.so.tmp")
+        val tmp = File(dest.parentFile, dest.name + ".tmp")
         src.inputStream().use { input ->
             tmp.outputStream().use { output -> input.copyTo(output) }
         }
@@ -211,6 +240,7 @@ object HotPatchStore {
             .put("baseVersionCode", baseVersionCode)
             .put("flavor", flavor)
             .put("sha256", sha256)
+            .put("enc", if (encrypted) "hmenc1" else "")
             .put("file", rel)
         val activeTmp = File(dir(context), "$ACTIVE.tmp")
         activeTmp.writeText(active.toString())
@@ -229,6 +259,7 @@ object HotPatchStore {
     }
 
     fun rollback(context: Context) {
+        HardeningNative.clearShortWindow(context)
         val active = readActive(context)
         val rel = active?.optString("file", "").orEmpty()
         if (rel.isNotEmpty()) File(dir(context), rel).delete()
@@ -311,6 +342,7 @@ class HotPatchPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         flavor = call.argument<String>("flavor").orEmpty(),
                         sha256 = call.argument<String>("sha256").orEmpty(),
                         tempPath = call.argument<String>("path").orEmpty(),
+                        enc = call.argument<String>("enc").orEmpty(),
                     )
                     result.success(ok)
                 }

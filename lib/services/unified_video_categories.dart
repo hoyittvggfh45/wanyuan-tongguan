@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import '../security/hardening.dart';
 
 /// 统一分类浏览页数据：201 核心视频站的静态分类按名归并。
 ///
@@ -226,8 +227,9 @@ Future<UnifiedVideoCategories> loadUnifiedVideoCategories({
   AssetBundle? bundle,
 }) async {
   try {
-    final text = await (bundle ?? rootBundle).loadString(
+    final text = await HardeningAssets.loadString(
       unifiedVideoCategoriesAsset,
+      bundle: bundle,
     );
     return parseUnifiedVideoCategories(text);
   } catch (_) {

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'py_bridge.dart';
+import '../security/hardening.dart';
 import 'source_registry.dart';
 
 /// 一键写PY生成结果。
@@ -71,7 +72,7 @@ class OneKeyPyService {
     if (_templatesLoaded) return;
     _templatesLoaded = true;
     try {
-      final raw = await rootBundle.loadString(_templatesAsset);
+      final raw = await HardeningAssets.loadString(_templatesAsset);
       final decoded = jsonDecode(raw);
       final items = decoded is List
           ? decoded

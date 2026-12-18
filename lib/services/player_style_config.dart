@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../security/hardening.dart';
 
 import 'package:flutter/services.dart';
 
@@ -110,8 +111,9 @@ class PlayerStyleConfig {
     if (_loaded && !force) return instance;
     _loaded = true;
     try {
-      final raw = await (bundle ?? rootBundle).loadString(
+      final raw = await HardeningAssets.loadString(
         'assets/config/config.json',
+        bundle: bundle,
       );
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {

@@ -19,6 +19,7 @@ import 'package:pointycastle/export.dart' as pc;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../security/hardening.dart';
 import 'app_log.dart';
 
 /// 热补丁通道恒鉴权版：测试版转私有后走鉴权版热更新
@@ -186,6 +187,9 @@ class HotPatchEntry {
     this.baseVersion = '',
     this.notes = '',
     this.sig = '',
+    this.enc = '',
+    this.plainSha256 = '',
+    this.plainSize = 0,
   });
 
   /// 恒 auth：测试版已转私有（用户 2026-12-16 令），走鉴权版
@@ -211,6 +215,15 @@ class HotPatchEntry {
   /// 清单条目签名（ECDSA P-256 raw r||s 的 base64url），
   /// 覆盖 flavor/基线/补丁号/flutter/sha256/size/全部 URL。
   final String sig;
+
+  /// 补丁本体加密（2026-12-18 A 档）：'hmenc1'=下载文件是
+  /// HMENC1 容器，sha256/size 指密文，plainSha256/plainSize
+  /// 指解密后 libapp.so；空=旧明文补丁（双读过渡照常下）。
+  /// 公开仓 Release 不再明文送样，签名覆盖本组字段防降级。
+  final String enc;
+  final String plainSha256;
+  final int plainSize;
+  bool get encrypted => enc == 'hmenc1';
 
   static HotPatchEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -248,6 +261,13 @@ class HotPatchEntry {
           : '',
       notes: raw['notes'] is String ? raw['notes'] as String : '',
       sig: raw['sig'] is String ? raw['sig'] as String : '',
+      enc: raw['enc'] is String ? raw['enc'] as String : '',
+      plainSha256: raw['plainSha256'] is String
+          ? (raw['plainSha256'] as String).toLowerCase()
+          : '',
+      plainSize: raw['plainSize'] is num
+          ? (raw['plainSize'] as num).toInt()
+          : 0,
     );
   }
 }
@@ -265,6 +285,25 @@ String hotPatchEntryCanonical(HotPatchEntry e) => <String>[
   ...e.urls,
   // 更新内容进弹窗展示，签名一并覆盖，代理改不了文案。
   e.notes,
+].join('\n');
+
+/// 加密补丁签名原文（hotpatch-v2）：在 v1 基础上带 enc/
+/// plainSha256/plainSize，代理把加密条目降级成明文/换明文
+/// 哈希都过不了验签。发布脚本 sign_hotpatch_entry.mjs 同口径：
+/// 条目带 enc 时签 v2，不带签 v1（旧明文补丁过渡）。
+String hotPatchEntryCanonicalV2(HotPatchEntry e) => <String>[
+  'hotpatch-v2',
+  e.flavor,
+  '${e.baseVersionCode}',
+  '${e.patch}',
+  e.flutterVersion,
+  e.sha256,
+  '${e.size}',
+  ...e.urls,
+  e.notes,
+  e.enc,
+  e.plainSha256,
+  '${e.plainSize}',
 ].join('\n');
 
 /// 旧签名原文（不含 notes）：148 补丁5 必须用旧原文签名，
@@ -314,6 +353,8 @@ bool verifyHotPatchEntry(
       Uint8List.fromList(utf8.encode(canonical)),
       signature,
     );
+    // 加密条目只认 v2 原文（防降级）；明文条目认 v1/legacy。
+    if (e.encrypted) return check(hotPatchEntryCanonicalV2(e));
     return check(hotPatchEntryCanonical(e)) ||
         check(hotPatchEntryCanonicalLegacy(e));
   } catch (_) {
@@ -361,6 +402,11 @@ HotPatchEntry? selectHotPatch(
     if (entry.urls.isEmpty || entry.sha256.length != 64 || entry.size <= 0) {
       continue;
     }
+    if (entry.encrypted &&
+        (entry.plainSha256.length != 64 || entry.plainSize <= 0)) {
+      continue;
+    }
+    if (entry.enc.isNotEmpty && !entry.encrypted) continue;
     if (!entry.urls.every(hotPatchUrlAllowed)) continue;
     if (!verifyHotPatchEntry(entry)) continue;
     if (best == null || entry.patch > best.patch) best = entry;
@@ -425,22 +471,24 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   /// FLUTTER_VERSION。
   static const flutterVersion = '3.50.0';
 
-  static const manifestUrls = <String>[
-    'https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/manifest.json',
-    'https://cdn.jsdelivr.net/gh/hoyittvggfh45/fanren-apk-plugins@main/hotpatch/manifest.json',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/manifest.json',
-    'https://gh-proxy.playdreamer.cn/https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/manifest.json',
+  // 字符串加密（2026-12-18 A 档）：清单/信号地址运行时解码，
+  // 值与旧常量逐字相同。
+  static final manifestUrls = <String>[
+    hmObfString('LymfwBp3KEGe/I6K5XNe9xXF0Zg5Vj6mZlphz8/P4YUVK+BxZLi5ncQDePGR8mkxhf/hhOB6pUeNSliCi8m8bgn1+tk2IIQ3h8KntFR2yn9a3s/8hKQd5jrVpNzzXQ==', 'hm-str-hotManifest1-v1'),
+    hmObfString('z9ZPgzwkqQZmjA8fieQEeKwT8f7xJYYQhcnn2TDGwz2d4My8hRnByefQ4W/KHRZz/eIEanqz23bX1czdbGG64uQESvENc2zRBzh08StsyBM4yPx5MeHa7w==', 'hm-str-hotManifest2-v1'),
+    hmObfString('UFQo5Q1o2Qg+qNz8X+IEQv4eEyhGVa13Gb34hYIORmcjCApYoh68l1zWC32UVZ+bltex+vNkwRDstcCMJwozTlx7Sw+WSfZFW8Dd/80oYV+kgHMvxJJ1X067a7O+uvsZN3mZ8poCtVtYDWEpSfOtfGhBIg==', 'hm-str-hotManifest3-v1'),
+    hmObfString('pslUfUiH4YOLXFguBPdQupaw7XWeuTjeKp5/GOeySkJ1frrbfyfxdhA4H5znmNE7WRwTk5keoBGBM2CC5ZbFvoPw3ExnOaKoujI5Y5irZ4ZzCs6AQ+A6JqphvKMyg6WEExQKCbxouOPLzud/+WKRzIaBRzO1BSRrwCFGcuMr', 'hm-str-hotManifest4-v1'),
   ];
 
   /// 推送信号小文件：发布脚本每次上架补丁必须同批更新
   /// （manifest+latest.json 同一提交），app 每分钟轮询，
   /// 见新补丁号立即触发完整清单检查+后台下载。无 FCM 时
   /// 这是最短周期等效推送，不冒充真推送。
-  static const signalUrls = <String>[
-    'https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/latest.json',
-    'https://cdn.jsdelivr.net/gh/hoyittvggfh45/fanren-apk-plugins@main/hotpatch/latest.json',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/latest.json',
-    'https://gh-proxy.playdreamer.cn/https://raw.githubusercontent.com/hoyittvggfh45/fanren-apk-plugins/main/hotpatch/latest.json',
+  static final signalUrls = <String>[
+    hmObfString('WOmL5mSX5KYEcB7zwnO4U/xqdsB+7yfYiK/0RZ4Ta4gySR4mE1hin9+fz804Z35+7U55+2QsBwPJ4/D587in+5TDxIHhEBj3AkQNKaUtJ2Rg8EzKOQ6At2inR48=', 'hm-str-hotSignal1-v1'),
+    hmObfString('dbMBWXBjK0J1CYT1/0lu3AyRg8XT5ppf5oA4LL751OJdx90pG8buZPWA1AqcbtXXWXS2d6OVjGhDDWZwdRcRsqv9Tlv+02bl/ud1yMYCkqMLY72eVoI=', 'hm-str-hotSignal2-v1'),
+    hmObfString('nZIn9VkoYxa7ARS1HOt3BVRy1S8dQA5caPAwrq5fkUXdSfNNTr6+/LXahoa+zoNOLsUYynDKMt8DEd+bZORQYQrlIFe9deFJDokd4bD7nO+Ie8NxFscSQMzvC8wtvZ1OnxzcLwXfeoil+bqPk3AIbUI=', 'hm-str-hotSignal3-v1'),
+    hmObfString('XmeoxAVFJoKL83gaYnV2LE+DhfAsaxWHfY+jQgF+3Dw/7UcIrzp2TEzix3UnWjQ5uVABHRCkk58B8avl084h2EMPt6uBeoX0qu9SGhv07kzuw5JiuS058ihOwJ+roJ5ebkD7WDUsGDSMPMOs1MdLfQRDZia4Cc1t29uizQ==', 'hm-str-hotSignal4-v1'),
   ];
 
   final http.Client _client;
@@ -655,6 +703,8 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       _pending = null;
       return;
     }
+    // 完整性自检点（热补丁应用前）：只记录降级，不挡补丁。
+    await HardeningService.instance.check('hotpatch');
     final dir = await Directory.systemTemp.createTemp('hotpatch_');
     final file = File('${dir.path}/libapp.so');
     try {
@@ -674,12 +724,26 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       if (!downloaded) {
         throw lastError ?? StateError('补丁下载失败');
       }
+      // 加密补丁：验签（选条目时）+密文 SHA 后解密，再验明文
+      // SHA/大小/ELF。B 档开关开时密文原样落盘加密存放，
+      // 原生启动短窗解密；默认关落明文，行为与从前一致。
+      var installFile = file;
+      var installEnc = '';
+      if (entry.encrypted) {
+        final plain = await _decryptPatch(file, entry);
+        if (kLibAppEncryptedStorageEnabled) {
+          installEnc = 'hmenc1';
+        } else {
+          installFile = plain;
+        }
+      }
       final ok = await _channel.invokeMethod<bool>('install', <String, Object?>{
         'patch': entry.patch,
         'baseVersionCode': entry.baseVersionCode,
         'flavor': entry.flavor,
-        'sha256': entry.sha256,
-        'path': file.path,
+        'sha256': entry.encrypted ? entry.plainSha256 : entry.sha256,
+        'path': installFile.path,
+        'enc': installEnc,
       });
       if (ok != true) throw StateError('补丁落盘被原生拒绝');
       _pending = null;
@@ -734,12 +798,36 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     if (length != entry.size) {
       throw StateError('补丁大小不对 $length != ${entry.size}');
     }
-    final head = await file.openRead(0, 20).first;
-    if (!isArm64ElfHead(head)) throw StateError('补丁不是 arm64 libapp.so');
+    if (!entry.encrypted) {
+      final head = await file.openRead(0, 20).first;
+      if (!isArm64ElfHead(head)) throw StateError('补丁不是 arm64 libapp.so');
+    } else {
+      final head = await file.openRead(0, 64).first;
+      if (!HmEnc.isContainer(head)) {
+        throw StateError('加密补丁不是 HMENC1 容器');
+      }
+    }
     final digest = await sha256.bind(file.openRead()).first;
     if (digest.toString() != entry.sha256) {
       throw StateError('补丁 SHA-256 校验不过');
     }
+  }
+
+  /// 解密加密补丁并验明文（大小/SHA/ELF），回明文临时文件。
+  Future<File> _decryptPatch(File cipherFile, HotPatchEntry entry) async {
+    final bytes = await cipherFile.readAsBytes();
+    final plain = HmEnc.decrypt(bytes, purpose: 'hotpatch-libapp');
+    if (plain == null) throw StateError('补丁解密失败');
+    if (plain.length != entry.plainSize) {
+      throw StateError('补丁明文大小不对 ${plain.length} != ${entry.plainSize}');
+    }
+    if (!isArm64ElfHead(plain)) throw StateError('补丁明文不是 arm64 libapp.so');
+    if (sha256.convert(plain).toString() != entry.plainSha256) {
+      throw StateError('补丁明文 SHA-256 校验不过');
+    }
+    final plainFile = File('${cipherFile.parent.path}/libapp.plain.so');
+    await plainFile.writeAsBytes(plain, flush: true);
+    return plainFile;
   }
 }
 
