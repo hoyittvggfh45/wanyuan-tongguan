@@ -591,7 +591,7 @@ jobs:
             exit 1
           fi
           case "$HAS_RELEASE_SIGNING" in
-            true)  signer_args=(--expected-signers-sha256 "$RELEASE_SIGNER_SHA256") ;;
+            true)  signer_args=(--expected-signer-sha256 "$RELEASE_SIGNER_SHA256") ;;
             false) signer_args=(--allow-unsigned) ;;
             *)
               echo "::error::The signing step did not report has_release_signing (got '$HAS_RELEASE_SIGNING')" >&2
