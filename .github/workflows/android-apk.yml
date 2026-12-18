@@ -607,6 +607,10 @@ jobs:
           # tag instead. Skipped when no tag is available in this checkout.
           version_name="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*([^+]+).*/\1/')"
           highest_tag="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          # 热补丁分支(hotpatch-*)按旧基线构建libapp.so,pubspec
+          # 必然低于已发布的新整包tag,版本单调门只管整包发布,
+          # 不许误杀热补丁构建(149补丁1定根:150tag已存在)。
+          case "$GITHUB_REF_NAME" in hotpatch-*) highest_tag="" ;; esac
           if [ -n "$highest_tag" ] && [ -n "$version_name" ]; then
             highest_version="${highest_tag#v}"
             lowest="$(printf '%s\n%s\n' "$version_name" "$highest_version" | sort -V | head -1)"
