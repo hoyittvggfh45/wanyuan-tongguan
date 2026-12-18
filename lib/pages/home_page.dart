@@ -225,10 +225,12 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _refreshEngineCategories(String siteId) async {
     final custom = SourceRegistry.instance.customById(siteId);
-    if (custom == null ||
-        (custom.kind != SourceKind.pyImport &&
-            custom.kind != SourceKind.jarImport &&
-            custom.kind != SourceKind.jsImport)) {
+    // 全部登记形态都刷真实分类（2026-12-18 市场短剧全打不开
+    // 定根）：此前只认 py/jar/js，B6 把 Hope 短剧归位短剧区
+    // 后分类条永远停在回落伪分类 'all'，网格喂 'all' 全灭；
+    // idj/xbpq/legado/市场 py 同病。裸内置站 custom 为空，
+    // 分类走随包登记表不进这里。
+    if (custom == null) {
       if (mounted && _engineCategories != null) {
         setState(() {
           _engineCategories = null;
@@ -249,7 +251,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       cateKey,
     );
     if (!mounted || _dramaSiteId != siteId) return;
-    if (cachedCate != null) {
+    if (cachedCate != null && cachedCate.isNotEmpty) {
       setState(() {
         _engineCategories = cachedCate;
         _dramaCategoryId = cachedCate.first.id;
@@ -266,6 +268,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           SectionRefreshGate.instance.saveCategories(cateKey, categories),
         );
       }
+      if (categories.isEmpty) return;
       setState(() {
         _engineCategories = categories;
         _dramaCategoryId = categories.first.id;

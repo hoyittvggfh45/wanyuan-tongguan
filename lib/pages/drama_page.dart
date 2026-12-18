@@ -868,6 +868,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       if (mounted) unawaited(_loadAdultDrama());
       if (mounted && !_hmys) unawaited(_loadChannels());
       if (mounted && _hmys && !_hmysFullscreen) {
+        unawaited(_fallBackHmysSiteIfHidden());
         unawaited(_loadHmysSiteCategories());
       }
       if (mounted) _showGuide();
@@ -1294,11 +1295,39 @@ class _DramaPageState extends ConsumerState<DramaPage>
       return;
     }
     _refreshAdultGate();
+    if (_hmys && !_hmysFullscreen) {
+      unawaited(_fallBackHmysSiteIfHidden());
+    }
     if (!MidnightGate.activated.value) {
       _adultMixItems = const [];
       _adultMixById = const {};
       _adultDramaEntries = const [];
     }
+  }
+
+  /// 当前短剧站被 18 门禁/卸载摘掉时落到首个可见站
+  /// （2026-12-18 定根：此前停在死站上整页门禁空态，
+  /// 观感短剧区全打不开；home_page 已有同款回落）。
+  Future<void> _fallBackHmysSiteIfHidden() async {
+    final sites = SourceRegistry.instance.visibleShortDramaSites(
+      types: {ContentType.video, ContentType.mixed},
+    );
+    if (sites.isEmpty || sites.any((site) => site.id == _hmysSiteId)) {
+      return;
+    }
+    final resolved = sites.first.id;
+    await DramaSitePreferences.save(resolved);
+    if (!mounted) return;
+    setState(() {
+      _hmysSiteId = resolved;
+      _hmysEngineCategories = null;
+      _hmysEngineCategoriesSiteId = '';
+      _channels = hmysSiteCategoryChannels(_hmysCategories);
+      _channel = 0;
+      _screenIndex = 0;
+      _channelSnapshots.clear();
+    });
+    unawaited(_loadHmysSiteCategories());
   }
 
   void _refreshAdultGate() {

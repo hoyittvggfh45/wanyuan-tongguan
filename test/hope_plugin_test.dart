@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/drama_playback.dart';
+import 'package:fqapp/services/drama_sites.dart' show DramaSiteCategory;
 import 'package:fqapp/services/hope_plugin.dart';
 
 List<int> hopeZip({
@@ -243,6 +244,35 @@ void main() {
       expect(script, contains("__hopeSource + ':' + id"));
       expect(script, contains("parts.join(':')"));
       expect(script, isNot(contains("parts.join('|')")));
+    });
+  });
+
+  group('Hope 伪分类归一（市场短剧全打不开）', () {
+    test('catalog 收到 all 换首个真实分类，真有 all 的站保留', () {
+      const cats = [
+        DramaSiteCategory('recommend', '推荐'),
+        DramaSiteCategory('new', '最新'),
+      ];
+      expect(
+        HopeContentClient.resolveHopeCatalogCategoryId('all', cats),
+        'recommend',
+      );
+      expect(
+        HopeContentClient.resolveHopeCatalogCategoryId('', cats),
+        'recommend',
+      );
+      expect(
+        HopeContentClient.resolveHopeCatalogCategoryId('new', cats),
+        'new',
+      );
+      const withAll = [
+        DramaSiteCategory('all', '全部'),
+        DramaSiteCategory('new', '最新'),
+      ];
+      expect(
+        HopeContentClient.resolveHopeCatalogCategoryId('all', withAll),
+        'all',
+      );
     });
   });
 

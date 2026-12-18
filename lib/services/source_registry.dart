@@ -879,6 +879,10 @@ class SourceRegistry {
                 entry.kind == SourceKind.jsImport ||
                 entry.kind == SourceKind.xbpqImport ||
                 entry.kind == SourceKind.idjPlugin ||
+                // Hope 站漏登记（2026-12-18 市场短剧定根）：
+                // 进不了 allDramaSites，选中 id 经 dramaSiteById
+                // 回落首站，点了像没点、分类也是首站的。
+                entry.kind == SourceKind.hopePlugin ||
                 entry.kind == SourceKind.legadoImport))
           DramaSite(entry.id, entry.name, categoriesFromExtra(entry.extra)),
     ]);
@@ -2784,6 +2788,13 @@ class SourceRegistry {
         for (final entry in _custom)
           if (entry.extra['sqlManaged'] == true) entry.id: entry,
       };
+      if (imported && wanted.isEmpty && oldSql.isNotEmpty) {
+        // 空表护栏（2026-12-18 短剧全打不开定根）：imported
+        // 为真但站表为空（装载半程/副槽失败）时 wanted 为
+        // 空，此前无护栏把 sql 行整批撤掉落盘。真删库走
+        // imported=false 路，不受影响。
+        return;
+      }
       if (!imported && loadFailed && oldSql.isNotEmpty) {
         // 撤行护栏：盘上库还在、只是本程装载失败——保留存量
         // 行原样，不许把一程失败放大成永久全空。
@@ -3212,6 +3223,10 @@ class SourceRegistry {
           return clientFor(healedBacking.id);
         }
       }
+      // 残缺平行行不许挡住核心工厂站（2026-12-18 定根）：
+      // 番茄/红果躺一条 path 为空的平行行就整站回 null。
+      final factory = dramaSiteContentClient(siteId);
+      if (factory != null) return factory;
     }
     if (custom != null) {
       if (!custom.enabled) return null;
@@ -3233,7 +3248,7 @@ class SourceRegistry {
         final path = custom.extra['path'] as String? ?? '';
         if (path.isEmpty) return null;
         final file = File(path);
-        if (!await file.exists()) return null;
+        if (!await file.exists()) return dramaSiteContentClient(siteId);
         final rawSiteKey = custom.extra['siteKey'] as String? ?? '';
         final rawForm = custom.extra['jsForm'] as String? ?? '';
         return JsSiteContentClient(
@@ -3249,7 +3264,7 @@ class SourceRegistry {
         final path = custom.extra['path'] as String? ?? '';
         if (path.isEmpty) return null;
         final file = File(path);
-        if (!await file.exists()) return null;
+        if (!await file.exists()) return dramaSiteContentClient(siteId);
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) return null;
         return LegadoContentClient(siteId, LegadoSource(decoded));
@@ -3258,7 +3273,7 @@ class SourceRegistry {
         final path = custom.extra['path'] as String? ?? '';
         if (path.isEmpty) return null;
         final file = File(path);
-        if (!await file.exists()) return null;
+        if (!await file.exists()) return dramaSiteContentClient(siteId);
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) return null;
         return XbpqContentClient(siteId, decoded);

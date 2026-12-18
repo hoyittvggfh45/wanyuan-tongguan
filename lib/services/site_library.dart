@@ -1268,7 +1268,11 @@ class SiteLibraryService {
     _secondaryStations = [];
     _secondaryOrigin = '';
     _secondarySha = '';
-    if (determined) _secondaryDetermined = true;
+    // 未判定清法（装载失败/缓存失效/状态重置）必须把判定
+    // 退回未判定：此前失败也留着 determined=true，对账把
+    // 另一区存量行当幽灵整批撤掉落盘（2026-12-18 短剧区
+    // 与市场短剧站全打不开定根之一）。
+    _secondaryDetermined = determined;
   }
 
   /// 盘上库来源记录文件名（与 site_library.db 同目录）：
@@ -2665,7 +2669,10 @@ class SiteLibraryService {
       if (await _resolveDbOrigin(dir) == 'import') {
         await load();
         if (_imported && _stations.isNotEmpty) {
-          await _loadSecondaryStations(bundled, 'bundled');
+          final secondaryOk = await _loadSecondaryStations(
+            bundled,
+            'bundled',
+          );
           // 手动导入的正是随包同版库：站 id 集与副槽全等时
           // 只登记一份归内置区，不双区重复。
           if (_secondaryStations.isNotEmpty &&
@@ -2676,7 +2683,7 @@ class SiteLibraryService {
               )) {
             _adoptStations(_stations, 'bundled');
             _clearSecondary(determined: true);
-          } else {
+          } else if (secondaryOk) {
             _secondaryDetermined = true;
           }
           return;
@@ -2712,8 +2719,9 @@ class SiteLibraryService {
         _clearSecondary(determined: true);
         return;
       }
-      await _loadSecondaryStations(other, otherOrigin);
-      _secondaryDetermined = true;
+      if (await _loadSecondaryStations(other, otherOrigin)) {
+        _secondaryDetermined = true;
+      }
     }
 
     if (await _ensureWithAsset(asset, primaryOrigin)) {
@@ -2725,8 +2733,9 @@ class SiteLibraryService {
           bundledAsset != null &&
           _secondaryStations.isEmpty &&
           sha256.convert(bundledAsset.bytes).toString() != primarySha) {
-        await _loadSecondaryStations(bundledAsset, 'bundled');
-        _secondaryDetermined = true;
+        if (await _loadSecondaryStations(bundledAsset, 'bundled')) {
+          _secondaryDetermined = true;
+        }
       }
       return;
     }
@@ -2744,11 +2753,12 @@ class SiteLibraryService {
       AppLog.w('site-library', '站点库主槽装载失败，回落下一份重装');
       if (await _ensureWithAsset(candidate, 'bundled')) {
         if (plugin != null) {
-          await _loadSecondaryStations(plugin, 'plugin');
+          if (await _loadSecondaryStations(plugin, 'plugin')) {
+            _secondaryDetermined = true;
+          }
         } else {
           _clearSecondary(determined: true);
         }
-        _secondaryDetermined = true;
         return;
       }
     }
@@ -2761,7 +2771,7 @@ class SiteLibraryService {
   /// （imported/直播/戳全归主槽）。站表索引缓存按内容 sha 落
   /// 独立文件，冷启不重解析几十 MB 转储。失败只清副槽、留痕，
   /// 不挡主槽。
-  Future<void> _loadSecondaryStations(
+  Future<bool> _loadSecondaryStations(
     ({Uint8List bytes, bool gzipped}) asset,
     String origin,
   ) async {
@@ -2772,7 +2782,7 @@ class SiteLibraryService {
       if (_secondaryOrigin == origin &&
           _secondarySha == assetSha &&
           _secondaryStations.isNotEmpty) {
-        return;
+        return true;
       }
       final dir = await _libraryDir();
       await dir.create(recursive: true);
@@ -2803,7 +2813,7 @@ class SiteLibraryService {
               _secondaryStations = stations;
               _secondaryOrigin = origin;
               _secondarySha = assetSha;
-              return;
+              return true;
             }
           }
         }
@@ -2841,9 +2851,11 @@ class SiteLibraryService {
         );
       } catch (_) {}
       AppLog.i('site-library', '副槽站点库装载完成（$origin，${stations.length} 站）');
+      return stations.isNotEmpty;
     } catch (error) {
       AppLog.w('site-library', '副槽站点库装载失败，只留主槽', error: error);
       _clearSecondary();
+      return false;
     }
   }
 

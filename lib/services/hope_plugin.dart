@@ -447,6 +447,7 @@ class HopeContentClient extends DramaSiteContentClient {
   final String pluginId;
   final HopeRuntime _runtime;
   HopeBundle? _bundle;
+  List<DramaSiteCategory>? _categoriesCache;
 
   Future<HopeBundle> _load() async {
     final cached = _bundle;
@@ -521,6 +522,8 @@ class HopeContentClient extends DramaSiteContentClient {
 
   @override
   Future<List<DramaSiteCategory>> categories() async {
+    final cached = _categoriesCache;
+    if (cached != null) return cached;
     final bundle = await _load();
     try {
       final raw = await _call('categories', const []);
@@ -534,12 +537,24 @@ class HopeContentClient extends DramaSiteContentClient {
         if (name.isEmpty) continue;
         categories.add(DramaSiteCategory(id, name));
       }
-      if (categories.isNotEmpty) return categories;
+      if (categories.isNotEmpty) return _categoriesCache = categories;
     } on HopePluginFailure catch (error) {
       if (!error.message.contains('没有实现')) rethrow;
     }
     // 没分类导出的插件给单分类入口，列表照常可进。
-    return [DramaSiteCategory('', bundle.manifest.name)];
+    return _categoriesCache = [DramaSiteCategory('', bundle.manifest.name)];
+  }
+
+  /// 伪分类归一纯函数：'all'/'' 且分类表里没有该 id 时换
+  /// 首个真实分类；分类表真有 'all' 的站原样保留。
+  static String resolveHopeCatalogCategoryId(
+    String categoryId,
+    List<DramaSiteCategory> categories,
+  ) {
+    if (categoryId != 'all' && categoryId.isNotEmpty) return categoryId;
+    if (categories.any((c) => c.id == categoryId)) return categoryId;
+    final usable = categories.where((c) => c.id != 'all').toList();
+    return usable.isEmpty ? categoryId : usable.first.id;
   }
 
   DramaSiteItem _item(Map<String, dynamic> map) {
@@ -603,10 +618,26 @@ class HopeContentClient extends DramaSiteContentClient {
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    // 伪分类归一（2026-12-18 市场短剧全打不开定根）：短剧区
+    // 切站先给回落分类 'all'，多数 Hope 插件分类表里没有
+    // 'all'，catalogPage 对未知分类直接抛「没有分类 all」。
+    // py/jar/idj 客户端都把 'all' 转首页，唯独 Hope 原样喂。
+    // 分类表里真有 'all' 的站保留，其余换首个真实分类。
+    var resolvedCategoryId = categoryId;
+    if (categoryId == 'all' || categoryId.isEmpty) {
+      try {
+        resolvedCategoryId = resolveHopeCatalogCategoryId(
+          categoryId,
+          await categories(),
+        );
+      } catch (_) {
+        // 分类取不到保持原入参，错误照常上屏不吞。
+      }
+    }
     final raw = await _call('catalogPage', [
       page,
-      categoryId,
-      await _defaultFilters(categoryId),
+      resolvedCategoryId,
+      await _defaultFilters(resolvedCategoryId),
     ]);
     final result = _page(raw);
     return DramaSiteCatalogPage(items: result.items, hasMore: result.hasMore);
