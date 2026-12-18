@@ -1011,7 +1011,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
 
   Future<void> _runDetectAll() async {
     if (SiteDetectResults.instance.running.value) return;
-    final targets = detectTargetsFor(_entries.map((entry) => entry.id));
+    final targets = detectTargetsFor(
+      _entries.map((entry) => entry.id),
+      names: {for (final entry in _entries) entry.id: entry.name},
+    );
     if (targets.isEmpty) {
       ScaffoldMessenger.maybeOf(
         context,
@@ -1020,7 +1023,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     }
     // 2026-12-08 用户令第二版：用户点了不知道这是检测、也不知道在后台跑，
     // 这里先明确一句（不弹确认框、不挡操作）。
-    _snackHere('后台检测 ${targets.length} 个站（结构·可达·取样），不影响你操作，跑完出报告');
+    _snackHere(
+      '后台检测 ${targets.length} 个站（分类→列表→详情→取流验播，取流成功才算成功），确认失败自动卸载，超时未判不动，跑完出报告',
+    );
     unawaited(_runDetectBatch(targets));
   }
 

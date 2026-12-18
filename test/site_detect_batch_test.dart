@@ -32,18 +32,19 @@ void main() {
     await results.record(_outcome('d', DetectState.none));
 
     expect(results.isUsable('a'), isTrue);
-    expect(results.isUsable('b'), isTrue);
+    // 部分（未算成功）不算检测成功，只有取流成功置顶。
+    expect(results.isUsable('b'), isFalse);
     expect(results.isDead('c'), isTrue);
     // 无法判定既不算有效也不算失效，不打「失效」角标。
     expect(results.isDead('d'), isFalse);
     expect(results.isUsable('d'), isFalse);
     expect(results.rankOf('a'), 0);
-    expect(results.rankOf('b'), 0);
+    expect(results.rankOf('b'), 1);
     expect(results.rankOf('c'), 2);
     expect(results.rankOf('d'), 1);
     expect(results.rankOf('never'), 1);
     expect(results.deadCount, 1);
-    expect(results.usableCount, 2);
+    expect(results.usableCount, 1);
   });
 
   test('结果落盘再读回来（重启后角标与置顶还在）', () async {

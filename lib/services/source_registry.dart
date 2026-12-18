@@ -33,6 +33,7 @@ import 'idj_runtime.dart';
 import 'js_bridge.dart';
 import 'js_spider_package.dart';
 import 'py_bridge.dart';
+import 'source_detect.dart';
 import 'legado_content.dart';
 import 'plugin_content_client.dart';
 import 'plugin_manager.dart';
@@ -2907,6 +2908,11 @@ class SourceRegistry {
   /// 对账摘行；其余形态走 [removeCustom]（删登记/文件/墓碑）。
   Future<void> uninstallSiteEntry(String id) async {
     await load();
+    if (id.startsWith(hikerSiteIdPrefix)) {
+      // 海阔规则不在登记表，真删规则仓库那条（重启不复活）。
+      await uninstallHikerSite(id);
+      return;
+    }
     final row = customById(id);
     final pluginId = row?.extra['pluginId'] as String? ?? '';
     switch (row?.kind) {
@@ -2975,7 +2981,10 @@ class SourceRegistry {
   /// 在逐条写盘上；清理口径与 [removeCustom] 逐条删完全一致（Python
   /// 站删本地脚本、本地网页删文件、jar 释放、内置/种子/站点库行记
   /// 墓碑）。返回真正删掉的条数。
-  Future<int> removeCustomBatch(Iterable<String> ids) async {
+  Future<int> removeCustomBatch(
+    Iterable<String> ids, {
+    bool deletePyFiles = true,
+  }) async {
     final targets = {
       for (final id in ids)
         if (id.isNotEmpty) id,
@@ -3019,7 +3028,9 @@ class SourceRegistry {
     await _persist();
     for (final path in pyFiles) {
       await PyBridge.dispose(path);
-      await _deleteQuietly(path);
+      // 检测清理路自己做路径校验后删文件（只删登记指向的 py
+      // 本身），这里可关掉默认删防绕过校验。
+      if (deletePyFiles) await _deleteQuietly(path);
     }
     for (final path in htmlFiles) {
       await _deleteQuietly(path);
@@ -3379,21 +3390,30 @@ class SourceRegistry {
     return null;
   }
 
+  /// 单站检测（2026-12-18 取流口径）：分类 → 列表 → 详情选集 →
+  /// 取流 → 流验证，取流成功能播放才回 null（成功）；其余回失败
+  /// 原因（分类空/列表空/详情空/取流空/流不可播/超时未判）。
+  /// 单站手动检测不自动卸载，批量检测确认失败才卸载。
   Future<String?> checkSite(String siteId) async {
-    final client = await clientFor(siteId);
-    if (client == null) return '该站源当前不可用';
-    try {
-      final categories = await client.categories().timeout(
-        const Duration(seconds: 20),
-      );
-      final categoryId = categories.isEmpty ? 'all' : categories.first.id;
-      final page = await client
-          .catalog(categoryId, 1)
-          .timeout(const Duration(seconds: 20));
-      if (page.items.isEmpty) return '分类或列表为空';
-      return null;
-    } catch (e) {
-      return e.toString();
-    }
+    await load();
+    final entry =
+        customById(siteId) ??
+        builtinEntries().where((e) => e.id == siteId).firstOrNull ??
+        SourceEntry(
+          id: siteId,
+          name: siteId,
+          kind: SourceKind.builtinDrama,
+          extra: siteId.startsWith(hikerSiteIdPrefix)
+              ? const {'hiker': true}
+              : const {},
+        );
+    final outcome = await SourceDetectService.detect(
+      entry,
+      deep: false,
+      withRisk: false,
+      verifyPlay: true,
+    );
+    if (outcome.state == DetectState.ok) return null;
+    return outcome.failReason.isEmpty ? outcome.detail : outcome.failReason;
   }
 }

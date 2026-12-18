@@ -1,23 +1,26 @@
-// 站点库「一键检测」（2026-12-08 用户令）：
+// 站点库「一键检测」（2026-12-08 用户令，2026-12-18 改取流口径）：
 //
 // 用户口径：「把检测放到站点列表弹窗左上角做一键检测按钮，启动不用
 // 弹窗、后台静默检测、检测完弹报告，失败站点自动标记失效，有效站点
-// 自动置顶」。
+// 自动置顶」；2026-12-18 定版：「这个检查功能，要取流成功才算检测
+// 成功，能播放就是成功」「检测失败内置的站点就卸载，导入的 py
+// 站点根据路径连同手机根目录路径的文件一起删除」。
 //
 // 本文件只干三件事，UI 一律留给调用方：
 // 1. [SiteDetectRecord] / [SiteDetectResults]：按 siteId 记最后一次
-//    检测结果（状态 / 通过步数 / 说明 / 时间），落 SharedPreferences，
-//    重启后站卡上的「失效」角标与置顶顺序还在。
-// 2. [SiteDetectBatch.run]：后台静默批量扫——结构 / 可达 / 取样，
-//    不跑播放、不扫风险规则（那是「源检测」页的深检口径，跑一轮
-//    几十秒起，不适合一键扫全场），每站出结果立刻落盘并通知 UI 重画，
-//    所以检测过程中站卡角标是一个个亮起来的。
+//    检测结果（状态 / 失败原因 / 通过步数 / 说明 / 时间），落
+//    SharedPreferences，重启后站卡角标与置顶顺序还在。缓存键升
+//    v2：旧口径「连通算可用」的记录不许冒充取流成功。
+// 2. [SiteDetectBatch.run]：后台静默批量扫取流全链（分类 → 列表 →
+//    详情选集 → 取流 → 流验证），取流成功才算成功；确认失败
+//    （复测共三轮全失败、非超时未判/临时网络错误）自动卸载：
+//    内置站摘登记记墓碑、导入 py 连同手机根目录源文件一起删、
+//    扩展区海阔/市场插件同理卸载，清单记 [SiteDetectResults
+//    .lastCleanup] 给报告列明。慢网超时标未判，不卸载不删除。
+//    结果落盘与 UI 通知防抖合并，检测中不卡列表滑动。
 // 3. [detectTargetsFor]：把站点库弹窗的站点 id 映射回登记表里的可检
-//    行（内置 + 导入/自定义 + 网盘），映射不到的直接跳过（纯展示行
-//    没有可测的东西）。
-//
-// 失败口径（用户定）：三步里通过 < 2 步 = 失效（与「源检测」页同一套
-// 判定，见 source_detect.dart 头注），这类站打「失效」角标并沉底。
+//    行（内置 + 导入/自定义 + 网盘 + 海阔合成行），映射不到的
+//    直接跳过（纯展示行没有可测的东西）。
 
 import 'dart:async';
 import 'dart:convert';
@@ -26,6 +29,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'source_detect.dart';
+import 'source_purge.dart';
 import 'source_registry.dart';
 
 /// 一个站最后一次「一键检测」的结果。
@@ -38,6 +42,7 @@ class SiteDetectRecord {
     required this.total,
     required this.detail,
     required this.atMs,
+    this.failReason = '',
   });
 
   factory SiteDetectRecord.fromOutcome(DetectOutcome outcome) =>
@@ -49,6 +54,7 @@ class SiteDetectRecord {
         total: outcome.total,
         detail: outcome.detail,
         atMs: DateTime.now().millisecondsSinceEpoch,
+        failReason: outcome.failReason,
       );
 
   static SiteDetectRecord? fromJson(Map<String, dynamic> json) {
@@ -66,6 +72,7 @@ class SiteDetectRecord {
       total: (json['total'] as num?)?.toInt() ?? 0,
       detail: json['detail']?.toString() ?? '',
       atMs: (json['at'] as num?)?.toInt() ?? 0,
+      failReason: json['failReason']?.toString() ?? '',
     );
   }
 
@@ -77,11 +84,14 @@ class SiteDetectRecord {
   final String detail;
   final int atMs;
 
-  /// 失效：三步里通过 < 2（与源检测页同一套判定）。
+  /// 失败原因（分类空/列表空/详情空/取流空/流不可播/超时未判等）。
+  final String failReason;
+
+  /// 检测失败：取流链确定性失败（复测确认后自动卸载）。
   bool get dead => state == DetectState.dead;
 
-  /// 有效：可用于日常使用的站（可用 / 部分可用）。
-  bool get usable => state == DetectState.ok || state == DetectState.part;
+  /// 检测成功：只有取流成功能播放才算（部分/未判都不算）。
+  bool get usable => state == DetectState.ok;
 
   Map<String, dynamic> toJson() => {
     'id': siteId,
@@ -90,6 +100,7 @@ class SiteDetectRecord {
     'passed': passed,
     'total': total,
     'detail': detail,
+    'failReason': failReason,
     'at': atMs,
   };
 }
@@ -104,7 +115,7 @@ class SiteDetectResults {
   @visibleForTesting
   factory SiteDetectResults.testInstance() => SiteDetectResults._();
 
-  static const String storageKey = 'site_detect_results_v1';
+  static const String storageKey = 'site_detect_results_v2';
 
   /// 结果表变动（新增 / 清空）时 +1，UI 监听它重画角标与排序。
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -122,6 +133,11 @@ class SiteDetectResults {
 
   final Map<String, SiteDetectRecord> _records = {};
 
+  /// 最近一轮确认失败自动卸载/删除清单（报告列明用）。
+  DetectCleanupResult? lastCleanup;
+
+  Timer? _persistTimer;
+  Timer? _revisionTimer;
   bool _loaded = false;
   Future<void>? _loading;
 
@@ -135,7 +151,7 @@ class SiteDetectResults {
 
   bool isUsable(String siteId) => _records[siteId]?.usable ?? false;
 
-  /// 排序档位：有效 0、没检测过 1、失效 2。
+  /// 排序档位：取流成功 0、没检测过/未判/未算成功 1、检测失败 2。
   int rankOf(String siteId) {
     final record = _records[siteId];
     if (record == null) return 1;
@@ -178,11 +194,38 @@ class SiteDetectResults {
     revision.value++;
   }
 
-  /// 记一条结果（每站出结果就落一次盘，中途退出不留白）。
+  /// 记一条结果。落盘与 UI 通知防抖合并（976 站逐站全表写盘 +
+  /// 整页重画会卡列表滑动）：内存先记，500ms 内合并一次通知、
+  /// 2 秒合并一次落盘，整轮结束 [flush] 兜底。
   Future<void> record(DetectOutcome outcome) async {
     _records[outcome.siteId] = SiteDetectRecord.fromOutcome(outcome);
+    _revisionTimer ??= Timer(const Duration(milliseconds: 500), () {
+      _revisionTimer = null;
+      revision.value++;
+    });
+    _persistTimer ??= Timer(const Duration(seconds: 2), () {
+      _persistTimer = null;
+      unawaited(_persist());
+    });
+  }
+
+  /// 立即落盘 + 通知（整轮检测结束、清理后调用）。
+  Future<void> flush() async {
+    _revisionTimer?.cancel();
+    _revisionTimer = null;
+    _persistTimer?.cancel();
+    _persistTimer = null;
     revision.value++;
     await _persist();
+  }
+
+  /// 摘掉已卸载站的结果记录（站都没了，角标不留）。
+  Future<void> removeRecords(Iterable<String> ids) async {
+    var changed = false;
+    for (final id in ids) {
+      changed = _records.remove(id) != null || changed;
+    }
+    if (changed) await flush();
   }
 
   Future<void> clear() async {
@@ -212,8 +255,7 @@ class SiteDetectResults {
       await prefs.setString(
         storageKey,
         jsonEncode({
-          for (final entry in _records.entries)
-            entry.key: entry.value.toJson(),
+          for (final entry in _records.entries) entry.key: entry.value.toJson(),
         }),
       );
     } catch (_) {
@@ -226,12 +268,13 @@ class SiteDetectResults {
 class SiteDetectBatch {
   SiteDetectBatch._();
 
-  /// 单站超时：静默一键扫不等站方那 60-90 秒的慢超时，超了按
-  /// 「无法判定」记（不打失效标记，避免离线/网络抖一下就把好站判死）。
-  static const Duration defaultPerSiteTimeout = Duration(seconds: 30);
+  /// 单站超时：取流全链（分类→列表→详情→取流→验流）给足时间，
+  /// 超了按「无法判定」记（不打失败标记、不卸载，避免慢网误杀）。
+  static const Duration defaultPerSiteTimeout = Duration(seconds: 75);
 
-  /// 并发：源码类站要起运行时，压着跑，别把机器顶死。
-  static const int defaultConcurrency = 4;
+  /// 并发：源码类站要起运行时且取流探活占网络，压着跑 3 路，
+  /// 不卡列表滑动、不把机器顶死。
+  static const int defaultConcurrency = 3;
 
   /// 跑一轮一键检测。返回本轮结果（按完成顺序）；已有轮次在跑时
   /// 直接返回空表（按钮侧本来也会先看 [SiteDetectResults.running]）。
@@ -261,18 +304,22 @@ class SiteDetectBatch {
         );
         DetectOutcome outcome;
         try {
-          outcome = await SourceDetectService.detect(
-            entry,
-            // 一键扫用快口径：结构 + 可达 + 取样，不跑搜索取样、
-            // 不扫风险规则、不试播放（那三样是源检测页的深检）。
-            deep: false,
-            withRisk: false,
-            verifyPlay: false,
-          ).catchError((Object error) => _failed(entry, error))
-           .timeout(
-             perSiteTimeout,
-             onTimeout: () => _unknown(entry, '检测超时（>${perSiteTimeout.inSeconds} 秒）'),
-           );
+          outcome =
+              await SourceDetectService.detect(
+                    entry,
+                    // 取流口径（2026-12-18 用户定版）：分类 → 列表首条 →
+                    // 详情选集 → 取流 → 流验证，取流成功能播放才算成功；
+                    // 不扫风险规则（那是源检测页的事）。
+                    deep: false,
+                    withRisk: false,
+                    verifyPlay: true,
+                  )
+                  .catchError((Object error) => _failed(entry, error))
+                  .timeout(
+                    perSiteTimeout,
+                    onTimeout: () =>
+                        _unknown(entry, '检测超时（>${perSiteTimeout.inSeconds} 秒）'),
+                  );
         } catch (error) {
           outcome = _failed(entry, error);
         }
@@ -291,6 +338,26 @@ class SiteDetectBatch {
           ? 1
           : (concurrency > targets.length ? targets.length : concurrency);
       await Future.wait([for (var i = 0; i < lanes; i++) worker()]);
+      await results.flush();
+      // 确认失败自动卸载/删除（2026-12-18 用户令）：失败站复测
+      // 共三轮全失败才动，内置卸载记墓碑、导入 py 连同手机根
+      // 目录源文件一起删、扩展区海阔/市场插件同理；超时未判、
+      // 临时网络错误、盾挡、壳侧失败一律不动。清单留给报告。
+      final deadCount = done.where((o) => o.state == DetectState.dead).length;
+      if (deadCount > 0) {
+        results.progress.value = (done: 0, total: deadCount, name: '复测确认失败站');
+        try {
+          final cleanup = await cleanupConfirmedDeadOutcomes(done);
+          results.lastCleanup = cleanup;
+          await results.removeRecords(cleanup.removedIds);
+        } catch (_) {
+          // 清理失败不吞检测结果，报告照常出，失败站留标记。
+          results.lastCleanup = null;
+        }
+        await results.flush();
+      } else {
+        results.lastCleanup = null;
+      }
     } finally {
       results.running.value = false;
       results.progress.value = (done: 0, total: 0, name: '');
@@ -311,23 +378,29 @@ class SiteDetectBatch {
         steps: const [],
       );
 
+  /// 检测本身出错是未判不是失败（不误杀、不卸载）。
   static DetectOutcome _failed(SourceEntry entry, Object error) =>
       DetectOutcome(
         siteId: entry.id,
         name: entry.name,
         kindLabel: entry.kind.label,
-        state: DetectState.dead,
+        state: DetectState.none,
         passed: 0,
-        total: 1,
+        total: 0,
         detail: '检测出错：$error',
         ms: 0,
         steps: const [],
+        failReason: '检测出错未判',
       );
 }
 
 /// 站点库弹窗里的站点 id → 登记表里的可检行（内置 + 自定义/导入 +
-/// 网盘）。映射不到的（纯展示行、插件市场占位）返回空，调用方跳过。
-List<SourceEntry> detectTargetsFor(Iterable<String> siteIds) {
+/// 网盘 + 扩展区海阔合成行）。映射不到的（纯展示行、插件市场
+/// 占位）返回空，调用方跳过。[names] 给海阔等无登记行站点补名。
+List<SourceEntry> detectTargetsFor(
+  Iterable<String> siteIds, {
+  Map<String, String> names = const {},
+}) {
   final registry = SourceRegistry.instance;
   final byId = <String, SourceEntry>{
     for (final entry in registry.custom) entry.id: entry,
@@ -338,8 +411,22 @@ List<SourceEntry> detectTargetsFor(Iterable<String> siteIds) {
   for (final id in siteIds) {
     if (!seen.add(id)) continue;
     final entry = byId[id];
-    if (entry == null) continue;
-    targets.add(entry);
+    if (entry != null) {
+      targets.add(entry);
+      continue;
+    }
+    if (id.startsWith('hiker:')) {
+      // 海阔规则不在登记表，合成可检行：客户端按 hiker: 前缀建，
+      // 确认失败走海阔仓库卸载（见 cleanupConfirmedDeadOutcomes）。
+      targets.add(
+        SourceEntry(
+          id: id,
+          name: names[id] ?? id.substring('hiker:'.length),
+          kind: SourceKind.builtinDrama,
+          extra: const {'hiker': true},
+        ),
+      );
+    }
   }
   return targets;
 }
@@ -351,7 +438,5 @@ List<T> stableDetectSort<T>(List<T> items, int Function(T item) rank) {
     buckets.putIfAbsent(rank(item), () => <T>[]).add(item);
   }
   final keys = buckets.keys.toList()..sort();
-  return [
-    for (final key in keys) ...buckets[key]!,
-  ];
+  return [for (final key in keys) ...buckets[key]!];
 }

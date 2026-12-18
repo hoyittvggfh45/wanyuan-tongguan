@@ -3,19 +3,27 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 
 import 'drama_site_content.dart';
+import 'drama_sites.dart';
 import '../security/hardening.dart';
 import 'source_registry.dart';
 
 /// 源检测：把「源检测」那套 101 条风险规则与四步有效性链搬进壳里，
 /// 对着**本站已登记的源**跑，而不是扫全盘 py 文件。
 ///
-/// 口径对齐原工具（v0.1.35）：
-/// - 风险分：每条规则只记第一次命中，分数累加，封顶 100；
-///   >=80 高危、>=30 中危、其余低危。
-/// - 有效性：结构 → 可达 → 取样 → 播放，四步里能测的步数全过 = 可用；
-///   通过步数 >=2 = 部分；<2 = 失效；一步都测不了 = 无法判定。
+/// 口径：
+/// - 风险分（对齐原工具 v0.1.35）：每条规则只记第一次命中，分数
+///   累加，封顶 100；>=80 高危、>=30 中危、其余低危。
+/// - 有效性（2026-12-18 用户定版）：「要取流成功才算检测成功，
+///   能播放就是成功」。只连通、只出分类/列表都不算成功；检测链
+///   分类 → 列表首条 → 详情选集 → 取流（playerContent 拿到可播放
+///   直链/播放列表）→ 流验证（直链 Range 探活、m3u8 再探首分片
+///   206），全通才算可用。取不到流算失败并明示原因（分类空 /
+///   列表空 / 详情空 / 取流空 / 流不可播分开记）；慢网超时、盾挡、
+///   壳侧客户端建不出标「无法判定」不判死、不删站。未验播放的
+///   快检最高只到「部分」，不算检测成功。
 class DetectLevel {
   const DetectLevel._();
 
@@ -84,8 +92,9 @@ class DetectRisk {
   final int score;
   final List<DetectFinding> findings;
 
-  String get band =>
-      score >= 80 ? DetectLevel.high : (score >= 30 ? DetectLevel.mid : DetectLevel.low);
+  String get band => score >= 80
+      ? DetectLevel.high
+      : (score >= 30 ? DetectLevel.mid : DetectLevel.low);
 
   String get bandLabel => DetectLevel.label(band);
 
@@ -126,6 +135,7 @@ class DetectOutcome {
     required this.ms,
     required this.steps,
     this.risk,
+    this.failReason = '',
   });
 
   final String siteId;
@@ -139,7 +149,15 @@ class DetectOutcome {
   final List<DetectStep> steps;
   final DetectRisk? risk;
 
+  /// 失败原因（2026-12-18 取流口径）：分类空 / 列表空 / 详情空 /
+  /// 取流空 / 流不可播 / 超时未判 / 盾挡未判 / 客户端建不出等，
+  /// 成功（取流验播通过）时为空串。
+  final String failReason;
+
   bool get counted => total > 0;
+
+  /// 检测成功 = 取流成功且流验证能播（只有 ok 档算）。
+  bool get playVerified => state == DetectState.ok;
 
   Map<String, dynamic> toJson() => {
     'id': siteId,
@@ -150,6 +168,7 @@ class DetectOutcome {
     'passed': passed,
     'total': total,
     'detail': detail,
+    'failReason': failReason,
     'ms': ms,
     if (risk != null) ...{
       'risk': risk!.score,
@@ -267,197 +286,710 @@ class SourceDetectService {
     return DetectRisk(score: math.min(100, score), findings: findings);
   }
 
+  /// 单步超时：分类/列表/详情/取流各一步，慢站不拖死整轮检测；
+  /// 超时标「无法判定」不判死（慢网不误杀）。
+  static const Duration defaultStepTimeout = Duration(seconds: 20);
+
   /// 对一条已登记源做检测。
   ///
-  /// [deep] 打开发布时的取样与取流两步（更准也更慢）；
-  /// [withRisk] 读源码跑 101 条规则；[keyword] 深度模式下的搜索关键词。
+  /// 2026-12-18 用户定版口径：取流成功才算检测成功、能播放就是
+  /// 成功。[verifyPlay] 开时走全链 分类 → 列表首条 → 详情选集 →
+  /// 取流 → 流验证（直链 Range 探活、m3u8 探首分片），全通才
+  /// [DetectState.ok]；只连通/只出分类列表不算成功。取不到流
+  /// [DetectState.dead] 并在 [DetectOutcome.failReason] 明示原因
+  /// （分类空/列表空/详情空/取流空/流不可播）；超时、盾挡、壳侧
+  /// 客户端建不出标 [DetectState.none] 未判，不卸载不删除。
+  /// [verifyPlay] 关时只做分类取样，最高 [DetectState.part]
+  /// （未验播放，不算检测成功）。[withRisk] 读源码跑 101 条规则。
   static Future<DetectOutcome> detect(
     SourceEntry entry, {
     bool deep = true,
     bool withRisk = true,
-    bool verifyPlay = false,
+    bool verifyPlay = true,
     String keyword = '爱',
+    Duration stepTimeout = defaultStepTimeout,
+    @visibleForTesting DramaSiteContentClient? clientOverride,
   }) async {
     final watch = Stopwatch()..start();
     final steps = <DetectStep>[];
 
-    // ① 结构：文件在不在、地址像不像地址、JSON 能不能解开。
-    final structure = await _probeStructure(entry);
-    steps.add(structure);
-    if (!structure.passed) {
+    Future<DetectOutcome> finish(
+      DetectState state,
+      String failReason,
+      String detail,
+    ) async {
       watch.stop();
+      final counted = steps.where((s) => s.counted).toList();
       return DetectOutcome(
         siteId: entry.id,
         name: entry.name,
         kindLabel: entry.kind.label,
-        state: DetectState.dead,
-        passed: 0,
-        total: 1,
-        detail: structure.detail,
+        state: state,
+        passed: counted.where((s) => s.passed).length,
+        total: counted.length,
+        detail: detail,
         ms: watch.elapsedMilliseconds,
         steps: steps,
         risk: withRisk ? await _riskOf(entry) : null,
+        failReason: failReason,
       );
     }
 
-    // ② 可达：接口站先看地址回不回话（源码类的可达由后面的真跑覆盖）。
+    // ① 结构：文件在不在、地址像不像地址、JSON 能不能解开。
+    // 结构坏是登记本身坏，确定性失败。
+    final structure = await _probeStructure(entry);
+    steps.add(
+      DetectStep(
+        label: structure.label,
+        passed: structure.passed,
+        detail: structure.detail,
+        ms: structure.ms,
+        counted: false,
+      ),
+    );
+    if (!structure.passed) {
+      return finish(DetectState.dead, '结构坏', '检测失败：结构坏 · ${structure.detail}');
+    }
+
+    // ② 可达：只作参考信息，连通不算检测成功（取流口径）。
     final reachable = await _probeReachable(entry);
-    steps.add(reachable);
+    steps.add(
+      DetectStep(
+        label: reachable.label,
+        passed: reachable.passed,
+        detail: reachable.detail,
+        ms: reachable.ms,
+        counted: false,
+      ),
+    );
 
-    // ③ 取样：真跑一次内容接口，能拿到分类或条目才算通。
-    var sampleItems = 0;
-    var clientUsable = false;
-    final sampleWatch = Stopwatch()..start();
-    DramaSiteContentClient? client;
-    try {
-      client = await SourceRegistry.instance
-          .clientFor(entry.id)
-          .timeout(const Duration(seconds: 90));
-      if (client == null) {
-        steps.add(
-          DetectStep(
-            label: '取样',
-            passed: false,
-            detail: '站源当前不可用（客户端建不出来）',
-            ms: sampleWatch.elapsedMilliseconds,
-          ),
-        );
-      } else {
-        clientUsable = true;
-        var categories = 0;
-        String categoryError = '';
-        try {
-          final list = await client.categories().timeout(
-            const Duration(seconds: 60),
-          );
-          categories = list.length;
-        } catch (error) {
-          categoryError = _shortError(error);
-        }
-        var searched = 0;
-        if (deep) {
-          try {
-            searched = (await client
-                    .search(keyword)
-                    .timeout(const Duration(seconds: 60)))
-                .length;
-          } catch (_) {}
-        }
-        sampleItems = categories > 0 ? categories : searched;
-        final passed = categories > 0 || (!deep && clientUsable);
-        final bits = <String>[
-          if (categories > 0) '分类 $categories',
-          if (searched > 0) '搜索 $searched',
-          if (categories == 0 && categoryError.isNotEmpty) categoryError,
-          if (categories == 0 && searched == 0 && categoryError.isEmpty)
-            deep ? '分类与搜索都没出数据' : '分类没出数据',
-        ];
-        steps.add(
-          DetectStep(
-            label: '取样',
-            passed: passed,
-            detail: bits.join(' · '),
-            ms: sampleWatch.elapsedMilliseconds,
-          ),
-        );
-      }
-    } catch (error) {
-      steps.add(
-        DetectStep(
-          label: '取样',
-          passed: false,
-          detail: _shortError(error),
-          ms: sampleWatch.elapsedMilliseconds,
-        ),
-      );
-    }
-
-    // ④ 播放（可选）：真取一条播放地址，能出地址才算这一步过。
-    if (verifyPlay && client != null) {
-      final playWatch = Stopwatch()..start();
+    // ③ 取客户端：建不出来是壳侧/装载问题，未判不判死。
+    DramaSiteContentClient? client = clientOverride;
+    if (client == null) {
       try {
-        final page = await client
-            .catalog('all', 1)
-            .timeout(const Duration(seconds: 60));
-        if (page.items.isEmpty) {
-          steps.add(
-            DetectStep(
-              label: '播放',
-              passed: false,
-              detail: '列表空，没有可试的片子',
-              ms: playWatch.elapsedMilliseconds,
-            ),
-          );
-        } else {
-          final detail = await client
-              .detail(page.items.first.id)
-              .timeout(const Duration(seconds: 60));
-          if (detail.episodes.isEmpty) {
-            steps.add(
-              DetectStep(
-                label: '播放',
-                passed: false,
-                detail: '详情没有选集',
-                ms: playWatch.elapsedMilliseconds,
-              ),
-            );
-          } else {
-            final source = await client
-                .playSource(detail.episodes.first)
-                .timeout(const Duration(seconds: 60));
-            steps.add(
-              DetectStep(
-                label: '播放',
-                passed: source.url.isNotEmpty,
-                detail: source.url.isEmpty
-                    ? '取到空地址'
-                    : '已取到播放地址（${source.url.length} 字符）',
-                ms: playWatch.elapsedMilliseconds,
-              ),
-            );
-          }
-        }
+        client = await SourceRegistry.instance
+            .clientFor(entry.id)
+            .timeout(const Duration(seconds: 30));
       } catch (error) {
         steps.add(
           DetectStep(
-            label: '播放',
+            label: '取流',
             passed: false,
-            detail: _shortError(error),
-            ms: playWatch.elapsedMilliseconds,
+            detail: '站源当前不可用（客户端建不出来）：${_shortError(error)}',
+            ms: watch.elapsedMilliseconds,
           ),
         );
+        return finish(DetectState.none, '客户端建不出', '无法判定：客户端建不出（壳侧未判，不卸载）');
+      }
+    }
+    if (client == null) {
+      steps.add(
+        DetectStep(
+          label: '取流',
+          passed: false,
+          detail: '站源当前不可用（客户端建不出来）',
+          ms: watch.elapsedMilliseconds,
+        ),
+      );
+      return finish(DetectState.none, '客户端建不出', '无法判定：客户端建不出（壳侧未判，不卸载）');
+    }
+
+    // ④ 分类：真跑分类接口。分类空/报错先试 catalog('all') 兜底
+    // （有的站没分类表但列表能出）；都空才算分类空。
+    var categories = const <DramaSiteCategory>[];
+    Object? categoryError;
+    try {
+      categories = await client.categories().timeout(stepTimeout);
+    } catch (error) {
+      categoryError = error;
+    }
+
+    if (!verifyPlay) {
+      // 未验播放的快检：只看分类取样，最高「部分」，不算成功。
+      var searched = 0;
+      if (deep && categories.isEmpty) {
+        try {
+          searched = (await client.search(keyword).timeout(stepTimeout)).length;
+        } catch (_) {}
+      }
+      final sampleOk = categories.isNotEmpty || searched > 0;
+      steps.add(
+        DetectStep(
+          label: '分类',
+          passed: sampleOk,
+          detail: categories.isNotEmpty
+              ? '分类 ${categories.length}（未验播放）'
+              : (searched > 0 ? '搜索 $searched（未验播放）' : '分类没出数据'),
+          ms: watch.elapsedMilliseconds,
+        ),
+      );
+      if (sampleOk) {
+        return finish(DetectState.part, '未验播放', '未算成功：只出分类/列表，未验取流播放');
+      }
+      final transient = categoryError != null && _isTransient(categoryError);
+      return finish(
+        transient ? DetectState.none : DetectState.dead,
+        transient ? '超时未判' : '分类空',
+        transient ? '无法判定：分类超时/网络未判' : '检测失败：分类空',
+      );
+    }
+
+    // ⑤ 取流全链：分类 → 列表 → 详情选集 → 取流 → 流验证。
+    final chain = await _verifyPlayChain(
+      client,
+      categories,
+      categoryError,
+      stepTimeout,
+      steps,
+    );
+    if (chain.ok) {
+      return finish(DetectState.ok, '', '取流成功 · 能播放 · ${chain.detail}');
+    }
+    if (chain.transient) {
+      return finish(
+        DetectState.none,
+        chain.reason,
+        '无法判定：${chain.reason}（未判，不卸载不删除）',
+      );
+    }
+    if (chain.partial) {
+      return finish(DetectState.part, chain.reason, '未算成功：${chain.reason}');
+    }
+    return finish(DetectState.dead, chain.reason, '检测失败：${chain.reason}');
+  }
+
+  /// 取流全链验证。最多试 3 个分类、每类列表前 3 条、每条前 2 集，
+  /// 任一集取流并验流通过即成功；全部确定性失败才判失败，任一
+  /// 尝试超时/盾挡/网络抖动且无成功则整体未判（不误杀慢站）。
+  static Future<
+    ({bool ok, bool transient, bool partial, String reason, String detail})
+  >
+  _verifyPlayChain(
+    DramaSiteContentClient client,
+    List<DramaSiteCategory> categories,
+    Object? categoryError,
+    Duration stepTimeout,
+    List<DetectStep> steps,
+  ) async {
+    final watch = Stopwatch()..start();
+    var sawTransient = false;
+    var sawPartial = false;
+    var deepestStage = -1;
+    var deepestReason = '分类空';
+    var categoryCount = categories.length;
+    var itemCount = 0;
+    var episodeCount = 0;
+
+    void noteFailure(
+      int stage,
+      String reason, {
+      bool transient = false,
+      bool partial = false,
+    }) {
+      if (transient) sawTransient = true;
+      if (partial) sawPartial = true;
+      if (stage > deepestStage) {
+        deepestStage = stage;
+        deepestReason = reason;
       }
     }
 
-    final counted = steps.where((s) => s.counted).toList();
-    final passed = counted.where((s) => s.passed).length;
-    final total = counted.length;
-    final DetectState state;
-    if (total == 0) {
-      state = DetectState.none;
-    } else if (passed == total) {
-      state = DetectState.ok;
-    } else if (passed >= 2) {
-      state = DetectState.part;
-    } else {
-      state = DetectState.dead;
+    // 分类候选：真实分类优先，伪分类 all 只在没有真实分类时用。
+    final realCategories = [
+      for (final c in categories)
+        if (c.id.trim().isNotEmpty && c.id.trim() != 'all') c.id.trim(),
+    ];
+    final candidates = <String>[
+      if (realCategories.isNotEmpty) ...realCategories.take(3) else 'all',
+    ];
+
+    var triedCatalog = false;
+    for (final categoryId in candidates) {
+      List<DramaSiteItem> items;
+      try {
+        triedCatalog = true;
+        final page = await client.catalog(categoryId, 1).timeout(stepTimeout);
+        items = page.items;
+      } catch (error) {
+        noteFailure(
+          0,
+          _isTransient(error) ? '超时未判' : '分类空',
+          transient: _isTransient(error),
+        );
+        continue;
+      }
+      if (items.isEmpty) {
+        noteFailure(1, '列表空');
+        continue;
+      }
+      // 目录卡（女优/标签）下钻一层取作品，非目录卡直接试。
+      final playableItems = <DramaSiteItem>[];
+      for (final item in items) {
+        if (playableItems.length >= 3) break;
+        if (!item.isFolder) {
+          playableItems.add(item);
+          continue;
+        }
+        try {
+          final drilled = await client
+              .catalog(item.drillId, 1)
+              .timeout(stepTimeout);
+          playableItems.addAll(
+            drilled.items
+                .where((e) => !e.isFolder)
+                .take(3 - playableItems.length),
+          );
+        } catch (error) {
+          noteFailure(
+            1,
+            _isTransient(error) ? '超时未判' : '列表空',
+            transient: _isTransient(error),
+          );
+        }
+      }
+      if (playableItems.isEmpty) {
+        noteFailure(1, '列表空');
+        continue;
+      }
+      itemCount = items.length;
+
+      for (final item in playableItems) {
+        DramaSiteDetail detail;
+        try {
+          detail = await client.detail(item.id).timeout(stepTimeout);
+        } catch (error) {
+          noteFailure(
+            2,
+            _isTransient(error) ? '超时未判' : '详情空',
+            transient: _isTransient(error),
+          );
+          continue;
+        }
+        if (detail.episodes.isEmpty && detail.works.isNotEmpty) {
+          try {
+            detail = await client
+                .detail(detail.works.first.id)
+                .timeout(stepTimeout);
+          } catch (error) {
+            noteFailure(
+              2,
+              _isTransient(error) ? '超时未判' : '详情空',
+              transient: _isTransient(error),
+            );
+            continue;
+          }
+        }
+        if (detail.episodes.isEmpty) {
+          noteFailure(2, '详情空');
+          continue;
+        }
+        episodeCount = detail.episodes.length;
+
+        for (final episode in detail.episodes.take(2)) {
+          String url;
+          Map<String, String> headers;
+          try {
+            final source = await client
+                .playSource(episode)
+                .timeout(stepTimeout);
+            url = source.url.trim();
+            headers = source.headers;
+          } catch (error) {
+            noteFailure(
+              3,
+              _isTransient(error) ? '超时未判' : '取流空',
+              transient: _isTransient(error),
+            );
+            continue;
+          }
+          if (url.isEmpty) {
+            noteFailure(3, '取流空');
+            continue;
+          }
+          final probe = await probePlayableStream(url, headers, client: client);
+          if (probe.ok) {
+            steps.addAll([
+              DetectStep(
+                label: '分类',
+                passed: true,
+                detail: categoryCount > 0 ? '分类 $categoryCount' : '列表兜底',
+                ms: watch.elapsedMilliseconds,
+              ),
+              DetectStep(
+                label: '列表',
+                passed: true,
+                detail: '列表 $itemCount 条',
+                ms: watch.elapsedMilliseconds,
+              ),
+              DetectStep(
+                label: '详情',
+                passed: true,
+                detail: '选集 $episodeCount 集',
+                ms: watch.elapsedMilliseconds,
+              ),
+              DetectStep(
+                label: '取流',
+                passed: true,
+                detail: probe.detail,
+                ms: watch.elapsedMilliseconds,
+              ),
+            ]);
+            return (
+              ok: true,
+              transient: false,
+              partial: false,
+              reason: '',
+              detail: probe.detail,
+            );
+          }
+          noteFailure(
+            4,
+            probe.partial ? probe.detail : '流不可播',
+            transient: probe.transient,
+            partial: probe.partial,
+          );
+        }
+      }
     }
 
-    watch.stop();
-    final risk = withRisk ? await _riskOf(entry) : null;
+    if (!triedCatalog || (categories.isEmpty && itemCount == 0)) {
+      // 分类与列表兜底都没出东西：分类报错且是临时错误则未判。
+      if (categoryError != null && _isTransient(categoryError)) {
+        sawTransient = true;
+        if (deepestStage < 0) deepestReason = '超时未判';
+      } else if (deepestStage < 0) {
+        deepestReason = '分类空';
+      }
+    }
+    if (categoryCount == 0 && itemCount > 0) categoryCount = 1;
 
-    return DetectOutcome(
-      siteId: entry.id,
-      name: entry.name,
-      kindLabel: entry.kind.label,
-      state: state,
-      passed: passed,
-      total: total,
-      detail: _summary(steps, passed, total, sampleItems),
-      ms: watch.elapsedMilliseconds,
-      steps: steps,
-      risk: risk,
+    steps.addAll([
+      DetectStep(
+        label: '分类',
+        passed: categoryCount > 0,
+        detail: categoryCount > 0 ? '分类 $categoryCount' : '分类空',
+        ms: watch.elapsedMilliseconds,
+      ),
+      DetectStep(
+        label: '列表',
+        passed: itemCount > 0,
+        detail: itemCount > 0 ? '列表 $itemCount 条' : '列表空',
+        ms: watch.elapsedMilliseconds,
+      ),
+      DetectStep(
+        label: '详情',
+        passed: episodeCount > 0,
+        detail: episodeCount > 0 ? '选集 $episodeCount 集' : '详情空',
+        ms: watch.elapsedMilliseconds,
+      ),
+      DetectStep(
+        label: '取流',
+        passed: false,
+        detail: deepestReason,
+        ms: watch.elapsedMilliseconds,
+      ),
+    ]);
+
+    if (sawTransient) {
+      return (
+        ok: false,
+        transient: true,
+        partial: false,
+        reason: deepestReason == '流不可播' || deepestStage >= 3
+            ? '超时未判'
+            : deepestReason,
+        detail: '',
+      );
+    }
+    if (sawPartial && deepestStage >= 4) {
+      return (
+        ok: false,
+        transient: false,
+        partial: true,
+        reason: deepestReason,
+        detail: '',
+      );
+    }
+    return (
+      ok: false,
+      transient: false,
+      partial: false,
+      reason: deepestReason,
+      detail: '',
     );
+  }
+
+  /// 流验证：拿到地址不算能播，真探一口。
+  /// - http(s) 直链：Range 探活，200/206 且不是网页才算能播；
+  /// - m3u8：播放列表能读且首分片 200/206 才算能播；
+  /// - novel://、pics://、file:// 等阅读/本地形态：取到即能播；
+  /// - proxy://：走蜘蛛 localProxy 探，探不到标部分（未验流）；
+  /// - 磁力/ED2K/迅雷：需离线，不算能直接播放，标部分；
+  /// - 403/429/5xx/超时/网络抖动：临时错误，未判不判死；
+  /// - 404/410/回网页：流不可播，确定性失败。
+  @visibleForTesting
+  static Future<({bool ok, bool transient, bool partial, String detail})>
+  probePlayableStream(
+    String url,
+    Map<String, String> headers, {
+    DramaSiteContentClient? client,
+  }) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      return (ok: false, transient: false, partial: false, detail: '取流空');
+    }
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('novel://') ||
+        lower.startsWith('pics://') ||
+        lower.startsWith('audio://') ||
+        lower.startsWith('file://')) {
+      return (
+        ok: true,
+        transient: false,
+        partial: false,
+        detail: '取流成功（阅读/本地形态）',
+      );
+    }
+    if (lower.startsWith('magnet:') ||
+        lower.startsWith('ed2k://') ||
+        lower.startsWith('thunder://')) {
+      return (
+        ok: false,
+        transient: false,
+        partial: true,
+        detail: '取到磁力链接，需离线不算能直接播放',
+      );
+    }
+    if (lower.startsWith('proxy://')) {
+      if (client is LocalProxyCapable) {
+        try {
+          final response = await (client as LocalProxyCapable)
+              .localProxy(Uri.parse(trimmed))
+              .timeout(const Duration(seconds: 15));
+          if (response != null &&
+              (response.status == 200 || response.status == 206) &&
+              response.body.isNotEmpty &&
+              !response.mime.toLowerCase().contains('text/html')) {
+            return (
+              ok: true,
+              transient: false,
+              partial: false,
+              detail: '取流成功（本地代理 ${response.status}）',
+            );
+          }
+          return (
+            ok: false,
+            transient: false,
+            partial: true,
+            detail: '取流成功但本地代理未验通流',
+          );
+        } catch (_) {
+          return (
+            ok: false,
+            transient: true,
+            partial: false,
+            detail: '本地代理探流超时未判',
+          );
+        }
+      }
+      return (
+        ok: false,
+        transient: false,
+        partial: true,
+        detail: '取流成功但本地代理形态未验流',
+      );
+    }
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return _probeHttpStream(trimmed, headers, 0);
+    }
+    return (ok: false, transient: false, partial: true, detail: '取流成功但地址形态未验流');
+  }
+
+  static Future<({bool ok, bool transient, bool partial, String detail})>
+  _probeHttpStream(String url, Map<String, String> headers, int depth) async {
+    final httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await httpClient
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 10));
+      request.headers.set(HttpHeaders.userAgentHeader, _ua);
+      headers.forEach((key, value) {
+        try {
+          request.headers.set(key, value);
+        } catch (_) {}
+      });
+      request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-65535');
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final status = response.statusCode;
+      if (status == 403 || status == 429 || status >= 500) {
+        await response.drain<void>().timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+        return (
+          ok: false,
+          transient: true,
+          partial: false,
+          detail: '流探活 HTTP $status（盾挡/网关未判）',
+        );
+      }
+      if (status != 200 && status != 206) {
+        await response.drain<void>().timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+        return (
+          ok: false,
+          transient: false,
+          partial: false,
+          detail: '流不可播 HTTP $status',
+        );
+      }
+      final contentType =
+          response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      // 只读前 64K 判形态，不把整片拉下来。
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 12))) {
+        bytes.addAll(chunk);
+        if (bytes.length >= 65536) break;
+      }
+      if (contentType.contains('text/html')) {
+        return (
+          ok: false,
+          transient: false,
+          partial: false,
+          detail: '流不可播（地址回的是网页）',
+        );
+      }
+      final text = utf8.decode(bytes, allowMalformed: true);
+      final isPlaylist =
+          text.contains('#EXTM3U') ||
+          contentType.contains('mpegurl') ||
+          url.toLowerCase().contains('.m3u8');
+      if (isPlaylist) {
+        if (!text.contains('#EXTM3U')) {
+          return (
+            ok: false,
+            transient: false,
+            partial: false,
+            detail: '流不可播（播放列表无效）',
+          );
+        }
+        String? firstUri;
+        for (final line in text.split('\n')) {
+          final trimmedLine = line.trim();
+          if (trimmedLine.isEmpty || trimmedLine.startsWith('#')) continue;
+          firstUri = trimmedLine;
+          break;
+        }
+        if (firstUri == null) {
+          return (
+            ok: false,
+            transient: false,
+            partial: false,
+            detail: '流不可播（播放列表无分片）',
+          );
+        }
+        final segmentUrl = Uri.parse(url).resolve(firstUri).toString();
+        if (depth < 2 &&
+            (text.contains('#EXT-X-STREAM-INF') ||
+                segmentUrl.toLowerCase().contains('.m3u8'))) {
+          final nested = await _probeHttpStream(segmentUrl, headers, depth + 1);
+          if (nested.ok) {
+            return (
+              ok: true,
+              transient: false,
+              partial: false,
+              detail: '取流成功（m3u8 首分片能播）',
+            );
+          }
+          return nested;
+        }
+        final segment = await _probeHttpStream(segmentUrl, headers, depth + 1);
+        if (segment.ok) {
+          return (
+            ok: true,
+            transient: false,
+            partial: false,
+            detail: '取流成功（m3u8 首分片能播）',
+          );
+        }
+        return segment;
+      }
+      if (bytes.isEmpty) {
+        return (
+          ok: false,
+          transient: false,
+          partial: false,
+          detail: '流不可播（直链回空）',
+        );
+      }
+      return (
+        ok: true,
+        transient: false,
+        partial: false,
+        detail: '取流成功（直链 $status 能播）',
+      );
+    } catch (error) {
+      if (_isTransient(error)) {
+        return (
+          ok: false,
+          transient: true,
+          partial: false,
+          detail: '流探活超时/网络未判',
+        );
+      }
+      return (
+        ok: false,
+        transient: false,
+        partial: false,
+        detail: '流不可播（${_shortError(error)}）',
+      );
+    } finally {
+      httpClient.close(force: true);
+    }
+  }
+
+  /// 临时错误判定：超时/网络抖动/盾挡/网关，这类不判死不卸载，
+  /// 复测或下轮再判。确定性空结果（分类空等）不在此列。
+  static bool _isTransient(Object error) {
+    if (error is TimeoutException || error is SocketException) return true;
+    final text = error.toString().toLowerCase();
+    const markers = [
+      'timeout',
+      'timed out',
+      '超时',
+      'socket',
+      'connection',
+      'network',
+      'dns',
+      'handshake',
+      'ssl',
+      'certificate',
+      '403',
+      '429',
+      '502',
+      '503',
+      '504',
+      'cloudflare',
+      'captcha',
+      '验证码',
+      '人机',
+      'challenge',
+      'just a moment',
+      'remote disconnected',
+      'broken pipe',
+      'failed host lookup',
+      'failed to resolve',
+      'name or service not known',
+      '请求不通',
+      '无网络',
+      '盾',
+    ];
+    return markers.any(text.contains);
   }
 
   /// 结构探测：只做本地判断，不联网。
@@ -509,10 +1041,12 @@ class SourceDetectService {
       case SourceKind.customMaccms:
       case SourceKind.remoteJson:
         final address = entry.address.trim();
-        passed = address.startsWith('http://') || address.startsWith('https://');
+        passed =
+            address.startsWith('http://') || address.startsWith('https://');
         detail = passed ? '结构已验 · 地址 ${_hostOf(address)}' : '没有 http(s) 地址';
       case SourceKind.jarImport:
-        passed = (entry.extra['spec'] ?? entry.extra['jarAssetId']) != null ||
+        passed =
+            (entry.extra['spec'] ?? entry.extra['jarAssetId']) != null ||
             entry.address.trim().isNotEmpty;
         detail = passed ? '结构已验 · jar 规格' : '缺少 jar 规格';
       case SourceKind.xbpqImport:
@@ -549,7 +1083,8 @@ class SourceDetectService {
   /// 可达探测：只对「地址即接口」的站有意义；其余类型标为不计数。
   static Future<DetectStep> _probeReachable(SourceEntry entry) async {
     final address = entry.address.trim();
-    final httpLike = address.startsWith('http://') || address.startsWith('https://');
+    final httpLike =
+        address.startsWith('http://') || address.startsWith('https://');
     if (!httpLike ||
         (entry.kind != SourceKind.customMaccms &&
             entry.kind != SourceKind.remoteJson)) {
@@ -612,7 +1147,8 @@ class SourceDetectService {
   }
 
   static Future<int> _httpStatus(String url) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     try {
       final request = await client
           .getUrl(Uri.parse(url))
@@ -636,27 +1172,6 @@ class SourceDetectService {
       final bytes = await file.readAsBytes();
       return utf8.decode(bytes, allowMalformed: true);
     }
-  }
-
-  static String _summary(
-    List<DetectStep> steps,
-    int passed,
-    int total,
-    int sampleItems,
-  ) {
-    if (total == 0) return '该格式无从验证';
-    final bits = <String>['$passed/$total 通过'];
-    for (final step in steps) {
-      if (!step.counted || !step.passed) continue;
-      bits.add(switch (step.label) {
-        '结构' => '结构已验',
-        '可达' => '接口已验',
-        '取样' => sampleItems > 0 ? '出 $sampleItems 项' : '接口已验',
-        '播放' => '已取到地址',
-        _ => '${step.label}已验',
-      });
-    }
-    return bits.join(' · ');
   }
 
   static int _levelRank(String level) => switch (level) {

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'site_category.dart';
-import 'site_recycle_bin.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'public_folder.dart';
 import 'source_detect.dart';
 import 'source_registry.dart';
 
@@ -9,28 +11,27 @@ import 'source_registry.dart';
 /// 播放自动卸载删除」）。
 ///
 /// 口径：
-/// - 全链检测：分类能打开、出列表、详情能开、播放地址能取到
-///   （真播不验，取流地址为准），走 [SourceDetectService.detect]
-///   深检 + 验播放；
-/// - 多轮复核：单轮失效不删，连续 [rounds] 轮全失效才判死；
-///   任一轮可用/部分可用即活；
+/// - 全链检测（2026-12-18 取流口径）：分类 → 列表 → 详情选集 →
+///   取流 → 流验证，取流成功能播放才算成功，走
+///   [SourceDetectService.detect] 验播放；
+/// - 多轮复核：单轮失败不删，连续 [rounds] 轮全失败才判死；
+///   任一轮取流成功即活，部分/未判不判死；
 /// - 盾挡/验证类失败（403、Cloudflare、验证码…）判「无法判定」
 ///   不删——站还活着，只是挡检测；
 /// - 整批多数站都是连接类失败时按断网论，整批不删（防断网
 ///   一键清库）；
-/// - 判死站一律自动卸载进回收站（2026-12-16 用户令「源检测
-///   功能，失效的站点进行卸载删除」：内置站不再只报告，与导入/
-///   插件站同口径；2026-12-12 用户令回收站可恢复，清空回收
-///   站才真删，内置站清空时真删模块、可从内置模块页装回），
-///   出清单报告（删了哪些、原因），中途可停、已删如实列。
-///   网盘站是登录态站、不卸载。
+/// - 判死站真卸载（2026-12-18 用户令）：内置站卸载摘登记记
+///   墓碑、导入 py 连同手机根目录源文件一起删、扩展区海阔/
+///   市场插件同理，出清单报告（删了哪些、原因），中途可停、
+///   已删如实列。网盘站是登录态站、不卸载。
 enum PurgeVerdict { alive, dead, unknown }
 
 /// 单站多轮结果归类（纯函数，单测覆盖）。
 PurgeVerdict purgeVerdictOf(List<DetectOutcome> rounds) {
   if (rounds.isEmpty) return PurgeVerdict.unknown;
   for (final outcome in rounds) {
-    if (outcome.state == DetectState.ok || outcome.state == DetectState.part) {
+    // 只有取流成功算活；部分（未算成功）不判死也不算活。
+    if (outcome.state == DetectState.ok) {
       return PurgeVerdict.alive;
     }
   }
@@ -141,59 +142,127 @@ String purgeRecycleZoneOf(SourceEntry? entry) {
   return 'import';
 }
 
-SiteRecycleEntry _recycleEntryOf(
-  String id,
-  String name,
-  SourceEntry? entry,
-  int now,
-) => SiteRecycleEntry(
-  id: id,
-  name: name,
-  zone: purgeRecycleZoneOf(entry),
-  group: siteGridAutoAdult(name: name, groupIsAdult: false)
-      ? 'adultFilmOther'
-      : 'video',
-  origin: '源检测自动删除',
-  deletedAtMs: now,
-);
+/// 一轮检测确认失败自动卸载/删除结果（报告列明清单计数）。
+class DetectCleanupResult {
+  const DetectCleanupResult({
+    required this.removed,
+    required this.networkAbort,
+    required this.shieldedSkipped,
+    required this.retestKept,
+  });
 
-/// 一键检测报告「卸载失效站」执行口（2026-12-16 用户令）：
-/// 报告里的失效只是单轮快检（deep=false、不验播放）结果，
-/// 不许直接卸载——先按判死口径三轮深检复核（与源检测页
-/// 同一 SourcePurgeService.run），三轮全失效才移入回收站
-/// （可恢复）；盾挡/壳侧失败不删、网盘站不删；整批多数
-/// 连接失败按断网论整批不删。单轮快检里客户端建不出来/
-/// 代码文件缺失这类 app 链路失败此前会被直接当死站整批
-/// 卸载（2026-12-16 分片D定根）。
-/// 返回 (卸载数, 是否断网中止, 盾挡跳过数)。
-Future<({int removed, bool networkAbort, int shieldedSkipped})>
-uninstallDeadOutcomes(
+  /// 已卸载/删除清单：站名 + 动作（内置卸载/删 py 文件/插件卸载
+  /// 等）+ 明细（失败原因、删掉的文件路径）。
+  final List<({String id, String name, String action, String detail})> removed;
+
+  /// 整批连接失败占比过高按断网论，一个没动。
+  final bool networkAbort;
+
+  /// 盾挡/壳侧失败跳过数（未判，不卸载）。
+  final int shieldedSkipped;
+
+  /// 复测后活了/未判、保留的失败站数。
+  final int retestKept;
+
+  List<String> get removedIds => [for (final r in removed) r.id];
+}
+
+/// 导入 py 源文件可删路径校验（纯函数，单测覆盖）：只删登记指向
+/// 的 .py 文件本身——绝对路径、扩展名 .py、规范化后落在允许根
+/// 目录内（手机根目录/应用目录）、不是根目录本身。目录、非 py、
+/// 路径穿越出根一律不删。
+bool isDeletableImportedPyPath(String path, List<String> allowedRoots) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty || !trimmed.toLowerCase().endsWith('.py')) return false;
+  if (!trimmed.startsWith('/')) return false;
+  final normalized = _normalizePath(trimmed);
+  if (normalized == null) return false;
+  for (final root in allowedRoots) {
+    final normalizedRoot = _normalizePath(root.trim());
+    if (normalizedRoot == null) continue;
+    if (normalized.startsWith('$normalizedRoot/')) return true;
+  }
+  return false;
+}
+
+/// 路径规范化：折叠 . 与 ..，穿越到根外回 null。
+String? _normalizePath(String path) {
+  final parts = <String>[];
+  for (final part in path.split('/')) {
+    if (part.isEmpty || part == '.') continue;
+    if (part == '..') {
+      if (parts.isEmpty) return null;
+      parts.removeLast();
+      continue;
+    }
+    parts.add(part);
+  }
+  if (parts.isEmpty) return null;
+  return '/${parts.join('/')}';
+}
+
+/// 取流检测确认失败自动卸载/删除（2026-12-18 用户令：「检测失败
+/// 内置的站点就卸载，导入的 py 站点根据路径连同手机根目录路径的
+/// 文件一起删除」，扩展区海阔/市场插件同理）。
+///
+/// 安全口径：只有 [DetectState.dead]（取流链确定性失败）进复测，
+/// 复测两轮（连首轮共三轮）全失败才动；超时未判、临时网络错误、
+/// 盾挡、壳侧客户端建不出、网盘登录态站一律不动；整批连接失败
+/// 占比过高按断网论整批不动。内置站卸载摘登记记墓碑（内置热
+/// 更新不带回）；导入 py 按登记路径删源文件（路径校验只删登记
+/// 指向的 py 本身，手机根目录 MYTV/py 同名同内容副本一并删，
+/// 不删目录不误删其他文件），删后摘登记。
+Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
   List<DetectOutcome> outcomes, {
   SourceEntry? Function(String id)? lookup,
-  Future<void> Function(List<SiteRecycleEntry> entries)? addToBin,
   Future<DetectOutcome> Function(SourceEntry entry)? detectOne,
+  Future<({String action, String detail})> Function(SourceEntry entry)?
+  uninstallOne,
+  List<String>? allowedRoots,
 }) async {
   final dead = [
     for (final outcome in outcomes)
       if (outcome.state == DetectState.dead) outcome,
   ];
   if (dead.isEmpty) {
-    return (removed: 0, networkAbort: false, shieldedSkipped: 0);
+    return const DetectCleanupResult(
+      removed: [],
+      networkAbort: false,
+      shieldedSkipped: 0,
+      retestKept: 0,
+    );
   }
   final networkFails = outcomes.where(purgeLooksNetworkFailure).length;
   if (outcomes.length >= 5 &&
       networkFails / outcomes.length > SourcePurgeService.networkAbortRatio) {
-    return (removed: 0, networkAbort: true, shieldedSkipped: 0);
+    return const DetectCleanupResult(
+      removed: [],
+      networkAbort: true,
+      shieldedSkipped: 0,
+      retestKept: 0,
+    );
   }
-  SourceEntry? find(String id) {
+  SourceEntry? find(String id, String name) {
     if (lookup != null) return lookup(id);
     final registry = SourceRegistry.instance;
-    return registry.customById(id) ??
+    final found =
+        registry.customById(id) ??
         registry.builtinEntries().where((e) => e.id == id).firstOrNull;
+    if (found != null) return found;
+    if (id.startsWith('hiker:')) {
+      return SourceEntry(
+        id: id,
+        name: name,
+        kind: SourceKind.builtinDrama,
+        extra: const {'hiker': true},
+      );
+    }
+    return null;
   }
 
   var shielded = 0;
   final targets = <SourceEntry>[];
+  final reasonOf = <String, String>{};
   final seen = <String>{};
   for (final outcome in dead) {
     if (_looksShielded(outcome) || purgeLooksShellFailure(outcome)) {
@@ -201,39 +270,202 @@ uninstallDeadOutcomes(
       continue;
     }
     if (!seen.add(outcome.siteId)) continue;
-    final entry = find(outcome.siteId);
+    final entry = find(outcome.siteId, outcome.name);
     if (entry == null || entry.kind == SourceKind.cloudDrive) continue;
     targets.add(entry);
+    reasonOf[entry.id] = outcome.failReason.isEmpty
+        ? outcome.detail
+        : outcome.failReason;
   }
   if (targets.isEmpty) {
-    return (removed: 0, networkAbort: false, shieldedSkipped: shielded);
+    return DetectCleanupResult(
+      removed: const [],
+      networkAbort: false,
+      shieldedSkipped: shielded,
+      retestKept: 0,
+    );
   }
+
+  // 复测两轮（连首轮共三轮全失败才确认，慢网/临时错误任一轮
+  // 出现即保留）。
   final report = await SourcePurgeService.run(
     targets,
+    retestRounds: 2,
     detectOne: detectOne,
-    // 回收站条目由本口按 zone 组装后统一入箱，run 的默认
-    // 入箱关掉防重复。
     deleteBatch: (_) async => 0,
   );
   if (report.networkAbort) {
-    return (removed: 0, networkAbort: true, shieldedSkipped: shielded);
+    return DetectCleanupResult(
+      removed: const [],
+      networkAbort: true,
+      shieldedSkipped: shielded,
+      retestKept: targets.length,
+    );
   }
-  final now = DateTime.now().millisecondsSinceEpoch;
-  final entries = [
-    for (final site in report.deleted)
-      _recycleEntryOf(site.entry.id, site.entry.name, site.entry, now),
-  ];
-  if (entries.isNotEmpty) {
-    if (addToBin != null) {
-      await addToBin(entries);
-    } else {
-      await SiteRecycleBin.instance.addAll(entries);
-    }
+  final confirmed = [for (final site in report.deleted) site.entry];
+  final removed = <({String id, String name, String action, String detail})>[];
+  for (final entry in confirmed) {
+    final result = uninstallOne != null
+        ? await uninstallOne(entry)
+        : await _uninstallConfirmedEntry(entry, allowedRoots: allowedRoots);
+    removed.add((
+      id: entry.id,
+      name: entry.name,
+      action: result.action,
+      detail: '${reasonOf[entry.id] ?? ''} · ${result.detail}',
+    ));
   }
-  return (
-    removed: entries.length,
+  return DetectCleanupResult(
+    removed: removed,
     networkAbort: false,
     shieldedSkipped: shielded,
+    retestKept: targets.length - confirmed.length,
+  );
+}
+
+/// 真卸载一个确认失败站，按形态分路并回动作与明细。
+Future<({String action, String detail})> _uninstallConfirmedEntry(
+  SourceEntry entry, {
+  List<String>? allowedRoots,
+}) async {
+  final registry = SourceRegistry.instance;
+  await registry.load();
+  if (entry.id.startsWith('hiker:') || entry.extra['hiker'] == true) {
+    await registry.uninstallSiteEntry(entry.id);
+    return (action: '海阔规则卸载', detail: '扩展区规则已删，重启不复活');
+  }
+  switch (entry.kind) {
+    case SourceKind.builtinDrama:
+      // 内置站：删模块文件 + 记墓碑 + 摘平行登记行，内置热更新
+      // 对账不带回。
+      await registry.uninstallBuiltinSite(entry.id);
+      if (registry.customById(entry.id) != null) {
+        await registry.removeCustomBatch([entry.id]);
+      }
+      return (action: '内置站卸载', detail: '已摘登记记墓碑，热更新不带回');
+    case SourceKind.hopePlugin:
+    case SourceKind.idjPlugin:
+    case SourceKind.wasmPlugin:
+      await registry.uninstallSiteEntry(entry.id);
+      return (action: '插件卸载', detail: '市场插件本体已卸，登记已摘');
+    case SourceKind.pyImport:
+      final roots = allowedRoots ?? await _defaultAllowedRoots();
+      final deletedPaths = await _deleteImportedPyFiles(entry, roots);
+      // 摘登记记墓碑（内置/种子/站点库行不复活）；文件已按校验
+      // 删完，登记摘除不再默认删文件防绕过校验。
+      await registry.removeCustomBatch([entry.id], deletePyFiles: false);
+      return (
+        action: '导入 py 删除',
+        detail: deletedPaths.isEmpty
+            ? '登记已摘（源文件路径未过校验或已不在，未删文件）'
+            : '登记已摘，源文件已删：${deletedPaths.join('、')}',
+      );
+    default:
+      // 其余导入/站点库行：摘登记记墓碑（sqlManaged/seed/builtin
+      // 行对账不复活）；站点库内置行同内置口径。
+      final wasBuiltin =
+          entry.extra['builtin'] == true ||
+          entry.extra['seedId'] != null ||
+          entry.extra['sqlManaged'] == true;
+      await registry.removeCustomBatch([entry.id]);
+      return (
+        action: wasBuiltin ? '内置站卸载' : '导入站卸载',
+        detail: '已摘登记记墓碑，重启/热更新不复活',
+      );
+  }
+}
+
+/// 删导入 py 源文件：登记路径本身（校验过才删）+ 手机根目录
+/// MYTV/py 下同名同内容副本一并删。只删文件本身，不删目录，
+/// 符号链接指向根外不跟删。
+Future<List<String>> _deleteImportedPyFiles(
+  SourceEntry entry,
+  List<String> allowedRoots,
+) async {
+  final registeredPath = entry.extra['path']?.toString().trim() ?? '';
+  final deleted = <String>[];
+  List<int>? registeredBytes;
+  if (registeredPath.isNotEmpty &&
+      isDeletableImportedPyPath(registeredPath, allowedRoots)) {
+    final file = File(registeredPath);
+    final type = await FileSystemEntity.type(
+      registeredPath,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.file) {
+      try {
+        registeredBytes = await file.readAsBytes();
+      } catch (_) {}
+      try {
+        await file.delete();
+        deleted.add(registeredPath);
+      } catch (_) {}
+    }
+  }
+  // 手机根目录副本：登记路径是应用内副本时，根目录 MYTV/py 下
+  // 同名文件若与登记文件同内容，就是导入原件，一并删除；内容
+  // 不同不误删。
+  final baseName = registeredPath.split('/').last;
+  if (baseName.toLowerCase().endsWith('.py') && registeredBytes != null) {
+    for (final root in allowedRoots) {
+      final candidate =
+          '${root.replaceAll(RegExp(r'/+$'), '')}/MYTV/py/$baseName';
+      if (candidate == registeredPath) continue;
+      if (!isDeletableImportedPyPath(candidate, allowedRoots)) continue;
+      final type = await FileSystemEntity.type(candidate, followLinks: false);
+      if (type != FileSystemEntityType.file) continue;
+      try {
+        final bytes = await File(candidate).readAsBytes();
+        if (!_bytesEqual(bytes, registeredBytes)) continue;
+        await File(candidate).delete();
+        deleted.add(candidate);
+      } catch (_) {}
+    }
+  }
+  return deleted;
+}
+
+bool _bytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// 允许删 py 的根目录：手机根目录 + 应用支持/文档目录。
+Future<List<String>> _defaultAllowedRoots() async {
+  final roots = <String>{'/storage/emulated/0', '/sdcard'};
+  try {
+    roots.add(await PublicFolder.publicRoot());
+  } catch (_) {}
+  try {
+    roots.add((await getApplicationSupportDirectory()).path);
+  } catch (_) {}
+  try {
+    roots.add((await getApplicationDocumentsDirectory()).path);
+  } catch (_) {}
+  return roots.toList();
+}
+
+/// 旧口兼容：一键检测报告「卸载失效站」按钮口径，现走确认失败
+/// 真卸载（复测共三轮、内置卸载记墓碑、导入 py 删源文件），
+/// 不再只进回收站。返回 (卸载数, 是否断网中止, 盾挡跳过数)。
+Future<({int removed, bool networkAbort, int shieldedSkipped})>
+uninstallDeadOutcomes(
+  List<DetectOutcome> outcomes, {
+  SourceEntry? Function(String id)? lookup,
+  Future<DetectOutcome> Function(SourceEntry entry)? detectOne,
+}) async {
+  final result = await cleanupConfirmedDeadOutcomes(
+    outcomes,
+    lookup: lookup == null ? null : (id) => lookup(id),
+    detectOne: detectOne,
+  );
+  return (
+    removed: result.removed.length,
+    networkAbort: result.networkAbort,
+    shieldedSkipped: result.shieldedSkipped,
   );
 }
 
@@ -272,8 +504,8 @@ class PurgeReport {
     final lines = <String>[
       if (networkAbort) '多数站点连接失败，疑似断网，本轮不删除任何站点',
       if (cancelled) '检测已中途停止，以下为已完成部分',
-      '共检测 ${sites.length} 个站，自动卸载进回收站 ${deleted.length} 个（站点列表回收站可恢复）',
-      for (final site in deleted) '已移入回收站：${site.entry.name}（${site.reason}）',
+      '共检测 ${sites.length} 个站，确认失败自动卸载 ${deleted.length} 个',
+      for (final site in deleted) '已卸载：${site.entry.name}（${site.reason}）',
       for (final site in sites)
         if (!site.deleted && site.verdict == PurgeVerdict.dead)
           '判死未删：${site.entry.name}（${site.reason}）',
@@ -297,6 +529,7 @@ class SourcePurgeService {
 
   static Future<PurgeReport> run(
     List<SourceEntry> targets, {
+    int? retestRounds,
     void Function(int done, int total, String name)? onProgress,
     bool Function()? isCancelled,
     Future<DetectOutcome> Function(SourceEntry entry)? detectOne,
@@ -317,7 +550,7 @@ class SourcePurgeService {
     Future<void> checkOne(SourceEntry entry) async {
       final roundsOfSite = <DetectOutcome>[];
       outcomes[entry.id] = roundsOfSite;
-      for (var round = 0; round < rounds; round++) {
+      for (var round = 0; round < (retestRounds ?? rounds); round++) {
         if (isCancelled?.call() ?? false) return;
         DetectOutcome outcome;
         try {
@@ -391,8 +624,8 @@ class SourcePurgeService {
       if (roundsOfSite.isEmpty) continue;
       final verdict = purgeVerdictOf(roundsOfSite);
       final lastDetail = roundsOfSite.last.detail;
-      // 内置/导入/插件站判死同口径卸载进回收站（2026-12-16
-      // 用户令）；网盘站是登录态站不卸载。
+      // 内置/导入/插件站判死同口径真卸载（2026-12-18 用户令）；
+      // 网盘站是登录态站不卸载。
       final willDelete =
           verdict == PurgeVerdict.dead &&
           entry.kind != SourceKind.cloudDrive &&
@@ -414,13 +647,12 @@ class SourcePurgeService {
       if (deleteBatch != null) {
         await deleteBatch(toDelete);
       } else {
-        // 默认进回收站软删（可恢复），清空回收站才真删。
-        final now = DateTime.now().millisecondsSinceEpoch;
-        await SiteRecycleBin.instance.addAll([
-          for (final entry in targets)
-            if (toDelete.contains(entry.id))
-              _recycleEntryOf(entry.id, entry.name, entry, now),
-        ]);
+        // 默认真卸载：内置摘登记记墓碑、导入 py 删源文件、
+        // 插件卸本体（2026-12-18 用户令，不再只进回收站）。
+        for (final entry in targets) {
+          if (!toDelete.contains(entry.id)) continue;
+          await _uninstallConfirmedEntry(entry);
+        }
       }
     }
     return PurgeReport(

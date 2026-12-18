@@ -11,7 +11,7 @@ import '../services/source_purge.dart';
 import '../services/source_registry.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 
-/// 源检测页：对**站源管理里已登记的源**跑有效性四步链 + 101 条风险规则。
+/// 源检测页：对**站源管理里已登记的源**跑取流全链（取流成功才算成功）+ 101 条风险规则。
 ///
 /// 与原「源检测」工具的分工不同：那边扫手机里所有 py 文件，这边只测
 /// 本站真正在用的源（内置 / 插件 / 导入 / 书源），结果直接对应到用户
@@ -32,7 +32,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   bool _running = false;
   bool _deep = true;
   bool _withRisk = true;
-  bool _verifyPlay = false;
+  bool _verifyPlay = true;
   String _keyword = '';
   _Mode _mode = _Mode.valid;
   DetectState? _stateFilter;
@@ -98,7 +98,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
           entry,
           deep: _deep,
           withRisk: _withRisk,
-          verifyPlay: _verifyPlay && _deep,
+          verifyPlay: _verifyPlay,
           keyword: _keyword.trim().isEmpty ? '爱' : _keyword.trim(),
         );
       } catch (error) {
@@ -128,10 +128,10 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     setState(() => _cancel = true);
   }
 
-  /// 判死自动卸载（12.95；2026-12-16 用户令失效站卸载删除）：
-  /// 多轮复核全链失败才判死，内置/导入/插件站同口径自动卸载
-  /// 进回收站，完事弹清单报告。已跑过普通检测且有失效站时只
-  /// 复核失效站（按钮显「卸载失效 N」），没结果时全量判死。
+  /// 判死自动卸载（2026-12-18 用户令）：多轮复核取流全链失败
+  /// 才判死，内置卸载记墓碑、导入 py 删源文件、插件卸本体，
+  /// 完事弹清单报告。已跑过普通检测且有失败站时只复核失败站
+  /// （按钮显「卸载失败 N」），没结果时全量判死。
   Future<void> _startPurge() async {
     if (_running || _entries.isEmpty) return;
     final deadIds = {
@@ -299,17 +299,17 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
             children: [
               _stat('共', '$total', moyiBodyOnDark),
               _stat(
-                '可用',
+                '取流成功',
                 '${_countOf(DetectState.ok)}',
                 const Color(0xFF4CAF7D),
               ),
               _stat(
-                '部分',
+                '未算成功',
                 '${_countOf(DetectState.part)}',
                 const Color(0xFFD8A33A),
               ),
               _stat(
-                '失效',
+                '检测失败',
                 '${_countOf(DetectState.dead)}',
                 const Color(0xFFD9534F),
               ),
@@ -345,13 +345,13 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              _option('全量四步', _deep, (v) => setState(() => _deep = v)),
+              _option('搜索取样', _deep, (v) => setState(() => _deep = v)),
               _option('风险扫描', _withRisk, (v) => setState(() => _withRisk = v)),
               _option(
-                '验播放',
+                '验播放（取流成功才算成功）',
                 _verifyPlay,
                 (v) => setState(() => _verifyPlay = v),
-                enabled: _deep,
+                enabled: true,
               ),
             ],
           ),
@@ -854,7 +854,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
                 ),
                 child: Text(
                   _countOf(DetectState.dead) > 0
-                      ? '卸载失效 ${_countOf(DetectState.dead)}'
+                      ? '卸载失败 ${_countOf(DetectState.dead)}'
                       : '判死自动卸载',
                 ),
               ),

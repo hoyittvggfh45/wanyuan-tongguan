@@ -9,7 +9,6 @@ import 'package:flutter/material.dart';
 
 import '../services/site_detect_batch.dart';
 import '../services/source_detect.dart';
-import '../services/source_purge.dart';
 import 'xp/xp_dialog.dart';
 
 class SiteDetectReportPresenter {
@@ -45,7 +44,9 @@ class SiteDetectReportPresenter {
   }
 }
 
-/// 检测报告：有几个可用、几个部分可用、几个失效，失效的逐条列名。
+/// 检测报告（取流口径）：取流成功几个、未算成功几个、检测失败
+/// 几个、未判几个；确认失败已自动卸载/删除的逐条列清单计数，
+/// 失败未卸载的逐条列名带原因。
 class SiteDetectReportDialog extends StatelessWidget {
   const SiteDetectReportDialog({super.key, required this.outcomes});
 
@@ -69,6 +70,12 @@ class SiteDetectReportDialog extends StatelessWidget {
       for (final outcome in outcomes)
         if (outcome.state == DetectState.none) outcome,
     ];
+    final cleanup = SiteDetectResults.instance.lastCleanup;
+    final removedIds = cleanup?.removedIds.toSet() ?? const <String>{};
+    final keptDead = [
+      for (final outcome in dead)
+        if (!removedIds.contains(outcome.siteId)) outcome,
+    ];
     return XpAlertDialog(
       key: const ValueKey('site-detect-report'),
       title: const Text('检测完成'),
@@ -80,32 +87,76 @@ class SiteDetectReportDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '共检测 ${outcomes.length} 个站：可用 ${usable.length} · '
-                '部分可用 ${partial.length} · 失效 ${dead.length}'
-                '${unknown.isEmpty ? '' : ' · 无法判定 ${unknown.length}'}',
+                '共检测 ${outcomes.length} 个站：取流成功 ${usable.length} · '
+                '未算成功 ${partial.length} · 检测失败 ${dead.length}'
+                '${unknown.isEmpty ? '' : ' · 未判 ${unknown.length}'}',
                 style: const TextStyle(fontSize: 13),
               ),
-              if (dead.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              const Text(
+                '口径：取流成功能播放才算成功；超时未判不卸载不删除。',
+                style: TextStyle(fontSize: 12),
+              ),
+              if (cleanup != null && cleanup.networkAbort) ...[
                 const SizedBox(height: 10),
                 const Text(
-                  '失效站（点下方「卸载失效站」移入回收站卸载，可恢复）',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  '多数站点连接失败，疑似断网，本轮未卸载任何站。',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+              if (cleanup != null && cleanup.removed.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '确认失败已自动卸载/删除 ${cleanup.removed.length} 个'
+                  '（复测共三轮全失败）：',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 4),
-                for (final outcome in dead)
+                for (final removed in cleanup.removed)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: Text(
-                      '· ${outcome.name}　${outcome.detail}',
+                      '· ${removed.name}　${removed.action}　${removed.detail}',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
               ],
-              if (usable.isNotEmpty || partial.isNotEmpty) ...[
+              if (keptDead.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Text(
-                  '有效站已置顶：'
-                  '${[...usable, ...partial].map((o) => o.name).join('、')}',
+                  '检测失败未卸载 ${keptDead.length} 个'
+                  '（复测活了/盾挡/壳侧未判，保留标记）：',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final outcome in keptDead)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '· ${outcome.name}　'
+                      '${outcome.failReason.isEmpty ? outcome.detail : outcome.failReason}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+              if (unknown.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '未判 ${unknown.length} 个（慢网超时/盾挡，不卸载）：'
+                  '${unknown.map((o) => o.name).join('、')}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+              if (usable.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '取流成功站已置顶：${usable.map((o) => o.name).join('、')}',
                   style: const TextStyle(fontSize: 12),
                 ),
               ],
@@ -114,49 +165,15 @@ class SiteDetectReportDialog extends StatelessWidget {
         ),
       ),
       actions: [
-        if (dead.isNotEmpty) ...[
-          TextButton(
-            key: const ValueKey('site-detect-report-uninstall-dead'),
-            onPressed: () async {
-              // 失效站卸载删除（2026-12-16 用户令）：移入回收站
-              // 软删可恢复；盾挡不删、断网整批不删（见
-              // uninstallDeadOutcomes）。
-              final messenger = ScaffoldMessenger.maybeOf(context);
-              final navigator = Navigator.of(context);
-              final result = await uninstallDeadOutcomes(outcomes);
-              if (result.networkAbort) {
-                messenger?.showSnackBar(
-                  const SnackBar(content: Text('多数站点连接失败，疑似断网，未卸载任何站')),
-                );
-                return;
-              }
-              await SiteDetectResults.instance.clearDead();
-              navigator.pop();
-              messenger?.showSnackBar(
-                SnackBar(
-                  content: Text(
-                    result.shieldedSkipped > 0
-                        ? '已卸载 ${result.removed} 个失效站进回收站，'
-                              '${result.shieldedSkipped} 个被盾挡未删'
-                        : '已卸载 ${result.removed} 个失效站进回收站，可恢复',
-                  ),
-                ),
-              );
-            },
-            child: Text(
-              '卸载失效站（${dead.length}）',
-              style: const TextStyle(color: Color(0xFFD9534F)),
-            ),
-          ),
+        if (keptDead.isNotEmpty)
           TextButton(
             key: const ValueKey('site-detect-report-clear-dead'),
             onPressed: () {
               SiteDetectResults.instance.clearDead();
               Navigator.of(context).pop();
             },
-            child: const Text('清掉失效标记'),
+            child: const Text('清掉失败标记'),
           ),
-        ],
         TextButton(
           key: const ValueKey('site-detect-report-ok'),
           onPressed: () => Navigator.of(context).pop(),
