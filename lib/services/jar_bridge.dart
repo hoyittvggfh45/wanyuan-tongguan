@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import '../security/hardening.dart';
 
 class JarBridgeFailure implements Exception {
   JarBridgeFailure(this.message);
@@ -201,7 +202,7 @@ class JarBridge {
         if (current == expected) return target.path;
       } catch (_) {}
     }
-    final loader = assetLoader ?? rootBundle.load;
+    final loader = assetLoader ?? HardeningAssets.loadBytes;
     final bytes = await loader(assetPath);
     await target.writeAsBytes(
       bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),

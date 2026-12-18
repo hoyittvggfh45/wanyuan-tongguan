@@ -528,6 +528,21 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
+      # 资产加密（2026-12-18 A 档）：site_library/roster/规则/
+      # jars 清单等明文资产加密成 HMENC1 容器再打包，运行时双读
+      # 解密。主密钥走仓库 Secret HM_HARDENING_KEY_B64（与签名
+      # 备份目录 hardening-key.bin 同值，base64）；Secret 未配时
+      # 跳过加密明文打包（双读兼容，不挡构建），但整包发布前
+      # 必须配齐，否则资产仍是明文随包。密钥永不打印。
+      - name: Encrypt bundled assets (HMENC1)
+        env:
+          HM_HARDENING_KEY_B64: ${{ secrets.HM_HARDENING_KEY_B64 }}
+        run: |
+          if [ -z "$HM_HARDENING_KEY_B64" ]; then
+            echo "::warning::HM_HARDENING_KEY_B64 未配，资产明文打包（双读兼容）；发布整包前请配齐 Secret"
+          else
+            node scripts/hardening/hmenc.mjs encrypt-assets --remove-plain
+          fi
       - name: Compile release APK (ARM64 only)
         # Single architecture (2026-12-04 takeover decision): arm64-v8a
         # only. The previous two-ABI fat package (arm64 + armeabi-v7a)
@@ -550,13 +565,46 @@ jobs:
           else
             echo "鸿蒙视界正式版构建（测试版整树界面，保留鉴权）"
           fi
-          flutter build apk --release --target-platform android-arm64 "${defines[@]}"
+          # 混淆（2026-12-18 A 档）：--obfuscate 断 Dart 类名/
+          # 方法名恢复；符号映射表只落 runner 临时目录，下一步
+          # 加密后作 artifact，解密钥在签名备份侧，不入仓。
+          # 完整性自检期望签名指纹随构建注入（降级不硬崩）。
+          defines+=(--dart-define=HM_EXPECTED_SIGNERS="$RELEASE_SIGNER_SHA256,$RELEASE_SIGNER_V2_SHA256")
+          mkdir -p "$RUNNER_TEMP/hm-symbols"
+          flutter build apk --release --target-platform android-arm64 \
+            --obfuscate --split-debug-info="$RUNNER_TEMP/hm-symbols" \
+            "${defines[@]}"
           # Normalize the output name: a single-ABI build normally yields
           # app-arm64-v8a-release.apk, but fall back to the fat name if
           # the Flutter tool ever emits app-release.apk instead.
           if [ ! -f build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ] && [ -f build/app/outputs/flutter-apk/app-release.apk ]; then
             cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           fi
+
+      # 符号映射表加密留存：tar 后 HMENC1 加密作 artifact，
+      # 明文符号表不上传不入仓；下载后用签名备份主密钥解
+      # （hmenc.mjs decrypt <file> <out> hm-symbols）。
+      # Secret 未配时跳过（符号表随 runner 销毁，崩溃栈不可还原，
+      # 发布整包前必须配齐）。
+      - name: Encrypt obfuscation symbols
+        env:
+          HM_HARDENING_KEY_B64: ${{ secrets.HM_HARDENING_KEY_B64 }}
+        run: |
+          if [ -z "$HM_HARDENING_KEY_B64" ]; then
+            echo "::warning::HM_HARDENING_KEY_B64 未配，符号表不留存"
+          else
+            tar -czf "$RUNNER_TEMP/hm-symbols.tar.gz" -C "$RUNNER_TEMP" hm-symbols
+            node scripts/hardening/hmenc.mjs encrypt \
+              "$RUNNER_TEMP/hm-symbols.tar.gz" \
+              "$RUNNER_TEMP/hm-symbols.tar.gz.hmenc" hm-symbols
+          fi
+      - name: Upload encrypted symbols
+        if: hashFiles(format('{0}/hm-symbols.tar.gz.hmenc', runner.temp)) != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hm-symbols-encrypted-${{ github.run_number }}
+          path: ${{ runner.temp }}/hm-symbols.tar.gz.hmenc
+          retention-days: 90
 
       # 签名轮换重签（2026-12-15 用户令更换签名证书覆盖安装）：
       # Gradle 先以旧钥签名，这里现生成 lineage（旧->新，不入仓）

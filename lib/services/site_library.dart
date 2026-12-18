@@ -4,12 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/services.dart' show ByteData, rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_log.dart';
+import '../security/hardening.dart';
 import 'app_update.dart';
 import 'gzip_sniff.dart';
 import 'import_debug_log.dart';
@@ -1206,9 +1206,9 @@ class SiteLibraryService {
              );
              return SqfliteSiteLibraryExecutor(db);
            }),
-       _assetLoader = assetLoader ?? rootBundle.loadString,
+       _assetLoader = assetLoader ?? HardeningAssets.loadString,
        _assetBytesLoader =
-           assetBytesLoader ?? ((path) => rootBundle.load(path)),
+           assetBytesLoader ?? ((path) => HardeningAssets.loadBytes(path)),
        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
 
   static SiteLibraryService get instance => _shared;

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'haikuo_codec.dart';
+import '../security/hardening.dart';
 import 'haikuo_helpers.dart';
 import 'haikuo_program.dart';
 
@@ -946,7 +947,7 @@ class HaikuoStore {
         }
       }
       if (!force && markerCurrent) return 0;
-      final text = bundleText ?? await rootBundle.loadString(builtinAssetPath);
+      final text = bundleText ?? await HardeningAssets.loadString(builtinAssetPath);
       final programs = HaikuoCodec.parseText(text, origin: '内置规则');
       if (programs.isEmpty) return 0;
       final existing = await list();

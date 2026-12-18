@@ -3,13 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/tg_group_auth.dart';
 import 'app_log.dart';
+import '../security/hardening.dart';
 
 /// 内置站点模块层（2026-12-07 用户令，2026-12-08 改「真删」）：
 ///
@@ -276,7 +276,7 @@ class BuiltinSiteModules {
         assetText = kShellModulesJson;
       }
       try {
-        assetText ??= await rootBundle.loadString(assetPath);
+        assetText ??= await HardeningAssets.loadString(assetPath);
       } catch (error) {
         AppLog.w('builtin-sites', '随包模块清单资产读取失败，用盘上快照', error: error);
       }
@@ -366,14 +366,14 @@ class BuiltinSiteModules {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(_filmStripFlagKey) == true) return false;
-      final asset = await rootBundle.loadString(assetPath);
+      final asset = await HardeningAssets.loadString(assetPath);
       await dir.create(recursive: true);
       await bundledFile.writeAsString(asset, flush: true);
       // 名单读不到也要把快照换掉：宁愿少清几个文件，也不能让影视站整批
       // 继续躺在影视区里。
       try {
         final moved = jsonDecode(
-          await rootBundle.loadString(_filmMovedAssetPath),
+          await HardeningAssets.loadString(_filmMovedAssetPath),
         );
         final sites = moved is Map ? moved['sites'] : moved;
         if (sites is List) {
@@ -401,7 +401,7 @@ class BuiltinSiteModules {
   static Future<void> _loadFromAssetMemory(Object error) async {
     _memoryMode = true;
     try {
-      _loadBundled(await rootBundle.loadString(assetPath));
+      _loadBundled(await HardeningAssets.loadString(assetPath));
     } catch (assetError) {
       AppLog.w('builtin-sites', '内置站点模块清单读取失败，走兜底表', error: assetError);
       _loaded = false;

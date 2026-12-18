@@ -14,11 +14,11 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'app_log.dart';
+import '../security/hardening.dart';
 import 'app_update.dart';
 import 'live_sources.dart';
 import 'site_library.dart';
@@ -239,7 +239,8 @@ class BuiltinSiteUpdateService {
 
   static Future<String?> _bundledAssetSha() async {
     try {
-      final data = await rootBundle.load(
+      // 双读解密后算明文哈希，与远程清单明文口径一致。
+      final data = await HardeningAssets.loadBytes(
         SiteLibraryService.bundledSiteLibraryAssetPath,
       );
       final bytes = data.buffer.asUint8List(

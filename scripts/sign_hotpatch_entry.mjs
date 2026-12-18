@@ -21,7 +21,23 @@ const keyPath = (process.env.HOTPATCH_SIGN_KEY ||
   .replace(/^~\//, `${homedir()}/`);
 const entry = JSON.parse(readFileSync(file, 'utf8'));
 const urls = [entry.url, ...(entry.mirrors ?? [])].filter(Boolean);
-const canonical = [
+// 加密补丁（enc=hmenc1）签 hotpatch-v2 原文，带 enc/plainSha256/
+// plainSize 防降级；明文条目签 v1（旧补丁过渡）。与壳侧
+// hotPatchEntryCanonicalV2 一字不差。
+const canonical = entry.enc === 'hmenc1' ? [
+  'hotpatch-v2',
+  entry.flavor,
+  String(entry.baseVersionCode),
+  String(entry.patch),
+  entry.flutter,
+  String(entry.sha256).toLowerCase(),
+  String(entry.size),
+  ...urls,
+  entry.notes ?? '',
+  entry.enc,
+  String(entry.plainSha256).toLowerCase(),
+  String(entry.plainSize),
+].join('\n') : [
   'hotpatch-v1',
   entry.flavor,
   String(entry.baseVersionCode),

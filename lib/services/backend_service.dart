@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
+import '../security/hardening.dart';
 import 'core_library_manager.dart';
 import 'lan_share_preferences.dart';
 
@@ -109,7 +110,11 @@ class BackendService {
 
   /// Copies an asset bundle entry to [dest] if missing or stale.
   Future<void> _copyAsset(String assetPath, File dest) async {
-    final data = await _assets.load(assetPath);
+    // 加密资产双读解密后落盘明文给 Rust 核心（核心读文件）；
+    // 非加密资产（filters/plugins）照旧直读。
+    final data = HardeningAssets.encryptedAssetPaths.contains(assetPath)
+        ? await HardeningAssets.loadBytes(assetPath, bundle: _assets)
+        : await _assets.load(assetPath);
     final bytes = data.buffer.asUint8List(
       data.offsetInBytes,
       data.lengthInBytes,

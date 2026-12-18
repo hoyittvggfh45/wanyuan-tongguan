@@ -77,6 +77,9 @@ class MainActivity : FlutterActivity() {
         // 仓库热更新桥（fqapp/hot_patch）：补丁落盘/启动确认/回滚，
         // 见 HotPatch.kt 与 lib/services/hot_update.dart。
         flutterEngine.plugins.add(HotPatchPlugin())
+        // 壳加密加固桥（fqapp/hardening）：密钥分片/完整性自检/
+        // 软检测，见 HardeningPlugin.kt。只记录降级不硬杀。
+        flutterEngine.plugins.add(HardeningPlugin())
         // 启动鉴权身份通道（fqapp/auth）：Dart 侧读自身包名 + 签名证书 SHA-256，
         // 与 TG 鉴权帖比对；不符由 Dart 侧回调 exit 立刻退出进程。
         AuthChannel.register(flutterEngine.dartExecutor.binaryMessenger, this)

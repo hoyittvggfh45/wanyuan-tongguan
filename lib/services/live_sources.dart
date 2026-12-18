@@ -1,12 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'gzip_sniff.dart';
+import '../security/hardening.dart';
 import 'midnight_gate.dart';
 
 enum LiveProtocol { pingtai, list, api }
@@ -898,7 +898,7 @@ class LiveSources {
       // 随包资产，不读影视内置站点热更新的热库——热库名单
       // 漏直播行/装载残套时曾把直播整表清零，装完市场插件
       // 直播不见正是这条耦合。影视热更新只管影视站。
-      final loadText = assetTextLoader ?? (a) => rootBundle.loadString(a);
+      final loadText = assetTextLoader ?? (a) => HardeningAssets.loadString(a);
       final rosterText = await loadText('assets/site_library/roster.json');
       List<Map<String, dynamic>> liveRowsOf(String text) {
         final roster = jsonDecode(text);
@@ -972,7 +972,7 @@ class LiveSources {
       final loadBytes =
           assetBytesLoader ??
           (a) async {
-            final data = await rootBundle.load(a);
+            final data = await HardeningAssets.loadBytes(a);
             return data.buffer.asUint8List(
               data.offsetInBytes,
               data.lengthInBytes,
@@ -1301,7 +1301,7 @@ class LiveSources {
           return loadBuiltinListChannels(extracted);
         }
       }
-      final data = await rootBundle.load(
+      final data = await HardeningAssets.loadBytes(
         'assets/site_library/site_library.sql.gz',
       );
       final bytes = data.buffer.asUint8List(
@@ -1322,7 +1322,7 @@ class LiveSources {
     }
     final String text;
     if (endpoint.startsWith('asset://')) {
-      text = await rootBundle.loadString(endpoint.substring('asset://'.length));
+      text = await HardeningAssets.loadString(endpoint.substring('asset://'.length));
     } else if (endpoint.startsWith('/') || endpoint.startsWith('file://')) {
       // 本地文件端点：站点库 liveM3u 行落盘后的代码文件路径。
       final path = endpoint.startsWith('file://')
