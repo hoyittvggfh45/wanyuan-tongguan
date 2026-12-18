@@ -443,7 +443,7 @@ void main() {
     expect(prefs.getString('tg_auth_credential_v1'), isNotNull);
   });
 
-  test('已绑定凭证过期启动：先出鉴权页不等待联网，查通后台解锁撤页', () async {
+  test('全手动：凭证过期启动只出鉴权页，不自动联网解锁', () async {
     final device = await auth.deviceId();
     SharedPreferences.setMockInitialValues({
       'tg_auth_device_id_v1': device,
@@ -469,10 +469,11 @@ void main() {
     gate.complete();
     await Future<void>.delayed(const Duration(milliseconds: 50));
     auth.state.removeListener(listener);
-    expect(auth.state.value, TgAuthState.unlocked);
+    // 全手动：启动不自动 checkNow，仍锁定等用户手动验证。
+    expect(auth.state.value, TgAuthState.locked);
   });
 
-  testWidgets('验证页限次轮询：面板绑好自动解锁不循环', (tester) async {
+  testWidgets('全手动验证页：不轮询，点重新检查才解锁', (tester) async {
     final device = await auth.deviceId();
     var bound = false;
     var checks = 0;
@@ -490,17 +491,21 @@ void main() {
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: (_) async => true)),
     );
     expect(find.text('还没绑定，内置源已锁定'), findsOneWidget);
-    bound = true; // 面板绑好，限次轮询自动认回解锁。
+    bound = true; // 面板绑好也不自动轮询。
     await tester.pump(const Duration(seconds: 6));
     await tester.pump();
+    expect(checks, 0);
+    expect(auth.state.value, TgAuthState.unbound);
+    await tester.tap(find.text('重新检查验证状态'));
     await tester.pump();
-    expect(checks, greaterThanOrEqualTo(1));
+    await tester.pump();
+    expect(checks, 1);
     expect(auth.state.value, TgAuthState.unlocked);
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('打开软件自动注册跳面板一次：手动复制ID兜底保留', (tester) async {
+  testWidgets('全手动：打开鉴权页不自动跳，手动复制ID绑定', (tester) async {
     TgGroupAuthPage.resetAutoLaunchForTest();
     tester.view.physicalSize = const Size(800, 2400);
     tester.view.devicePixelRatio = 1;
@@ -523,9 +528,9 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pump();
     await tester.pump();
-    expect(launched, hasLength(1)); // 自动注册只跳一次不循环
-    expect(find.text('手动兜底：打开面板复制鉴权 ID'), findsOneWidget);
-    expect(find.textContaining('手动兜底'), findsWidgets);
+    expect(launched, isEmpty); // 打开不自动跳 TG
+    expect(find.text('打开面板复制鉴权 ID'), findsOneWidget);
+    expect(find.text('一键自动注册'), findsNothing);
     await tester.drag(find.byType(ListView), const Offset(0, -600));
     await tester.pump();
     expect(find.text('粘贴 ID'), findsOneWidget);
@@ -610,7 +615,7 @@ void main() {
     expect(tgGroupInviteDeepLinkUri()?.scheme, 'tg');
   });
 
-  test('首启无凭证不等联网：立即未绑定出鉴权页，后台查通解锁', () async {
+  test('全手动首启无凭证：立即未绑定出鉴权页，不自动查通解锁', () async {
     final device = await auth.deviceId();
     final gate = Completer<void>();
     auth.debugPostOverride = (path, body) async {
@@ -621,10 +626,10 @@ void main() {
     expect(auth.state.value, TgAuthState.unbound);
     gate.complete();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(auth.state.value, TgAuthState.unlocked);
+    expect(auth.state.value, TgAuthState.unbound);
   });
 
-  test('app内自动签到：未签到打开自动签成功撤页，状态明示', () async {
+  test('手动签到：点按钮签成功撤页，状态明示', () async {
     final device = await auth.deviceId();
     var signed = false;
     var appCheckinCalls = 0;
@@ -656,7 +661,7 @@ void main() {
     expect(appCheckinCalls, 1);
     expect(auth.checkinGate.value, isFalse);
     expect(auth.builtinLocked, isFalse);
-    expect(auth.checkinStatusText.value, contains('今日已自动签到'));
+    expect(auth.checkinStatusText.value, contains('今日已签到'));
     expect(auth.checkinStatusText.value, contains('连签 3 天'));
     expect(await auth.guardRuntime('play'), isTrue);
     // 已签到当天不再重复自动签。
@@ -664,7 +669,7 @@ void main() {
     expect(appCheckinCalls, 1);
   });
 
-  test('app内自动签到失败：限次重试后放行不锁人，状态明示', () async {
+  test('手动签到失败：只试一次明示原因，不自动重试', () async {
     final device = await auth.deviceId();
     auth.debugAutoCheckinRetryDelay = const Duration(milliseconds: 1);
     auth.debugAutoCheckinCooldown = const Duration(milliseconds: 50);
@@ -681,15 +686,11 @@ void main() {
     };
     await auth.checkNow();
     expect(await auth.autoCheckin(), isFalse);
-    expect(appCheckinCalls, 3); // 最多试 3 次。
-    expect(auth.checkinGate.value, isFalse); // 失败放行不锁人。
-    expect(auth.builtinLocked, isFalse);
-    expect(auth.checkinStatusText.value, contains('自动签到失败'));
-    expect(auth.checkinStatusText.value, contains('不锁人'));
-    // 冷却后自动重试一轮（定时器），仍失败仍放行。
+    expect(appCheckinCalls, 1); // 手动只试一次。
+    expect(auth.checkinGate.value, isTrue); // 签到页保留等手动再点。
+    expect(auth.checkinStatusText.value, contains('手动签到失败'));
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(appCheckinCalls, greaterThan(3));
-    expect(auth.checkinGate.value, isFalse);
+    expect(appCheckinCalls, 1); // 不自动重试。
   });
 
   test('签到门不锁死：字段缺失/连不上不盖页，本机已签过不重复盖', () async {
@@ -713,7 +714,7 @@ void main() {
     expect(auth.checkinGate.value, isFalse);
   });
 
-  test('签到门启动：凭证有效但今日未签先盖页确认，断网撤页不锁死', () async {
+  test('签到门启动：今日未签盖手动签到页，不自动签', () async {
     final device = await auth.deviceId();
     SharedPreferences.setMockInitialValues({
       'tg_auth_device_id_v1': device,
@@ -724,12 +725,12 @@ void main() {
     auth.debugPostOverride = (path, body) async => null; // 断网
     await auth.ensureStartupState();
     expect(auth.state.value, TgAuthState.unlocked);
-    // 确认失败撤盖页：凭证有效期内不因签到接口故障锁死。
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(auth.checkinGate.value, isFalse);
+    expect(auth.checkinGate.value, isTrue);
+    expect(auth.checkinStatusText.value, contains('手动签到'));
   });
 
-  testWidgets('签到页：明示自动签到状态，自动签通撤页', (tester) async {
+  testWidgets('签到页：不自动签，点立即手动签到才签通撤页', (tester) async {
     final device = await auth.deviceId();
     auth.debugPostOverride = (path, body) async {
       if (path == '/api/app-checkin') {
@@ -754,15 +755,18 @@ void main() {
     });
     auth.state.value = TgAuthState.unlocked;
     auth.checkinGate.value = true;
-    auth.checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
+    auth.checkinStatusText.value = '今日未签到，点「立即手动签到」签到';
     await tester.pumpWidget(const MaterialApp(home: TgCheckinGatePage()));
-    expect(find.text('📅 今日自动签到'), findsOneWidget);
-    expect(find.text('立即自动签到'), findsOneWidget);
+    expect(find.text('📅 今日手动签到'), findsOneWidget);
+    expect(find.text('立即手动签到'), findsOneWidget);
     expect(find.text('打开面板手动签到'), findsOneWidget);
+    await tester.pump();
+    expect(auth.checkinGate.value, isTrue); // 打开不自动签。
+    await tester.tap(find.text('立即手动签到'));
     await tester.pump();
     await tester.pump();
     expect(auth.checkinGate.value, isFalse);
-    expect(auth.checkinStatusText.value, contains('今日已自动签到'));
+    expect(auth.checkinStatusText.value, contains('今日已签到'));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

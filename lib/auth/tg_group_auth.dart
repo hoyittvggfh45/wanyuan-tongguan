@@ -285,11 +285,11 @@ class TgGroupAuth {
       checkinGate.value = false;
       checkinStatusText.value = '今日已签到';
     } else {
-      // app 内自动签到：先盖页明示正在签，自动调签到接口，
-      // 成功撤页；失败限次重试后放行不锁人（见 autoCheckin）。
+      // 全手动（2026-12-19 用户令「自动鉴权一直过不了，全部
+      // 改手动」）：未签到只盖页明示，等用户点手动签到按钮，
+      // 不自动调签到接口、不自动重试。
       checkinGate.value = true;
-      checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
-      unawaited(autoCheckin());
+      checkinStatusText.value = '今日未签到，点「立即手动签到」签到';
     }
   }
 
@@ -325,9 +325,9 @@ class TgGroupAuth {
     }
     var credential = _credentialRaw ?? prefs.getString(_kCredential);
     if (credential == null || credential.isEmpty) return false;
-    checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
+    checkinStatusText.value = '正在手动签到…';
     String? failReason;
-    for (var attempt = 1; attempt <= 3; attempt++) {
+    for (var attempt = 1; attempt <= 1; attempt++) {
       final res = await _post(
         '/api/app-checkin',
         {'device_id': await deviceId(), 'credential': credential},
@@ -349,7 +349,7 @@ class TgGroupAuth {
         final gained = (ck['gained'] as num?)?.toInt() ?? 0;
         final points = (ck['points'] as num?)?.toInt() ?? 0;
         checkinStatusText.value =
-            '今日已自动签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
+            '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
             '${gained > 0 && ck['already'] != true ? ' · +$gained 分' : ''}'
             '${points > 0 ? ' · 积分 $points' : ''}';
         return true;
@@ -363,28 +363,19 @@ class TgGroupAuth {
       }.contains(failReason)) {
         break;
       }
-      if (attempt < 3) {
-        checkinStatusText.value = '自动签到没通，正在重试（$attempt/3）…';
-        await Future<void>.delayed(debugAutoCheckinRetryDelay * attempt);
-      }
     }
     _autoCheckinLastFailAt = DateTime.now();
-    // 失败不锁人：撤签到门放行进界面，状态明示，冷却后自动
-    // 再试；也可去机器人面板手动签到兜底。
-    checkinGate.value = false;
+    // 全手动：失败明示原因，签到页保留，用户再点手动签到
+    // 或去机器人面板签到；不自动重试、不循环。
+    checkinGate.value = true;
     _checkinPending = false;
     checkinStatusText.value = switch (failReason) {
-      'not_member' => '自动签到失败：不在鸿蒙群内，进群后打开软件自动签到',
-      'unbound' || 'bad_credential' => '自动签到失败：绑定记录对不上，重新绑定后打开软件自动签到',
-      'quota_exceeded' => '自动签到失败：服务器今日额度满，已放行不锁人，稍后自动重试',
-      'lookup_failed' => '自动签到失败：服务器查不到在群状态，已放行不锁人，稍后自动重试',
-      _ => '自动签到失败（网络/服务器忙），已放行不锁人，稍后自动重试，也可去面板手动签到',
+      'not_member' => '手动签到失败：不在鸿蒙群内，进群后再点手动签到',
+      'unbound' || 'bad_credential' => '手动签到失败：绑定记录对不上，手动重新绑定后再签到',
+      'quota_exceeded' => '手动签到失败：服务器今日额度满，稍后再点手动签到或去面板签到',
+      'lookup_failed' => '手动签到失败：服务器查不到在群状态，稍后再点手动签到或去面板签到',
+      _ => '手动签到失败（网络/服务器忙），再点一次手动签到，或去面板签到',
     };
-    _autoCheckinRetryTimer?.cancel();
-    _autoCheckinRetryTimer = Timer(debugAutoCheckinCooldown, () {
-      _autoCheckinRetryTimer = null;
-      unawaited(autoCheckin(force: true));
-    });
     return false;
   }
 
@@ -938,7 +929,7 @@ class TgGroupAuth {
       ),
       'already_bound' => (
         ok: false,
-        message: '这个 ID 已绑定其他设备：同设备重装会自动认回，换设备点「一键自动注册」在面板确认换设备重新绑定',
+        message: '这个 ID 已绑定其他设备：换设备在面板确认后手动复制 ID 重新绑定',
       ),
       _ => (ok: false, message: '验证失败，重新要一个注册 ID 再试'),
     };
@@ -1121,9 +1112,10 @@ class TgGroupAuth {
       final signedToday = prefs.getString(_kCheckinSignedDay) == checkinToday();
       if (signedToday) checkinStatusText.value = '今日已签到';
       if (!signedToday) {
+        // 全手动：盖签到页等用户点手动签到，不自动联网签。
         checkinGate.value = true;
-        _checkinPending = true;
-        unawaited(checkNow());
+        _checkinPending = false;
+        checkinStatusText.value = '今日未签到，点「立即手动签到」签到';
       } else {
         // 省额度：20 分钟内刚联网复查过，启动不重复打 /check
         // （凭证 24h 有效，运行时随机复查 20~50 分钟照常）。
@@ -1134,16 +1126,11 @@ class TgGroupAuth {
     } else if (await _hashUnlockValid()) {
       _unlockRoute = 'hash';
       _setState(TgAuthState.unlocked);
-      unawaited(checkNow());
     } else {
-      // 首启先出鉴权页、联网后台认绑定（2026-12-18 录屏定根：
-      // 旧口径 await checkNow 多路联网才定状态，本地数据页
-      // 「正在读取本地数据」转圈约 15 秒才出鉴权页）。无有效
-      // 凭证立即置未绑定/锁定盖鉴权页，包内标识 claim 与
-      // /check 认绑定全走后台（checkNow 内含 claim 路），
-      // 通了自动解锁撤页；本地数据装配不再等联网。
+      // 全手动（2026-12-19 用户令）：无有效凭证只出鉴权页，
+      // 不自动跳面板、不轮询、不自动认绑定；用户手动打开面板
+      // 复制 ID、粘贴验证绑定。
       _setState(_tgId == null ? TgAuthState.unbound : TgAuthState.locked);
-      unawaited(checkNow());
     }
     return state.value;
   }
@@ -1302,7 +1289,7 @@ class TgGroupAuth {
         'already_bound' =>
           '这个包的账号已绑定其他设备：点「一键自动注册」在机器人面板确认换设备后重新绑定，或填注册 ID 验证。',
         'cert_mismatch' => '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」下官方版，打开自动注册绑定。',
-        'not_member' => '账号不在鸿蒙群内，进群后点「一键自动注册」重新绑定。',
+        'not_member' => '账号不在鸿蒙群内，进群后手动复制 ID 重新绑定。',
         'expired_package' => '包内鉴权标识已过期，点「一键自动注册」自动注册绑定即可。',
         'used_package' => '包内鉴权标识已被使用，点「一键自动注册」自动注册绑定即可。',
         _ => '包内鉴权标识无效，点「一键自动注册」自动注册，或填注册 ID 验证。',
@@ -1315,14 +1302,8 @@ class TgGroupAuth {
 
   Future<TgAuthState> _checkNowInner() async {
     if (!enforced) return state.value;
-    // 个人版免输入重试：标识已加载才 await claim（启动路已
-    // 加载）；未加载不阻塞 /check 轮询，后台加载+claim，通了
-    // 自己解锁（鉴权页轮询不被通道读包拖慢）。
-    if (_packageAuthLoaded) {
-      if (await tryClaimPackageAuth()) return state.value;
-    } else {
-      unawaited(tryClaimPackageAuth());
-    }
+    // 全手动：checkNow 只由用户点重新检查/手动签到触发，
+    // 不再自动 claim 个人包标识。
     final generationAtStart = _authGeneration;
     final prefs = await SharedPreferences.getInstance();
     final storedCredential = _credentialRaw ?? prefs.getString(_kCredential);
@@ -1364,13 +1345,12 @@ class TgGroupAuth {
         res['_partial'] != true;
     if (res?['in_group'] != true) {
       lastBindMessage.value = switch (reason) {
-        'bad_device_secret' =>
-          '本机绑定记录对不上（重装后设备标识变化）：点「一键自动注册」，面板确认同设备后自动认回旧 ID 激活',
-        'unbound' => '还没绑定：点「一键自动注册」在机器人面板绑定，绑好自动解锁',
-        'not_member' => '不在鸿蒙群内，进群后点「一键自动注册」重新绑定',
+        'bad_device_secret' => '本机绑定记录对不上（重装后设备标识变化）：手动打开面板复制鉴权 ID，回本页粘贴验证绑定',
+        'unbound' => '还没绑定：手动打开面板复制鉴权 ID，回本页粘贴验证绑定',
+        'not_member' => '不在鸿蒙群内，进群后手动复制 ID 重新绑定',
         'quota_exceeded' => '服务器今日额度满了，稍后再试（已绑定的不受影响）',
-        'lookup_failed' => '服务器查不到在群状态，稍后自动重试',
-        _ => res == null ? '连不上鉴权服务器，检查网络后自动重试' : null,
+        'lookup_failed' => '服务器查不到在群状态，稍后手动重新检查',
+        _ => res == null ? '连不上鉴权服务器，检查网络后手动重新检查' : null,
       };
     }
     if (!definitiveNegative && res?['in_group'] != true) {

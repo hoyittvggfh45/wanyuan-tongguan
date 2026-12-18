@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import 'tg_group_auth.dart';
 
@@ -45,11 +46,8 @@ class TgGroupAuthPage extends StatefulWidget {
   @visibleForTesting
   final Future<bool> Function(Uri uri)? launchUriOverride;
 
-  static bool _autoLaunchedThisProcess = false;
-
   @visibleForTesting
-  static void resetAutoLaunchForTest() =>
-      _autoLaunchedThisProcess = false;
+  static void resetAutoLaunchForTest() {}
 
   @override
   State<TgGroupAuthPage> createState() => _TgGroupAuthPageState();
@@ -61,8 +59,6 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   bool _busy = false;
   String? _hint;
 
-  bool _autoWaiting = false;
-
   /// 正在拉起 Telegram（点按钮到跳出之间）：界面明示进度、
   /// 按钮防重复点，旧口径这段无任何状态、跳出过渡整屏黑
   /// 像卡死（2026-12-18 录屏）。
@@ -71,81 +67,21 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   /// 已跳出到 TG/浏览器等回前台：切后台时暂停退出倒计时，
   /// 回前台续走+立即复查，不因注册耗时误退黑屏。
   bool _externalJumpPending = false;
-  Timer? _pollTimer;
-  int _pollCount = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     TgGroupAuth.instance.fetchLatestUpdate();
-    // 旧 ID 自动写入输入框（激活码口径）：绑定过/服务端下发过
-    // 的 ID 自动填好，重装不用手填，点验证即可激活。
-    final savedAct = TgGroupAuth.instance.activationId.value;
-    if (savedAct != null && savedAct.isNotEmpty) {
-      _regIdController.text = savedAct;
-    }
-    TgGroupAuth.instance.activationId.addListener(_fillActivationId);
-    TgGroupAuth.instance.lastBindMessage.addListener(_showBindMessage);
-    // 打开自动注册/自动激活：先联网认绑定（重装同设备
-    // /check 自动认回解锁），没认回才自动跳面板一次，
-    // 限次轮询等绑定结果；失败停轮询明示手动兜底，
-    // 不循环跳转不闪退。
-    unawaited(_autoActivateOnOpen());
-  }
-
-  Future<void> _autoActivateOnOpen() async {
-    final before = TgGroupAuth.instance.state.value;
-    if (before == TgAuthState.unlocked ||
-        before == TgAuthState.dormant) {
-      return;
-    }
-    await TgGroupAuth.instance.checkNow();
-    if (!mounted) return;
-    final st = TgGroupAuth.instance.state.value;
-    if (st == TgAuthState.unlocked || st == TgAuthState.dormant) return;
-    _startBoundedPoll();
-    if (TgGroupAuthPage._autoLaunchedThisProcess) {
-      setState(() => _hint =
-          '自动注册没完成：点「一键自动注册」重试，或手动复制 ID 粘贴绑定。');
-      return;
-    }
-    TgGroupAuthPage._autoLaunchedThisProcess = true;
-    await Future<void>.delayed(const Duration(milliseconds: 800));
-    if (!mounted ||
-        TgGroupAuth.instance.state.value == TgAuthState.unlocked) {
-      return;
-    }
-    await _autoRegister();
-  }
-
-  void _startBoundedPoll() {
-    _pollTimer?.cancel();
-    _pollCount = 0;
-    _pollTimer = Timer.periodic(const Duration(seconds: 5), (t) async {
-      _pollCount++;
-      await TgGroupAuth.instance.checkNow();
-      if (!mounted ||
-          TgGroupAuth.instance.state.value == TgAuthState.unlocked ||
-          _pollCount >= 36) {
-        t.cancel();
-        if (mounted &&
-            TgGroupAuth.instance.state.value != TgAuthState.unlocked &&
-            _pollCount >= 36) {
-          setState(() => _hint =
-              '自动激活等待超时：确认面板已绑定/已点激活本机后点重新检查，'
-              '或手动复制 ID 粘贴绑定。');
-        }
-      }
-    });
+    // 全手动（2026-12-19 用户令「自动鉴权一直过不了，全部
+    // 改手动」）：打开鉴权页不自动跳、不轮询、不自动填 ID；
+    // 用户手动打开面板复制 ID、粘贴、验证绑定。
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    TgGroupAuth.instance.activationId.removeListener(_fillActivationId);
     TgGroupAuth.instance.lastBindMessage.removeListener(_showBindMessage);
-    _pollTimer?.cancel();
     _regIdController.dispose();
     super.dispose();
   }
@@ -161,23 +97,11 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
       }
       return;
     }
-    // 从 Telegram 面板绑完切回软件：续走倒计时+立即复查
-    // 自动解锁，不等下一轮 5 秒轮询（后台定时器可能被暂停）。
+    // 全手动：从面板切回只续走倒计时，不自动复查；
+    // 用户粘贴 ID 点验证绑定，或点重新检查。
     if (state == AppLifecycleState.resumed) {
       _externalJumpPending = false;
       TgGroupAuth.instance.resumeCountdownAfterExternalAuth();
-      unawaited(TgGroupAuth.instance.checkNow());
-    }
-  }
-
-  /// 未绑定/锁定且本进程还没自动跳过：自动走一键自动注册。
-  /// 已解锁/未启用不跳；自动跳过一次后状态再变也不重复跳，
-  /// 失败保留手动按钮与手动注册 ID 兜底。
-  void _fillActivationId() {
-    final act = TgGroupAuth.instance.activationId.value;
-    if (!mounted || act == null || act.isEmpty) return;
-    if (_regIdController.text.trim().isEmpty) {
-      _regIdController.text = act;
     }
   }
 
@@ -188,61 +112,14 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
     setState(() => _hint = msg);
   }
 
-  /// 一键自动注册：带上本机 device_id 打开机器人面板（Mini App），
-  /// 面板内自动绑定 -> 这里轮询到已绑定即解锁。全程不用复制粘贴 ID。
-  Future<void> _autoRegister() async {
-    if (_launching) return;
-    final auth = TgGroupAuth.instance;
-    // 先上等待界面再跳转：点下去立即明示「正在打开」，
-    // 跳出过渡不再整屏黑像卡死（2026-12-18 录屏）。
-    setState(() {
-      _launching = true;
-      _autoWaiting = true;
-      _hint = '正在打开 Telegram 机器人面板…';
-    });
-    var opened = false;
-    try {
-      final deviceId = await auth.deviceId().timeout(
-        const Duration(seconds: 5),
-      );
-      final secretHash = await auth.deviceSecretHash().timeout(
-        const Duration(seconds: 5),
-      );
-      _externalJumpPending = true;
-      // tg:// 深链直达 TG app，https 只兜底（浏览器抢链接定根）。
-      opened = await launchTelegramUri(
-        tgAuthAutoBindDeepLinkUri(deviceId, secretHash),
-        tgAuthAutoBindUri(deviceId, secretHash),
-        override: widget.launchUriOverride,
-      );
-    } catch (_) {
-      opened = false;
-    }
-    if (!mounted) return;
-    if (!opened) {
-      _externalJumpPending = false;
-      auth.resumeCountdownAfterExternalAuth();
-      setState(() {
-        _launching = false;
-        _autoWaiting = false;
-        _hint =
-            '自动打开 Telegram 没成功：确认已装 TG 后点下面'
-            '「一键自动注册」再试，或改手动复制 ID 粘贴绑定。';
-      });
-      return;
-    }
-    setState(() {
-      _launching = false;
-      _autoWaiting = true;
-      _hint =
-          '已打开 Telegram：点面板里的「直接注册/打开面板」，绑好切回软件点重新检查；'
-          '自动没通就复制鉴权 ID 回本页手动粘贴绑定（期间倒计时暂停）。';
-    });
-  }
-
   /// 手动绑定第一步：打开机器人面板复制鉴权 ID（不带 device
   /// 参数、不触发自动绑定），复制后切回本页粘贴验证。
   Future<void> _openPanelForCopy() async {
+    if (_launching) return;
+    setState(() {
+      _launching = true;
+      _hint = '正在打开 Telegram 机器人面板…';
+    });
     _externalJumpPending = true;
     TgGroupAuth.instance.pauseCountdownForExternalAuth();
     final opened = await launchTelegramUri(
@@ -255,11 +132,12 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
       _externalJumpPending = false;
       TgGroupAuth.instance.resumeCountdownAfterExternalAuth();
     }
-    setState(
-      () => _hint = opened
+    setState(() {
+      _launching = false;
+      _hint = opened
           ? '已打开机器人面板：在面板点「复制注册 ID」，切回软件点「粘贴 ID」再点验证绑定。'
-          : '打不开 Telegram，确认已装 TG 后再点一次，或私聊机器人复制鉴权 ID。',
-    );
+          : '打不开 Telegram，确认已装 TG 后再点一次，或私聊机器人复制鉴权 ID。';
+    });
   }
 
   Future<void> _pasteId() async {
@@ -391,19 +269,18 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                       ),
               ),
               const SizedBox(height: 16),
-              Text(
-                '自动注册/自动激活（打开软件自动进行）：\n'
-                '① 重装同设备打开即自动认回旧 ID 激活解锁；\n'
-                '② 没认回会自动打开机器人面板绑定，绑好切回软件'
-                '自动解锁；面板提示本机未激活时点「激活本机」。\n'
-                '自动没通再手动兜底：面板复制鉴权 ID 回本页粘贴验证。'
+              const Text(
+                '手动绑定（全部手动，不自动跳、不轮询）：\n'
+                '① 点「打开面板复制鉴权 ID」，在机器人面板复制 ID；\n'
+                '② 切回软件点「粘贴 ID」；\n'
+                '③ 点「验证绑定」激活本机。失败会明示原因，'
+                '改好再手动点一次，不会自动重试。\n'
                 '鉴权 ID 与本机设备 ID 一一绑定，别的设备填同一 ID '
-                '会明示已绑定其他设备。\n\n'
-                '之后每次启动自动查在不在鸿蒙群：在群正常用，'
-                '退鸿蒙群内置源锁死；凭证 24 小时过期，过期联网自动续期，'
-                '没续上同样 2 分钟后退出。',
+                '会明示已绑定其他设备；换设备在面板确认后手动重新绑定。\n\n'
+                '之后每次启动查在不在鸿蒙群：在群正常用，'
+                '退鸿蒙群内置源锁死；凭证 24 小时过期，过期手动重新验证。',
               ),
-              if (_launching || _autoWaiting) ...[
+              if (_launching) ...[
                 const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -419,14 +296,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                       const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          _launching
-                              ? '正在打开 Telegram 机器人面板…'
-                              : '等待绑定结果：切回软件后点「重新检查验证状态」，'
-                                    '或复制 ID 手动验证；期间倒计时暂停。',
-                        ),
-                      ),
+                      Expanded(child: Text('正在打开 Telegram 机器人面板…')),
                     ],
                   ),
                 ),
@@ -434,7 +304,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _busy || !auth.enforced ? null : _openPanelForCopy,
-                child: const Text('手动兜底：打开面板复制鉴权 ID'),
+                child: Text(_launching ? '正在打开 Telegram…' : '打开面板复制鉴权 ID'),
               ),
               const SizedBox(height: 8),
               OutlinedButton(onPressed: _openGroup, child: const Text('进鸿蒙群')),
@@ -482,17 +352,6 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                       }),
                 child: const Text('重新检查验证状态'),
               ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _busy || _launching || !auth.enforced
-                    ? null
-                    : _autoRegister,
-                child: Text(
-                  _launching
-                      ? '正在打开 Telegram…'
-                      : '一键自动注册',
-                ),
-              ),
               if (state == TgAuthState.unlocked) ...[
                 const SizedBox(height: 8),
                 TextButton(
@@ -525,49 +384,23 @@ class TgCheckinGatePage extends StatefulWidget {
   State<TgCheckinGatePage> createState() => _TgCheckinGatePageState();
 }
 
-class _TgCheckinGatePageState extends State<TgCheckinGatePage>
-    with WidgetsBindingObserver {
-  Timer? _timer;
+class _TgCheckinGatePageState extends State<TgCheckinGatePage> {
   bool _checking = false;
   String? _hint;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     TgGroupAuth.instance.fetchLatestUpdate();
-    // 打开即 app 内自动签到（单飞，启动路已触发则共用同一轮）。
-    TgGroupAuth.instance.autoCheckin();
-    _schedule();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 从 Telegram 签完切回软件：立即复查，签过自动撤页进界面。
-    if (state == AppLifecycleState.resumed) _check();
-  }
-
-  void _schedule() {
-    _timer?.cancel();
-    _timer = Timer(const Duration(seconds: 10), () async {
-      await _check();
-      if (mounted && TgGroupAuth.instance.checkinGate.value) _schedule();
-    });
+    // 全手动：打开签到页不自动签、不轮询，等用户点按钮。
   }
 
   Future<void> _check() async {
     if (_checking) return;
     _checking = true;
     try {
-      // 先 app 内自动签到，签通直接撤页；没通再 /check 对账
-      // （可能已在面板手动签过）。
+      // 手动签到：用户点了才签；没通再 /check 对账一次
+      // （可能已在面板签过），不自动重试。
       if (!await TgGroupAuth.instance.autoCheckin(force: true)) {
         await TgGroupAuth.instance.checkNow();
       }
@@ -577,7 +410,7 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
     if (!mounted) return;
     setState(() {
       _hint = TgGroupAuth.instance.checkinGate.value
-          ? '自动签到还没通，正在重试；也可以打开面板点「今日签到」手动兜底，签完回来自动进界面。'
+          ? '手动签到还没通，原因见上方；再点一次「立即手动签到」，或打开面板点「今日签到」，签完回来点「重新检查」。'
           : '已签到，正在进软件界面…';
     });
   }
@@ -591,7 +424,7 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
     if (!mounted) return;
     setState(() {
       _hint = opened
-          ? '已打开 Telegram：点「打开面板」进面板点「今日签到」，签完切回软件自动进界面。也可以在鸿蒙群里点签到卡的「直接签到」。'
+          ? '已打开 Telegram：点「打开面板」进面板点「今日签到」，签完切回软件点「重新检查」。也可以在鸿蒙群里点签到卡的「直接签到」。'
           : '打不开 Telegram，确认已装 TG 后再点一次。';
     });
   }
@@ -603,30 +436,45 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('📅 今日自动签到', style: Theme.of(context).textTheme.titleLarge),
+          Text('📅 今日手动签到', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
           const TgAuthUpdateBanner(),
           const SizedBox(height: 12),
           ValueListenableBuilder<String?>(
             valueListenable: TgGroupAuth.instance.checkinStatusText,
-            builder: (context, ck, _) =>
-                Text(ck ?? '正在 app 内自动签到…'),
+            builder: (context, ck, _) => Text(ck ?? '今日未签到，点「立即手动签到」签到'),
           ),
           const SizedBox(height: 12),
           const Text(
-            '打开软件自动完成今日签到，不用去鸿蒙群或机器人面板'
-            '手动签。签到保活鉴权 ID，还能攒积分、连签升级上'
-            '积分榜；已签到当天不再提示。\n\n'
-            '自动签到失败会重试，仍失败放行不锁人、稍后自动再试；'
-            '也可以点下面打开面板手动签到兜底。',
+            '全部手动签到：点「立即手动签到」在 app 内签，'
+            '或打开机器人面板/进鸿蒙群签。签到保活鉴权 ID，'
+            '还能攒积分、连签升级上积分榜；已签到当天不再提示。\n\n'
+            '失败会明示原因，不会自动重试；改好再手动点一次。',
           ),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: _checking ? null : _check,
-            child: Text(_checking ? '自动签到中…' : '立即自动签到'),
+            child: Text(_checking ? '签到中…' : '立即手动签到'),
           ),
           const SizedBox(height: 8),
           OutlinedButton(onPressed: _openPanel, child: const Text('打开面板手动签到')),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: _checking
+                ? null
+                : () async {
+                    setState(() => _checking = true);
+                    await TgGroupAuth.instance.checkNow();
+                    if (!mounted) return;
+                    setState(() {
+                      _checking = false;
+                      _hint = TgGroupAuth.instance.checkinGate.value
+                          ? '还没签到：点「立即手动签到」，或去面板签完再点重新检查。'
+                          : '已签到，正在进软件界面…';
+                    });
+                  },
+            child: const Text('重新检查'),
+          ),
           const SizedBox(height: 8),
           OutlinedButton(
             onPressed: () => launchTelegramUri(
@@ -669,7 +517,7 @@ class TgAuthUpdateBanner extends StatelessWidget {
             children: [
               Text(
                 '📦 有新版本 ${update.tag}，建议更新软件。'
-                '老版本鉴权进不去的装最新版后打开机器人面板自动注册。',
+                '老版本鉴权进不去的装最新版后手动复制 ID 绑定。',
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onPrimaryContainer,
                   fontWeight: FontWeight.w600,
@@ -697,6 +545,92 @@ class TgAuthUpdateBanner extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 机器人网页面板内嵌页（2026-12-19 用户令「我要的机器人
+/// 网页面板而不是跳转机器人」+面板截图「这个」）：app 内
+/// WebView 直接打开鸿蒙视界鉴权中心网页面板（接口状态/
+/// 线路测速/推荐软件），不跳转 Telegram 机器人。主路
+/// Vercel /panel，加载失败自动切 CF 兜底路，仍失败明示
+/// 原因可点刷新重试。
+class BotPanelWebPage extends StatefulWidget {
+  const BotPanelWebPage({super.key});
+
+  @override
+  State<BotPanelWebPage> createState() => _BotPanelWebPageState();
+}
+
+class _BotPanelWebPageState extends State<BotPanelWebPage> {
+  late final WebViewController _controller;
+  int _routeIndex = 0;
+  bool _loading = true;
+  String? _error;
+
+  List<Uri> get _panelUrls =>
+      kTgAuthServerUrls.map((u) => Uri.parse('$u/panel')).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (_) {
+            if (mounted) {
+              setState(() {
+                _loading = true;
+                _error = null;
+              });
+            }
+          },
+          onPageFinished: (_) {
+            if (mounted) setState(() => _loading = false);
+          },
+          onWebResourceError: (error) {
+            if (!mounted || error.isForMainFrame != true) return;
+            // 主路打不开切兜底路；两路都失败明示不白屏死等。
+            if (_routeIndex + 1 < _panelUrls.length) {
+              _routeIndex++;
+              _controller.loadRequest(_panelUrls[_routeIndex]);
+            } else {
+              setState(() {
+                _loading = false;
+                _error = '面板加载失败（${error.description}），检查网络后点刷新重试。';
+              });
+            }
+          },
+        ),
+      )
+      ..loadRequest(_panelUrls.first);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('机器人面板'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: '刷新面板',
+            onPressed: () {
+              _routeIndex = 0;
+              _controller.loadRequest(_panelUrls.first);
+            },
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          if (_error != null)
+            Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
+          Expanded(child: WebViewWidget(controller: _controller)),
+        ],
+      ),
     );
   }
 }

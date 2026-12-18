@@ -175,7 +175,6 @@ class _MinePageState extends State<MinePage> {
   }
 }
 
-
 /// 「我的」页自动签到卡（2026-12-18 用户令「自动签到在我的
 /// 里面」）：打开软件已绑定未签到自动签到保活，本卡明示
 /// 今日状态（正在签/已签连签积分/失败原因），点按钮立即
@@ -189,16 +188,6 @@ class MineCheckinTile extends StatefulWidget {
 
 class _MineCheckinTileState extends State<MineCheckinTile> {
   bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // 进「我的」时状态还未知（启动复查没回来/已签没落文案）：
-    // 查一次对账，未签到 check 路会自动触发 app 内签到。
-    if (TgGroupAuth.instance.checkinStatusText.value == null) {
-      unawaited(TgGroupAuth.instance.checkNow());
-    }
-  }
 
   Future<void> _signNow() async {
     if (_busy) return;
@@ -218,18 +207,25 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
     return ValueListenableBuilder<String?>(
       valueListenable: auth.checkinStatusText,
       builder: (context, status, _) {
-        final signed = status?.contains('已签到') == true ||
-            status?.contains('已自动签到') == true;
+        final signed =
+            status?.contains('已签到') == true ||
+            status?.contains('今日已签到') == true;
         return Card(
           key: const ValueKey('mine-checkin-tile'),
           margin: const EdgeInsets.symmetric(horizontal: 12),
           child: ListTile(
             leading: const Text('📅', style: TextStyle(fontSize: 24)),
-            title: const Text('自动签到'),
-            subtitle: Text(status ?? '打开软件自动签到保活'),
+            title: const Text('手动签到'),
+            subtitle: Text(status ?? '点「立即签到」手动签到保活'),
             trailing: FilledButton(
               onPressed: _busy || signed ? null : _signNow,
-              child: Text(_busy ? '签到中…' : signed ? '今日已签' : '立即签到'),
+              child: Text(
+                _busy
+                    ? '签到中…'
+                    : signed
+                    ? '今日已签'
+                    : '立即签到',
+              ),
             ),
           ),
         );
@@ -294,11 +290,10 @@ class BotPanelRow extends StatelessWidget {
                     // 面板行带自动签到状态（与自动签到批协调，
                     // 同一 checkinStatusText）。
                     ValueListenableBuilder<String?>(
-                      valueListenable:
-                          TgGroupAuth.instance.checkinStatusText,
+                      valueListenable: TgGroupAuth.instance.checkinStatusText,
                       builder: (_, status, _) => Text(
                         status == null
-                            ? '自动签到 · 注册 · 下载 · 反馈'
+                            ? '手动签到 · 注册 · 下载 · 反馈'
                             : '$status · 注册 · 下载 · 反馈',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
