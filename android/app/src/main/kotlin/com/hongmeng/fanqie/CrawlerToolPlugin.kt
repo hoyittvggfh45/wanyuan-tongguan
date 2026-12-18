@@ -81,6 +81,11 @@ class CrawlerToolPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val args = call.argument<List<String>>("args") ?: emptyList()
         val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong()
             ?: DEFAULT_TIMEOUT_MS).coerceIn(1_000, 300_000)
+        // 保存文件统一（2026-12-18 用户令）：Dart 传统一保存
+        // 目录（与原爬虫同一保存路径），工具工作目录与 HOME
+        // 都落那里，相对路径写的文件直接进统一目录；工具本体
+        // 与依赖仍在 root（PREFIX/PYTHONHOME 不动）。
+        val workDir = call.argument<String>("workDir")?.takeIf { it.isNotBlank() }
         if (tool !in WHITELIST) {
             result.success(
                 mapOf("ok" to false, "exitCode" to -1, "output" to "不在白名单的爬虫工具：$tool"),
@@ -103,12 +108,12 @@ class CrawlerToolPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 if (!binary.canExecute()) binary.setExecutable(true, false)
                 val direct = listOf(binary.absolutePath) + args
                 val run = try {
-                    runCaptured(direct, root, timeoutMs)
+                    runCaptured(direct, root, timeoutMs, workDir)
                 } catch (error: IOException) {
                     // W^X/SELinux 拒直接 exec：linker64 拉起同一 ELF。
                     val linker = listOf("/system/bin/linker64", "/system/bin/linker")
                         .firstOrNull { File(it).exists() } ?: throw error
-                    runCaptured(listOf(linker) + direct, root, timeoutMs)
+                    runCaptured(listOf(linker) + direct, root, timeoutMs, workDir)
                 }
                 mapOf(
                     "ok" to (run.first == 0),
@@ -131,14 +136,21 @@ class CrawlerToolPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         args: List<String>,
         root: String,
         timeoutMs: Long,
+        workDir: String? = null,
     ): Pair<Int, String> {
         val rootDir = File(root).apply { mkdirs() }
         val tmpDir = File(rootDir, "tmp").apply { mkdirs() }
+        val saveDir = workDir?.let { File(it).apply { mkdirs() } }
+            ?.takeIf { it.isDirectory }
         val builder = ProcessBuilder(args)
-            .directory(rootDir)
+            .directory(saveDir ?: rootDir)
             .redirectErrorStream(true)
         builder.environment().apply {
-            put("HOME", rootDir.absolutePath)
+            put("HOME", (saveDir ?: rootDir).absolutePath)
+            if (saveDir != null) {
+                put("PWD", saveDir.absolutePath)
+                put("CRAWLER_SAVE_DIR", saveDir.absolutePath)
+            }
             put("TMPDIR", tmpDir.absolutePath)
             put("PREFIX", rootDir.absolutePath)
             put("PATH", File(rootDir, "bin").absolutePath + ":/system/bin")

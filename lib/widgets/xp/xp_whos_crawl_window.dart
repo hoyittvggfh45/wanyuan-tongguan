@@ -947,7 +947,8 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
           style: const TextStyle(fontSize: 12, color: Color(0xFF333333)),
         ),
         const Text(
-          '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。',
+          '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。'
+          '原爬虫、Termux 工具与导入脚本保存的文件都统一存这个路径。',
           style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
         ),
         if (_notice != null) ...[
@@ -1138,66 +1139,35 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             names,
             style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
           ),
-          const Text(
-            '装了 curl 爬取自动优先用它取页；下面可直接敲命令跑工具，输出打进日志框。',
-            style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          Text(
+            '装了 curl 爬取自动优先用它取页；命令在下面输入、点顶栏'
+            '「Termux运行」。保存文件统一：原爬虫与 Termux 工具/脚本'
+            '都存同一个保存路径${_saveDir.isEmpty ? '' : '（$_saveDir）'}，'
+            '相对路径写的文件也落那里，不进内部目录。',
+            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
           ),
           for (final line in kCrawlerCommonEnv)
             Text(
               line,
               style: const TextStyle(fontSize: 11.5, color: Color(0xFF888888)),
             ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              XpSilverButton(
-                label: _importRunning ? '导入运行中…' : '导入py一键爬',
-                width: 128,
-                enabled: !_importRunning,
-                onTap: () => unawaited(_importPyOneClick()),
-                buttonKey: const ValueKey('whos-import-py'),
-              ),
-              XpSilverButton(
-                label: '导入js一键跑(node)',
-                width: 150,
-                enabled: !_importRunning,
-                onTap: () => unawaited(_importScriptOneClick()),
-                buttonKey: const ValueKey('whos-import-js'),
-              ),
-            ],
-          ),
           const Text(
-            'TVBox/Termux 的 .py 蜘蛛选进来自动校验、查依赖、注册、'
-            '自检分类列表后直接开爬，不用输命令；通用 .js 脚本走 node 工具包一键跑。',
+            'TVBox/Termux 的 .py 蜘蛛点顶栏「导入py一键爬」自动校验、'
+            '查依赖、注册、自检分类列表后直接开爬，不用输命令；'
+            '通用 .js 脚本点顶栏「导入js一键跑」走 node 工具包。',
             style: TextStyle(fontSize: 11.5, color: Color(0xFF888888)),
           ),
           const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('whos-tool-cmd'),
-                  controller: _toolCmdCtrl,
-                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    hintText: '如 curl --version / sqlite3 --version',
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (_) => unawaited(_runToolCommand()),
-                ),
-              ),
-              const SizedBox(width: 8),
-              XpSilverButton(
-                label: _toolRunning ? '运行中…' : '运行',
-                width: 76,
-                enabled: !_toolRunning,
-                onTap: () => unawaited(_runToolCommand()),
-                buttonKey: const ValueKey('whos-tool-run'),
-              ),
-            ],
+          TextField(
+            key: const ValueKey('whos-tool-cmd'),
+            controller: _toolCmdCtrl,
+            style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+            decoration: const InputDecoration(
+              isDense: true,
+              hintText: '如 curl --version / sqlite3 --version（点顶栏 Termux运行）',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => unawaited(_runToolCommand()),
           ),
         ],
       ),
@@ -1215,35 +1185,43 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       return;
     }
     if (!_installedTools.contains(parsed.tool)) {
-      _service.appendLog(
-        '工具 ${parsed.tool} 还没装：去插件市场「爬虫工具」专区装上再跑。',
-      );
+      _service.appendLog('工具 ${parsed.tool} 还没装：去插件市场「爬虫工具」专区装上再跑。');
       return;
     }
     setState(() => _toolRunning = true);
     _service.appendLog('\$ $input');
     try {
+      final saveDir = _saveDir.isEmpty
+          ? await WhosSavePath.resolveDir()
+          : _saveDir;
       final result = await CrawlerToolRuntime().run(
         parsed.tool,
         parsed.args,
         timeout: const Duration(seconds: 60),
+        workDir: saveDir,
       );
+      if (result.savedFiles.isNotEmpty) {
+        _service.appendLog('保存文件已统一落到 $saveDir：${result.savedFiles.join('、')}');
+      }
       final out = result.output.trim();
       for (final line in out.split('\n').take(60)) {
         if (line.trim().isNotEmpty) _service.appendLog(line);
       }
       _service.appendLog(
-        result.ok ? '工具 ${parsed.tool} 跑完（退出码 0）' : '工具 ${parsed.tool} 退出码 ${result.exitCode}',
+        result.ok
+            ? '工具 ${parsed.tool} 跑完（退出码 0）'
+            : '工具 ${parsed.tool} 退出码 ${result.exitCode}',
       );
       final refreshed = await CrawlerToolRuntime().installedTools();
       if (mounted) setState(() => _installedTools = refreshed);
     } catch (e) {
-      _service.appendLog('工具 ${parsed.tool} 运行失败：${e.toString().split('\n').first}');
+      _service.appendLog(
+        '工具 ${parsed.tool} 运行失败：${e.toString().split('\n').first}',
+      );
     } finally {
       if (mounted) setState(() => _toolRunning = false);
     }
   }
-
 
   /// 导入 py 一键爬（2026-12-18 用户令：支持 Termux/TVBox
   /// py 导入一键运行免输命令）：选 .py → 校验 Spider →
@@ -1255,7 +1233,10 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
     try {
       final picked = await pickTextFile(label: 'Python 蜘蛛', extensions: ['py']);
       if (picked == null) return;
-      final name = picked.name.replaceAll(RegExp(r'\.py$', caseSensitive: false), '');
+      final name = picked.name.replaceAll(
+        RegExp(r'\.py$', caseSensitive: false),
+        '',
+      );
       if (picked.content.length > 8 * 1024 * 1024) {
         _service.appendLog('导入py：文件超过 8MB，疑似选错文件，已拦下。');
         return;
@@ -1283,7 +1264,9 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       }
       final plan = pyDependencyPlanOf(picked.content);
       if (plan.autoInstall.isNotEmpty) {
-        _service.appendLog('导入py：缺纯Python依赖 ${plan.autoInstall.join('、')}（随整包集成口径，运行时缺了会降级）');
+        _service.appendLog(
+          '导入py：缺纯Python依赖 ${plan.autoInstall.join('、')}（随整包集成口径，运行时缺了会降级）',
+        );
       }
       if (plan.nativeOnly.isNotEmpty) {
         _service.appendLog('导入py：原生依赖 ${plan.nativeOnly.join('；')}');
@@ -1292,7 +1275,11 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
         _service.appendLog('导入py：不认识的模块 ${plan.unknown.join('、')}，运行时可能缺依赖');
       }
       final outcomes = await SourceRegistry.instance.addPyImportBatch([
-        PyImportBatchItem(name: name, source: picked.content, fileBaseName: name),
+        PyImportBatchItem(
+          name: name,
+          source: picked.content,
+          fileBaseName: name,
+        ),
       ]);
       final entry = outcomes.firstOrNull?.entry;
       if (entry == null) {
@@ -1301,20 +1288,22 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       }
       _service.appendLog('导入py：已注册站「${entry.name}」，自检分类/列表…');
       final path = entry.extra['path']?.toString() ?? '';
-      final home = await PyBridge.call(
-        path,
-        {'action': 'categories', 'extend': '', 'siteKey': entry.id},
-        stepTimeout: const Duration(seconds: 45),
-      );
+      final home = await PyBridge.call(path, {
+        'action': 'categories',
+        'extend': '',
+        'siteKey': entry.id,
+      }, stepTimeout: const Duration(seconds: 45));
       final cats = parseTvboxCategories(home);
       var items = parseTvboxItems(home);
       _service.appendLog('导入py：自检分类 ${cats.length} 个、首页条目 ${items.length} 条');
       if (items.isEmpty && cats.isNotEmpty) {
-        final page = await PyBridge.call(
-          path,
-          {'action': 'catalog', 'category': cats.first.id, 'page': 1, 'extend': '', 'siteKey': entry.id},
-          stepTimeout: const Duration(seconds: 45),
-        );
+        final page = await PyBridge.call(path, {
+          'action': 'catalog',
+          'category': cats.first.id,
+          'page': 1,
+          'extend': '',
+          'siteKey': entry.id,
+        }, stepTimeout: const Duration(seconds: 45));
         items = parseTvboxItems(page);
         _service.appendLog('导入py：首分类「${cats.first.name}」列表 ${items.length} 条');
       }
@@ -1372,7 +1361,18 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
 
   Future<void> _runGenericScript(String name, String source) async {
     _service.appendLog('一键运行脚本：$name …');
-    final result = await CrawlerToolRuntime().runScriptFile(name, source);
+    final saveDir = _saveDir.isEmpty
+        ? await WhosSavePath.resolveDir()
+        : _saveDir;
+    _service.appendLog('脚本保存文件统一落到 $saveDir');
+    final result = await CrawlerToolRuntime().runScriptFile(
+      name,
+      source,
+      workDir: saveDir,
+    );
+    if (result.savedFiles.isNotEmpty) {
+      _service.appendLog('保存文件已统一落到 $saveDir：${result.savedFiles.join('、')}');
+    }
     for (final line in result.output.trim().split('\n').take(80)) {
       if (line.trim().isNotEmpty) _service.appendLog(line);
     }
@@ -1426,8 +1426,13 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
     );
   }
 
+  /// 顶栏统一按钮行（2026-12-18 用户令：原爬虫工具和
+  /// Termux 按钮合并）：开始/暂停/取消、导入 py/js 一键、
+  /// Termux 运行全在标题栏下方同一排，不再上下两处各一份。
   Widget _buildButtons(WhosCrawlState state) {
-    return Row(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
       children: [
         if (state.running) ...[
           XpSilverButton(
@@ -1436,7 +1441,6 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             onTap: state.paused ? _service.resume : _service.pause,
             buttonKey: const ValueKey('whos-pause'),
           ),
-          const SizedBox(width: 10),
           XpSilverButton(
             label: '取消爬取',
             width: 116,
@@ -1450,7 +1454,6 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             onTap: () => unawaited(_start()),
             buttonKey: const ValueKey('whos-start'),
           ),
-          const SizedBox(width: 10),
           if (state.hasResumableWork)
             XpSilverButton(
               label: '清空断点',
@@ -1458,6 +1461,27 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
               onTap: () => unawaited(_confirmClearWork()),
             ),
         ],
+        XpSilverButton(
+          label: _importRunning ? '导入运行中…' : '导入py一键爬',
+          width: 128,
+          enabled: !_importRunning,
+          onTap: () => unawaited(_importPyOneClick()),
+          buttonKey: const ValueKey('whos-import-py'),
+        ),
+        XpSilverButton(
+          label: '导入js一键跑',
+          width: 128,
+          enabled: !_importRunning,
+          onTap: () => unawaited(_importScriptOneClick()),
+          buttonKey: const ValueKey('whos-import-js'),
+        ),
+        XpSilverButton(
+          label: _toolRunning ? '运行中…' : 'Termux运行',
+          width: 116,
+          enabled: !_toolRunning,
+          onTap: () => unawaited(_runToolCommand()),
+          buttonKey: const ValueKey('whos-tool-run'),
+        ),
         // 最小化/关闭不在按钮行再放文字钮：标题栏自带
         // — / ✕（whos-minimize / whos-close），用户 2026-12-05
         // 点名重复设计，只留标题栏那套。

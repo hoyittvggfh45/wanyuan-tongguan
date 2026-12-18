@@ -257,18 +257,84 @@ const List<String> kCrawlerCommonEnv = [
 ];
 
 const Set<String> _pyStdlib = {
-  'abc', 'ast', 'asyncio', 'base64', 'binascii', 'collections', 'concurrent',
-  'contextlib', 'copy', 'csv', 'dataclasses', 'datetime', 'decimal', 'enum',
-  'functools', 'gzip', 'hashlib', 'hmac', 'html', 'http', 'importlib', 'io',
-  'itertools', 'json', 'logging', 'math', 'os', 'pathlib', 'pickle', 'queue',
-  'random', 're', 'shutil', 'socket', 'sqlite3', 'ssl', 'string', 'struct',
-  'sys', 'threading', 'time', 'traceback', 'types', 'typing', 'unicodedata',
-  'urllib', 'uuid', 'xml', 'zipfile', 'zlib', 'inspect', 'operator',
-  'pprint', 'secrets', 'subprocess', 'tempfile', 'textwrap', 'warnings',
-  'weakref', 'ctypes', 'multiprocessing', 'platform', 'signal', 'stat',
-  'tarfile', 'unittest', 'glob', 'email', 'zipimport', 'argparse',
-  'codecs', 'locale', 'mimetypes', 'numbers', 'sched', 'select',
-  'smtplib', 'stringprep',
+  'abc',
+  'ast',
+  'asyncio',
+  'base64',
+  'binascii',
+  'collections',
+  'concurrent',
+  'contextlib',
+  'copy',
+  'csv',
+  'dataclasses',
+  'datetime',
+  'decimal',
+  'enum',
+  'functools',
+  'gzip',
+  'hashlib',
+  'hmac',
+  'html',
+  'http',
+  'importlib',
+  'io',
+  'itertools',
+  'json',
+  'logging',
+  'math',
+  'os',
+  'pathlib',
+  'pickle',
+  'queue',
+  'random',
+  're',
+  'shutil',
+  'socket',
+  'sqlite3',
+  'ssl',
+  'string',
+  'struct',
+  'sys',
+  'threading',
+  'time',
+  'traceback',
+  'types',
+  'typing',
+  'unicodedata',
+  'urllib',
+  'uuid',
+  'xml',
+  'zipfile',
+  'zlib',
+  'inspect',
+  'operator',
+  'pprint',
+  'secrets',
+  'subprocess',
+  'tempfile',
+  'textwrap',
+  'warnings',
+  'weakref',
+  'ctypes',
+  'multiprocessing',
+  'platform',
+  'signal',
+  'stat',
+  'tarfile',
+  'unittest',
+  'glob',
+  'email',
+  'zipimport',
+  'argparse',
+  'codecs',
+  'locale',
+  'mimetypes',
+  'numbers',
+  'sched',
+  'select',
+  'smtplib',
+  'stringprep',
 };
 
 class PyDependencyPlan {
@@ -352,10 +418,101 @@ class CrawlerToolResult {
     required this.ok,
     required this.exitCode,
     required this.output,
+    this.savedFiles = const [],
   });
   final bool ok;
   final int exitCode;
   final String output;
+
+  /// 本次运行落到统一保存目录的文件（相对保存目录的路径）：
+  /// 相对输出参数改绝对后直落的、以及旧原生把文件写进
+  /// 工具内部目录后被扫回统一目录的，都记在这里明示。
+  final List<String> savedFiles;
+}
+
+/// 保存文件统一（2026-12-18 用户令：爬虫工具怎么保存文件
+/// 的都要统一）：原爬虫存用户选的保存路径（缺省 MYTV/db），
+/// Termux 工具/脚本此前以工具内部目录为工作目录，相对路径
+/// 写的文件全落在用户看不见的内部目录。统一口径：所有爬虫
+/// 保存文件都落同一个保存目录——已知输出参数（curl -o/-O/
+/// --output-dir、sqlite3 库文件、git clone 目标、openssl
+/// -out/-keyout）的相对路径在这里改成保存目录下的绝对路径，
+/// 热补丁即可生效；脚本/未知写法的相对落盘靠运行后扫回
+/// （见 [CrawlerToolRuntime.run]），原生工作目录改保存目录
+/// 随下一整包后扫回自动变空转。
+List<String> unifyCrawlerSaveArgs(
+  String tool,
+  List<String> args,
+  String saveDir,
+) {
+  if (saveDir.isEmpty) return args;
+  String abs(String v) {
+    if (v.isEmpty || v.startsWith('/') || v == ':memory:') return v;
+    if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(v)) return v;
+    final rel = v.startsWith('./') ? v.substring(2) : v;
+    return '$saveDir/$rel';
+  }
+
+  final out = <String>[];
+  var i = 0;
+  while (i < args.length) {
+    final a = args[i];
+    final hasNext = i + 1 < args.length;
+    if (tool == 'curl' &&
+        hasNext &&
+        (a == '-o' || a == '--output' || a == '--output-dir')) {
+      out.addAll([a, abs(args[i + 1])]);
+      i += 2;
+      continue;
+    }
+    if (tool == 'curl' && (a == '-O' || a == '--remote-name')) {
+      // -O 按 URL 文件名落当前目录：改成显式 -o 落统一目录。
+      final url = args.firstWhere(
+        (e) => e.startsWith('http://') || e.startsWith('https://'),
+        orElse: () => '',
+      );
+      var name = url.split('?').first.split('/').last;
+      if (name.isEmpty) name = 'download.bin';
+      out.addAll(['-o', '$saveDir/$name']);
+      i++;
+      continue;
+    }
+    if (tool == 'openssl' && hasNext && (a == '-out' || a == '-keyout')) {
+      out.addAll([a, abs(args[i + 1])]);
+      i += 2;
+      continue;
+    }
+    out.add(a);
+    i++;
+  }
+  if (tool == 'sqlite3') {
+    // 第一个非选项参数是库文件（相对路径改统一目录）；
+    // :memory:/URI 不动，后面的 SQL 不动。
+    for (var j = 0; j < out.length; j++) {
+      if (out[j].startsWith('-')) continue;
+      if (!out[j].startsWith('file:')) out[j] = abs(out[j]);
+      break;
+    }
+  }
+  if (tool == 'git' && out.isNotEmpty && out.first == 'clone') {
+    final positional = <int>[
+      for (var j = 1; j < out.length; j++)
+        if (!out[j].startsWith('-') &&
+            !(j > 1 &&
+                (out[j - 1] == '--depth' ||
+                    out[j - 1] == '-b' ||
+                    out[j - 1] == '--branch')))
+          j,
+    ];
+    if (positional.length >= 2) {
+      out[positional[1]] = abs(out[positional[1]]);
+    } else if (positional.length == 1) {
+      var name = out[positional[0]].split('/').last;
+      if (name.endsWith('.git')) name = name.substring(0, name.length - 4);
+      if (name.isNotEmpty) out.add('$saveDir/$name');
+    }
+  }
+  return out;
 }
 
 /// 运行时本体：安装（zip 校验+原子落盘）与执行（原生通道）。
@@ -482,15 +639,15 @@ class CrawlerToolRuntime {
           }
         }
       }
-      await File(
-        '${dir.path}/${manifest.name}.json',
-      ).writeAsString(jsonEncode({
-        'name': manifest.name,
-        'version': manifest.version,
-        'license': manifest.license,
-        'sha256': manifest.sha256,
-        'dependencies': manifest.dependencies,
-      }));
+      await File('${dir.path}/${manifest.name}.json').writeAsString(
+        jsonEncode({
+          'name': manifest.name,
+          'version': manifest.version,
+          'license': manifest.license,
+          'sha256': manifest.sha256,
+          'dependencies': manifest.dependencies,
+        }),
+      );
     } finally {
       if (await staging.exists()) await staging.delete(recursive: true);
     }
@@ -560,6 +717,7 @@ class CrawlerToolRuntime {
     String fileName,
     String source, {
     Duration timeout = const Duration(seconds: 120),
+    String? workDir,
   }) async {
     final lower = fileName.toLowerCase();
     final tool = lower.endsWith('.js')
@@ -572,43 +730,168 @@ class CrawlerToolRuntime {
     }
     final installed = await installedTools();
     if (!installed.contains(tool)) {
-      throw StateError(
-        '工具 $tool 还没装：去插件市场「爬虫工具」专区装上再一键运行',
-      );
+      throw StateError('工具 $tool 还没装：去插件市场「爬虫工具」专区装上再一键运行');
     }
     final dir = await root();
     final scripts = Directory('${dir.path}/scripts');
     await scripts.create(recursive: true);
-    final safe = fileName.split('/').last.replaceAll(
-      RegExp(r'[^A-Za-z0-9._-]'),
-      '_',
-    );
+    final safe = fileName
+        .split('/')
+        .last
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final file = File('${scripts.path}/$safe');
     await file.writeAsString(source, flush: true);
-    return run(tool, [file.path], timeout: timeout);
+    return run(tool, [file.path], timeout: timeout, workDir: workDir);
   }
 
   /// 跑白名单工具：参数数组直传不拼 shell，超时杀进程、
-  /// 输出限长、环境隔离都在原生侧。
+  /// 输出限长、环境隔离都在原生侧。[workDir] 是统一保存
+  /// 目录（与原爬虫同一保存路径）：相对输出参数改绝对落
+  /// 那里（[unifyCrawlerSaveArgs]），原生工作目录也传过去
+  /// （新整包原生认、旧原生忽略）；旧原生仍以工具内部目录
+  /// 为工作目录时，脚本相对落盘的文件运行后扫回统一目录，
+  /// 不留在用户看不见的内部目录。不传 [workDir]（取页链
+  /// 临时文件等内部用途）行为与统一前一致。
   Future<CrawlerToolResult> run(
     String tool,
     List<String> args, {
     Duration timeout = const Duration(seconds: 30),
+    String? workDir,
   }) async {
     if (!isCrawlerToolName(tool)) {
       throw FormatException('不在白名单的爬虫工具：$tool');
     }
     final dir = await root();
+    final saveDir = (workDir ?? '').trim();
+    final effectiveArgs = saveDir.isEmpty
+        ? args
+        : unifyCrawlerSaveArgs(tool, args, saveDir);
+    Map<String, ({int size, int mtime})> before = const {};
+    if (saveDir.isNotEmpty) {
+      await Directory(saveDir).create(recursive: true);
+      before = await _outputSnapshot(dir);
+    }
     final raw = await _channel.invokeMapMethod<String, dynamic>('run', {
       'root': dir.path,
       'tool': tool,
-      'args': args,
+      'args': effectiveArgs,
       'timeoutMs': timeout.inMilliseconds.clamp(1000, 300000),
+      if (saveDir.isNotEmpty) 'workDir': saveDir,
     });
+    var saved = const <String>[];
+    if (saveDir.isNotEmpty) {
+      saved = await _sweepOutputs(dir, saveDir, before);
+    }
     return CrawlerToolResult(
       ok: raw?['ok'] == true,
       exitCode: (raw?['exitCode'] as num?)?.toInt() ?? -1,
       output: '${raw?['output'] ?? ''}',
+      savedFiles: saved,
     );
+  }
+
+  /// 工具内部目录顶层产出快照（bin/lib/tmp/scripts 与工具
+  /// 清单 json 是运行时本体，不算产出）。
+  Future<Map<String, ({int size, int mtime})>> _outputSnapshot(
+    Directory dir,
+  ) async {
+    final snap = <String, ({int size, int mtime})>{};
+    if (!await dir.exists()) return snap;
+    await for (final e in dir.list()) {
+      final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (const {'bin', 'lib', 'tmp', 'scripts'}.contains(name) ||
+          name.startsWith('.staging-') ||
+          (e is File &&
+              name.endsWith('.json') &&
+              isCrawlerToolName(name.substring(0, name.length - 5)))) {
+        continue;
+      }
+      try {
+        final st = await e.stat();
+        snap[name] = (
+          size: e is File ? st.size : -1,
+          mtime: st.modified.millisecondsSinceEpoch,
+        );
+      } catch (_) {}
+    }
+    return snap;
+  }
+
+  /// 把本次运行在工具内部目录新写/改写的文件扫回统一保存
+  /// 目录（同名覆盖统一目录旧文件），回相对保存目录的路径
+  /// 清单。跨文件系统改名失败时拷贝后删源。
+  Future<List<String>> _sweepOutputs(
+    Directory dir,
+    String saveDir,
+    Map<String, ({int size, int mtime})> before,
+  ) async {
+    final after = await _outputSnapshot(dir);
+    final moved = <String>[];
+    for (final entry in after.entries) {
+      final prev = before[entry.key];
+      final changed =
+          prev == null ||
+          prev.size != entry.value.size ||
+          prev.mtime != entry.value.mtime;
+      if (!changed) continue;
+      final srcPath = '${dir.path}/${entry.key}';
+      final dstPath = '$saveDir/${entry.key}';
+      if (srcPath == dstPath) continue;
+      try {
+        final srcDir = Directory(srcPath);
+        if (await srcDir.exists()) {
+          // 目录产出（如 git clone）：整目录搬；统一目录已有
+          // 同名目录时逐文件并入覆盖，不整删用户旧目录。
+          final dstDir = Directory(dstPath);
+          if (!await dstDir.exists()) {
+            await _movePath(srcDir, dstDir);
+          } else {
+            await for (final e in srcDir.list(recursive: true)) {
+              if (e is! File) continue;
+              final rel = e.path.substring(srcDir.path.length + 1);
+              final out = File('$dstPath/$rel');
+              await out.parent.create(recursive: true);
+              await e.copy(out.path);
+            }
+            await srcDir.delete(recursive: true);
+          }
+        } else {
+          final dst = File(dstPath);
+          await dst.parent.create(recursive: true);
+          if (await dst.exists()) await dst.delete();
+          await _movePath(File(srcPath), dst);
+        }
+        moved.add(entry.key);
+      } catch (_) {
+        // 扫回失败不把工具运行判死；文件仍在内部目录，
+        // 下次运行快照比对还会再扫。
+      }
+    }
+    moved.sort();
+    return moved;
+  }
+
+  Future<void> _movePath(FileSystemEntity src, FileSystemEntity dst) async {
+    try {
+      await src.rename(dst.path);
+    } on FileSystemException {
+      if (src is File) {
+        await src.copy(dst.path);
+        await src.delete();
+      } else if (src is Directory) {
+        await Directory(dst.path).create(recursive: true);
+        await for (final e in src.list(recursive: true)) {
+          final rel = e.path.substring(src.path.length + 1);
+          if (e is Directory) {
+            await Directory('${dst.path}/$rel').create(recursive: true);
+          } else if (e is File) {
+            final out = File('${dst.path}/$rel');
+            await out.parent.create(recursive: true);
+            await e.copy(out.path);
+          }
+        }
+        await src.delete(recursive: true);
+      }
+    }
   }
 }
