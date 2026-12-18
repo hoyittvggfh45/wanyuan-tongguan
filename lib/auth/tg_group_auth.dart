@@ -316,6 +316,14 @@ class TgGroupAuth {
   Timer? _tickTimer;
   DateTime? _deadline;
 
+  /// 倒计时只算活跃时间（2026-12-18 用户报149卡完了还闪退
+  /// 定根）：旧口径墙钟截止，首装卡顿冻结主线程几十秒把
+  /// 2分钟窗口吃光，解冻第一帧 timer 发现已过期立即杀进程，
+  /// 用户看到卡完就闪退。现每 tick 最多扣1秒，冻结/后台
+  /// 间隙不计入，用户真在前台停留满窗口才退出。
+  Duration? _activeRemaining;
+  DateTime? _lastTickAt;
+
   /// 跳 Telegram 注册期间暂停的剩余倒计时（2026-12-18 录屏
   /// 定根）：旧口径墙钟倒计时在后台照走，用户在 TG/浏览器里
   /// 注册超过剩余时间，回 app 进程已被 kill、整屏黑屏卡死。
@@ -382,6 +390,8 @@ class TgGroupAuth {
     debugNegativeConfirmDelay = const Duration(seconds: 30);
     _onExpire = null;
     _deadline = null;
+    _activeRemaining = null;
+    _lastTickAt = null;
     _pausedRemaining = null;
     remainingSeconds.value = null;
     checkinGate.value = false;
@@ -440,10 +450,21 @@ class TgGroupAuth {
     if (_tickTimer != null) return; // 已在计时，不重置（防刷续命）
     if (_pausedRemaining != null) return; // 跳 TG 注册暂停中，不偷跑
     final span = duration ?? _window;
-    _deadline = DateTime.now().add(span);
+    _activeRemaining = span;
+    _lastTickAt = DateTime.now();
+    _deadline = _lastTickAt!.add(span);
     remainingSeconds.value = (span.inMilliseconds / 1000).ceil();
     _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      final left = _deadline!.difference(DateTime.now());
+      final now = DateTime.now();
+      var elapsed = now.difference(_lastTickAt ?? now);
+      _lastTickAt = now;
+      // 冻结/后台间隙封顶1秒：卡顿时间不吃验证窗口。
+      if (elapsed > const Duration(seconds: 1)) {
+        elapsed = const Duration(seconds: 1);
+      }
+      if (elapsed < Duration.zero) elapsed = Duration.zero;
+      _activeRemaining = (_activeRemaining ?? span) - elapsed;
+      final left = _activeRemaining!;
       if (left <= Duration.zero) {
         _cancelCountdown();
         _onExpire?.call();
@@ -456,14 +477,16 @@ class TgGroupAuth {
   /// 跳 Telegram 注册/进群前调用：冻结剩余倒计时，后台停留
   /// 多久都不误退（录屏黑屏定根）。没在计时/已解锁无操作。
   void pauseCountdownForExternalAuth() {
-    if (_tickTimer == null || _deadline == null) return;
-    final left = _deadline!.difference(DateTime.now());
+    if (_tickTimer == null || _activeRemaining == null) return;
+    final left = _activeRemaining!;
     _pausedRemaining = left <= Duration.zero
         ? const Duration(seconds: 1)
         : left;
     _tickTimer?.cancel();
     _tickTimer = null;
     _deadline = null;
+    _activeRemaining = null;
+    _lastTickAt = null;
     remainingSeconds.value = (_pausedRemaining!.inMilliseconds / 1000).ceil();
   }
 
@@ -484,6 +507,8 @@ class TgGroupAuth {
     _tickTimer?.cancel();
     _tickTimer = null;
     _deadline = null;
+    _activeRemaining = null;
+    _lastTickAt = null;
     _pausedRemaining = null;
     remainingSeconds.value = null;
   }

@@ -1162,9 +1162,13 @@ class HotUpdatePresenter with WidgetsBindingObserver {
       HotUpdateService.pushSignalInterval,
       (_) => unawaited(HotUpdateService.instance.pollPushSignal()),
     );
-    // bind 在首帧后调：走到这里说明补丁代码已成功跑起界面，
-    // 确认启动清原生回滚计数，再查有没有更新的补丁。
-    unawaited(HotUpdateService.instance.confirmBoot());
+    // 补丁启动确认延后20秒稳定运行才清回滚计数（2026-12-18
+    // 149卡完闪退定根之四）：旧口径首帧即确认，补丁若首装
+    // 卡顿后闪退/被杀计数已被清，崩两次回滚永不触发、坏
+    // 补丁钉死。延后确认后20秒内崩溃照常计数、两次回滚。
+    Timer(const Duration(seconds: 20), () {
+      unawaited(HotUpdateService.instance.confirmBoot());
+    });
     unawaited(HotUpdateService.instance.checkAutomatically());
     _tryPrompt();
   }

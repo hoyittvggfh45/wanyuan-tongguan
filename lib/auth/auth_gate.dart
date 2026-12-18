@@ -42,9 +42,14 @@ enum AuthVerdict {
   /// 放行（进主界面；TG 鉴权未过时由 2 分钟退出计时兜底）。
   allowed,
 
-  /// 闪退：包名不符 / 签名读不到 / 核心解不开——确定是改包，
-  /// 直接退出进程。
+  /// 闪退：包名不符 / 核心解不开——确定是改包，直接退出进程。
   tampered,
+
+  /// 暂时不可用：包信息通道读不到/签名读数为空（首启卡顿、
+  /// 通道未就绪）。不是改包证据，不许闪退，进启动错误页重试
+  /// （2026-12-18 用户报149卡完了还闪退定根之一：旧口径
+  /// probe 读不到即判篡改杀进程，卡顿后通道慢一拍就闪退）。
+  retryable,
 }
 
 /// 鉴权核心解锁出来的启动配置。
@@ -87,6 +92,9 @@ class AuthDecision {
 
   static AuthDecision tamper(String reason) =>
       AuthDecision._(verdict: AuthVerdict.tampered, channelState: reason);
+
+  static AuthDecision retryable(String reason) =>
+      AuthDecision._(verdict: AuthVerdict.retryable, channelState: reason);
 }
 
 /// 启动鉴权门（2026-12-12 用户令改版）。
@@ -159,9 +167,19 @@ class AuthGate {
       return AuthDecision.pass(boot, state: 'non-android');
     }
 
-    final info = await (probe ?? _probePackage)();
+    // 包信息通道首启可能未就绪/被卡顿拖慢：读不到重试三次，
+    // 仍读不到判暂时不可用进错误页重试，绝不按改包闪退。
+    Map<String, dynamic>? info;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      info = await (probe ?? _probePackage)();
+      if (info != null && '${info['packageName'] ?? ''}'.isNotEmpty) break;
+      info = null;
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(milliseconds: 300 * (attempt + 1)));
+      }
+    }
     if (info == null) {
-      return AuthDecision.tamper('probe-unavailable');
+      return AuthDecision.retryable('probe-unavailable');
     }
     final packageName = '${info['packageName'] ?? ''}';
     if (packageName != kAuthOfficialPackage) {
@@ -176,7 +194,16 @@ class AuthGate {
         for (final sig in info['signatures'] as List) '$sig'.toLowerCase(),
     }.where((sig) => RegExp(r'^[0-9a-f]{64}$').hasMatch(sig)).toList();
     if (candidates.isEmpty) {
-      return AuthDecision.tamper('signature-unreadable');
+      // 签名读数全空同属通道未就绪，不是改包证据：重试不闪退。
+      // 有读数但格式全坏是真异常，仍按改包闪退。
+      final anySig = <String>[
+        '${info['signature'] ?? ''}',
+        if (info['signatures'] is List)
+          for (final sig in info['signatures'] as List) '$sig',
+      ].any((sig) => sig.trim().isNotEmpty);
+      return anySig
+          ? AuthDecision.tamper('signature-malformed')
+          : AuthDecision.retryable('signature-unreadable');
     }
 
     AuthBoot? boot;

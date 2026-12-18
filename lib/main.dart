@@ -159,6 +159,11 @@ Future<void> _bootSequence() async {
     const Duration(seconds: 10),
     onTimeout: () => throw TimeoutException('鉴权自检超时'),
   );
+  if (auth.verdict == AuthVerdict.retryable) {
+    // 通道未就绪/读数为空：进启动错误页可重试，不按改包闪退
+    // （149卡完了还闪退定根之一）。
+    throw StateError('鉴权自检暂时不可用（${auth.channelState}），点重试');
+  }
   if (!auth.allowed) {
     await AuthGate.instance.killProcess();
   }
@@ -168,11 +173,27 @@ Future<void> _bootSequence() async {
   TgGroupAuth.instance.armExitDeadline(
     onExpire: () => unawaited(AuthGate.instance.killProcess()),
   );
-  try {
-    await _prepareRuntime().timeout(const Duration(seconds: 15));
-  } catch (error, stack) {
-    AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
-  }
+  // 首启分阶段重构（2026-12-18 用户令重构，149卡死闪退
+  // 热补丁打不进去）：阶段1首屏壳(StartupGate已绘)→阶段2
+  // 鉴权(上方)→阶段3后台装载。热补丁检查提前到鉴权后
+  // 立即跑，不等站点库/女优库/检测装载，装载再卡补丁也
+  // 能先下载；下载完弹窗由 HotUpdatePresenter 首帧绑定接。
+  unawaited(() async {
+    try {
+      await HotUpdateService.instance.pollPushSignal();
+      await HotUpdateService.instance.checkAutomatically();
+    } catch (error, stack) {
+      AppLog.w('main', '首启热更新检查失败，定时轮询兜底', error: error, stack: stack);
+    }
+  }());
+  // 运行时装配全后台：失败只记日志，绝不挡主界面挂载。
+  unawaited(() async {
+    try {
+      await _prepareRuntime().timeout(const Duration(seconds: 15));
+    } catch (error, stack) {
+      AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
+    }
+  }());
   unawaited(ImportJobService.instance.ensureStartupChecked());
   unawaited(PanScrapeAutoBootstrap.startIfEnabled());
 }
@@ -275,24 +296,38 @@ Future<void> _initializeLocalData() async {
   // 模块层回空表，`drama_sites.dart` 用极小兜底表顶上，不挡启动。
   // 内置核心模式（默认空壳只番茄红果，市场装核心包全开）：
   // 必须在读站表前定模式，否则首帧会把摘除站露出来。
-  await BuiltinCoreMode.load();
-  await ActressModuleGate.load();
+  // 分阶段降级：每步带超时，失败退默认值继续，任一环节
+  // 卡住不拖死首屏（150重构）。
+  await optional(() => BuiltinCoreMode.load().timeout(const Duration(seconds: 5)));
+  await optional(() => ActressModuleGate.load().timeout(const Duration(seconds: 5)));
   // TG 频道鉴权（唯一鉴权）：缓存凭证有效直接解锁免退出；无有效
   // 凭证未绑定/锁定，内置模块不装载，2 分钟倒计时已在 main 武装，
   // 断网不宽限。
-  await TgGroupAuth.instance.ensureStartupState();
+  await optional(
+    () => TgGroupAuth.instance.ensureStartupState().timeout(
+      const Duration(seconds: 8),
+    ),
+  );
   // 完整性自检点（启动+鉴权后）：签名/关键文件哈希/软检测
   // 只记录降级，不挡启动不硬崩（2026-12-18 A 档）。
   unawaited(HardeningService.instance.check('startup-auth'));
-  await BuiltinSiteModules.load();
+  // 内置模块清单解密装载全后台（150重构）：revision 通知
+  // 页面刷新，装好前页面走极小兜底表，不挡首屏。
+  unawaited(() async {
+    try {
+      await BuiltinSiteModules.load();
+    } catch (error, stack) {
+      AppLog.w('startup', '内置模块后台装载失败，页面走兜底表', error: error, stack: stack);
+    }
+  }());
 
+  // 全部本地箱降级装载（150重构）：书架/历史/收藏任一箱
+  // 卡住或损坏只退化该功能，不再整屏「正在读取本地数据」
+  // 卡死；每箱8秒超时。
   await Future.wait<void>([
-    LibraryStore.instance.init(),
-    // The 加入书架 collection is optional data: a failure here must not block
-    // startup, which is why it shares the retryable bootstrap with the history.
-    ShelfStore.instance.init(),
-    // 女优收藏（批6）：与书架同为可选本地数据，开箱失败降级空收藏不挡启动。
-    ActressFavStore.instance.init(),
+    optional(() => LibraryStore.instance.init().timeout(const Duration(seconds: 8))),
+    optional(() => ShelfStore.instance.init().timeout(const Duration(seconds: 8))),
+    optional(() => ActressFavStore.instance.init().timeout(const Duration(seconds: 8))),
     // 短剧 feed 的 点赞 也是可选本地数据，与书架同一处理：开箱失败不能让
     // 启动失败，否则一个纯装饰性的集合会拖住短剧页之外的所有功能。
     optional(() async {
@@ -493,7 +528,7 @@ Future<void> _initializeLocalData() async {
   }
   // 偏好整体读不到（平台存储异常）时全部偏好退化为默认值继续
   // 启动：偏好与本地数据是两回事，不许互相挡门（20261129 加固）。
-  final sp = await _loadPreferencesOrNull();
+  final sp = await _loadPreferencesOrNull().timeout(const Duration(seconds: 5), onTimeout: () => null);
   if (sp != null) {
     // Note: Optional preference schemas cannot block local data startup; see
     // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
@@ -817,7 +852,17 @@ class _AppBootstrapState extends State<AppBootstrap> {
     // the original future still observes the error.
     unawaited(_backendFuture?.then<void>((_) {}, onError: (_) {}));
     try {
-      await (widget.initializer ?? _initializeLocalData)();
+      // 装载超时先挂主界面（150重构）：本地数据20秒没装完
+      // 不再整屏转圈卡死，界面先出可交互，装载在后台续跑，
+      // 各箱就绪后页面按 revision/缓存刷新；真失败才错误页。
+      var timedOut = false;
+      await (widget.initializer ?? _initializeLocalData)().timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => timedOut = true,
+      );
+      if (timedOut) {
+        AppLog.w('startup', '本地数据装载超时，先挂主界面后台续跑');
+      }
       if (mounted) setState(() => _ready = true);
     } catch (_) {
       // 这里不写日志：启动失败发生在持久化开启之前，而 AppLog 的写入会排到

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show sleep;
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -603,6 +604,21 @@ await tester.tap(find.text('一键自动注册（不用填 ID）'));
     auth.resumeCountdownAfterExternalAuth();
     await Future<void>.delayed(const Duration(milliseconds: 800));
     expect(expired, 1);
+  });
+
+  test('主线程冻结不吃倒计时：卡完不立即闪退', () async {
+    var expired = 0;
+    auth.armExitDeadline(
+      onExpire: () => expired++,
+      window: const Duration(seconds: 3),
+    );
+    auth.state.value = TgAuthState.unbound;
+    // 同步阻塞模拟首装卡顿冻结主线程2秒（墙钟已走2秒）。
+    sleep(const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    // 冻结间隙封顶1秒，3秒窗口还剩约1.6秒，不应已退出。
+    expect(expired, 0);
+    expect(auth.remainingSeconds.value, isNotNull);
   });
 
   test('TG深链优先：深链成功不走https，深链失败才兜底', () async {

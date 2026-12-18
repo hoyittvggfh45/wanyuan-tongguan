@@ -81,6 +81,38 @@ void main() {
       expect(AuthGate.instance.requireBoot().seed.length, 64);
     });
 
+    test('探针读不到/签名为空 → 暂时不可用重试，不按改包闪退', () async {
+      var calls = 0;
+      final decision = await AuthGate.instance.enforce(
+        probe: () async {
+          calls++;
+          return null;
+        },
+        android: true,
+      );
+      expect(decision.verdict, AuthVerdict.retryable);
+      expect(calls, 3);
+      AuthGate.instance.resetBootForTest();
+      final emptySig = await AuthGate.instance.enforce(
+        probe: () async => {'packageName': kAuthOfficialPackage, 'signature': ''},
+        android: true,
+      );
+      expect(emptySig.verdict, AuthVerdict.retryable);
+    });
+
+    test('探针先失败后成功 → 放行不闪退', () async {
+      var calls = 0;
+      final decision = await AuthGate.instance.enforce(
+        probe: () async {
+          calls++;
+          if (calls < 3) return null;
+          return {'packageName': kAuthOfficialPackage, 'signature': newSig};
+        },
+        android: true,
+      );
+      expect(decision.allowed, isTrue);
+    });
+
     test('旧钥（12.85/20261215 轮换钥）→ 核心已摘，解不开闪退', () async {
       expect((await run(selfSig: rotationSig)).verdict, AuthVerdict.tampered);
       AuthGate.instance.resetBootForTest();

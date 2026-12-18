@@ -275,6 +275,12 @@ class HardeningAssets {
   static final Map<String, Future<ByteData>> _cache =
       <String, Future<ByteData>>{};
 
+  /// 大容器解密串行队列（2026-12-18 149卡完闪退定根之三）：
+  /// 首装多处同时读大资产时多个隔离线程并行各复制一份
+  /// 11MB/8.4MB/4.6MB 明密文，卓易通容器内存吃紧可被系统
+  /// 杀进程表现为闪退。大解密排队逐个跑，峰值只一份。
+  static Future<void> _bigDecryptQueue = Future<void>.value();
+
   static Future<Uint8List?> _decryptMaybeIsolate(
     Uint8List encBytes,
     String path,
@@ -282,15 +288,23 @@ class HardeningAssets {
     if (encBytes.length < isolateDecryptThreshold) {
       return HmEnc.decrypt(encBytes, purpose: path);
     }
+    final previous = _bigDecryptQueue;
+    final gate = Completer<void>();
+    _bigDecryptQueue = gate.future;
     try {
-      return await compute(_decryptContainerJob, (
-        bytes: encBytes,
-        purpose: path,
-        key: HmEnc.masterKeySync(),
-      ));
-    } catch (_) {
-      // 隔离线程不可用（极端环境）：回落同步解，不挡装载。
-      return HmEnc.decrypt(encBytes, purpose: path);
+      await previous;
+      try {
+        return await compute(_decryptContainerJob, (
+          bytes: encBytes,
+          purpose: path,
+          key: HmEnc.masterKeySync(),
+        ));
+      } catch (_) {
+        // 隔离线程不可用（极端环境）：回落同步解，不挡装载。
+        return HmEnc.decrypt(encBytes, purpose: path);
+      }
+    } finally {
+      gate.complete();
     }
   }
 
@@ -302,7 +316,15 @@ class HardeningAssets {
       return _cache.putIfAbsent(path, () {
         final future = _loadBytes(path, rootBundle);
         // 失败不缓存：下次读重试，不把一次失败钉死整场会话。
-        unawaited(future.then<void>((_) {}, onError: (_) {
+        unawaited(future.then<void>((data) {
+          // 大资产明文不常驻（149闪退定根之三）：启动链读完
+          // 90秒后释放缓存，24MB明文不整场占内存；再读重解。
+          if (data.lengthInBytes >= isolateDecryptThreshold) {
+            Timer(const Duration(seconds: 90), () {
+              if (identical(_cache[path], future)) _cache.remove(path);
+            });
+          }
+        }, onError: (_) {
           _cache.remove(path);
         }));
         return future;
