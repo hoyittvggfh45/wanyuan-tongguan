@@ -104,6 +104,17 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   bool _loading = false;
   bool _loadingMore = false;
 
+  /// 后台静默刷新中（已有旧内容上屏时）：只在顶部挂一条小提示，
+  /// 不整页转圈。刷新失败 [_refreshError] 明示，旧内容保留。
+  bool _refreshing = false;
+  String? _refreshError;
+
+  /// 进程内网格快照：网格 State 被切站/切分类/页栈重排销毁后
+  /// 重建时，initState 同步种子旧内容第一帧即出，不等落盘读、
+  /// 不等取客户端（2026-12-18 点播每次打开重新加载定根）。
+  /// 键同落盘缓存键（区+站+分类+筛选）；无区名不记。
+  static final Map<String, SectionGridSnapshot> _memoryCache = {};
+
   /// 本次加载下一页是不是失败了：失败时哨兵停住不再自动重试，
   /// 底部改摆「加载失败，点我重试」，点后才继续。
   bool _loadMoreFailed = false;
@@ -310,12 +321,36 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         .catchError((_) {});
   }
 
+  /// 同步种子进程内快照：命中即旧内容第一帧上屏。18 门禁未开
+  /// 且站名成人时不种子（门禁判定在 _loadFirst 再复核一遍）。
+  void _seedFromMemory() {
+    final key = _sectionCacheKey;
+    if (key == null) return;
+    final snapshot = _memoryCache[key];
+    if (snapshot == null || snapshot.items.isEmpty) return;
+    final siteName =
+        SourceRegistry.instance.customById(widget.siteId)?.name ??
+        dramaSiteNameOrNull(widget.siteId) ??
+        '';
+    if (!MidnightGate.activated.value && MidnightGate.isAdultName(siteName)) {
+      return;
+    }
+    _items = snapshot.items;
+    _seenIds
+      ..clear()
+      ..addAll(snapshot.items.map((item) => item.id));
+    _page = 1;
+    _hasMore = snapshot.hasMore;
+    _loading = false;
+  }
+
   @override
   void initState() {
     super.initState();
     MidnightGate.activated.addListener(_onGateChanged);
     ContentFilterPreferences.instance.config.addListener(_onFilterChanged);
     unawaited(ContentFilterPreferences.instance.load());
+    _seedFromMemory();
     _loadFirst();
   }
 
@@ -340,6 +375,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _prefetchedForPage = 0;
       _filterGroups = [];
       _filters = {};
+      _items = [];
+      _seedFromMemory();
       _loadFirst();
     }
   }
@@ -401,6 +438,40 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
 
   Future<void> _loadFirst({bool keepItems = false, bool manual = false}) async {
     final gen = ++_loadGen;
+    // 缓存优先（2026-12-18 点播每次打开重新加载定根）：旧实现
+    // 先等 18 开关读盘 + 取客户端（冷启可等 120 秒）才读 24
+    // 小时缓存，期间整页转圈；过期缓存又整份丢掉真拉网络。
+    // 现顺序：先读落盘缓存（任意年龄）立即上屏，24 小时内
+    // 新鲜就不再拉网络只后台备客户端供翻页；过期 / 手动刷新
+    // 后台静默真拉，成功替换、失败保留旧内容明示。无缓存
+    // （首次）才整页加载态。
+    final cacheKey = _sectionCacheKey;
+    SectionGridSnapshot? cached;
+    if (cacheKey != null && _items.isEmpty) {
+      cached = await SectionRefreshGate.instance.staleGrid(cacheKey);
+      if (!mounted || gen != _loadGen) return;
+      if (cached != null && cached.items.isNotEmpty) {
+        _memoryCache[cacheKey] = cached;
+        setState(() {
+          _items = cached!.items;
+          _seenIds
+            ..clear()
+            ..addAll(cached.items.map((item) => item.id));
+          _page = 1;
+          _hasMore = cached.hasMore;
+          _loading = false;
+          _error = null;
+        });
+      }
+    } else if (cacheKey != null) {
+      cached = _memoryCache[cacheKey];
+    }
+    final cacheFresh =
+        cached != null &&
+        SectionRefreshGate.withinInterval(cached.savedAt, DateTime.now());
+    if (_items.isEmpty && !keepItems) {
+      setState(() => _loading = true);
+    }
     await MidnightGate.ensureLoaded();
     if (!mounted || gen != _loadGen) return;
     // 站名查不到回空，不拿首站名冒充（2026-12-18 复查：首站
@@ -412,6 +483,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (!MidnightGate.activated.value && MidnightGate.isAdultName(siteName)) {
       setState(() {
         _loading = false;
+        _refreshing = false;
         _error = null;
         _items = [];
         _gateBlocked = true;
@@ -423,6 +495,15 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (!mounted || gen != _loadGen) return;
     _client = client;
     if (client == null) {
+      // 有旧内容时客户端取不到不清空：保留旧内容明示刷新失败。
+      if (_items.isNotEmpty) {
+        setState(() {
+          _loading = false;
+          _refreshing = false;
+          _refreshError = '刷新失败，显示的是上次内容';
+        });
+        return;
+      }
       // 客户端为空多半是站点库没装上/登记行缺失（app 侧），
       // 把装载失败原因带上屏，别只剩一句「不可用」分不清
       // 是站的问题还是软件的问题。
@@ -439,9 +520,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       return;
     }
     setState(() {
-      _loading = !keepItems;
-      _error = null;
-      _errorIsTimeout = false;
       _gateBlocked = false;
       _loadMoreFailed = false;
       _prefetchedPage = null;
@@ -451,29 +529,39 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
           _haikuoOf(client)?.filterGroups(widget.categoryId) ??
           <XbpqFilterGroup>[];
     });
-    // 24 小时节流命中：直接出该站落盘缓存，不拉网络、不预取
-    // 下一页；手动刷新（manual）不进这里。缓存空 / 损坏 / 过期
-    // freshGrid 回 null，往下真加载兜底。
-    final cacheKey = manual ? null : _sectionCacheKey;
-    if (cacheKey != null) {
-      final cached = await SectionRefreshGate.instance.freshGrid(cacheKey);
-      if (!mounted || gen != _loadGen) return;
-      if (cached != null) {
-        setState(() {
-          _items = cached.items;
-          _seenIds
-            ..clear()
-            ..addAll(cached.items.map((item) => item.id));
-          _page = 1;
-          _hasMore = cached.hasMore;
-          _loading = false;
-        });
-        return;
-      }
+    // 24 小时内新鲜缓存：不出网络请求（2026-12-14 用户令），
+    // 客户端已备好供翻页/筛选；手动刷新不进这里。
+    if (!manual && cacheFresh && _items.isNotEmpty) {
+      setState(() {
+        _loading = false;
+        _refreshing = false;
+        _refreshError = null;
+        _error = null;
+      });
+      return;
     }
+    final hadItems = _items.isNotEmpty;
+    setState(() {
+      _loading = !hadItems && !keepItems;
+      _refreshing = hadItems;
+      if (!hadItems) {
+        _error = null;
+        _errorIsTimeout = false;
+      }
+    });
     try {
       final page = await _catalog(client, widget.categoryId, 1);
       if (!mounted || gen != _loadGen) return;
+      // 后台刷新回空不许把旧内容冲掉（站方瞬时空回包）：
+      // 有旧内容且新页空，保留旧内容明示。
+      if (page.items.isEmpty && hadItems) {
+        setState(() {
+          _loading = false;
+          _refreshing = false;
+          _refreshError = '刷新暂无新内容，显示的是上次内容';
+        });
+        return;
+      }
       setState(() {
         _items = page.items;
         _seenIds
@@ -482,12 +570,21 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         _page = 1;
         _hasMore = page.hasMore;
         _loading = false;
+        _refreshing = false;
+        _refreshError = null;
+        _error = null;
       });
       _autoSave(page.items);
       // 真加载成功落盘并（重新）计时：首次 / 满 24 小时 / 手动
-      // 刷新都走这里，空回包 saveGrid 内部不存。
+      // 刷新都走这里，空回包 saveGrid 内部不存。进程内快照
+      // 同步更新，网格重建第一帧即出。
       final saveKey = _sectionCacheKey;
-      if (saveKey != null) {
+      if (saveKey != null && page.items.isNotEmpty) {
+        _memoryCache[saveKey] = SectionGridSnapshot(
+          items: page.items,
+          hasMore: page.hasMore,
+          savedAt: DateTime.now(),
+        );
         unawaited(
           SectionRefreshGate.instance.saveGrid(
             saveKey,
@@ -501,8 +598,14 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _loading = false;
-        _error = _friendlyLoadError(e);
-        _errorIsTimeout = _isTimeoutError(e);
+        _refreshing = false;
+        if (hadItems) {
+          // 刷新失败保留旧内容明示，不整页报错。
+          _refreshError = '刷新失败，显示的是上次内容';
+        } else {
+          _error = _friendlyLoadError(e);
+          _errorIsTimeout = _isTimeoutError(e);
+        }
       });
     }
   }
@@ -572,9 +675,31 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     await _loadMore();
   }
 
+  /// 后台刷新状态小提示（有旧内容时）：刷新中 / 刷新失败保留
+  /// 旧内容，不整页转圈、不整页报错。
+  List<Widget> _refreshNoticeSlivers() {
+    if (_items.isEmpty) return const [];
+    final text = _refreshing
+        ? '正在后台刷新…'
+        : _refreshError;
+    if (text == null) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 8),
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+          ),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    // 整页转圈只给首次无缓存：有旧内容时后台刷新不挡屏。
+    if (_loading && _items.isEmpty) {
       return const SliverToBoxAdapter(child: HomeFeedLoading());
     }
     if (_gateBlocked) {
@@ -640,6 +765,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         slivers: [
           if (widget.showFilterBar && _filterGroups.isNotEmpty)
             SliverToBoxAdapter(child: _filterBar()),
+          ..._refreshNoticeSlivers(),
           ..._mixedSlivers(
             buildMixedBlocks(
               visibleItems,
@@ -658,6 +784,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       slivers: [
         if (widget.showFilterBar && _filterGroups.isNotEmpty)
           SliverToBoxAdapter(child: _filterBar()),
+        ..._refreshNoticeSlivers(),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           sliver: SliverGrid(

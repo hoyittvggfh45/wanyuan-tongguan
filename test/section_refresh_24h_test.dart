@@ -150,6 +150,40 @@ void main() {
     await reopened.close();
   });
 
+  test('过期缓存 stale 仍可读：先出旧内容后台刷新，不整页转圈', () async {
+    SectionRefreshGate.hiveReady = true;
+    var now = DateTime(2026, 12, 14, 7);
+    final gate = SectionRefreshGate(now: () => now);
+    final key = SectionRefreshGate.gridKey(
+      scope: 'film',
+      siteId: 'stale-site',
+      categoryId: 'movie',
+    );
+    await gate.saveGrid(key, const [
+      DramaSiteItem(id: 's1', title: '旧片', cover: ''),
+    ], hasMore: true);
+    await gate.saveCategories(
+      SectionRefreshGate.categoriesKey(scope: 'film', siteId: 'stale-site'),
+      const [DramaSiteCategory('movie', '电影')],
+    );
+    now = now.add(const Duration(days: 3));
+    // fresh 口径过期回 null（要真拉），stale 口径旧内容还在。
+    expect(await gate.freshGrid(key), isNull);
+    final stale = await gate.staleGrid(key);
+    expect(stale?.items.single.id, 's1');
+    expect(
+      SectionRefreshGate.withinInterval(stale!.savedAt, now),
+      isFalse,
+    );
+    final cateKey = SectionRefreshGate.categoriesKey(
+      scope: 'film',
+      siteId: 'stale-site',
+    );
+    expect(await gate.freshCategories(cateKey), isNull);
+    expect((await gate.staleCategories(cateKey))?.single.id, 'movie');
+    await gate.close();
+  });
+
   test('空结果不落盘：下次打开仍真加载重试', () async {
     SectionRefreshGate.hiveReady = true;
     final gate = SectionRefreshGate();

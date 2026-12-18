@@ -144,9 +144,21 @@ class SectionRefreshGate {
 
   /// 24 小时内的站点网格缓存；过期 / 空 / 损坏返回 null（真加载）。
   Future<SectionGridSnapshot?> freshGrid(String key) async {
+    final snapshot = await staleGrid(key);
+    if (snapshot == null || !withinInterval(snapshot.savedAt, _now())) {
+      return null;
+    }
+    return snapshot;
+  }
+
+  /// 任意年龄的站点网格缓存（stale-while-revalidate，2026-12-18
+  /// 点播每次打开重新加载定根）：过期缓存不再整份丢掉——先出
+  /// 旧内容，后台静默刷新，刷新失败保留旧内容。空 / 损坏仍
+  /// 返回 null。是否新鲜由调用方拿 savedAt 与 [withinInterval] 判。
+  Future<SectionGridSnapshot?> staleGrid(String key) async {
     final record = _record(await _ensureBox(), key);
     final savedAt = _savedAtOf(record);
-    if (!withinInterval(savedAt, _now())) return null;
+    if (savedAt == null) return null;
     final itemsRaw = record?['items'];
     if (itemsRaw is! List) return null;
     final items = <DramaSiteItem>[];
@@ -160,7 +172,7 @@ class SectionRefreshGate {
     return SectionGridSnapshot(
       items: items,
       hasMore: record?['hasMore'] == true,
-      savedAt: savedAt!,
+      savedAt: savedAt,
     );
   }
 
@@ -219,6 +231,17 @@ class SectionRefreshGate {
   Future<List<DramaSiteCategory>?> freshCategories(String key) async {
     final record = _record(await _ensureBox(), key);
     if (!withinInterval(_savedAtOf(record), _now())) return null;
+    return _categoriesOf(record);
+  }
+
+  /// 任意年龄的站点分类条缓存：冷启先拿旧分类定首分类，
+  /// 网格第一帧就按真实分类建（不再 'all' 建一次、分类到
+  /// 再换 key 重建一次整页转圈），后台再真拉更新。
+  Future<List<DramaSiteCategory>?> staleCategories(String key) async {
+    return _categoriesOf(_record(await _ensureBox(), key));
+  }
+
+  List<DramaSiteCategory>? _categoriesOf(Map<dynamic, dynamic>? record) {
     final raw = record?['categories'];
     if (raw is! List) return null;
     final categories = <DramaSiteCategory>[];

@@ -497,9 +497,26 @@ class _HomePageState extends ConsumerState<HomePage> {
       picked = null;
     }
     if (!mounted || generation != _filmSiteLoadGeneration) return;
+    // 冷启先拿落盘旧分类定首分类（任意年龄，2026-12-18 点播
+    // 每次打开重新加载定根）：网格第一帧就按真实分类建并命中
+    // 该分类缓存，不再先按伪分类 'all' 建一次、分类回来换
+    // key 重建一次整页转圈。切回本区同站同分类不重读不重置。
+    List<DramaSiteCategory>? staleCate;
+    if (picked != null && picked != _filmSiteId) {
+      staleCate = await SectionRefreshGate.instance.staleCategories(
+        SectionRefreshGate.categoriesKey(scope: 'film', siteId: picked),
+      );
+      if (!mounted || generation != _filmSiteLoadGeneration) return;
+    }
     setState(() {
       _filmSiteId = picked;
       _filmSiteLoading = false;
+      if (staleCate != null && staleCate.isNotEmpty) {
+        _filmCategories = staleCate;
+        _filmCategoriesSiteId = picked!;
+        final firstReal = staleCate.where((c) => c.id != 'all').firstOrNull;
+        _filmCategoryId = (firstReal ?? staleCate.first).id;
+      }
     });
     if (picked != null) _refreshFilmCategories(picked);
   }
@@ -973,24 +990,48 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 所以初始分类取第一个真实分类（非 'all'），取不到才回落 'all'。
   /// 换站后旧站的结果不落地（站号守）。
   Future<void> _refreshFilmCategories(String siteId) async {
-    if (_filmCategoriesSiteId == siteId && _filmCategories != null) return;
-    _filmCategoriesSiteId = siteId;
-    List<DramaSiteCategory>? categories;
-    if (allDramaSites.any((site) => site.id == siteId)) {
+    if (_filmCategoriesSiteId == siteId && _filmCategories != null) {
+      // 已有分类（含落盘旧分类种子）：只在过期时后台真拉更新，
+      // 不重置当前分类，网格 key 不变不重建不重载。
+      final cateKey = SectionRefreshGate.categoriesKey(
+        scope: 'film',
+        siteId: siteId,
+      );
+      if (await SectionRefreshGate.instance.isFresh(cateKey)) return;
+      if (!mounted || _filmSiteId != siteId) return;
+      // 过期走下面真拉，但保留当前分类与旧分类条上屏。
+    } else {
+      _filmCategoriesSiteId = siteId;
+    }
+    List<DramaSiteCategory>? categories = _filmCategories;
+    if (categories == null && allDramaSites.any((site) => site.id == siteId)) {
       categories = dramaSiteById(siteId).categories;
     }
-    // 分类条按站 24 小时缓存（2026-12-14 用户令）：命中直接用
-    // 落盘分类，不现拉；没命中真拉后落盘重新计时。
+    // 分类条按站 24 小时缓存（2026-12-14 用户令）：新鲜命中
+    // 直接用不现拉；过期先出旧分类，后台真拉成功再换。
     final cateKey = SectionRefreshGate.categoriesKey(
       scope: 'film',
       siteId: siteId,
     );
-    final cachedCate = await SectionRefreshGate.instance.freshCategories(
+    final freshCate = await SectionRefreshGate.instance.freshCategories(
       cateKey,
     );
-    if (cachedCate != null) {
-      categories = cachedCate;
+    if (freshCate != null) {
+      categories = freshCate;
     } else {
+      categories ??= await SectionRefreshGate.instance.staleCategories(cateKey);
+      if (categories != null && mounted && _filmSiteId == siteId) {
+        final usable = categories.where((c) => c.id.isNotEmpty).toList();
+        if (usable.isNotEmpty && _filmCategories == null) {
+          setState(() {
+            _filmCategories = usable;
+            if (!usable.any((c) => c.id == _filmCategoryId)) {
+              final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
+              _filmCategoryId = (firstReal ?? usable.first).id;
+            }
+          });
+        }
+      }
       try {
         final client =
             dramaSiteContentClient(siteId) ??
@@ -1015,10 +1056,15 @@ class _HomePageState extends ConsumerState<HomePage> {
     final usable = (categories ?? const <DramaSiteCategory>[])
         .where((c) => c.id.isNotEmpty)
         .toList();
-    final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
+    if (usable.isEmpty) return;
     setState(() {
-      _filmCategories = usable.isEmpty ? null : usable;
-      _filmCategoryId = usable.isEmpty ? 'all' : (firstReal ?? usable.first).id;
+      _filmCategories = usable;
+      // 当前分类还在新表里就不动：后台刷新不许把用户停在的
+      // 分类重置回首分类、网格换 key 整页重载。
+      if (!usable.any((c) => c.id == _filmCategoryId)) {
+        final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
+        _filmCategoryId = (firstReal ?? usable.first).id;
+      }
     });
   }
 

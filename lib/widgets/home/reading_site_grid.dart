@@ -117,10 +117,39 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
   );
 
   Future<void> _loadFirst({bool manual = false}) async {
+    // 缓存优先（同点播网格口径）：先出任意年龄落盘缓存，
+    // 24 小时内新鲜不拉网络，过期后台真拉、失败保留旧内容；
+    // 首次无缓存才整页加载态。
+    SectionGridSnapshot? cached;
+    if (_items.isEmpty) {
+      cached = await SectionRefreshGate.instance.staleGrid(_sectionCacheKey);
+      if (!mounted) return;
+      if (cached != null && cached.items.isNotEmpty) {
+        _seenIds
+          ..clear()
+          ..addAll(cached.items.map((item) => item.id));
+        setState(() {
+          _items = cached!.items;
+          _page = 1;
+          _hasMore = cached.hasMore;
+          _loading = false;
+          _error = null;
+        });
+        if (!manual &&
+            SectionRefreshGate.withinInterval(
+              cached.savedAt,
+              DateTime.now(),
+            )) {
+          return;
+        }
+      }
+    }
     setState(() {
-      _loading = true;
-      _error = null;
-      _errorIsTimeout = false;
+      _loading = _items.isEmpty;
+      if (_items.isEmpty) {
+        _error = null;
+        _errorIsTimeout = false;
+      }
       _loadMoreFailed = false;
     });
     try {
@@ -128,10 +157,11 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       if (!mounted) return;
       if (client == null) {
         setState(() {
-          _items = [];
-          _hasMore = false;
+          if (_items.isEmpty) {
+            _hasMore = false;
+            _error = '该站源当前不可用';
+          }
           _loading = false;
-          _error = '该站源当前不可用';
         });
         return;
       }
@@ -150,30 +180,14 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
         });
         return;
       }
-      // 24 小时节流命中直接出缓存不拉网络；手动重试不进这里；
-      // 缓存空 / 损坏 / 过期回 null 往下真加载兜底。
-      if (!manual) {
-        final cached = await SectionRefreshGate.instance.freshGrid(
-          _sectionCacheKey,
-        );
-        if (!mounted) return;
-        if (cached != null) {
-          _seenIds
-            ..clear()
-            ..addAll(cached.items.map((item) => item.id));
-          setState(() {
-            _items = cached.items;
-            _page = 1;
-            _hasMore = cached.hasMore;
-            _loading = false;
-          });
-          return;
-        }
-      }
       final page = await client
           .catalog(widget.categoryId, 1)
           .timeout(const Duration(seconds: 45));
       if (!mounted) return;
+      if (page.items.isEmpty && _items.isNotEmpty) {
+        setState(() => _loading = false);
+        return;
+      }
       _seenIds
         ..clear()
         ..addAll(page.items.map((item) => item.id));
@@ -195,14 +209,16 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '加载超时';
-        _errorIsTimeout = true;
+        if (_items.isEmpty) {
+          _error = '加载超时';
+          _errorIsTimeout = true;
+        }
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.toString();
+        if (_items.isEmpty) _error = e.toString();
       });
     }
   }
@@ -329,7 +345,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_loading && _items.isEmpty) {
       return const SliverToBoxAdapter(child: HomeFeedLoading());
     }
     if (_searchOnly && _items.isEmpty) {
