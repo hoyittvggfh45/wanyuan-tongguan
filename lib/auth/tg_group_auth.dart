@@ -626,6 +626,23 @@ class TgGroupAuth {
   Future<String> deviceSecretHash() async =>
       deviceSecretHash16(await deviceSecret());
 
+  /// 存量随机 device_id 迁移到稳定设备 ID（2026-12-18 用户
+  /// 报卸载重装不能自动激活定根：稳定 ID 只给新装派生，
+  /// 存量绑定还挂在随机 ID 上，卸载后新装派生稳定 ID 与
+  /// 服务端记录对不上，/check 恒 unbound）。已绑定旧 ID
+  /// 联网复查时带上稳定 ID+密钥 hash，服务端验旧绑定后
+  /// 把绑定迁到稳定 ID，下次卸载重装同签名自动认回。
+  Future<Map<String, String>> _stableMigrationFields() async {
+    final stable = await _stableDeviceIdentity();
+    if (stable == null) return const {};
+    final stableId = stableDeviceIdFromKeyHash(stable['keyHash']!);
+    if (stableId == await deviceId()) return const {};
+    return {
+      'stable_device_id': stableId,
+      'stable_secret_hash': deviceSecretHash16(stable['seed']!),
+    };
+  }
+
   String? _deviceName;
 
   /// 本机设备名（厂商+型号）：走既有 fqapp/reader 通道 deviceInfo，
@@ -1188,6 +1205,7 @@ class TgGroupAuth {
         // 存量绑定首次登记设备密钥时作持有证明（服务端验签）。
         if (storedCredential != null && storedCredential.isNotEmpty)
           'credential': storedCredential,
+        ...await _stableMigrationFields(),
         if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
       },
       continueReasons: const {
@@ -1290,6 +1308,20 @@ class TgGroupAuth {
     if (key.length != 32) {
       _lastUnlockFailReason = 'malformed';
       return false;
+    }
+    // 服务端把绑定迁到稳定设备 ID：先认领新身份再验凭证
+    // （凭证绑的是稳定 ID），落盘后重装自动认回。
+    final migratedId = '${res['migrated_device_id'] ?? ''}';
+    if (migratedId.isNotEmpty && migratedId != await deviceId()) {
+      final stable = await _stableDeviceIdentity();
+      if (stable != null &&
+          stableDeviceIdFromKeyHash(stable['keyHash']!) == migratedId) {
+        final prefs0 = await SharedPreferences.getInstance();
+        await prefs0.setString(_kDeviceId, migratedId);
+        await prefs0.setString(_kDeviceSecret, stable['seed']!);
+        _deviceId = migratedId;
+        _deviceSecret = stable['seed']!;
+      }
     }
     final payload = _validateCredential(cred, key, await deviceId());
     if (payload == null) return false;

@@ -183,11 +183,12 @@ test('注册 ID 全链：私聊要 ID→软件 claim 绑定→凭证验签带 ke
     new TextEncoder().encode(bodyB64));
   assert.equal(ok, true);
 
-  // 激活码一一绑定（2026-12-18）：同一 ID 绑别的设备拒绝
-  // 明示 already_bound，一号一码一设备，多设备激活不放行。
+  // 激活码持码激活（2026-12-18 用户令手动旧ID必须能绑定）：
+  // 设备标识变了持同一 ID 激活本机顶旧记录，一号一设备不变。
   const replay = await (await handleRequest(req('/bind/claim',
     { device_id: 'device-9999999999999999', reg_id: regId }), env, deps)).json();
-  assert.equal(replay.reason, 'already_bound');
+  assert.equal(replay.in_group, true);
+  assert.equal(await env.TG_AUTH.get(`device:${device}`), null);
   assert.equal(claim.activation_id, regId);
 
   // 同设备超时重试幂等补发（响应丢失不报无效）。
@@ -285,13 +286,13 @@ test('一号一设备：新绑顶旧绑', async () => {
       { device_id: device, reg_id: code }), env, deps)).json();
   };
   await claimAs('device-aaaaaaaaaaaaaaaa');
-  // 同一激活码激活第二台设备：拒绝，旧绑定不动。
+  // 同一激活码持码激活新设备标识（卸载重装同机标识变了）：
+  // 激活本机顶旧记录，一号一设备不变（2026-12-18 用户令
+  // 手动复制卸载前旧ID必须能绑定，取代 already_bound 拒绝）。
   const second = await claimAs('device-bbbbbbbbbbbbbbbb');
-  assert.equal(second.reason, 'already_bound');
-  assert.notEqual(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
-  // 换设备重绑发新码 claim：新绑顶旧绑，旧设备记录清掉。
-  await claimAs('device-bbbbbbbbbbbbbbbb', 'BCDEFGHJKM');
+  assert.equal(second.in_group, true);
   assert.equal(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
+  await claimAs('device-bbbbbbbbbbbbbbbb', 'BCDEFGHJKM');
   assert.notEqual(await env.TG_AUTH.get('device:device-bbbbbbbbbbbbbbbb'), null);
   // 同设备重装填同一激活码不限次激活。
   const again = await (await handleRequest(req('/bind/claim',
@@ -2558,4 +2559,63 @@ test('设备密钥存量登记：带有效凭证首次 check 登记，抢登被�
     device_id: device, device_secret: 'a'.repeat(48),
   }), env, deps)).json();
   assert.equal(forged.reason, 'bad_device_secret');
+});
+
+test('存量随机ID迁移稳定ID：check带稳定ID迁绑定重装认回', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch(), now };
+  const oldDevice = 'randomlegacydevice0001';
+  const stableDevice = 'hm0123456789abcdef0123456789ab';
+  const secret = 'c'.repeat(48);
+  env.TG_AUTH.map.set(`device:${oldDevice}`, JSON.stringify({
+    tg_id: 42, bound_at: 1_600_000_000, last_seen: 1_600_000_000,
+    secret_hash: await deviceSecretHash(secret),
+  }));
+  env.TG_AUTH.map.set('tg:42', JSON.stringify({
+    device_id: oldDevice, bound_at: 1_600_000_000,
+    last_seen: 1_600_000_000, device_name: '',
+  }));
+  const stableHash = '0123456789abcdef';
+  const res = await (await handleRequest(req('/check', {
+    device_id: oldDevice, device_secret: secret,
+    stable_device_id: stableDevice, stable_secret_hash: stableHash,
+  }), env, deps)).json();
+  assert.equal(res.in_group, true);
+  assert.equal(res.migrated_device_id, stableDevice);
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('tg:42')).device_id,
+    stableDevice);
+  assert.equal(env.TG_AUTH.map.has(`device:${oldDevice}`), false);
+  assert.equal(JSON.parse(
+    env.TG_AUTH.map.get(`device:${stableDevice}`)).secret_hash,
+    stableHash);
+  assert.ok(res.activation_id);
+});
+
+test('手动旧ID重装激活：设备标识变了持码激活本机顶旧记录', async () => {
+  const { env } = await makeEnv();
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch(), now };
+  env.TG_AUTH.map.set('act:ABCD234567', JSON.stringify({
+    tg_id: 42, device_id: 'olddevicebeforeuninstall1',
+  }));
+  env.TG_AUTH.map.set('actof:42', 'ABCD234567');
+  env.TG_AUTH.map.set('tg:42', JSON.stringify({
+    device_id: 'olddevicebeforeuninstall1', bound_at: 1_600_000_000,
+    last_seen: 1_600_000_000, device_name: '',
+  }));
+  env.TG_AUTH.map.set('device:olddevicebeforeuninstall1',
+    JSON.stringify({ tg_id: 42, bound_at: 1_600_000_000 }));
+  const res = await (await handleRequest(req('/bind/claim', {
+    device_id: 'hmnewstabledevice000000000001',
+    device_secret: 'd'.repeat(48), reg_id: 'abcd-234567',
+  }), env, deps)).json();
+  assert.equal(res.in_group, true);
+  assert.equal(res.activation_id, 'ABCD234567');
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('tg:42')).device_id,
+    'hmnewstabledevice000000000001');
+  assert.equal(
+    env.TG_AUTH.map.has('device:olddevicebeforeuninstall1'), false);
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('act:ABCD234567'))
+    .device_id, 'hmnewstabledevice000000000001');
 });

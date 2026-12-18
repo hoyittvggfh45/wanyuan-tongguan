@@ -4656,20 +4656,17 @@ async function handleRequestInner(request, env, deps = {}) {
     if (!/^[A-Z2-9]{10}$/.test(regId)) {
       return json({ in_group: false, reason: 'bad_format' });
     }
-    // 激活码重装激活（Windows 密匙口径）：ID 已绑定本设备时
-    // 不限重装次数直接激活，不消费不作废；绑的是别的设备
-    // 拒绝明示 already_bound，换设备走面板二次确认重绑。
+    // 激活码重装激活（Windows 密匙口径，2026-12-18 用户
+    // 报手动复制卸载前旧ID也不能绑定定根：旧ID绑的是卸载
+    // 前旧设备标识，卸载重装/换签名后新装标识已变，旧口径
+    // 按 boundDevice 严格相等恒 already_bound，同机也激活
+    // 不了）。持码即激活本机并顶掉旧设备记录（一号一设备
+    // 不变，旧设备凭证不能再续期），不限重装次数。
     const actRaw = await safeGet(env, `act:${regId}`);
     if (actRaw) {
       let act = null;
       try { act = JSON.parse(actRaw); } catch (_) {}
       if (act?.tg_id) {
-        const bound = await boundRecord(env, act.tg_id);
-        const boundDevice = bound?.device_id || act.device_id;
-        if (boundDevice !== body.device_id) {
-          return json({ in_group: false, reason: 'already_bound',
-            tg_id: act.tg_id });
-        }
         const member = await checkMember(env, act.tg_id, fetchImpl);
         if (!member.ok) return json({ in_group: false, reason: 'lookup_failed' });
         if (!member.inGroup) {
@@ -4679,6 +4676,7 @@ async function handleRequestInner(request, env, deps = {}) {
           now, body.device_name,
           await deviceSecretHash(body.device_secret));
         if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
+        await adoptActivationId(env, act.tg_id, body.device_id, regId);
         const unlock = await issueUnlock(env, body.device_id, act.tg_id,
           now, fetchImpl);
         return json(await withCheckin(env,
@@ -4693,7 +4691,7 @@ async function handleRequestInner(request, env, deps = {}) {
       const doneRaw = await safeGet(env, `regdone:${regId}`);
       if (doneRaw) {
         const done = JSON.parse(doneRaw);
-        if (done.device_id === body.device_id) {
+        if (done.tg_id) { // 旧ID持码激活本机顶旧记录（同上）
           const member = await checkMember(env, done.tg_id, fetchImpl);
           if (!member.ok) return json({ in_group: false, reason: 'lookup_failed' });
           if (!member.inGroup) {
@@ -4835,6 +4833,26 @@ async function handleRequestInner(request, env, deps = {}) {
         }));
       }
     } catch (_) {}
+    // 存量随机 device_id 迁移到稳定设备 ID（2026-12-18
+    // 卸载重装不能自动激活定根）：旧绑定已验密钥+在群，
+    // 壳带稳定 ID 来就把绑定迁过去并按稳定 ID 发凭证，
+    // 下次卸载重装同签名派生同一稳定 ID 自动认回激活。
+    if (validDeviceId(body.stable_device_id) &&
+        body.stable_device_id !== body.device_id &&
+        validSecretHash(body.stable_secret_hash)) {
+      const wrote = await bindDevice(env, body.stable_device_id,
+        tg_id, now, body.device_name, body.stable_secret_hash);
+      if (wrote) {
+        const migAct = await ensureActivationId(env, tg_id,
+          body.stable_device_id);
+        return json(await withCheckin(env,
+          { ...(await issueUnlock(env, body.stable_device_id,
+              tg_id, now, fetchImpl)),
+            migrated_device_id: body.stable_device_id,
+            ...(migAct ? { activation_id: migAct } : {}) },
+          tg_id, now, fetchImpl));
+      }
+    }
     const actId = rec.activation_id ||
       await ensureActivationId(env, tg_id, body.device_id);
     return json(await withCheckin(env,
@@ -5047,6 +5065,8 @@ async function handleRequestInner(request, env, deps = {}) {
       bound_source: bound ? resolved.source
         : (autoBind?.ok ? 'auto' : null),
       auto_bound: autoBind?.ok === true,
+      bound_this_device: !!body.device_id &&
+        (bound?.device_id === body.device_id || autoBind?.ok === true),
       auto_reason: autoBind && !autoBind.ok ? autoBind.error : null,
       device: bound ? {
         name: bound.device_name || '',
@@ -6253,9 +6273,16 @@ export const PANEL_HTML = `<!DOCTYPE html>
       });
       document.getElementById('claim-btn').classList.add('hide');
       document.getElementById('rebind-btn').classList.remove('hide');
-      document.getElementById('reg-hint').textContent =
-        '注册是一次性的，已绑定不用重复注册。换手机/重装点「换设备重新绑定」，旧设备凭证作废。';
-      document.getElementById('reg-id').textContent = '已绑定';
+      if (deviceId && d.bound_this_device === false) {
+        document.getElementById('reg-hint').textContent =
+          '账号已绑定旧设备记录，本机还没激活（卸载重装/换签名后设备标识变了）：点下面「激活本机」确认后自动绑定本机并回软件解锁，旧记录作废。';
+        document.getElementById('reg-id').textContent = '本机未激活';
+        document.getElementById('rebind-btn').textContent = '激活本机（重装自动认回）';
+      } else {
+        document.getElementById('reg-hint').textContent =
+          '注册是一次性的，已绑定不用重复注册。换手机/重装点「换设备重新绑定」，旧设备凭证作废。';
+        document.getElementById('reg-id').textContent = '已绑定';
+      }
     } else if (d.auto_reg && d.auto_reg.ok) {
       regId = d.auto_reg.reg_id;
       document.getElementById('reg-id').textContent = regId;

@@ -472,7 +472,7 @@ void main() {
     expect(auth.state.value, TgAuthState.unlocked);
   });
 
-  testWidgets('验证页不轮询：面板绑好回软件点重新检查解锁', (tester) async {
+  testWidgets('验证页限次轮询：面板绑好自动解锁不循环', (tester) async {
     final device = await auth.deviceId();
     var bound = false;
     var checks = 0;
@@ -490,11 +490,8 @@ void main() {
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: (_) async => true)),
     );
     expect(find.text('还没绑定，内置源已锁定'), findsOneWidget);
-    bound = true; // 用户去面板绑好回来，手动点重新检查。
+    bound = true; // 面板绑好，限次轮询自动认回解锁。
     await tester.pump(const Duration(seconds: 6));
-    expect(auth.state.value, TgAuthState.unbound); // 不轮询不循环
-    await tester.drag(find.byType(ListView), const Offset(0, -600)); await tester.pump();
-    await tester.tap(find.text('重新检查验证状态'));
     await tester.pump();
     await tester.pump();
     expect(checks, greaterThanOrEqualTo(1));
@@ -503,7 +500,11 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('打开软件不自动跳TG：手动复制ID绑定优先，备选自己点才跳', (tester) async {
+  testWidgets('打开软件自动注册跳面板一次：手动复制ID兜底保留', (tester) async {
+    TgGroupAuthPage.resetAutoLaunchForTest();
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     auth.debugPostOverride = (path, body) async => {
       'in_group': false,
       'reason': 'unbound',
@@ -518,15 +519,12 @@ void main() {
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
     );
     await tester.pump();
-    await tester.pump();
-    expect(launched, isEmpty); // 打开不自动循环跳转
-    expect(find.text('打开面板复制鉴权 ID'), findsOneWidget);
-    await tester.tap(find.text('打开面板复制鉴权 ID'));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pump();
     await tester.pump();
-    expect(launched, hasLength(1));
-    expect(launched.single.queryParameters['start'], 'panel');
-    expect(find.textContaining('复制注册 ID'), findsWidgets);
+    expect(launched, hasLength(1)); // 自动注册只跳一次不循环
+    expect(find.text('手动兜底：打开面板复制鉴权 ID'), findsOneWidget);
+    expect(find.textContaining('手动兜底'), findsWidgets);
     await tester.drag(find.byType(ListView), const Offset(0, -600)); await tester.pump();
     expect(find.text('粘贴 ID'), findsOneWidget);
     expect(find.text('验证绑定'), findsOneWidget);

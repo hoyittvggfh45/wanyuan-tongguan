@@ -31,10 +31,9 @@ Future<bool> launchTelegramUri(
   return false;
 }
 
-/// TG 鉴权绑定页（2026-12-18 用户令改手动）：自动绑定循环
-/// 闪退，打开软件不再自动跳 Telegram、不再轮询自动绑定；
-/// 用户在机器人面板复制鉴权 ID，回本页粘贴手动绑定激活，
-/// 服务端按设备 ID 一一校验。自动注册只保留手动点选入口。
+/// TG 鉴权绑定页（2026-12-18 用户令）：打开自动注册、
+/// 卸载重装同设备自动激活；自动跳每进程只一次+限次轮询
+/// 防循环闪退，手动复制 ID 保留兜底，失败明示。
 ///
 /// 分步说明 + 注册 ID 输入框 + 2 分钟退出倒计时明示。未验证通过时
 /// 倒计时走完 App 直接退出，验证通过倒计时消失。
@@ -46,10 +45,11 @@ class TgGroupAuthPage extends StatefulWidget {
   @visibleForTesting
   final Future<bool> Function(Uri uri)? launchUriOverride;
 
-  /// 旧自动跳已取消（手动绑定定版），保留空重置兼容单测。
+  static bool _autoLaunchedThisProcess = false;
 
   @visibleForTesting
-  static void resetAutoLaunchForTest() {}
+  static void resetAutoLaunchForTest() =>
+      _autoLaunchedThisProcess = false;
 
   @override
   State<TgGroupAuthPage> createState() => _TgGroupAuthPageState();
@@ -71,6 +71,8 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   /// 已跳出到 TG/浏览器等回前台：切后台时暂停退出倒计时，
   /// 回前台续走+立即复查，不因注册耗时误退黑屏。
   bool _externalJumpPending = false;
+  Timer? _pollTimer;
+  int _pollCount = 0;
 
   @override
   void initState() {
@@ -85,7 +87,57 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
     }
     TgGroupAuth.instance.activationId.addListener(_fillActivationId);
     TgGroupAuth.instance.lastBindMessage.addListener(_showBindMessage);
-    // 手动绑定定版：打开鉴权页不自动跳 TG、不轮询，防循环闪退。
+    // 打开自动注册/自动激活：先联网认绑定（重装同设备
+    // /check 自动认回解锁），没认回才自动跳面板一次，
+    // 限次轮询等绑定结果；失败停轮询明示手动兜底，
+    // 不循环跳转不闪退。
+    unawaited(_autoActivateOnOpen());
+  }
+
+  Future<void> _autoActivateOnOpen() async {
+    final before = TgGroupAuth.instance.state.value;
+    if (before == TgAuthState.unlocked ||
+        before == TgAuthState.dormant) {
+      return;
+    }
+    await TgGroupAuth.instance.checkNow();
+    if (!mounted) return;
+    final st = TgGroupAuth.instance.state.value;
+    if (st == TgAuthState.unlocked || st == TgAuthState.dormant) return;
+    _startBoundedPoll();
+    if (TgGroupAuthPage._autoLaunchedThisProcess) {
+      setState(() => _hint =
+          '自动注册没完成：点「一键自动注册」重试，或手动复制 ID 粘贴绑定。');
+      return;
+    }
+    TgGroupAuthPage._autoLaunchedThisProcess = true;
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (!mounted ||
+        TgGroupAuth.instance.state.value == TgAuthState.unlocked) {
+      return;
+    }
+    await _autoRegister();
+  }
+
+  void _startBoundedPoll() {
+    _pollTimer?.cancel();
+    _pollCount = 0;
+    _pollTimer = Timer.periodic(const Duration(seconds: 5), (t) async {
+      _pollCount++;
+      await TgGroupAuth.instance.checkNow();
+      if (!mounted ||
+          TgGroupAuth.instance.state.value == TgAuthState.unlocked ||
+          _pollCount >= 36) {
+        t.cancel();
+        if (mounted &&
+            TgGroupAuth.instance.state.value != TgAuthState.unlocked &&
+            _pollCount >= 36) {
+          setState(() => _hint =
+              '自动激活等待超时：确认面板已绑定/已点激活本机后点重新检查，'
+              '或手动复制 ID 粘贴绑定。');
+        }
+      }
+    });
   }
 
   @override
@@ -93,6 +145,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
     WidgetsBinding.instance.removeObserver(this);
     TgGroupAuth.instance.activationId.removeListener(_fillActivationId);
     TgGroupAuth.instance.lastBindMessage.removeListener(_showBindMessage);
+    _pollTimer?.cancel();
     _regIdController.dispose();
     super.dispose();
   }
@@ -330,14 +383,13 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
               ),
               const SizedBox(height: 16),
               Text(
-                '手动绑定说明（一次即可，不自动跳转）：\n'
-                '① 点下面「打开面板复制鉴权 ID」，在机器人面板点'
-                '「复制注册 ID」；\n'
-                '② 切回软件点「粘贴 ID」，再点「验证绑定」激活本机。'
-                '鉴权 ID 与本机设备 ID 一一绑定，同设备重装填同一 ID '
-                '即可激活，别的设备填同一 ID 会明示已绑定其他设备。\n'
-                '自动绑定只作备选，须自己点下面备选按钮，不会打开软件'
-                '自动循环跳转。\n\n'
+                '自动注册/自动激活（打开软件自动进行）：\n'
+                '① 重装同设备打开即自动认回旧 ID 激活解锁；\n'
+                '② 没认回会自动打开机器人面板绑定，绑好切回软件'
+                '自动解锁；面板提示本机未激活时点「激活本机」。\n'
+                '自动没通再手动兜底：面板复制鉴权 ID 回本页粘贴验证。'
+                '鉴权 ID 与本机设备 ID 一一绑定，别的设备填同一 ID '
+                '会明示已绑定其他设备。\n\n'
                 '之后每次启动自动查在不在鸿蒙群：在群正常用，'
                 '退鸿蒙群内置源锁死；凭证 24 小时过期，过期联网自动续期，'
                 '没续上同样 2 分钟后退出。',
@@ -373,7 +425,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _busy || !auth.enforced ? null : _openPanelForCopy,
-                child: const Text('打开面板复制鉴权 ID'),
+                child: const Text('手动兜底：打开面板复制鉴权 ID'),
               ),
               const SizedBox(height: 8),
               OutlinedButton(onPressed: _openGroup, child: const Text('进鸿蒙群')),
@@ -429,7 +481,7 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                 child: Text(
                   _launching
                       ? '正在打开 Telegram…'
-                      : '备选：一键自动注册（自己点才跳）',
+                      : '一键自动注册',
                 ),
               ),
               if (state == TgAuthState.unlocked) ...[
