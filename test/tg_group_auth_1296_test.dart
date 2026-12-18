@@ -472,7 +472,7 @@ void main() {
     expect(auth.state.value, TgAuthState.unlocked);
   });
 
-  testWidgets('验证页自动轮询认绑定：面板绑好不用手点自动解锁', (tester) async {
+  testWidgets('验证页不轮询：面板绑好回软件点重新检查解锁', (tester) async {
     final device = await auth.deviceId();
     var bound = false;
     var checks = 0;
@@ -483,20 +483,27 @@ void main() {
           : {'in_group': false, 'reason': 'unbound'};
     };
     auth.state.value = TgAuthState.unbound;
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: (_) async => true)),
     );
     expect(find.text('还没绑定，内置源已锁定'), findsOneWidget);
-    bound = true; // 用户去面板绑好回来，不点任何按钮。
+    bound = true; // 用户去面板绑好回来，手动点重新检查。
     await tester.pump(const Duration(seconds: 6));
+    expect(auth.state.value, TgAuthState.unbound); // 不轮询不循环
+    await tester.drag(find.byType(ListView), const Offset(0, -600)); await tester.pump();
+    await tester.tap(find.text('重新检查验证状态'));
+    await tester.pump();
     await tester.pump();
     expect(checks, greaterThanOrEqualTo(1));
     expect(auth.state.value, TgAuthState.unlocked);
+    await tester.pump(const Duration(seconds: 2));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('打开软件自动注册：未绑定自动带 device_id 跳机器人面板，每进程只跳一次', (tester) async {
-    final device = await auth.deviceId();
+  testWidgets('打开软件不自动跳TG：手动复制ID绑定优先，备选自己点才跳', (tester) async {
     auth.debugPostOverride = (path, body) async => {
       'in_group': false,
       'reason': 'unbound',
@@ -507,68 +514,22 @@ void main() {
       launched.add(uri);
       return true;
     }
-
     await tester.pumpWidget(
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
     );
     await tester.pump();
     await tester.pump();
-    // 没点任何按钮就自动跳了，且带本机 device_id 进机器人面板。
-    expect(launched, hasLength(1));
-    // tg:// 深链直达 TG app，不走浏览器抢 https://t.me。
-    expect(launched.single.scheme, 'tg');
-    expect(launched.single.host, 'resolve');
-    // 深链带 device_id + 设备密钥 hash16（只带 hash 不带密钥）。
-    final start = launched.single.queryParameters['start'] ?? '';
-    expect(start, startsWith('dev_${device}_'));
-    expect(start.split('_').last, matches(RegExp(r'^[0-9a-f]{16}$')));
-    expect(start.contains(await auth.deviceSecret()), isFalse);
-    expect(find.textContaining('个人版'), findsNothing);
-    // 鉴权页重建（状态反复/重挂）不重复自动跳 TG。
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(
-      MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
-    );
+    expect(launched, isEmpty); // 打开不自动循环跳转
+    expect(find.text('打开面板复制鉴权 ID'), findsOneWidget);
+    await tester.tap(find.text('打开面板复制鉴权 ID'));
     await tester.pump();
     await tester.pump();
     expect(launched, hasLength(1));
-    // 手动按钮保留：用户自己点照常能跳。
-await tester.tap(find.text('一键自动注册（不用填 ID）'));
-    await tester.pump();
-    await tester.pump();
-    expect(launched, hasLength(2));
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('自动跳 TG 失败：不重试自动跳，手动按钮与注册 ID 兜底保留', (tester) async {
-    auth.debugPostOverride = (path, body) async => {
-      'in_group': false,
-      'reason': 'unbound',
-    };
-    auth.state.value = TgAuthState.unbound;
-    var attempts = 0;
-    var succeed = false;
-    Future<bool> fakeLaunch(Uri uri) async {
-      attempts++;
-      return succeed;
-    }
-
-    await tester.pumpWidget(
-      MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(attempts, 2); // tg:// 深链失败后 https 兜底也失败
-    expect(find.textContaining('自动打开 Telegram 没成功'), findsOneWidget);
-    expect(find.text('一键自动注册（不用填 ID）'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget); // 手动注册 ID 兜底
-    // 手动再点能重试，成功后进入等待自动绑定。
-    succeed = true;
-    await tester.tap(find.text('一键自动注册（不用填 ID）'));
-    await tester.pump();
-    await tester.pump();
-    expect(attempts, 3);
-    expect(find.textContaining('已打开 Telegram'), findsOneWidget);
+    expect(launched.single.queryParameters['start'], 'panel');
+    expect(find.textContaining('复制注册 ID'), findsWidgets);
+    await tester.drag(find.byType(ListView), const Offset(0, -600)); await tester.pump();
+    expect(find.text('粘贴 ID'), findsOneWidget);
+    expect(find.text('验证绑定'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
