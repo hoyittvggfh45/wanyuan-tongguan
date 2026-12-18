@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:typed_data';
+
+import 'package:fqapp/security/hardening.dart';
 import 'package:fqapp/services/hot_update.dart';
 
 class _FakeGateway implements HotUpdateGateway {
@@ -25,10 +28,14 @@ class _FakeGateway implements HotUpdateGateway {
   }
 
   @override
-  Future<void> download({void Function(int, int)? onProgress}) async {
+  Future<void> download({
+    void Function(int, int)? onProgress,
+    void Function(String)? onInstalling,
+  }) async {
     downloads++;
+    onProgress?.call(100, 100);
+    onInstalling?.call('正在安装补丁（解密校验中）…');
     downloaded = true;
-    onProgress?.call(50, 100);
   }
 
   @override
@@ -187,6 +194,18 @@ void main() {
     // 测试机非 Android，重启桥回 false，但弹窗已走完立即重启选择。
     expect(await third, isFalse);
     expect(find.text('热更新已自动下载'), findsNothing);
+  });
+
+  test('隔离解密入口：容器解出明文与SHA，坏容器回空', () {
+    final key = Uint8List.fromList(List<int>.generate(32, (i) => i + 1));
+    final plain = Uint8List.fromList(List<int>.generate(4096, (i) => i % 251));
+    final enc = HmEnc.encrypt(plain, purpose: 'hotpatch-libapp', key: key);
+    final ok = decryptHotPatchJob((bytes: enc, key: key));
+    expect(ok.plain, plain);
+    expect(ok.sha256Hex.length, 64);
+    final bad = decryptHotPatchJob((bytes: plain, key: key));
+    expect(bad.plain, isNull);
+    expect(hotUpdateFailureReason(StateError('补丁解密失败')), '补丁解密失败');
   });
 
   test('热补丁通道恒鉴权版，测试版转私有走鉴权版热更新', () {

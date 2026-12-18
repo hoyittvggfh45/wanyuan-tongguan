@@ -94,13 +94,15 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     final base = switch (hot.phase) {
       HotUpdatePhase.unavailable => '本平台不支持热更新',
       HotUpdatePhase.checking =>
-        hot.progressPercent == null
+        hot.message.startsWith('正在安装补丁')
+            ? hot.message
+            : hot.progressPercent == null
             ? '正在检查并下载补丁…'
             : '正在下载补丁 ${hot.progressPercent}%（${(hot.progressReceived / 1048576).toStringAsFixed(1)}/${(hot.progressTotal / 1048576).toStringAsFixed(1)} MB）',
       HotUpdatePhase.restartRequired =>
         '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装'
             '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
-      HotUpdatePhase.failed => '检查失败，正在自动重试换路（也可点检查更新）',
+      HotUpdatePhase.failed => hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
       HotUpdatePhase.upToDate =>
         hot.currentPatch == null
             ? '已是最新（基线原码$latestText）'

@@ -133,7 +133,10 @@ abstract interface class HotUpdateGateway {
   bool get isAvailable;
   Future<int?> currentPatch();
   Future<bool> hasUpdate();
-  Future<void> download({void Function(int received, int total)? onProgress});
+  Future<void> download({
+    void Function(int received, int total)? onProgress,
+    void Function(String stage)? onInstalling,
+  });
   Future<int?> nextPatch();
 
   /// 已下载待重启补丁的更新内容（清单 notes），没有回空串。
@@ -160,7 +163,10 @@ class UnavailableHotUpdateGateway implements HotUpdateGateway {
   @override
   Future<bool> hasUpdate() async => false;
   @override
-  Future<void> download({void Function(int, int)? onProgress}) async {}
+  Future<void> download({
+    void Function(int, int)? onProgress,
+    void Function(String)? onInstalling,
+  }) async {}
   @override
   Future<int?> nextPatch() async => null;
   @override
@@ -688,7 +694,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   }
 
   @override
-  Future<void> download({void Function(int, int)? onProgress}) async {
+  Future<void> download({
+    void Function(int, int)? onProgress,
+    void Function(String)? onInstalling,
+  }) async {
     final entry = _pending;
     if (entry == null) return;
     // 已下载/已应用同号或更新补丁绝不重复下载（2026-12-18
@@ -724,6 +733,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       if (!downloaded) {
         throw lastError ?? StateError('补丁下载失败');
       }
+      // 下载100%后还有解密/校验/落盘：明示安装阶段，不让界面
+      // 停在「正在下载补丁 100%」被当成无法安装（2026-12-18
+      // 用户截图149补丁1下载完不安装）。
+      onInstalling?.call(entry.encrypted ? '正在安装补丁（解密校验中）…' : '正在安装补丁（校验落盘中）…');
       // 加密补丁：验签（选条目时）+密文 SHA 后解密，再验明文
       // SHA/大小/ELF。B 档开关开时密文原样落盘加密存放，
       // 原生启动短窗解密；默认关落明文，行为与从前一致。
@@ -816,19 +829,51 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   /// 解密加密补丁并验明文（大小/SHA/ELF），回明文临时文件。
   Future<File> _decryptPatch(File cipherFile, HotPatchEntry entry) async {
     final bytes = await cipherFile.readAsBytes();
-    final plain = HmEnc.decrypt(bytes, purpose: 'hotpatch-libapp');
+    // 27MB 补丁 AES-GCM 纯 Dart 同步解密挤主线程必冻结
+    // （同149首启24MB资产卡死定根）：下载到100%后界面停住、
+    // 弹窗永不出、还可能被系统杀，就是「热更新无法安装」。
+    // 解密+明文SHA全进隔离线程，主线程只等结果。
+    final result = await compute(decryptHotPatchJob, (
+      bytes: bytes,
+      key: HmEnc.masterKeySync(),
+    ));
+    final plain = result.plain;
     if (plain == null) throw StateError('补丁解密失败');
     if (plain.length != entry.plainSize) {
       throw StateError('补丁明文大小不对 ${plain.length} != ${entry.plainSize}');
     }
     if (!isArm64ElfHead(plain)) throw StateError('补丁明文不是 arm64 libapp.so');
-    if (sha256.convert(plain).toString() != entry.plainSha256) {
+    if (result.sha256Hex != entry.plainSha256) {
       throw StateError('补丁明文 SHA-256 校验不过');
     }
     final plainFile = File('${cipherFile.parent.path}/libapp.plain.so');
     await plainFile.writeAsBytes(plain, flush: true);
     return plainFile;
   }
+}
+
+/// 隔离线程补丁解密入口（compute 顶层函数）：解密与明文
+/// SHA 一并在隔离线程算，27MB 不占主线程。
+({Uint8List? plain, String sha256Hex}) decryptHotPatchJob(
+  ({Uint8List bytes, Uint8List key}) job,
+) {
+  final plain = HmEnc.decrypt(
+    job.bytes,
+    purpose: 'hotpatch-libapp',
+    key: job.key,
+  );
+  return (
+    plain: plain,
+    sha256Hex: plain == null ? '' : sha256.convert(plain).toString(),
+  );
+}
+
+/// 失败原因上屏短句：解密/校验/落盘失败明示，不只报
+/// 「检查失败」让用户无从判断（2026-12-18 无法安装截图）。
+String hotUpdateFailureReason(Object error) {
+  final text = error is StateError ? error.message : '$error';
+  final first = text.split('\n').first.trim();
+  return first.length > 60 ? '${first.substring(0, 60)}…' : first;
 }
 
 /// 重启弹窗正文：补丁号 + 更新内容（清单 notes）+ 生效说明。
@@ -1003,6 +1048,20 @@ class HotUpdateService {
       // 就绪就只进待重启，不再拉一遍 30MB。
       final already = await _gateway.nextPatch();
       final latest = _gateway.latestPatch;
+      // 已装补丁正在跑（next==current）绝不进待重启：旧口径
+      // running 读不到/为0 时每启动都弹窗点重启→重启后仍读
+      // 不到→无限重启循环（2026-12-18 149补丁1用户报）。
+      if (already != null && current != null && already <= current) {
+        _failStreak = 0;
+        state.value = state.value.copyWith(
+          phase: HotUpdatePhase.upToDate,
+          currentPatch: current,
+          latestPatch: latest ?? current,
+          lastCheckedAt: _now(),
+          message: '已是最新',
+        );
+        return;
+      }
       if (already != null && latest != null && already >= latest) {
         _failStreak = 0;
         state.value = state.value.copyWith(
@@ -1018,6 +1077,12 @@ class HotUpdateService {
       }
       var lastPercent = -1;
       await _gateway.download(
+        onInstalling: (stage) {
+          state.value = state.value.copyWith(
+            phase: HotUpdatePhase.checking,
+            message: stage,
+          );
+        },
         onProgress: (received, total) {
           final percent = total > 0 ? received * 100 ~/ total : 0;
           if (percent == lastPercent) return;
@@ -1065,7 +1130,7 @@ class HotUpdateService {
         phase: HotUpdatePhase.failed,
         latestPatch: _gateway.latestPatch,
         lastCheckedAt: _now(),
-        message: '热更新检查失败，${backoff.inMinutes}分钟后自动重试',
+        message: '热更新失败：${hotUpdateFailureReason(error)}，${backoff.inMinutes}分钟后自动重试（也可点检查更新）',
       );
       AppLog.w('hot_update', '检查/下载失败', error: error);
     }

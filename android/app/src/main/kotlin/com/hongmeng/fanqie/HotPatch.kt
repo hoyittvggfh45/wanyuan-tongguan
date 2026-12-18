@@ -148,7 +148,7 @@ object HotPatchStore {
             if (!countedThisProcess) {
                 countedThisProcess = true
                 val attempts = readAttempts(context) + 1
-                if (attempts > MAX_BOOT_ATTEMPTS) {
+                if (attempts >= MAX_BOOT_ATTEMPTS) {
                     // 连续冷启动没等到 Dart 首帧确认：补丁把启动弄崩了，
                     // 摘掉回包内并拉黑，本次启动直接跑包内代码自救。
                     Log.e(TAG, "补丁$patch 连续 $attempts 次启动未确认，回滚包内")
