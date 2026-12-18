@@ -35,7 +35,13 @@ String plainAddSourceError(Object error) {
 /// 混合技术组不按类型再拆组，行内类型标区分。
 List<({String title, String emptyTitle, List<SourceEntry> entries})>
 managementTechGroups(List<SourceEntry> custom) {
-  final own = custom.where((e) => e.extra['builtin'] != true).toList();
+  // 音乐全删：存量音乐站不在站源管理露脸（登记行另有启动清理）。
+  final own = custom
+      .where(
+        (e) =>
+            e.extra['builtin'] != true && e.contentType != ContentType.music,
+      )
+      .toList();
   List<SourceEntry> byKind(SourceKind kind) =>
       own.where((e) => e.kind == kind).toList();
   List<SourceEntry> jsonSources() => own
@@ -716,7 +722,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     final registry = SourceRegistry.instance;
     final builtin = registry.builtinEntries();
     final builtinJar = registry.custom
-        .where((entry) => entry.extra['builtin'] == true)
+        .where(
+          (entry) =>
+              entry.extra['builtin'] == true &&
+              entry.contentType != ContentType.music,
+        )
         .toList();
     final custom = registry.custom
         .where((entry) => entry.extra['builtin'] != true)

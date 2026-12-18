@@ -198,7 +198,22 @@ class MarketPluginEntry {
   /// 在专区里能集中找 133 个新插件，卡片仍标影视/短剧/
   /// 小说/漫画/直播内容类；切到内容分类时它们也照常出现，
   /// 不因单开专区从原分类消失。
+  /// 音乐条目判据（已装列表清理用）：分类是音乐，或名字/id
+  /// 明示音乐工具（洛雪同步、Go Music DL 音乐下载这类挂 app
+  /// 分类的存量已装包）——音乐全删后已装列表也不许露脸。
+  bool get isMusicEntry =>
+      category == '音乐' ||
+      category == 'music' ||
+      name.contains('音乐') ||
+      name.contains('洛雪') ||
+      name.contains('酷我') ||
+      name.contains('网易云') ||
+      pluginId.toLowerCase().contains('music');
+
   bool matchesMarketCategory(String marketCategory) {
+    // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
+    // 也不例外（2026-12-18 用户再报音乐没删）。
+    if (isRemovedCategory || isMusicEntry) return false;
     if (marketCategory == '全部插件') return true;
     if (marketCategory == kMarketHopeCategory) return isHope;
     if (marketCategory == kMarketCrawlerToolCategory) return isCrawlerTool;

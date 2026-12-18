@@ -500,7 +500,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   Widget build(BuildContext context) {
     final visible = _visible;
     final installedEntries = sortMarketEntries(
-      _entries.where((entry) => _isInstalled(entry)),
+      // 音乐全删：存量已装的音乐插件不在已装列表露脸、不计数。
+      _entries.where(
+        (entry) => _isInstalled(entry) && !entry.isMusicEntry,
+      ),
       installed: _installed,
     );
     return Container(

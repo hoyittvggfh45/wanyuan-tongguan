@@ -373,6 +373,9 @@ List<SourceEntry> buildSqlSiteEntries(
       effectiveZone == 'plugin' ? 'plugin:$siteId' : siteId;
   final entries = <SourceEntry>[];
   for (final station in stations) {
+    // 音乐全删（2026-12-18 用户再报没删）：站点库里的音乐站
+    // 不建登记行，热更新站点库带回来也不复活。
+    if (station.contentType == 'music') continue;
     final rawType = station.contentType;
     final contentType = (rawType == null || rawType.isEmpty)
         ? 'video'
@@ -765,6 +768,12 @@ class SourceRegistry {
     // 共飞口、对账在飞时 load 尾链会等一程正在等 load 的对账，
     // 自等死锁。本体内部的 load() 此时已 _loaded、直接返回。
     await _syncSqlSitesImpl();
+    // 音乐全删存量清理（2026-12-18 用户再报没删）：补丁6只挡
+    // 显示与打开，存量登记行还在站源管理/已装列表露脸。对账
+    // 全跑完后把 music 行真摘掉并记墓碑，重启不复活。
+    try {
+      await _purgeMusicEntries();
+    } catch (_) {}
     // 网盘当站：启动加载后按登录状态刷新内存站表（登录/退出后
     // 由登录界面另行调用 refresh）。fail-soft 在 refresh 内部。
     unawaited(CloudDriveStations.refresh());
@@ -791,6 +800,19 @@ class SourceRegistry {
       if (await file.exists()) await file.delete();
     } catch (_) {}
     await _persist();
+  }
+
+  /// 音乐全删存量清理：登记表里 contentType=music 的行整批
+  /// 摘除（removeCustomBatch 同口径记墓碑、删 py/html 文件），
+  /// 指针型插件行下次对账若再登记，load 尾链每次都会再清，
+  /// 显示面永远看不到。无音乐行时零开销。
+  Future<void> _purgeMusicEntries() async {
+    final ids = [
+      for (final entry in _custom)
+        if (entry.contentType == ContentType.music) entry.id,
+    ];
+    if (ids.isEmpty) return;
+    await removeCustomBatch(ids);
   }
 
   /// 存量 mixed py 站的一次性自动分类：读已导入文件跑检测，

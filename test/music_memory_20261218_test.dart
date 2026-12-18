@@ -5,7 +5,9 @@ import 'package:fqapp/services/drama_site_play.dart';
 import 'package:fqapp/services/drama_site_search.dart';
 import 'package:fqapp/services/drama_sites.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
+import 'package:fqapp/pages/source_management_page.dart';
 import 'package:fqapp/services/nonvideo_play.dart';
+import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/source_registry.dart';
 
 // 2026-12-18 用户报：第一删音乐又添加回来；添加的小说/听书/漫画
@@ -68,6 +70,56 @@ void main() {
     expect(registeredPlayTypeFor(ContentType.audio), RegisteredPlayType.audio);
     expect(engineShelfKindFor(ContentType.music), 'music');
     expect(engineShelfKindFor(ContentType.audio), 'audio');
+  });
+
+  test('音乐存量清理：市场全部/已装判据/站源管理/站点库建行全不露脸', () {
+    // 「全部插件」也不列已删分类与音乐工具包。
+    for (final category in ['音乐', 'music', 'app', 'env']) {
+      expect(
+        _marketEntry(category).matchesMarketCategory('全部插件'),
+        isFalse,
+        reason: category,
+      );
+    }
+    // 挂 app 分类的音乐工具（存量已装）按名字认出。
+    MarketPluginEntry named(String name, String id) => MarketPluginEntry(
+      pluginId: id,
+      name: name,
+      version: '1.0.0',
+      url: 'https://example.com/a.exe',
+      format: '',
+      sha256: '',
+      size: 0,
+      stations: 0,
+      category: 'app',
+      updatedAt: '',
+    );
+    expect(named('洛雪同步', 'com.fanren.app.lx').isMusicEntry, isTrue);
+    expect(named('Go Music DL 音乐下载', 'com.fanren.app.gmd').isMusicEntry, isTrue);
+    expect(named('文件管理器', 'com.fanren.app.fm').isMusicEntry, isFalse);
+    // 站源管理分组不收 music 行。
+    final groups = managementTechGroups([
+      _entry('music1', ContentType.music),
+      _entry('audio1', ContentType.audio),
+    ]);
+    final ids = [for (final g in groups) ...g.entries.map((e) => e.id)];
+    expect(ids, ['audio1']);
+    // 站点库建行跳过 music 站，听书站照常。
+    SiteLibraryStation station(String id, String type) => SiteLibraryStation(
+      siteId: id,
+      canonId: id,
+      name: id,
+      kind: 'pyImport',
+      zone: 'audio',
+      contentType: type,
+      isAdult: false,
+      sortOrder: 0,
+    );
+    final built = buildSqlSiteEntries([
+      station('music1', 'music'),
+      station('audio1', 'audio'),
+    ]);
+    expect(built.map((e) => e.id), ['plugin:audio1']);
   });
 
   test('记忆播放章节定位：chapterId 先认，episode 兜底，都没有回 -1', () {
