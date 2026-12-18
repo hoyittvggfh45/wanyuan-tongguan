@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/pages/app_update_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/widgets/settings/settings_glass_card.dart';
 
@@ -86,5 +87,27 @@ void main() {
     await tester.tap(find.text('阅读'));
     await tester.pumpAndSettle();
     expect(find.text('书架点书直接进入阅读'), findsOneWidget);
+  });
+
+  testWidgets('about goes straight to app update page, no middle page',
+      (tester) async {
+    // 用户2026-12-18令：关于中间页只有一张软件更新卡多余，
+    // 点关于直接显示软件更新页。
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pump();
+
+    await tester.tap(find.text('关于'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(AppUpdatePage), findsOneWidget);
+    expect(find.text('软件更新'), findsWidgets);
+    expect(find.text('当前版本'), findsOneWidget);
+    expect(find.text('热更新'), findsOneWidget);
+    // 中间页那张卡的副标题不再出现。
+    expect(find.text('检查新版本、下载并安装'), findsNothing);
   });
 }

@@ -335,21 +335,14 @@ class SettingsPage extends StatelessWidget {
         pageBuilder: (_) => const ApiServicePage(),
         items: const [],
       ),
+      // 关于直达软件更新页（用户2026-12-18令）：原中间页只有一张
+      // 「软件更新」卡、下方全空，多一层点击，删掉。
       SettingsCategory(
         icon: LucideIcons.info,
         title: '关于',
         subtitle: '软件更新与版本',
-        items: [
-          SettingsItem(
-            icon: LucideIcons.refresh_cw,
-            title: '软件更新',
-            subtitle: '检查新版本、下载并安装',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const AppUpdatePage()),
-            ),
-          ),
-        ],
+        pageBuilder: (_) => const AppUpdatePage(),
+        items: const [],
       ),
     ];
 
