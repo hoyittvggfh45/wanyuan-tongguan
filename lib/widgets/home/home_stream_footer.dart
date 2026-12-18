@@ -17,23 +17,30 @@ class HomeStreamFooter extends StatelessWidget {
     super.key,
     this.onRetry,
     this.includeBottomSafeArea = false,
-  }) : _state = _StreamFooterState.loading;
+  }) : message = null,
+       _state = _StreamFooterState.loading;
 
   const HomeStreamFooter.retry({
     super.key,
     required this.onRetry,
     this.includeBottomSafeArea = false,
+    this.message,
   }) : _state = _StreamFooterState.retry;
 
   const HomeStreamFooter.done({
     super.key,
     this.onRetry,
     this.includeBottomSafeArea = false,
-  }) : _state = _StreamFooterState.done;
+  }) : message = null,
+       _state = _StreamFooterState.done;
 
   final _StreamFooterState _state;
   final VoidCallback? onRetry;
   final bool includeBottomSafeArea;
+
+  /// 翻页失败原因（已映射成用户文案）：流尾明示，不只报
+  /// 「加载失败」让用户猜是网络还是站方故障。
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
@@ -70,9 +77,27 @@ class HomeStreamFooter extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 44),
               child: Center(
-                child: Text(
-                  '加载失败，点击重试',
-                  style: TextStyle(fontSize: 12, height: 1.2, color: color),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '加载失败，点击重试',
+                      style: TextStyle(fontSize: 12, height: 1.2, color: color),
+                    ),
+                    if (message != null && message!.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          message!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 11,
+                            height: 1.2,
+                            color: color,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),

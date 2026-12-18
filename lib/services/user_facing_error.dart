@@ -29,6 +29,16 @@ String userFacingError(Object error) {
     }
     return '加载失败，请稍后重试';
   }
+  if (error is StateError) {
+    // 代码里手写的 StateError 是给人看的中文原因（如「响应不属于
+    // tab_type=5」「该站源当前不可用」），流尾明示它比一律
+    // 「加载失败」有用；无中文的仍走通用文案不透传内部串。
+    final message = error.message.trim();
+    if (message.isNotEmpty && _hasCuratedText.hasMatch(message)) {
+      return message;
+    }
+    return '加载失败，请稍后重试';
+  }
   if (error is TimeoutException) return '加载超时，请检查网络后重试';
   // The core's own deadline arrives as an abort, not a TimeoutException.
   if (error is BackendRequestAborted && error.timedOut) {

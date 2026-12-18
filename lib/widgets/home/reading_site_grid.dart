@@ -7,6 +7,7 @@ import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/section_refresh_gate.dart';
 import '../../services/source_registry.dart';
+import '../../services/user_facing_error.dart';
 import '../../services/zone_source_gate.dart';
 import '../series_detail/moyi_detail_theme.dart';
 import 'home_feed_states.dart';
@@ -56,6 +57,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _loadMoreFailed = false;
+  String? _loadMoreError;
   String? _error;
   bool _errorIsTimeout = false;
 
@@ -207,6 +209,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
         _errorIsTimeout = false;
       }
       _loadMoreFailed = false;
+      _loadMoreError = null;
     });
     try {
       final client = await _resolveClient();
@@ -282,6 +285,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     setState(() {
       _loadingMore = true;
       _loadMoreFailed = false;
+      _loadMoreError = null;
     });
     try {
       final client = await _resolveClient();
@@ -290,31 +294,51 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       // 整页都是已见条目（站方翻页回第一页/游标不动）时自动
       // 续取下一页，最多连取 3 页：停在原地看着就是「不能
       // 翻页」。空 id 条目不占去重位，免得第一条空 id 把后面
-      // 全挡掉。
+      // 全挡掉。单页抛错先自动重试同页一次，仍失败跳下一页
+      // 连试（2026-12-18 听书翻页加载失败：一页坏死整格停摆，
+      // 手点重试还是同一坏页）；3 页全失败才上屏原因等手点。
       var next = _page;
       var hasMore = _hasMore;
+      var succeeded = false;
+      Object? lastError;
       final fresh = <DramaSiteItem>[];
       for (var attempt = 0; attempt < 3 && hasMore; attempt++) {
         next += 1;
-        final page = await _catalog(client, next);
+        DramaSiteCatalogPage? page;
+        for (var retry = 0; retry < 2; retry++) {
+          try {
+            page = await _catalog(client, next);
+            break;
+          } catch (e) {
+            lastError = e;
+            if (retry == 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 400));
+              if (!mounted) return;
+            }
+          }
+        }
         if (!mounted) return;
+        if (page == null) continue;
+        succeeded = true;
         hasMore = page.hasMore;
         for (final item in page.items) {
           if (item.id.isEmpty || _seenIds.add(item.id)) fresh.add(item);
         }
         if (fresh.isNotEmpty) break;
       }
+      if (!succeeded && lastError != null) throw lastError;
       setState(() {
         _page = next;
         _hasMore = hasMore;
         _items = [..._items, ...fresh];
         _loadingMore = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingMore = false;
         _loadMoreFailed = true;
+        _loadMoreError = userFacingError(e);
       });
     }
   }
@@ -529,9 +553,26 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
                   : _loadMoreFailed
                   ? TextButton(
                       onPressed: _loadMore,
-                      child: Text(
-                        '加载失败，点我重试',
-                        style: TextStyle(color: moyiBodyOnDark),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '加载失败，点我重试',
+                            style: TextStyle(color: moyiBodyOnDark),
+                          ),
+                          if (_loadMoreError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                _loadMoreError!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: moyiMutedOnDark,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     )
                   : _hasMore

@@ -1088,35 +1088,124 @@ void main() {
     });
   });
 
+  // 2026-12-18 用户截图听书翻页加载失败：首屏 3 本后流尾
+  // 「加载失败，点击重试」。流翻页抛错、搜索兜底第 1 页听书
+  // 桶为空时旧口径直接抛错停摆；现流自动重试一次、搜索空页
+  // 自动换下一页连取，翻页成功不报错。
+  test('audio paging skips empty search pages after stream failure', () async {
+    var streamCalls = 0;
+    final searchPages = <int>[];
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              expect(tabType, 5);
+              streamCalls++;
+              if (offset == 0) {
+                return HomepagePage(
+                  items: [
+                    _item('a1', kind: 'audio'),
+                    _item('a2', kind: 'audio'),
+                    _item('a3', kind: 'audio'),
+                  ],
+                  nextOffset: 3,
+                  sessionId: 's',
+                );
+              }
+              throw StateError('听书流暂时不可用');
+            },
+        searchLoader: (query, {int page = 1}) async {
+          expect(query, '听书');
+          searchPages.add(page);
+          if (page == 1) {
+            return [SearchTab(title: '听书', items: const [])];
+          }
+          return [
+            SearchTab(
+              title: '听书',
+              items: [_item('a4', kind: 'audio')],
+            ),
+          ];
+        },
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await _loadTab(notifier, HomeNotifier.tabs.indexOf('听书'));
+    expect(container.read(provider).items.length, 3);
+    await notifier.loadMore();
+    final state = container.read(provider);
+    expect(state.error, isNull);
+    expect(state.items.map((item) => item.id), ['a1', 'a2', 'a3', 'a4']);
+    // 流翻页自动重试同 offset 一次（首屏 1 + 翻页 2）。
+    expect(streamCalls, 3);
+    expect(searchPages, [1, 2]);
+  });
+
+  test('audio paging retries stream once on transient failure', () async {
+    var nextCalls = 0;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (offset == 0) {
+                return HomepagePage(
+                  items: [_item('a1', kind: 'audio')],
+                  nextOffset: 1,
+                  sessionId: 's',
+                );
+              }
+              nextCalls++;
+              if (nextCalls == 1) throw StateError('瞬时失败');
+              return HomepagePage(
+                items: [_item('a2', kind: 'audio')],
+                nextOffset: null,
+                sessionId: 's',
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => const [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await _loadTab(notifier, HomeNotifier.tabs.indexOf('听书'));
+    await notifier.loadMore();
+    final state = container.read(provider);
+    expect(state.error, isNull);
+    expect(state.items.map((item) => item.id), ['a1', 'a2']);
+    expect(nextCalls, 2);
+  });
+
   // 2026-12-14 用户报障「漫画自带的打不开」：漫画搜索挂 / 空时
   // 回落自带核心漫画站，漫画区不整区报错。
   for (final searchFails in [true, false]) {
-    test(
-      'comic tab falls back to core comic sites when search '
-      '${searchFails ? 'throws' : 'is empty'}',
-      () async {
-        final provider = NotifierProvider<HomeNotifier, HomeState>(
-          () => HomeNotifier(
-            usesLocalTabs: true,
-            mangaSearchLoader: ({int offset = 0}) async {
-              if (searchFails) throw StateError('网络异常请稍后重试');
-              return const [];
-            },
-            coreComicLoader: () async => [
-              _item('core1', kind: 'manga'),
-              _item('core2', kind: 'manga'),
-            ],
-          ),
-        );
-        final container = ProviderContainer();
-        addTearDown(container.dispose);
-        final notifier = container.read(provider.notifier);
-        await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
-        final state = container.read(provider);
-        expect(state.error, isNull);
-        expect(state.items.map((item) => item.id), ['core1', 'core2']);
-      },
-    );
+    test('comic tab falls back to core comic sites when search '
+        '${searchFails ? 'throws' : 'is empty'}', () async {
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          usesLocalTabs: true,
+          mangaSearchLoader: ({int offset = 0}) async {
+            if (searchFails) throw StateError('网络异常请稍后重试');
+            return const [];
+          },
+          coreComicLoader: () async => [
+            _item('core1', kind: 'manga'),
+            _item('core2', kind: 'manga'),
+          ],
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+      await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
+      final state = container.read(provider);
+      expect(state.error, isNull);
+      expect(state.items.map((item) => item.id), ['core1', 'core2']);
+    });
   }
 }
 

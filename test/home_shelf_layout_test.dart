@@ -176,13 +176,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
-    expect(nextCalls, 1);
+    // 流翻页先自动重试同 offset 一次，仍失败才上屏重试态，
+    // 且失败原因明示在流尾（2026-12-18 听书翻页加载失败）。
+    expect(nextCalls, 2);
     expect(find.text('加载失败，点击重试'), findsOneWidget);
+    expect(find.text('网络开小差了'), findsOneWidget);
 
     failNext = false;
     await tester.tap(find.text('加载失败，点击重试'));
     await tester.pumpAndSettle();
-    expect(nextCalls, 2);
+    expect(nextCalls, 3);
     controller.jumpTo(controller.position.maxScrollExtent);
     await tester.pumpAndSettle();
     expect(find.text('后来之书'), findsOneWidget);

@@ -2814,7 +2814,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     if (state.error != null) {
       return SliverToBoxAdapter(
-        child: HomeStreamFooter.retry(onRetry: _retryLoadMore),
+        child: HomeStreamFooter.retry(
+          onRetry: _retryLoadMore,
+          message: state.error,
+        ),
       );
     }
     if (!state.hasMore) {

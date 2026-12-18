@@ -66,6 +66,30 @@ class _FakeSearchOnlyClient extends _FakeReadingClient
   }
 }
 
+/// 第 2 页恒抛错、第 3 页有书：翻页应同页重试后跳页续取。
+class _FakeFlakyPageClient extends _FakeReadingClient {
+  _FakeFlakyPageClient()
+    : super({
+        ('all', 1): ['第一页书'],
+        ('all', 3): ['第三页书'],
+      });
+
+  @override
+  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    if (page == 2) {
+      catalogCalls.add((categoryId, page));
+      throw StateError('该页暂时不可用');
+    }
+    final result = await super.catalog(categoryId, page);
+    // 第 1 页 hasMore 须为真才有翻页入口（父类按下一页键算，
+    // 这里第 2 页是坏页没有键）。
+    return DramaSiteCatalogPage(
+      items: result.items,
+      hasMore: page == 1 ? true : result.hasMore,
+    );
+  }
+}
+
 Widget _host(ReadingSiteGrid grid) {
   return MaterialApp(
     home: Scaffold(body: CustomScrollView(slivers: [grid])),
@@ -278,9 +302,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.catalogCalls, [('all', 1)]);
 
-    await tester.fling(find.byType(CustomScrollView), const Offset(0, -4000), 4000);
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, -4000),
+      4000,
+    );
     await tester.pumpAndSettle();
     expect(client.catalogCalls, contains(('all', 2)));
+  });
+
+  testWidgets('翻页坏页同页重试后跳下一页续取不停摆', (tester) async {
+    // 2026-12-18 用户截图听书翻页加载失败：单页坏死时手点
+    // 重试还是同一坏页。现自动重试同页一次、仍失败跳页。
+    final client = _FakeFlakyPageClient();
+    await tester.pumpWidget(
+      _host(
+        ReadingSiteGrid(
+          siteId: 'tingyou',
+          zone: ReadingZone.audio,
+          categoryId: 'all',
+          gridWidth: 360,
+          client: client,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('第一页书'), findsOneWidget);
+
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('第三页书'), findsOneWidget);
+    expect(find.text('加载失败，点我重试'), findsNothing);
+    expect(client.catalogCalls, [
+      ('all', 1),
+      ('all', 2),
+      ('all', 2),
+      ('all', 3),
+    ]);
   });
 
   testWidgets('目录为空时给空态，不冒充有内容', (tester) async {

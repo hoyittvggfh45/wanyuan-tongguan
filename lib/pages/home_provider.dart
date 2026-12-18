@@ -1502,81 +1502,116 @@ class HomeNotifier extends Notifier<HomeState> {
     final tabType = identity.tabType;
     Object? loaderFailure;
     if (tabType != null && !feed.recommendExhausted) {
-      try {
-        final page = await _fetchHomepage(
-          tabType: tabType,
-
-          offset: feed.offset,
-          sessionId: feed.sessionId,
-        );
-        // 追加页同样要认领归属：拿回别的分类的下一页并追加进来，就是
-        // 「听书」翻页后冒出一堆推荐/小说卡片的直接渠道。
-        if (!_answersTab(page, tabType, kind)) {
-          throw StateError('响应不属于 tab_type=$tabType');
-        }
-        final items = _forceKind(page.items, kind);
-        final nextOffset = page.nextOffset;
-        final canAdvance = nextOffset != null && nextOffset > feed.offset;
-        // Duplicate or empty pages can still lead to fresh recommendations.
-        // Only an advancing cursor is safe to request again.
-        if (canAdvance || items.any((item) => _isUnseen(feed, item))) {
-          return _FetchedFeed(
-            items: items,
-            nextOffset: canAdvance ? nextOffset : null,
-            sessionId: page.sessionId,
-            searchPage: feed.searchPage,
-            recommendExhausted: !canAdvance,
-            hasMore: true,
+      // 流翻页失败先自动重试同 offset 一次（2026-12-18 用户截图
+      // 听书翻页加载失败：3 本后流尾只剩「加载失败，点击重试」，
+      // 一次瞬时失败/错分类响应就整页停摆）。重试仍失败才落
+      // 搜索兜底，搜索再空才把原因抛给流尾明示。
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final page = await _fetchHomepage(
+            tabType: tabType,
+            offset: feed.offset,
+            sessionId: feed.sessionId,
+          );
+          // 追加页同样要认领归属：拿回别的分类的下一页并追加进来，就是
+          // 「听书」翻页后冒出一堆推荐/小说卡片的直接渠道。
+          if (!_answersTab(page, tabType, kind)) {
+            throw StateError('响应不属于 tab_type=$tabType');
+          }
+          loaderFailure = null;
+          final items = _forceKind(page.items, kind);
+          final nextOffset = page.nextOffset;
+          final canAdvance = nextOffset != null && nextOffset > feed.offset;
+          // Duplicate or empty pages can still lead to fresh recommendations.
+          // Only an advancing cursor is safe to request again.
+          if (canAdvance || items.any((item) => _isUnseen(feed, item))) {
+            return _FetchedFeed(
+              items: items,
+              nextOffset: canAdvance ? nextOffset : null,
+              sessionId: page.sessionId,
+              searchPage: feed.searchPage,
+              recommendExhausted: !canAdvance,
+              hasMore: true,
+            );
+          }
+          break;
+        } catch (loaderError) {
+          loaderFailure = loaderError;
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            continue;
+          }
+          // Fall through to search. A recommendation outage should not make
+          // the whole category stop paginating — unless the fallback is
+          // empty too, in which case the original error surfaces (below).
+          AppLog.w(
+            'home',
+            'tab_type=$tabType 流翻页失败（offset=${feed.offset}），'
+                '改走搜索兜底: $loaderError',
           );
         }
-      } catch (loaderError) {
-        // Fall through to search. A recommendation outage should not make the
-        // whole category stop paginating — unless the fallback is empty too,
-        // in which case the original error surfaces (see below).
-        AppLog.w(
-          'home',
-          'tab_type=$tabType 流翻页失败（offset=${feed.offset}），'
-              '改走搜索兜底: $loaderError',
-        );
-        loaderFailure = loaderError;
       }
     }
 
-    final pageNumber = feed.searchPage + 1;
+    // 搜索兜底翻页：空页/整页已见/单页抛错自动换下一页连取
+    // 最多 3 页（听书搜索第 2 页起听书桶常为空、只回综合等固定
+    // 桶，旧口径一空就抛流的错，3 本后直接加载失败）。漫画/
+    // 漫剧有自己的游标续取口径，不进这里连取，免得跳过游标页。
+    // 只在流已失败或听书区连取：小说等区搜索重复页停下是既有
+    // 游标口径（连取会烧掉后续页码、打乱翻页记账），不扩散。
+    final canSkipSearchPages =
+        searchName != '漫画' &&
+        searchName != '漫剧' &&
+        (loaderFailure != null || kind == 'audio');
+    var pageNumber = feed.searchPage;
     final searchOffset = feed.searchOffsets[searchName] ?? 0;
-    final searchTabs = await _searchByType(
-      searchName,
-      page: pageNumber,
-      offset: searchOffset,
-    );
-    final items = _searchItems(searchTabs, searchName, kind);
-    AppLog.d(
-      'home',
-      'tab=$tabIndex 搜索兜底 query=$searchName page=$pageNumber '
-          'buckets=${_searchBuckets(searchTabs)} 取到=${items.length}',
-    );
-    if (items.isEmpty && loaderFailure != null) {
-      throw loaderFailure;
+    Object? searchFailure;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      pageNumber += 1;
+      List<SearchTab> searchTabs;
+      try {
+        searchTabs = await _searchByType(
+          searchName,
+          page: pageNumber,
+          offset: searchOffset,
+        );
+      } catch (error) {
+        searchFailure = error;
+        if (canSkipSearchPages && attempt < 2) continue;
+        rethrow;
+      }
+      final items = _searchItems(searchTabs, searchName, kind);
+      AppLog.d(
+        'home',
+        'tab=$tabIndex 搜索兜底 query=$searchName page=$pageNumber '
+            'buckets=${_searchBuckets(searchTabs)} 取到=${items.length}',
+      );
+      final progress = _searchProgress(
+        searchTabs,
+        searchName,
+        items,
+        offset: searchOffset,
+      );
+      final hasFresh = items.any((item) => _isUnseen(feed, item));
+      if (canSkipSearchPages && !hasFresh && attempt < 2) continue;
+      if (items.isEmpty && loaderFailure != null) {
+        throw loaderFailure;
+      }
+      return _FetchedFeed(
+        items: items,
+        nextOffset: null,
+        sessionId: feed.sessionId,
+        searchPage: pageNumber,
+        searchOffsets: {
+          ...feed.searchOffsets,
+          if (progress.nextOffset != null) searchName: progress.nextOffset!,
+        },
+        searchCanAdvance: progress.hasCursor,
+        recommendExhausted: true,
+        hasMore: progress.hasMore,
+      );
     }
-    final progress = _searchProgress(
-      searchTabs,
-      searchName,
-      items,
-      offset: searchOffset,
-    );
-    return _FetchedFeed(
-      items: items,
-      nextOffset: null,
-      sessionId: feed.sessionId,
-      searchPage: pageNumber,
-      searchOffsets: {
-        ...feed.searchOffsets,
-        if (progress.nextOffset != null) searchName: progress.nextOffset!,
-      },
-      searchCanAdvance: progress.hasCursor,
-      recommendExhausted: true,
-      hasMore: progress.hasMore,
-    );
+    throw searchFailure ?? loaderFailure ?? StateError('翻页失败');
   }
 
   Future<_FetchedFeed> _loadAllNext(_TabFeed feed) {
