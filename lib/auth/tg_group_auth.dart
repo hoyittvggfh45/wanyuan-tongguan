@@ -95,6 +95,22 @@ class TgGroupAuth {
   /// （state locked），哈希第四路无 TG 身份不适用签到门。
   final ValueNotifier<bool> checkinGate = ValueNotifier(false);
 
+  /// app 内自动签到状态明示（2026-12-18 用户令「新增在 app
+  /// 里面自动签到」）：打开软件已绑定未签到自动调
+  /// /api/app-checkin 完成签到保活，不用去群/面板手动签；
+  /// 状态文案显正在签/已签连签积分/失败原因，签到页与鉴权
+  /// 状态页共用。失败限次重试后放行不锁人，手动面板兜底。
+  final ValueNotifier<String?> checkinStatusText = ValueNotifier(null);
+  Future<bool>? _autoCheckinInFlight;
+  Timer? _autoCheckinRetryTimer;
+  DateTime? _autoCheckinLastFailAt;
+
+  /// 自动签到重试间隔/失败冷却（单测可调小）。
+  @visibleForTesting
+  Duration debugAutoCheckinRetryDelay = const Duration(seconds: 3);
+  @visibleForTesting
+  Duration debugAutoCheckinCooldown = const Duration(minutes: 5);
+
   /// 有新版本提示（2026-12-14 用户令「每次发新版本鉴权弹窗要
   /// 新增提示更新软件」）：服务端下发最新版 tag，壳与本机版本
   /// 比，更新时鉴权页/签到页显「提示更新软件」入口跳面板下载。
@@ -258,13 +274,118 @@ class TgGroupAuth {
     if (signed) {
       await prefs.setString(_kCheckinSignedDay, checkinToday());
       checkinGate.value = false;
+      final streak = (ck['streak'] as num?)?.toInt() ?? 0;
+      final points = (ck['points'] as num?)?.toInt() ?? 0;
+      checkinStatusText.value =
+          '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
+          '${points > 0 ? ' · 积分 $points' : ''}';
     } else if (prefs.getString(_kCheckinSignedDay) == checkinToday()) {
       // 本机今天已确认签过（服务端数据抖动/换路读不到记录）：
       // 不重复盖页锁人，明天再按服务端判定。
       checkinGate.value = false;
+      checkinStatusText.value = '今日已签到';
     } else {
+      // app 内自动签到：先盖页明示正在签，自动调签到接口，
+      // 成功撤页；失败限次重试后放行不锁人（见 autoCheckin）。
       checkinGate.value = true;
+      checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
+      unawaited(autoCheckin());
     }
+  }
+
+  /// app 内自动签到（打开软件自动完成，不用去群/面板手动签）：
+  /// 带绑定凭证调 /api/app-checkin，服务端验凭证+绑定对账+
+  /// 实时查群后走同一签到主路（连签/积分/保活/群战绩卡）。
+  /// 单飞防并发重复签；瞬时失败最多试 3 次（间隔递增），
+  /// 仍失败明示原因并撤签到门放行不锁人，冷却后下轮打开/
+  /// 复查自动重试，面板手动签到保留兜底。已签到回 true。
+  Future<bool> autoCheckin({bool force = false}) {
+    final inFlight = _autoCheckinInFlight;
+    if (inFlight != null) return inFlight;
+    if (!force &&
+        _autoCheckinLastFailAt != null &&
+        DateTime.now().difference(_autoCheckinLastFailAt!) <
+            debugAutoCheckinCooldown) {
+      return Future.value(false);
+    }
+    final future = _autoCheckinInner().whenComplete(() {
+      _autoCheckinInFlight = null;
+    });
+    _autoCheckinInFlight = future;
+    return future;
+  }
+
+  Future<bool> _autoCheckinInner() async {
+    if (!enforced || _unlockRoute == 'hash') return false;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(_kCheckinSignedDay) == checkinToday()) {
+      checkinGate.value = false;
+      checkinStatusText.value = '今日已签到';
+      return true;
+    }
+    var credential = _credentialRaw ?? prefs.getString(_kCredential);
+    if (credential == null || credential.isEmpty) return false;
+    checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
+    String? failReason;
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      final res = await _post(
+        '/api/app-checkin',
+        {'device_id': await deviceId(), 'credential': credential},
+        continueReasons: const {
+          'bad_credential',
+          'unbound',
+          'not_member',
+          'quota_exceeded',
+          'lookup_failed',
+        },
+      );
+      final ck = res?['checkin'];
+      if (res?['ok'] == true && ck is Map) {
+        await prefs.setString(_kCheckinSignedDay, checkinToday());
+        checkinGate.value = false;
+        _checkinPending = false;
+        _autoCheckinLastFailAt = null;
+        final streak = (ck['streak'] as num?)?.toInt() ?? 0;
+        final gained = (ck['gained'] as num?)?.toInt() ?? 0;
+        final points = (ck['points'] as num?)?.toInt() ?? 0;
+        checkinStatusText.value =
+            '今日已自动签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
+            '${gained > 0 && ck['already'] != true ? ' · +$gained 分' : ''}'
+            '${points > 0 ? ' · 积分 $points' : ''}';
+        return true;
+      }
+      failReason = '${res?['reason'] ?? ''}';
+      // 定性失败不重试（退群/换绑由鉴权路处理）；瞬时失败重试。
+      if (const {
+        'not_member',
+        'unbound',
+        'bad_credential',
+      }.contains(failReason)) {
+        break;
+      }
+      if (attempt < 3) {
+        checkinStatusText.value = '自动签到没通，正在重试（$attempt/3）…';
+        await Future<void>.delayed(debugAutoCheckinRetryDelay * attempt);
+      }
+    }
+    _autoCheckinLastFailAt = DateTime.now();
+    // 失败不锁人：撤签到门放行进界面，状态明示，冷却后自动
+    // 再试；也可去机器人面板手动签到兜底。
+    checkinGate.value = false;
+    _checkinPending = false;
+    checkinStatusText.value = switch (failReason) {
+      'not_member' => '自动签到失败：不在鸿蒙群内，进群后打开软件自动签到',
+      'unbound' || 'bad_credential' => '自动签到失败：绑定记录对不上，重新绑定后打开软件自动签到',
+      'quota_exceeded' => '自动签到失败：服务器今日额度满，已放行不锁人，稍后自动重试',
+      'lookup_failed' => '自动签到失败：服务器查不到在群状态，已放行不锁人，稍后自动重试',
+      _ => '自动签到失败（网络/服务器忙），已放行不锁人，稍后自动重试，也可去面板手动签到',
+    };
+    _autoCheckinRetryTimer?.cancel();
+    _autoCheckinRetryTimer = Timer(debugAutoCheckinCooldown, () {
+      _autoCheckinRetryTimer = null;
+      unawaited(autoCheckin(force: true));
+    });
+    return false;
   }
 
   String? _tgId;
@@ -406,6 +527,13 @@ class TgGroupAuth {
     remainingSeconds.value = null;
     checkinGate.value = false;
     _checkinPending = false;
+    checkinStatusText.value = null;
+    _autoCheckinInFlight = null;
+    _autoCheckinRetryTimer?.cancel();
+    _autoCheckinRetryTimer = null;
+    _autoCheckinLastFailAt = null;
+    debugAutoCheckinRetryDelay = const Duration(seconds: 3);
+    debugAutoCheckinCooldown = const Duration(minutes: 5);
     state.value = TgAuthState.dormant;
     _tgId = null;
     _unlockRoute = null;
@@ -991,6 +1119,7 @@ class TgGroupAuth {
       // 联网确认（不受 20 分钟节流），签过/确认失败撤页，
       // 明确没签到保持盖页去群里签。已签到当天不再提示。
       final signedToday = prefs.getString(_kCheckinSignedDay) == checkinToday();
+      if (signedToday) checkinStatusText.value = '今日已签到';
       if (!signedToday) {
         checkinGate.value = true;
         _checkinPending = true;

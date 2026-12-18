@@ -28,6 +28,8 @@
 //   POST /api/panel  {initData}          → 面板数据（initData HMAC 验签）
 //   POST /api/reg    {initData}          → 面板内要注册 ID
 //   POST /api/checkin {initData}         → 面板签到保活（连签/积分/等级/榜）
+//   POST /api/app-checkin {device_id,credential} → app 内自动签到
+//        （打开软件自动签，验凭证+绑定对账+实时查群，走同一签到主路）
 //   POST /api/feedback {initData,text,version?} → 面板个人中心反馈
 //   POST /api/scrape-notify {device_id,credential,items} → 网盘刮削
 //        新入库私发通知（验绑定凭证，机器人私发绑定本人）
@@ -4385,6 +4387,36 @@ export async function mpCron(env, fetchImpl = fetch,
   return { checked: Math.min(idx.length, 20), added };
 }
 
+// app 内自动签到（2026-12-18 用户令「新增在 app 里面自动
+// 签到」）：打开软件带绑定凭证自动签，不用去群/面板手动签。
+// 身份只认凭证 payload 的 tg_id（不信壳上报身份字段），绑定
+// 记录须指向本机（换绑后旧凭证拒），doCheckin 内实时查群
+// （退群不保活）+连签/积分/保活/群战绩卡与面板签到同路；
+// 已签过回 already 不重写不重发群，壳重试幂等。
+async function appCheckin(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) {
+    return { ok: false, reason: 'bad_credential' };
+  }
+  const payload = await verifyCredential(
+    env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) {
+    return { ok: false, reason: 'unbound' };
+  }
+  const prev = await checkinRecord(env, tgId);
+  // 先实时查群拿真实姓名给战绩卡，查群结果喂 doCheckin 不重复查。
+  const member = await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const card = await doCheckin(env, fetchImpl, now,
+    { id: tgId, first_name: member.user?.first_name || prev?.name || '' },
+    { member });
+  if (card.error) return { ok: false, reason: card.error };
+  return { ok: true, checkin: card };
+}
+
 async function scrapeNotify(env, fetchImpl, now, body) {
   if (!validDeviceId(body.device_id)) {
     return { ok: false, reason: 'bad_credential' };
@@ -4638,6 +4670,9 @@ async function handleRequestInner(request, env, deps = {}) {
     return json(await issueUnlock(localEnv, body.device_id, body.tg_id, now, fetchImpl));
   }
 
+  if (url.pathname === '/api/app-checkin') {
+    return json(await appCheckin(env, fetchImpl, now, body));
+  }
   if (url.pathname === '/api/scrape-notify') {
     return json(await scrapeNotify(env, fetchImpl, now, body));
   }

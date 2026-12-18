@@ -336,6 +336,15 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
             padding: const EdgeInsets.all(16),
             children: [
               Text(statusText, style: Theme.of(context).textTheme.titleMedium),
+              ValueListenableBuilder<String?>(
+                valueListenable: auth.checkinStatusText,
+                builder: (context, ck, _) => ck == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text('📅 $ck'),
+                      ),
+              ),
               const SizedBox(height: 12),
               const TgAuthUpdateBanner(),
               const SizedBox(height: 12),
@@ -504,10 +513,10 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   }
 }
 
-/// 今日签到提示页（2026-12-14 用户令「没有签到提示群里签到
-/// 才能进软件界面」）：已绑定但今天没签到时盖住主界面，提示
-/// 去鸿蒙群签到；签到完成回软件自动检测放行——本页每 10 秒
-/// 轮询 /check、回前台立即复查，不用重启不用重输 ID。
+/// 今日签到页（2026-12-18 用户令 app 内自动签到）：已绑定
+/// 今天没签到打开软件自动签，本页明示自动签到状态，成功
+/// 自动撤页进界面；失败限次重试后放行不锁人，面板手动签
+/// 兜底。本页每 10 秒轮询 /check、回前台立即复查。
 /// 已签到当天不再提示（服务端 signed_today + 本机落盘双认）。
 class TgCheckinGatePage extends StatefulWidget {
   const TgCheckinGatePage({super.key});
@@ -527,6 +536,8 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     TgGroupAuth.instance.fetchLatestUpdate();
+    // 打开即 app 内自动签到（单飞，启动路已触发则共用同一轮）。
+    TgGroupAuth.instance.autoCheckin();
     _schedule();
   }
 
@@ -555,14 +566,18 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
     if (_checking) return;
     _checking = true;
     try {
-      await TgGroupAuth.instance.checkNow();
+      // 先 app 内自动签到，签通直接撤页；没通再 /check 对账
+      // （可能已在面板手动签过）。
+      if (!await TgGroupAuth.instance.autoCheckin(force: true)) {
+        await TgGroupAuth.instance.checkNow();
+      }
     } finally {
       _checking = false;
     }
     if (!mounted) return;
     setState(() {
       _hint = TgGroupAuth.instance.checkinGate.value
-          ? '还没检测到今日签到：打开面板点「今日签到」，签完回来自动进界面（本页每 10 秒自动查一次）。'
+          ? '自动签到还没通，正在重试；也可以打开面板点「今日签到」手动兜底，签完回来自动进界面。'
           : '已签到，正在进软件界面…';
     });
   }
@@ -588,21 +603,30 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('📅 今天还没签到', style: Theme.of(context).textTheme.titleLarge),
+          Text('📅 今日自动签到', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
           const TgAuthUpdateBanner(),
           const SizedBox(height: 12),
+          ValueListenableBuilder<String?>(
+            valueListenable: TgGroupAuth.instance.checkinStatusText,
+            builder: (context, ck, _) =>
+                Text(ck ?? '正在 app 内自动签到…'),
+          ),
+          const SizedBox(height: 12),
           const Text(
-            '去鸿蒙群签到后才能进软件界面。\n\n'
-            '① 点下面「打开面板签到」，进机器人面板点「今日签到」；\n'
-            '② 也可以在鸿蒙群里点签到卡的「直接签到」；\n'
-            '③ 签到完成战绩卡发到群里，切回软件自动检测放行，'
-            '不用重启、不用重输注册 ID。\n\n'
-            '签到保活鉴权 ID，还能攒积分、连签升级上积分榜；'
-            '已签到当天不再提示。',
+            '打开软件自动完成今日签到，不用去鸿蒙群或机器人面板'
+            '手动签。签到保活鉴权 ID，还能攒积分、连签升级上'
+            '积分榜；已签到当天不再提示。\n\n'
+            '自动签到失败会重试，仍失败放行不锁人、稍后自动再试；'
+            '也可以点下面打开面板手动签到兜底。',
           ),
           const SizedBox(height: 16),
-          FilledButton(onPressed: _openPanel, child: const Text('打开面板签到')),
+          FilledButton(
+            onPressed: _checking ? null : _check,
+            child: Text(_checking ? '自动签到中…' : '立即自动签到'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: _openPanel, child: const Text('打开面板手动签到')),
           const SizedBox(height: 8),
           OutlinedButton(
             onPressed: () => launchTelegramUri(
@@ -611,11 +635,7 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
             ),
             child: const Text('进鸿蒙群签到'),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: _checking ? null : _check,
-            child: Text(_checking ? '检测中…' : '我签完了，重新检查'),
-          ),
+
           if (_hint != null) ...[const SizedBox(height: 12), Text(_hint!)],
         ],
       ),

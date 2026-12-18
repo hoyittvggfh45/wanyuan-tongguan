@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../auth/tg_group_auth.dart';
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/book_open_preferences.dart';
@@ -152,6 +153,11 @@ class _MinePageState extends State<MinePage> {
                 children: [
                   const HongguoAccountTile(),
                   const SizedBox(height: 8),
+                  // 自动签到在「我的」里面（2026-12-18 用户令）：
+                  // 入口+状态放我的页顶部，打开软件自动签，
+                  // 这里明示今日状态/连签积分，也可立即签到。
+                  const MineCheckinTile(),
+                  const SizedBox(height: 8),
                   const PluginMarketSection(key: Key('mine-plugin-section')),
                   MineHeatmap(stats: _stats, today: today),
                   MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
@@ -160,6 +166,68 @@ class _MinePageState extends State<MinePage> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// 「我的」页自动签到卡（2026-12-18 用户令「自动签到在我的
+/// 里面」）：打开软件已绑定未签到自动签到保活，本卡明示
+/// 今日状态（正在签/已签连签积分/失败原因），点按钮立即
+/// 自动签到；失败放行不锁人，面板手动签兜底口径不变。
+class MineCheckinTile extends StatefulWidget {
+  const MineCheckinTile({super.key});
+
+  @override
+  State<MineCheckinTile> createState() => _MineCheckinTileState();
+}
+
+class _MineCheckinTileState extends State<MineCheckinTile> {
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 进「我的」时状态还未知（启动复查没回来/已签没落文案）：
+    // 查一次对账，未签到 check 路会自动触发 app 内签到。
+    if (TgGroupAuth.instance.checkinStatusText.value == null) {
+      unawaited(TgGroupAuth.instance.checkNow());
+    }
+  }
+
+  Future<void> _signNow() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      if (!await TgGroupAuth.instance.autoCheckin(force: true)) {
+        await TgGroupAuth.instance.checkNow();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = TgGroupAuth.instance;
+    return ValueListenableBuilder<String?>(
+      valueListenable: auth.checkinStatusText,
+      builder: (context, status, _) {
+        final signed = status?.contains('已签到') == true ||
+            status?.contains('已自动签到') == true;
+        return Card(
+          key: const ValueKey('mine-checkin-tile'),
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          child: ListTile(
+            leading: const Text('📅', style: TextStyle(fontSize: 24)),
+            title: const Text('自动签到'),
+            subtitle: Text(status ?? '打开软件自动签到保活'),
+            trailing: FilledButton(
+              onPressed: _busy || signed ? null : _signNow,
+              child: Text(_busy ? '签到中…' : signed ? '今日已签' : '立即签到'),
+            ),
+          ),
+        );
+      },
     );
   }
 }

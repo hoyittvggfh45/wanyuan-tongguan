@@ -1830,6 +1830,62 @@ test('双机器人底部按键：签到/注册等按键同路，pending 不吞�
   assert.equal(sentOut.filter((s) => s.url.endsWith('/sendMessage')).length, 0);
 });
 
+test('app内自动签到：验凭证签到保活，伪造/换绑旧凭证拒，重复不重发群', async () => {
+  const { env, publicKey } = await makeEnv();
+  const pubJwk = await crypto.subtle.exportKey('jwk', publicKey);
+  env.CREDENTIAL_PUBLIC_KEYS_JWK = JSON.stringify([
+    { kty: 'EC', crv: 'P-256', x: pubJwk.x, y: pubJwk.y }]);
+  const sent = [];
+  const now = () => 1_700_000_000;
+  const deps = { fetch: makeFetch({ sent }), now };
+  const device = 'device-1234567890abcdef';
+  await env.TG_AUTH.put('reg:ABCDEFGHJK',
+    JSON.stringify({ tg_id: 42, exp: 1_700_000_600 }));
+  const claim = await (await handleRequest(req('/bind/claim',
+    { device_id: device, reg_id: 'ABCDEFGHJK' }), env, deps)).json();
+  assert.equal(claim.in_group, true);
+  assert.equal(claim.checkin.signed_today, false);
+  sent.length = 0;
+
+  // 伪造凭证拒签。
+  const forged = await (await handleRequest(req('/api/app-checkin',
+    { device_id: device, credential: 'AAAA.BBBB' }), env, deps)).json();
+  assert.equal(forged.ok, false);
+  assert.equal(forged.reason, 'bad_credential');
+  assert.equal(env.TG_AUTH.map.has('checkin:42'), false);
+
+  // 打开软件自动签：连签/积分/保活同面板路，战绩卡发群。
+  const res = await (await handleRequest(req('/api/app-checkin',
+    { device_id: device, credential: claim.credential }), env, deps)).json();
+  assert.equal(res.ok, true);
+  assert.equal(res.checkin.already, false);
+  assert.equal(res.checkin.streak, 1);
+  assert.equal(res.checkin.gained, 12);
+  const cards = () => sent.filter((m) =>
+    m.payload.text?.includes('今日签到'));
+  assert.equal(cards().length, 1);
+
+  // 重复自动签幂等：already，不重发群。
+  const again = await (await handleRequest(req('/api/app-checkin',
+    { device_id: device, credential: claim.credential }), env, deps)).json();
+  assert.equal(again.ok, true);
+  assert.equal(again.checkin.already, true);
+  assert.equal(cards().length, 1);
+
+  // /check 回执已签到，壳不再盖签到页。
+  const check = await (await handleRequest(req('/check',
+    { device_id: device }), env, deps)).json();
+  assert.equal(check.checkin.signed_today, true);
+
+  // 换绑后旧设备凭证拒签。
+  await env.TG_AUTH.put('tg:42', JSON.stringify(
+    { device_id: 'device-other0000000000', bound_at: 1, last_seen: 1 }));
+  const unbound = await (await handleRequest(req('/api/app-checkin',
+    { device_id: device, credential: claim.credential }), env, deps)).json();
+  assert.equal(unbound.ok, false);
+  assert.equal(unbound.reason, 'unbound');
+});
+
 test('刮削入库通知：验凭证私发绑定本人显真实身份，每部一条入库卡，伪造/未绑定不发', async () => {
   const { env, publicKey } = await makeEnv();
   const pubJwk = await crypto.subtle.exportKey('jwk', publicKey);

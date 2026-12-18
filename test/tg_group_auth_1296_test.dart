@@ -515,6 +515,7 @@ void main() {
       launched.add(uri);
       return true;
     }
+
     await tester.pumpWidget(
       MaterialApp(home: TgGroupAuthPage(launchUriOverride: fakeLaunch)),
     );
@@ -525,7 +526,8 @@ void main() {
     expect(launched, hasLength(1)); // 自动注册只跳一次不循环
     expect(find.text('手动兜底：打开面板复制鉴权 ID'), findsOneWidget);
     expect(find.textContaining('手动兜底'), findsWidgets);
-    await tester.drag(find.byType(ListView), const Offset(0, -600)); await tester.pump();
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pump();
     expect(find.text('粘贴 ID'), findsOneWidget);
     expect(find.text('验证绑定'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -622,23 +624,72 @@ void main() {
     expect(auth.state.value, TgAuthState.unlocked);
   });
 
-  test('今日签到门：未签到盖页，签完轮询自动放行，已签到不提示', () async {
+  test('app内自动签到：未签到打开自动签成功撤页，状态明示', () async {
     final device = await auth.deviceId();
     var signed = false;
-    auth.debugPostOverride = (path, body) async => {
-      ...signer.unlockResponse(device),
-      'checkin': {'signed_today': signed, 'streak': signed ? 1 : 0},
+    var appCheckinCalls = 0;
+    auth.debugPostOverride = (path, body) async {
+      if (path == '/api/app-checkin') {
+        appCheckinCalls++;
+        expect(body['device_id'], device);
+        expect(body['credential'], isNotEmpty);
+        signed = true;
+        return {
+          'ok': true,
+          'checkin': {
+            'already': false,
+            'streak': 3,
+            'gained': 16,
+            'points': 40,
+          },
+        };
+      }
+      return {
+        ...signer.unlockResponse(device),
+        'checkin': {'signed_today': signed, 'streak': signed ? 3 : 0},
+      };
     };
     await auth.checkNow();
     expect(auth.state.value, TgAuthState.unlocked);
-    expect(auth.checkinGate.value, isTrue); // 没签到盖提示页。
-    expect(auth.builtinLocked, isTrue);
-    expect(await auth.guardRuntime('play'), isFalse);
-    signed = true; // 去群里签完回来，轮询 check 自动放行。
-    await auth.checkNow();
+    // 自动签到完成撤门放行，不用去群/面板手动签。
+    await auth.autoCheckin();
+    expect(appCheckinCalls, 1);
     expect(auth.checkinGate.value, isFalse);
     expect(auth.builtinLocked, isFalse);
+    expect(auth.checkinStatusText.value, contains('今日已自动签到'));
+    expect(auth.checkinStatusText.value, contains('连签 3 天'));
     expect(await auth.guardRuntime('play'), isTrue);
+    // 已签到当天不再重复自动签。
+    await auth.checkNow();
+    expect(appCheckinCalls, 1);
+  });
+
+  test('app内自动签到失败：限次重试后放行不锁人，状态明示', () async {
+    final device = await auth.deviceId();
+    auth.debugAutoCheckinRetryDelay = const Duration(milliseconds: 1);
+    auth.debugAutoCheckinCooldown = const Duration(milliseconds: 50);
+    var appCheckinCalls = 0;
+    auth.debugPostOverride = (path, body) async {
+      if (path == '/api/app-checkin') {
+        appCheckinCalls++;
+        return {'ok': false, 'reason': 'lookup_failed'};
+      }
+      return {
+        ...signer.unlockResponse(device),
+        'checkin': {'signed_today': false},
+      };
+    };
+    await auth.checkNow();
+    expect(await auth.autoCheckin(), isFalse);
+    expect(appCheckinCalls, 3); // 最多试 3 次。
+    expect(auth.checkinGate.value, isFalse); // 失败放行不锁人。
+    expect(auth.builtinLocked, isFalse);
+    expect(auth.checkinStatusText.value, contains('自动签到失败'));
+    expect(auth.checkinStatusText.value, contains('不锁人'));
+    // 冷却后自动重试一轮（定时器），仍失败仍放行。
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(appCheckinCalls, greaterThan(3));
+    expect(auth.checkinGate.value, isFalse);
   });
 
   test('签到门不锁死：字段缺失/连不上不盖页，本机已签过不重复盖', () async {
@@ -678,22 +729,40 @@ void main() {
     expect(auth.checkinGate.value, isFalse);
   });
 
-  testWidgets('签到提示页：提示去群签到，轮询签完自动撤页', (tester) async {
+  testWidgets('签到页：明示自动签到状态，自动签通撤页', (tester) async {
     final device = await auth.deviceId();
-    var signed = false;
-    auth.debugPostOverride = (path, body) async => {
-      ...signer.unlockResponse(device),
-      'checkin': {'signed_today': signed},
+    auth.debugPostOverride = (path, body) async {
+      if (path == '/api/app-checkin') {
+        return {
+          'ok': true,
+          'checkin': {
+            'already': false,
+            'streak': 1,
+            'gained': 12,
+            'points': 12,
+          },
+        };
+      }
+      return {
+        ...signer.unlockResponse(device),
+        'checkin': {'signed_today': true},
+      };
     };
+    SharedPreferences.setMockInitialValues({
+      'tg_auth_device_id_v1': device,
+      'tg_auth_credential_v1': signer.credential(deviceId: device),
+    });
     auth.state.value = TgAuthState.unlocked;
     auth.checkinGate.value = true;
+    auth.checkinStatusText.value = '今日未签到，正在 app 内自动签到…';
     await tester.pumpWidget(const MaterialApp(home: TgCheckinGatePage()));
-    expect(find.text('📅 今天还没签到'), findsOneWidget);
-    expect(find.text('打开面板签到'), findsOneWidget);
-    signed = true;
-    await tester.pump(const Duration(seconds: 11));
+    expect(find.text('📅 今日自动签到'), findsOneWidget);
+    expect(find.text('立即自动签到'), findsOneWidget);
+    expect(find.text('打开面板手动签到'), findsOneWidget);
+    await tester.pump();
     await tester.pump();
     expect(auth.checkinGate.value, isFalse);
+    expect(auth.checkinStatusText.value, contains('今日已自动签到'));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
