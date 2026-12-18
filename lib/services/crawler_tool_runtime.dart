@@ -68,6 +68,59 @@ const Map<String, CrawlerToolSpec> kCrawlerToolCatalog = {
 
 bool isCrawlerToolName(String name) => kCrawlerToolCatalog.containsKey(name);
 
+/// Termux 式命令解析（2026-12-18 用户令：Termux 爬虫工具
+/// 合并进 app 爬虫工具）：爬取窗口终端里敲的命令在这里拆成
+/// 白名单工具 + 参数数组，原生侧不拼 shell。只认白名单工具
+/// 打头（可带 ./ 或 bin/ 前缀），引号内空格不拆，shell 元
+/// 字符（; | & > < ` $ 换行）一律拒——要管道重定向的活
+/// 走爬虫本体，不在终端里拼。
+({String tool, List<String> args}) parseCrawlerToolCommand(String input) {
+  final text = input.trim();
+  if (text.isEmpty) throw const FormatException('命令是空的');
+  if (RegExp(r'[;|&><`$\n\r]').hasMatch(text)) {
+    throw const FormatException('终端只跑单个白名单工具，不支持管道/重定向/拼接');
+  }
+  final parts = <String>[];
+  final buf = StringBuffer();
+  String? quote;
+  var escaped = false;
+  for (final ch in text.split('')) {
+    if (escaped) {
+      buf.write(ch);
+      escaped = false;
+    } else if (ch == r'\' && quote != "'") {
+      escaped = true;
+    } else if (quote != null) {
+      if (ch == quote) {
+        quote = null;
+      } else {
+        buf.write(ch);
+      }
+    } else if (ch == "'" || ch == '"') {
+      quote = ch;
+    } else if (ch == ' ' || ch == '\t') {
+      if (buf.isNotEmpty) {
+        parts.add(buf.toString());
+        buf.clear();
+      }
+    } else {
+      buf.write(ch);
+    }
+  }
+  if (quote != null) throw const FormatException('引号没闭合');
+  if (buf.isNotEmpty) parts.add(buf.toString());
+  if (parts.isEmpty) throw const FormatException('命令是空的');
+  var tool = parts.first;
+  if (tool.startsWith('./')) tool = tool.substring(2);
+  if (tool.startsWith('bin/')) tool = tool.substring(4);
+  if (!isCrawlerToolName(tool)) {
+    throw FormatException(
+      '不在白名单的爬虫工具：${parts.first}（可用：${kCrawlerToolCatalog.keys.join('、')}）',
+    );
+  }
+  return (tool: tool, args: parts.sublist(1));
+}
+
 /// 依赖解析：给定想要的工具与已装集合，返回自动安装顺序
 /// （依赖在前、已装跳过、去重）。未知工具/循环依赖抛错明示，
 /// 不静默装一半。
@@ -416,6 +469,47 @@ class CrawlerToolRuntime {
       return raw ?? {};
     } on MissingPluginException {
       return {'available': false, 'detail': '原生工具执行器未集成'};
+    }
+  }
+
+  /// 用已装的 curl 工具取页（Termux 工具并入爬虫取页链）：
+  /// 页面落工具目录临时文件再读回，绕开原生输出限长截断
+  /// 页头；curl 没装/取不到/超时回 null，调用方降级原链，
+  /// 不把工具失败当页面没数据。
+  Future<String?> fetchUrlWithCurl(
+    String url, {
+    required String userAgent,
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    final installed = await installedTools();
+    if (!installed.contains('curl')) return null;
+    final dir = await root();
+    final tmpDir = Directory('${dir.path}/tmp');
+    await tmpDir.create(recursive: true);
+    final out = File(
+      '${tmpDir.path}/fetch-${DateTime.now().microsecondsSinceEpoch}.html',
+    );
+    try {
+      final result = await run('curl', [
+        '-sL',
+        '--compressed',
+        '--max-time',
+        '${timeout.inSeconds}',
+        '-A',
+        userAgent,
+        '-o',
+        out.path,
+        url,
+      ], timeout: timeout + const Duration(seconds: 5));
+      if (!result.ok || !await out.exists()) return null;
+      final body = await out.readAsString();
+      return body.isEmpty ? null : body;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        if (await out.exists()) await out.delete();
+      } catch (_) {}
     }
   }
 

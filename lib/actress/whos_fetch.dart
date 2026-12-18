@@ -31,6 +31,13 @@ abstract class WhosSourceFetcher {
 typedef WhosWebViewFetch =
     Future<String?> Function(String targetUrl, {required int minLength});
 
+/// Termux 爬虫工具取页（2026-12-18 用户令合并进 app 爬虫）：
+/// 插件市场装的 curl 工具真取页，装了才有这条通道、排在
+/// 取页链最前（crawlerFetchChain 口径）；没装/取不到回
+/// null 降级原多通道，不改变既有行为。
+typedef WhosToolFetch =
+    Future<String?> Function(String targetUrl, {required int minLength});
+
 /// 取页失败原因分类（给界面翻中文提示用）。
 enum WhosFetchFailureKind {
   /// 一次都没连上/超时：多半是本机没网或没梯子。
@@ -62,6 +69,7 @@ class MultiChannelWhosFetcher implements WhosSourceFetcher {
     this.timeout = const Duration(seconds: 60),
     this.triesPerChannel = 2,
     this.webViewFetch,
+    this.toolFetch,
     this.channelCooldown = const Duration(minutes: 5),
   }) : _client = client ?? http.Client(),
        _sleep = sleep ?? Future.delayed;
@@ -81,6 +89,10 @@ class MultiChannelWhosFetcher implements WhosSourceFetcher {
 
   /// 真浏览器兜底（可空：测试/桌面无 WebView 时不给）。
   final WhosWebViewFetch? webViewFetch;
+
+  /// Termux 工具（curl）取页（可空：没装工具/测试时不给，
+  /// 取页链与合并前完全一致）。
+  final WhosToolFetch? toolFetch;
 
   /// 某通道连续失败后的休息时长。
   final Duration channelCooldown;
@@ -139,6 +151,23 @@ class MultiChannelWhosFetcher implements WhosSourceFetcher {
 
   @override
   Future<String?> fetch(String targetUrl, {required int minLength}) async {
+    // Termux 工具通道排最前（装了 curl 才有）：真 curl 指纹
+    // 直取，取到真页直接用；取不到/被盾不记失败、不冷却，
+    // 降级原多通道——工具是加法，不许把原链拖坏。
+    final tool = toolFetch;
+    if (tool != null && !_inCooldown('curl-tool')) {
+      try {
+        final body = await tool(targetUrl, minLength: minLength);
+        if (body != null && looksRealPage(body, minLength: minLength)) {
+          lastFailure = null;
+          _failStreak.remove('curl-tool');
+          return body;
+        }
+      } catch (_) {
+        // 工具通道异常＝这条哑，降级原链。
+      }
+      _noteFailure('curl-tool');
+    }
     // 通道序与 who's.py 蜘蛛一致：代取入口一 → 代取入口二 → 直连。
     final all = <({String url, bool viaProxyJson, String key})>[
       (url: validatorUrlFor(targetUrl), viaProxyJson: true, key: 'validator.nu'),

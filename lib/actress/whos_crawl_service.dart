@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../services/builtin_site_modules.dart';
+import '../services/crawler_tool_runtime.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_sites.dart';
 import '../services/engine_site_content.dart' show PySiteContentClient;
@@ -142,7 +143,17 @@ class WhosCrawlService {
     this.workerCount = 3,
   }) : _fetcher =
            fetcher ??
-           MultiChannelWhosFetcher(webViewFetch: whosWebViewFetch),
+           MultiChannelWhosFetcher(
+             webViewFetch: whosWebViewFetch,
+             // Termux 爬虫工具并入取页链（2026-12-18 用户令）：
+             // 市场装了 curl 工具就真 curl 优先取页，没装回
+             // null 降级原多通道。
+             toolFetch: (url, {required minLength}) =>
+                 CrawlerToolRuntime().fetchUrlWithCurl(
+                   url,
+                   userAgent: MultiChannelWhosFetcher.userAgent,
+                 ),
+           ),
        _executorFactory = executorFactory ?? sqfliteWhosDbExecutorFactory,
        _exportStoreFactory =
            exportStoreFactory ?? sqfliteWhosExportStoreFactory,
@@ -219,6 +230,10 @@ class WhosCrawlService {
         '（多半是网络不通、没有梯子，或代取通道暂时不可用）。已爬的都存好了，'
         '网络恢复后点「继续爬取」会从断点接着爬。';
   }
+
+  /// 窗口终端（Termux 工具区）往爬取日志框写行：工具命令
+  /// 与输出和爬取日志同一个框，不另开一处看不见的输出。
+  void appendLog(String line) => _log(line);
 
   void _log(String line) {
     final now = DateTime.now();

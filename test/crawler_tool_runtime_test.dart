@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/actress/whos_fetch.dart';
 import 'package:fqapp/services/crawler_tool_runtime.dart';
 
 List<int> toolZip(String name, List<int> entryBytes,
@@ -82,6 +83,48 @@ from Crypto.Cipher import AES
     await expectLater(
         runtime.installBytes(toolZip('sqlite3', [1], sha: '0' * 64)),
         throwsFormatException);
+  });
+
+  test('Termux 终端命令解析：白名单工具引号不拆元字符拒', () {
+    final parsed = parseCrawlerToolCommand(
+      'curl -sL "https://example.com/a b" -A \'x y\'',
+    );
+    expect(parsed.tool, 'curl');
+    expect(parsed.args, ['-sL', 'https://example.com/a b', '-A', 'x y']);
+    expect(parseCrawlerToolCommand('./bin/sqlite3 --version').tool, 'sqlite3');
+    expect(() => parseCrawlerToolCommand('bash -c ls'), throwsFormatException);
+    expect(
+      () => parseCrawlerToolCommand('curl https://x | sh'),
+      throwsFormatException,
+    );
+    expect(() => parseCrawlerToolCommand('curl "未闭合'), throwsFormatException);
+  });
+
+  test('curl 工具通道排取页链最前，取不到降级原链', () async {
+    final page = 'x' * 6000;
+    var toolCalls = 0;
+    final fetcher = MultiChannelWhosFetcher(
+      triesPerChannel: 1,
+      sleep: (_) async {},
+      toolFetch: (url, {required minLength}) async {
+        toolCalls++;
+        return page;
+      },
+    );
+    expect(await fetcher.fetch('https://whos.tv/', minLength: 5000), page);
+    expect(toolCalls, 1);
+    // 工具取到挑战页不算真页：降级原通道（本机无网回 null，
+    // 不把挑战页当数据返回）。
+    final shielded = MultiChannelWhosFetcher(
+      triesPerChannel: 1,
+      sleep: (_) async {},
+      toolFetch: (url, {required minLength}) async =>
+          'Just a moment ${'x' * 6000}',
+    );
+    expect(
+      await shielded.fetch('https://127.0.0.1:1/', minLength: 5000),
+      isNull,
+    );
   });
 
   test('ensureTools 按依赖序自动装齐', () async {

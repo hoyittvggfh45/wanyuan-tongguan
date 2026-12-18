@@ -7,6 +7,7 @@ import '../../actress/whos_crawl_service.dart';
 import '../../actress/whos_crawl_settings.dart';
 import '../../actress/whos_parse.dart' show WhosActressEntry;
 import '../../pages/video_page.dart' show visibleVideoZoneSites;
+import '../../services/crawler_tool_runtime.dart';
 import '../../services/source_registry.dart';
 import 'xp_import_progress_dialog.dart';
 import 'xp_window_kit.dart';
@@ -24,6 +25,8 @@ String whosCrawlEngineOfKind(SourceKind? kind) => switch (kind) {
   SourceKind.xbpqImport ||
   SourceKind.legadoImport ||
   SourceKind.idjPlugin ||
+  SourceKind.wasmPlugin ||
+  SourceKind.hopePlugin ||
   SourceKind.cloudDrive ||
   SourceKind.remoteJson => WhosCrawlEngine.spider,
   _ => WhosCrawlEngine.unsupported,
@@ -46,7 +49,11 @@ Future<List<WhosCrawlTargetSite>> loadDefaultWhosCrawlTargetSites() async {
     for (final site in visibleVideoZoneSites(registry.custom)) {
       if (site.id == WhosCrawlTargetSite.whosDefault.id) continue;
       var base = '';
-      final entry = byId[site.id];
+      // 平行登记行归位（2026-12-18 用户截图 17RIP 被判无
+      // 引擎）：可见表是裸 id、真登记在 seed_/jar: 平行行，
+      // 只按裸 id 查登记查不到就误判 unsupported。先认
+      // backing 行（与取客户端同一口径），再退裸行。
+      final entry = registry.backingEntryForDramaSite(site.id) ?? byId[site.id];
       final address = entry?.address ?? '';
       for (final part in address.split(RegExp(r'[;；,\s]+'))) {
         final candidate = part.trim();
@@ -251,6 +258,9 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
   final _actressLimitCtrl = TextEditingController();
   final _fullActressLimitCtrl = TextEditingController();
   final _threadsCtrl = TextEditingController();
+  final _toolCmdCtrl = TextEditingController();
+  Set<String> _installedTools = const {};
+  bool _toolRunning = false;
   final _logScroll = ScrollController();
   final _watch = Stopwatch();
   Timer? _ticker;
@@ -281,6 +291,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       _actressLimitCtrl,
       _fullActressLimitCtrl,
       _threadsCtrl,
+      _toolCmdCtrl,
     ]) {
       c.dispose();
     }
@@ -314,7 +325,14 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
     } catch (_) {
       // 站点清单读不出来就只剩 whos 本站一项。
     }
+    var installedTools = const <String>{};
+    try {
+      installedTools = await CrawlerToolRuntime().installedTools();
+    } catch (_) {
+      // 工具目录读不出来按没装显示，不挡窗。
+    }
     if (!mounted) return;
+    _installedTools = installedTools;
     setState(() {
       _settings = settings;
       _saveDir = dir;
@@ -485,6 +503,8 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
                         _buildRunningSummary()
                       else
                         _buildSettingsZone(running),
+                      const SizedBox(height: 10),
+                      _buildToolTerminal(),
                       const SizedBox(height: 10),
                       _buildLogBox(height: running ? 250 : 170),
                     ],
@@ -1088,6 +1108,104 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
         style: const TextStyle(fontSize: 12.5),
       ),
     );
+  }
+
+  /// Termux 爬虫工具区（2026-12-18 用户令：Termux 爬虫工具
+  /// 合并到 app 爬虫工具里）：市场装的工具（curl/sqlite3/
+  /// git/openssl 等）在这里直接跑，输出进下方爬取日志框；
+  /// curl 同时已并入爬取取页链（装了优先真 curl 取页）。
+  /// 没装的工具明示去插件市场「爬虫工具」专区装，不假装能跑。
+  Widget _buildToolTerminal() {
+    final installed = _installedTools;
+    final names = kCrawlerToolCatalog.keys
+        .map((n) => installed.contains(n) ? '$n✓' : '$n未装')
+        .join('  ');
+    return XpInsetPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Termux 爬虫工具',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            names,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          ),
+          const Text(
+            '装了 curl 爬取自动优先用它取页；下面可直接敲命令跑工具，输出打进日志框。',
+            style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('whos-tool-cmd'),
+                  controller: _toolCmdCtrl,
+                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: '如 curl --version / sqlite3 --version',
+                    border: OutlineInputBorder(),
+                  ),
+                  onSubmitted: (_) => unawaited(_runToolCommand()),
+                ),
+              ),
+              const SizedBox(width: 8),
+              XpSilverButton(
+                label: _toolRunning ? '运行中…' : '运行',
+                width: 76,
+                enabled: !_toolRunning,
+                onTap: () => unawaited(_runToolCommand()),
+                buttonKey: const ValueKey('whos-tool-run'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runToolCommand() async {
+    final input = _toolCmdCtrl.text.trim();
+    if (input.isEmpty || _toolRunning) return;
+    ({String tool, List<String> args}) parsed;
+    try {
+      parsed = parseCrawlerToolCommand(input);
+    } on FormatException catch (e) {
+      _service.appendLog('工具命令没跑：${e.message}');
+      return;
+    }
+    if (!_installedTools.contains(parsed.tool)) {
+      _service.appendLog(
+        '工具 ${parsed.tool} 还没装：去插件市场「爬虫工具」专区装上再跑。',
+      );
+      return;
+    }
+    setState(() => _toolRunning = true);
+    _service.appendLog('\$ $input');
+    try {
+      final result = await CrawlerToolRuntime().run(
+        parsed.tool,
+        parsed.args,
+        timeout: const Duration(seconds: 60),
+      );
+      final out = result.output.trim();
+      for (final line in out.split('\n').take(60)) {
+        if (line.trim().isNotEmpty) _service.appendLog(line);
+      }
+      _service.appendLog(
+        result.ok ? '工具 ${parsed.tool} 跑完（退出码 0）' : '工具 ${parsed.tool} 退出码 ${result.exitCode}',
+      );
+      final refreshed = await CrawlerToolRuntime().installedTools();
+      if (mounted) setState(() => _installedTools = refreshed);
+    } catch (e) {
+      _service.appendLog('工具 ${parsed.tool} 运行失败：${e.toString().split('\n').first}');
+    } finally {
+      if (mounted) setState(() => _toolRunning = false);
+    }
   }
 
   Widget _buildLogBox({double height = 170}) {
