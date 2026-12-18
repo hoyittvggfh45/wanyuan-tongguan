@@ -474,6 +474,51 @@ void main() {
       );
     });
 
+    test('有码女优/无码女优按作品分类现算且可重叠', () async {
+      Future<void> seed(String name, String sex, List<String> cats) async {
+        final person = (await db.upsertRosterPerson(
+          RosterPerson(
+            source: ActressRosterSourceId.chaoliu,
+            sourceId: 'cm-$name',
+            name: name,
+            sex: sex,
+          ),
+        ))!;
+        await db.upsertWorks(person.localId, [
+          for (final (i, category) in cats.indexed)
+            RosterFilm(code: 'CM-$name-$i', category: category),
+        ]);
+      }
+
+      await seed('有码甲', 'female', ['日本有码']);
+      await seed('无码乙', 'female', ['无码中文字幕']);
+      await seed('双栖丙', 'female', ['有码', '日本无码']);
+      await seed('无码男丁', 'male', ['无码']);
+      final censored = await db.listPersons(
+        sex: ActressSexFilter.censoredFemale,
+        sort: ActressSort.nameAsc,
+        query: '',
+        offset: 0,
+        limit: 10,
+      );
+      expect(censored.map((p) => p.displayName), ['双栖丙', '有码甲']);
+      final uncensored = await db.listPersons(
+        sex: ActressSexFilter.uncensoredFemale,
+        sort: ActressSort.nameAsc,
+        query: '',
+        offset: 0,
+        limit: 10,
+      );
+      expect(uncensored.map((p) => p.displayName), ['双栖丙', '无码乙']);
+      expect(
+        await db.countPersons(
+          sex: ActressSexFilter.uncensoredFemale,
+          query: '',
+        ),
+        2,
+      );
+    });
+
     test('排行只保留最好名次', () async {
       final person = (await db.upsertRosterPerson(
         const RosterPerson(

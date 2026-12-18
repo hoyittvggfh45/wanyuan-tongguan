@@ -309,7 +309,37 @@ String actressTitleKey(String title) => title.toLowerCase().replaceAll(
 /// [domesticFemale] 国产女优（2026-12-16 用户令，摆在男优/女优旁）：
 /// 非男优且名下有分类含「国产」的作品（国产/国产原创/国产视频/
 /// 国产剧情/国产自拍等都算，不只精确「国产」一类）。
-enum ActressSexFilter { all, female, male, domesticFemale }
+/// [censoredFemale]/[uncensoredFemale] 有码女优/无码女优
+/// （2026-12-18 用户问「有码女优和无码女优 看看那个网站有」）：
+/// 核查结论是没有站点按「女优」分有码/无码（MissAV 只有女优
+/// 一览/排行+无码流出作品分类，nvku/123AV/JavDB 只有有码/
+/// 无码作品分类），但女优库作品分类带标记（missav5 实查：
+/// 有码类作品女优 31510 人、无码类 2161 人），故按国产女优
+/// 同口径现算：非男优且名下有分类含「有码」/「无码」的作品
+/// （日本有码/有码中文字幕、日本无码/无码中文字幕等都算；
+/// 一人可同时进两边，实查重叠 1859 人）。
+enum ActressSexFilter {
+  all,
+  female,
+  male,
+  domesticFemale,
+  censoredFemale,
+  uncensoredFemale,
+}
+
+extension ActressSexFilterCategory on ActressSexFilter {
+  /// 按作品分类关键词筛人的筛选值对应的关键词（国产/有码/无码），
+  /// 其余筛选回 null。
+  String? get workCategoryKeyword => switch (this) {
+    ActressSexFilter.domesticFemale => '国产',
+    ActressSexFilter.censoredFemale => '有码',
+    ActressSexFilter.uncensoredFemale => '无码',
+    _ => null,
+  };
+
+  /// 是否「女优+作品分类」型筛选（性别口径同女优：非确认男优）。
+  bool get isFemaleCategory => workCategoryKeyword != null;
+}
 
 /// 浏览排序：作品数从多到少，或名字升序，或最近更新（入库作品里
 /// 最新作品日期倒序，无入库作品的人沉底）。

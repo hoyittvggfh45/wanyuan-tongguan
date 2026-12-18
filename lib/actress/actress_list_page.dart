@@ -342,7 +342,7 @@ class _ActressListPageState extends State<ActressListPage> {
       _source == ActressSiteFilter.all &&
       _query.isEmpty &&
       _sex != ActressSexFilter.male &&
-      _sex != ActressSexFilter.domesticFemale;
+      !_sex.isFemaleCategory;
 
   /// 兜底加载器是不是本页自己建的：是才按绑定结果改它的本地
   /// 目录；测试注入的实例不动（注入的假目录优先）。
@@ -1678,7 +1678,9 @@ class _ActressListPageState extends State<ActressListPage> {
     );
   }
 
-  /// 演员筛选条（全部 / 女优 / 男优 / 国产女优 + 排序）。
+  /// 演员筛选条（全部 / 女优 / 男优 / 国产女优 / 有码女优 /
+  /// 无码女优 + 排序，有码/无码按库内作品分类现算，见
+  /// ActressSexFilter.censoredFemale）。
   /// 2026-11-22 用户令：这一排放页面最顶部，紧跟工具栏，演员列表
   /// 直接接在它下面。三枚 chips 照活树改版换成霓虹药丸钮。
   Widget _buildSexFilterRow() {
@@ -1686,8 +1688,13 @@ class _ActressListPageState extends State<ActressListPage> {
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
       child: Row(
         children: [
-          AvPill(
-            key: const ValueKey('actress-sex-all'),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  AvPill(
+                    key: const ValueKey('actress-sex-all'),
             label: '全部',
             selected: _sex == ActressSexFilter.all,
             onTap: () => _setSex(ActressSexFilter.all),
@@ -1713,7 +1720,25 @@ class _ActressListPageState extends State<ActressListPage> {
             selected: _sex == ActressSexFilter.domesticFemale,
             onTap: () => _setSex(ActressSexFilter.domesticFemale),
           ),
-          const Spacer(),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-censored-female'),
+                    label: '有码女优',
+                    selected: _sex == ActressSexFilter.censoredFemale,
+                    onTap: () => _setSex(ActressSexFilter.censoredFemale),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-uncensored-female'),
+                    label: '无码女优',
+                    selected: _sex == ActressSexFilter.uncensoredFemale,
+                    onTap: () => _setSex(ActressSexFilter.uncensoredFemale),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
           PopupMenuButton<ActressSort>(
             key: const ValueKey('actress-sort-menu'),
             tooltip: '排序',

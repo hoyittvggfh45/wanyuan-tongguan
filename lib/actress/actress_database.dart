@@ -685,6 +685,20 @@ String actressNameInTagSql(String outerName) =>
   ['%国产%', '%国产%'],
 );
 
+/// 按作品分类关键词筛人条件（国产/有码/无码同口径，见
+/// [actressDomesticCategoryCondition]）。
+(String, List<Object?>) actressKeywordCategoryCondition(
+  String outerName,
+  String keyword,
+) => (
+  '$outerName IN (SELECT a9.name FROM video_category vc9 '
+      'JOIN videos v9 ON v9.vod_id = vc9.vod_id '
+      'JOIN video_actress va9 ON va9.vod_id = vc9.vod_id '
+      'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+      'WHERE vc9.main_category LIKE ? OR v9.type_name LIKE ?)',
+  ['%$keyword%', '%$keyword%'],
+);
+
 /// 伪演员名（不是真人、只是作品归属桶的名字）：「素人」是
 /// 库里按题材归出来的合集名。这类名字照常出现在分类与名
 /// 录里（2026-11-29 用户定版：分类里要有素人、名录不动），
@@ -911,6 +925,18 @@ String actressSlimNameInTagSql(String outerName) =>
       'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
       'WHERE v9.category LIKE ?)',
   ['%国产%'],
+);
+
+/// 瘦身库版按作品分类关键词筛人条件（国产/有码/无码同口径）。
+(String, List<Object?>) actressSlimKeywordCategoryCondition(
+  String outerName,
+  String keyword,
+) => (
+  '$outerName IN (SELECT a9.name FROM videos v9 '
+      'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
+      'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+      'WHERE v9.category LIKE ?)',
+  ['%$keyword%'],
 );
 
 /// 瘦身库版 MissAV 框架筛人集合条件（与
@@ -1974,11 +2000,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.add('male');
         return 'sex = ?';
       case ActressSexFilter.domesticFemale:
-        // 国产女优（旧 persons/works 结构）：女 + 名下有分类含
-        // 「国产」的作品。
+      case ActressSexFilter.censoredFemale:
+      case ActressSexFilter.uncensoredFemale:
+        // 国产/有码/无码女优（旧 persons/works 结构）：女 + 名下
+        // 有分类含对应关键词的作品。
         args.add('female');
         return "sex = ? AND EXISTS (SELECT 1 FROM works w "
-            "WHERE w.person_id = persons.id AND w.category LIKE '%国产%')";
+            "WHERE w.person_id = persons.id AND w.category LIKE "
+            "'%${sex.workCategoryKeyword}%')";
     }
   }
 
@@ -2111,7 +2140,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (!hasSex) {
         if (sex == ActressSexFilter.male) return const [];
         if ((sex == ActressSexFilter.female ||
-              sex == ActressSexFilter.domesticFemale) &&
+              sex.isFemaleCategory) &&
             !slim) {
           return const [];
         }
@@ -2130,15 +2159,17 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.add('%$trimmedQuery%');
           conditions.add('pc.cate_id LIKE ?');
         }
-        if (sex == ActressSexFilter.domesticFemale) {
-          // 国产女优（无 actresses 表：性别未知，只按国产作品归属）。
+        if (sex.isFemaleCategory) {
+          // 国产/有码/无码女优（无 actresses 表：性别未知，只按
+          // 对应分类作品归属）。
+          final keyword = sex.workCategoryKeyword!;
           conditions.add(
             'EXISTS (SELECT 1 FROM video_actress va2 '
             'JOIN videos v2 ON v2.vod_id = va2.vod_id '
             'LEFT JOIN video_category vc2 ON vc2.vod_id = va2.vod_id '
             'WHERE va2.cate_id = pc.cate_id '
-            "AND (COALESCE(vc2.main_category, '') LIKE '%国产%' "
-            "OR COALESCE(v2.type_name, '') LIKE '%国产%'))",
+            "AND (COALESCE(vc2.main_category, '') LIKE '%$keyword%' "
+            "OR COALESCE(v2.type_name, '') LIKE '%$keyword%'))",
           );
         }
         if (category.isNotEmpty) {
@@ -2234,16 +2265,17 @@ class SqfliteActressDatabase implements ActressDatabase {
           );
         } else if (hasSex &&
             (sex == ActressSexFilter.female ||
-                sex == ActressSexFilter.domesticFemale)) {
+                sex.isFemaleCategory)) {
           conditions.add(
             'r.name NOT IN (SELECT name FROM actresses '
             "WHERE sex = 'male' AND name IS NOT NULL)",
           );
         }
-        if (sex == ActressSexFilter.domesticFemale) {
+        if (sex.isFemaleCategory) {
+          final keyword = sex.workCategoryKeyword!;
           final (domSql, domArgs) = slim
-              ? actressSlimDomesticCategoryCondition('r.name')
-              : actressDomesticCategoryCondition('r.name');
+              ? actressSlimKeywordCategoryCondition('r.name', keyword)
+              : actressKeywordCategoryCondition('r.name', keyword);
           args.addAll(domArgs);
           conditions.add(domSql);
         }
@@ -2324,13 +2356,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         conditions.add("a.sex = 'male'");
       } else if (hasSex &&
           (sex == ActressSexFilter.female ||
-              sex == ActressSexFilter.domesticFemale)) {
+              sex.isFemaleCategory)) {
         conditions.add("COALESCE(NULLIF(a.sex,''),'female') = 'female'");
       }
-      if (sex == ActressSexFilter.domesticFemale) {
+      if (sex.isFemaleCategory) {
+        final keyword = sex.workCategoryKeyword!;
         final (domSql, domArgs) = slim
-            ? actressSlimDomesticCategoryCondition('a.name')
-            : actressDomesticCategoryCondition('a.name');
+            ? actressSlimKeywordCategoryCondition('a.name', keyword)
+            : actressKeywordCategoryCondition('a.name', keyword);
         args.addAll(domArgs);
         conditions.add(domSql);
       }
@@ -2502,7 +2535,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (!hasSex) {
         if (sex == ActressSexFilter.male) return 0;
         if ((sex == ActressSexFilter.female ||
-              sex == ActressSexFilter.domesticFemale) &&
+              sex.isFemaleCategory) &&
             !slim) {
           return 0;
         }
@@ -2521,14 +2554,15 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.add('%$trimmedQuery%');
           conditions.add('cate_id LIKE ?');
         }
-        if (sex == ActressSexFilter.domesticFemale) {
+        if (sex.isFemaleCategory) {
+          final keyword = sex.workCategoryKeyword!;
           conditions.add(
             'EXISTS (SELECT 1 FROM video_actress va2 '
             'JOIN videos v2 ON v2.vod_id = va2.vod_id '
             'LEFT JOIN video_category vc2 ON vc2.vod_id = va2.vod_id '
             'WHERE va2.cate_id = video_actress.cate_id '
-            "AND (COALESCE(vc2.main_category, '') LIKE '%国产%' "
-            "OR COALESCE(v2.type_name, '') LIKE '%国产%'))",
+            "AND (COALESCE(vc2.main_category, '') LIKE '%$keyword%' "
+            "OR COALESCE(v2.type_name, '') LIKE '%$keyword%'))",
           );
         }
         if (tag.isNotEmpty) {
@@ -2573,13 +2607,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         conditions.add("sex = 'male'");
       } else if (hasSex &&
           (sex == ActressSexFilter.female ||
-              sex == ActressSexFilter.domesticFemale)) {
+              sex.isFemaleCategory)) {
         conditions.add("COALESCE(NULLIF(sex,''),'female') = 'female'");
       }
-      if (sex == ActressSexFilter.domesticFemale) {
+      if (sex.isFemaleCategory) {
+        final keyword = sex.workCategoryKeyword!;
         final (domSql, domArgs) = slim
-            ? actressSlimDomesticCategoryCondition('actresses.name')
-            : actressDomesticCategoryCondition('actresses.name');
+            ? actressSlimKeywordCategoryCondition('actresses.name', keyword)
+            : actressKeywordCategoryCondition('actresses.name', keyword);
         args.addAll(domArgs);
         conditions.add(domSql);
       }
@@ -4282,13 +4317,16 @@ class MemoryActressDatabase implements ActressDatabase {
     ActressSexFilter.all => true,
     ActressSexFilter.female => person.sex == 'female',
     ActressSexFilter.male => person.sex == 'male',
-    // 国产女优（内存版）：女 + 名下有分类含「国产」的作品。
-    ActressSexFilter.domesticFemale =>
+    // 国产/有码/无码女优（内存版）：女 + 名下有分类含对应
+    // 关键词的作品。
+    ActressSexFilter.domesticFemale ||
+    ActressSexFilter.censoredFemale ||
+    ActressSexFilter.uncensoredFemale =>
       person.sex == 'female' &&
           _works.values.any(
             (work) =>
                 work.personId == person.localId &&
-                work.category.contains('国产'),
+                work.category.contains(sex.workCategoryKeyword!),
           ),
   };
 
