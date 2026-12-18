@@ -8,6 +8,13 @@ import 'fanqie_library_import.dart';
 class FanqieLibraryCapture {
   static const maxBytes = 16 * 1024 * 1024;
   static const maxPartBytes = 128 * 1024 * 1024;
+
+  /// 选采集 zip 的整包上限（2026-12-18 下一整包必带③）：分卷总量
+  /// 本就允许 128 MB，旧选文件原生上限却只有 16 MB，稍大的采集包
+  /// 在选文件一步就被掐死。zip 本体放宽到 160 MB（128 MB 分卷
+  /// 总量 + manifest 与 zip 容器开销）；manifest/单分卷仍各 16 MB、
+  /// 分卷总量仍 128 MB，防 zip 炸弹的解析期上限不变。
+  static const maxZipBytes = 160 * 1024 * 1024;
   final Map<String, dynamic> document;
 
   FanqieLibraryCapture(this.document);

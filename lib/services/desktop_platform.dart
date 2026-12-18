@@ -392,13 +392,18 @@ class DesktopPlatform with WindowListener {
             ]) !=
             null;
       case 'openBackup':
+        // 调用方按用途传 maxBytes（采集 zip 160 MB、普通备份缺省
+        // 128 MB 桌面旧口径），钳在 256 MB 内防误传爆内存。
+        final maxBytes = ((args['maxBytes'] as num?)?.toInt() ??
+                128 * 1024 * 1024)
+            .clamp(1, 256 * 1024 * 1024);
         final selected = await openFile(
           acceptedTypeGroups: [
-            const XTypeGroup(label: '备份文件', extensions: ['json']),
+            const XTypeGroup(label: '备份文件', extensions: ['json', 'zip']),
           ],
         );
         if (selected == null) return null;
-        if (await selected.length() > 128 * 1024 * 1024) {
+        if (await selected.length() > maxBytes) {
           throw PlatformException(code: 'file_size', message: '备份文件过大');
         }
         return selected.readAsBytes();

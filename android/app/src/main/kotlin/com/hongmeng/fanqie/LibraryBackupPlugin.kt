@@ -32,6 +32,10 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         val requestCode: Int,
         val bytes: ByteArray?,
         val parts: List<String>? = null,
+        // 选文件读入上限按用途传（2026-12-18 下一整包必带③）：普通
+        // 备份缺省 16 MB，番茄采集 zip 传 160 MB——分卷总量本就允许
+        // 128 MB，旧 16 MB 原生上限让稍大的采集包选文件一步就被掐死。
+        val maxReadBytes: Int = MAX_BYTES,
     )
     @Volatile private var pending: Pending? = null
 
@@ -129,7 +133,9 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }
-        val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes, parts)
+        val maxReadBytes = (call.argument<Number>("maxBytes")?.toInt() ?: MAX_BYTES)
+            .coerceIn(1, MAX_PICK_BYTES)
+        val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes, parts, maxReadBytes)
         pending = request
         try {
             activity.startActivityForResult(intent, request.requestCode)
@@ -151,7 +157,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         ioExecutor.execute {
             val completed = runCatching {
                 require(uri.scheme == "content") { "不支持的文件来源" }
-                if (request.bytes == null) readDocument(uri) else {
+                if (request.bytes == null) readDocument(uri, request.maxReadBytes) else {
                     appContext.contentResolver.openOutputStream(uri, "wt")?.use { output ->
                         if (request.parts != null) {
                             ZipOutputStream(output).use { zip ->
@@ -196,7 +202,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
                     onFailure = {
                         request.result.error(
                             "BACKUP_IO_FAILED",
-                            if (request.bytes == null) "读取失败，请选择不超过 16 MB 的备份文件"
+                            if (request.bytes == null) "读取失败，请选择不超过 ${request.maxReadBytes / (1024 * 1024)} MB 的备份文件"
                             else if (request.parts != null) "采集导出未能完整写入，请重新导出并选择新文件"
                             else "备份未能完整写入，请重新导出并使用新文件",
                             null,
@@ -208,14 +214,16 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         return true
     }
 
-    private fun readDocument(uri: Uri): ByteArray =
+    private fun readDocument(uri: Uri, maxBytes: Int): ByteArray =
         appContext.contentResolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                require(output.size() + count <= MAX_BYTES) { "备份文件超过 16 MB" }
+                require(output.size() + count <= maxBytes) {
+                    "备份文件超过 ${maxBytes / (1024 * 1024)} MB"
+                }
                 output.write(buffer, 0, count)
             }
             output.toByteArray()
@@ -309,6 +317,8 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
 
     companion object {
         private const val MAX_BYTES = 16 * 1024 * 1024
+        // 选文件上限的硬顶：调用方传再大也钳到 256 MB 防爆内存。
+        private const val MAX_PICK_BYTES = 256 * 1024 * 1024
         private const val MAX_PARTS = 2000
         private val PART_NAME = Regex("part-[0-9]+-[a-fA-F0-9-]+\\.json")
         private val ZIP_NAME = Regex("[a-zA-Z0-9_.-]{1,100}\\.zip")

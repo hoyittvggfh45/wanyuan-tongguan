@@ -174,6 +174,36 @@ void main() {
       expect(preview.records.single['ep'], '第 1 章');
     });
 
+    test('capture zip over old 16 MB picker limit parses', () {
+      // 下一整包必带③：分卷总量允许 128 MB，zip 本体旧上限 16 MB
+      // 让稍大的采集包选文件一步就被掐死；现放宽到 160 MB，
+      // manifest/单分卷 16 MB 与总量 128 MB 的防炸弹上限不变。
+      const part1 = 'part-1-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.json';
+      const part2 = 'part-2-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.json';
+      final archive = Archive();
+      void addStored(String name, Object value) {
+        final bytes = utf8.encode(jsonEncode(value));
+        archive.addFile(
+          ArchiveFile(name, bytes.length, bytes)..compression = CompressionType.none,
+        );
+      }
+
+      addStored('manifest.json', manifest([part1, part2]));
+      for (final part in [part1, part2]) {
+        addStored(part, {
+          'format': 'fqapp.fanqie-library-part',
+          'version': 1,
+          'sources': <Object>[],
+          'pad': 'a' * (9 * 1024 * 1024),
+        });
+      }
+      final bytes = Uint8List.fromList(ZipEncoder().encode(archive));
+      expect(bytes.length, greaterThan(FanqieLibraryCapture.maxBytes));
+      expect(bytes.length, lessThan(FanqieLibraryCapture.maxZipBytes));
+      final parsed = FanqieLibraryImportService.parseCaptureBytes(bytes);
+      expect(parsed.partBytes.keys, containsAll([part1, part2]));
+    });
+
     test('missing part and traversal entries are rejected', () {
       expect(
         () => FanqieLibraryImportService.parseCaptureBytes(

@@ -170,7 +170,9 @@ class FanqieLibraryImportService {
     void Function(String) progress, {
     Future<List<List<Chapter>>> Function(String bookId)? directoryLoader,
   }) async {
-    final bytes = await _files.invokeMethod<Uint8List>('openBackup');
+    final bytes = await _files.invokeMethod<Uint8List>('openBackup', {
+      'maxBytes': FanqieLibraryCapture.maxZipBytes,
+    });
     if (bytes == null) return null;
     if (request.isCancelled) throw BackendRequestAborted('请求已取消');
     progress('正在解析采集包…');
@@ -187,7 +189,7 @@ class FanqieLibraryImportService {
   /// 解析采集 zip / JSON 字节。zip 必须含 manifest.json，且清单
   /// 列出的每个分卷都在包内；条目名只认包根的 manifest 与
   /// part-*.json，拒绝路径穿越与重复条目。分卷总量沿用 128 MB
-  /// 上限，单分卷沿用 16 MB 上限，防 zip 炸弹在解析期爆内存。
+  /// 上限，单分卷沿用 16 MB 上限，zip 本体 160 MB，防 zip 炸弹爆内存。
   static ({FanqieLibraryCapture capture, Map<String, Uint8List> partBytes})
   parseCaptureBytes(Uint8List bytes) {
     final isZip = bytes.length > 4 && bytes[0] == 0x50 && bytes[1] == 0x4B;
@@ -198,8 +200,8 @@ class FanqieLibraryImportService {
       }
       return (capture: capture, partBytes: const {});
     }
-    if (bytes.length > FanqieLibraryCapture.maxBytes) {
-      throw const FormatException('采集包超过 16 MB，未导入');
+    if (bytes.length > FanqieLibraryCapture.maxZipBytes) {
+      throw const FormatException('采集包超过 160 MB，未导入');
     }
     Archive archive;
     try {
