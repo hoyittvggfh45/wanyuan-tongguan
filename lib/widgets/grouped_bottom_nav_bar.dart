@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/bottom_nav_prefs.dart';
+import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
 
 /// 鸿蒙影视实验版分组底栏（2026-12-14 用户定版）：
@@ -220,7 +221,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(def.icon, size: 22, color: color),
+            // 彩色立体图标全页签（短剧/点播/演员库/网盘/直播/
+            // 小说/漫画/听书/书架/首页/我的），选中高亮药丸。
+            child: ColorfulNavIcon(id: id, size: 26, selected: selected),
           ),
           const SizedBox(height: 2),
           Text(
@@ -251,11 +254,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           children: [
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-              child: Icon(
-                LucideIcons.arrow_left,
-                size: 22,
-                color: widget.unselectedColor,
-              ),
+              child: const ColorfulNavIcon(id: 'return', size: 26),
             ),
             const SizedBox(height: 2),
             Text(
@@ -287,13 +286,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(
-              group.id == 'media'
-                  ? LucideIcons.monitor_play
-                  : LucideIcons.book_open,
-              size: 22,
-              color: color,
-            ),
+            child: ColorfulNavIcon(id: group.id, size: 26, selected: selected),
           ),
           const SizedBox(height: 2),
           Row(

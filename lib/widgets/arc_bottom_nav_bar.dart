@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
 import 'test_nav_core.dart';
 
@@ -203,21 +204,7 @@ class _ArcBottomNavBarState extends State<ArcBottomNavBar> {
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(
-              def.icon,
-              size: 23,
-              color: selected
-                  ? arcNavTabColor(id)
-                  : arcNavTabColor(id).withValues(alpha: 0.72),
-              shadows: selected
-                  ? [
-                      Shadow(
-                        color: arcNavTabColor(id).withValues(alpha: 0.65),
-                        blurRadius: 10,
-                      ),
-                    ]
-                  : null,
-            ),
+            child: ColorfulNavIcon(id: id, size: 26, selected: selected),
           ),
           const SizedBox(height: 2),
           Text(
@@ -410,7 +397,6 @@ class _ArcDial extends StatelessWidget {
 
   List<Widget> _arcItem(int i, Offset center, double radius, double vRadius) {
     final id = TestNavCore.tabIds[i];
-    final def = bottomNavTabDef(id);
     // 位置/角度/环形距离全由核心算，超出可见范围不画。
     final geo = core.itemGeometry(i, center, radius, vRadius);
     if (geo == null) return const [];
@@ -477,14 +463,7 @@ class _ArcDial extends StatelessWidget {
                       ),
                     ],
                   ),
-                  child: Icon(
-                    def.icon,
-                    size: 21,
-                    color: apex ? Colors.white : arcNavTabColor(id),
-                    shadows: const [
-                      Shadow(blurRadius: 6, color: Colors.black54),
-                    ],
-                  ),
+                  child: ColorfulNavIcon(id: id, size: 30, selected: apex),
                 ),
               ),
             ),

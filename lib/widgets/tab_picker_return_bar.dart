@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
 
 /// 返回选择页签入口（鸿蒙影视实验版，2026-12-14 用户令
@@ -164,7 +165,7 @@ class _TabPickCell extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(def.icon, size: 24, color: selected ? accent : null),
+              ColorfulNavIcon(id: def.id, size: 30, selected: selected),
               const SizedBox(height: 6),
               Text(
                 def.label,

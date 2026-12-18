@@ -82,11 +82,11 @@ void main() {
     }
     expect(find.text('多媒体'), findsNothing);
     expect(find.text('阅读'), findsNothing);
-    // 首槽是返回按钮图标（左箭头），不是宫格图标+长字。
+    // 首槽是返回按钮图标（彩色立体左箭头），不是宫格图标+长字。
     expect(
       find.descendant(
         of: find.byKey(const Key('grouped_nav_return')),
-        matching: find.byIcon(LucideIcons.arrow_left),
+        matching: find.byKey(const Key('colorful_nav_icon_return')),
       ),
       findsOneWidget,
     );

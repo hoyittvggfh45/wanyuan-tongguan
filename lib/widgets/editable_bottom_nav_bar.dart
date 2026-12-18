@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/bottom_nav_prefs.dart';
+import 'colorful_nav_icon.dart';
 
 /// 一个底栏页签的展示定义（图标 + 标签）。演员库头像图标由外部
 /// 传入，本控件不读任何业务服务（门禁已删，演员库常开）。
@@ -236,7 +237,6 @@ class _TabContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final iconColor = selected ? selectedIconColor : unselectedColor;
     final labelColor = selected ? selectedLabelColor : unselectedLabelColor;
     return Stack(
       clipBehavior: Clip.none,
@@ -254,10 +254,23 @@ class _TabContent extends StatelessWidget {
                   color: selected ? indicatorColor : Colors.transparent,
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: def.iconBuilder?.call(
-                  Icon(def.icon, size: showLabel ? 22 : 24, color: iconColor),
-                ) ??
-                Icon(def.icon, size: showLabel ? 22 : 24, color: iconColor),
+                // 彩色立体图标（用户2026-12-18截图令）：自绘
+                // 矢量全页签覆盖，选中全饱和放大、未选中同
+                // 彩色略降饱和；演员库头像轮换仍走 iconBuilder，
+                // 回落件即彩色图标。
+                child:
+                    def.iconBuilder?.call(
+                      ColorfulNavIcon(
+                        id: def.id,
+                        size: showLabel ? 26 : 28,
+                        selected: selected,
+                      ),
+                    ) ??
+                    ColorfulNavIcon(
+                      id: def.id,
+                      size: showLabel ? 26 : 28,
+                      selected: selected,
+                    ),
               ),
               if (showLabel) ...[
                 const SizedBox(height: 2),
@@ -288,11 +301,7 @@ class _TabContent extends StatelessWidget {
                   color: Colors.red,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
-                  Icons.remove,
-                  size: 14,
-                  color: Colors.white,
-                ),
+                child: const Icon(Icons.remove, size: 14, color: Colors.white),
               ),
             ),
           ),
@@ -320,7 +329,7 @@ class _DragFeedback extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(def.icon, size: 22, color: color),
+          ColorfulNavIcon(id: def.id, size: 24, selected: true),
           const SizedBox(width: 6),
           Text(
             def.label,

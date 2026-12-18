@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/app_variant.dart';
 import '../services/bottom_nav_prefs.dart';
 import '../widgets/bottom_nav_style_selector.dart';
+import '../widgets/colorful_nav_icon.dart';
 import '../widgets/editable_bottom_nav_bar.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -79,7 +80,7 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
         children: [
-          Icon(def.icon, size: 22, color: Colors.white),
+          ColorfulNavIcon(id: def.id, size: 28, selected: !hidden),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
