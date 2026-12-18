@@ -11,6 +11,7 @@ class _FakeGateway implements HotUpdateGateway {
   int next = 3;
   int checks = 0;
   int downloads = 0;
+  bool downloaded = false;
 
   @override
   bool get isAvailable => available;
@@ -26,13 +27,19 @@ class _FakeGateway implements HotUpdateGateway {
   @override
   Future<void> download({void Function(int, int)? onProgress}) async {
     downloads++;
+    downloaded = true;
     onProgress?.call(50, 100);
   }
 
   @override
-  Future<int?> nextPatch() async => update ? next : 2;
+  Future<int?> nextPatch() async => downloaded ? next : 2;
   @override
   String get nextPatchNotes => update ? '修甲、修乙' : '';
+  int? signal;
+  @override
+  int? get latestPatch => signal ?? (update ? next : 2);
+  @override
+  Future<int?> pollPushSignal() async => signal;
 }
 
 void main() {
@@ -74,14 +81,14 @@ void main() {
     expect(state.phase, HotUpdatePhase.upToDate);
   });
 
-  test('自动检查 10 分钟节流，手动不受节流', () async {
+  test('自动检查 3 分钟节流，手动不受节流', () async {
     final gateway = _FakeGateway();
     var now = DateTime(2026, 12, 16, 9);
     final service = HotUpdateService(gateway: gateway, now: () => now);
     await service.checkAutomatically();
     await service.checkAutomatically();
     expect(gateway.checks, 1);
-    now = now.add(const Duration(minutes: 9));
+    now = now.add(const Duration(minutes: 2));
     await service.checkAutomatically();
     expect(gateway.checks, 1);
     now = now.add(const Duration(minutes: 1));
@@ -89,6 +96,36 @@ void main() {
     expect(gateway.checks, 2);
     await service.checkManually();
     expect(gateway.checks, 3);
+  });
+
+  test('仓库推送信号见新补丁号立即后台下载', () async {
+    final gateway = _FakeGateway(update: true)..signal = 3;
+    final service = HotUpdateService(gateway: gateway);
+    await service.pollPushSignal();
+    expect(gateway.checks, 1);
+    expect(gateway.downloads, 1);
+    expect(service.state.value.phase, HotUpdatePhase.restartRequired);
+    expect(service.state.value.latestPatch, 3);
+    expect(service.state.value.lastCheckedAt, isNotNull);
+  });
+
+  test('切换界面/重启已下载就绪不重复下载', () async {
+    final gateway = _FakeGateway(update: true)..signal = 3;
+    final service = HotUpdateService(gateway: gateway);
+    await service.checkAutomatically();
+    expect(gateway.downloads, 1);
+    // 切换界面/回前台/手动进更新页：保持待重启，不重下。
+    await service.checkAutomatically(force: true);
+    await service.checkManually();
+    await service.pollPushSignal();
+    expect(gateway.downloads, 1);
+    expect(service.state.value.phase, HotUpdatePhase.restartRequired);
+    // 重启后新服务：原生落盘已有补丁3，清单比对后不重下。
+    final restarted = HotUpdateService(gateway: gateway);
+    await restarted.checkAutomatically();
+    expect(gateway.downloads, 1);
+    expect(restarted.state.value.phase, HotUpdatePhase.restartRequired);
+    expect(restarted.state.value.nextPatch, 3);
   });
 
   testWidgets('补丁下载完自动弹窗提示重启：同补丁弹一次，手动检查/新补丁再弹', (tester) async {
@@ -271,10 +308,7 @@ void main() {
     // 148 补丁≤4 无签名过渡放行；补丁5 无签名拒。
     expect(verifyHotPatchEntry(entry(patch: 4)), isTrue);
     expect(verifyHotPatchEntry(entry(patch: 5)), isFalse);
-    expect(
-      verifyHotPatchEntry(entry(base: 202612149, patch: 1)),
-      isFalse,
-    );
+    expect(verifyHotPatchEntry(entry(base: 202612149, patch: 1)), isFalse);
     // 发布机私钥签的夹具条目（sig 公开无害）：验签过。
     final signed = entry(
       patch: 5,
@@ -283,7 +317,8 @@ void main() {
         'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
         'https://gh-proxy.com/https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-5/libapp.so',
       ],
-      sig: 'v6X2uQUlF1qAOPlxx0QPQ13qE1fCAq3yz72FMd5RuaaQUahn7Uh4NQgJPhlVXcuT6Za3PIpYRkKfVQBT_eRO0A',
+      sig:
+          'v6X2uQUlF1qAOPlxx0QPQ13qE1fCAq3yz72FMd5RuaaQUahn7Uh4NQgJPhlVXcuT6Za3PIpYRkKfVQBT_eRO0A',
     );
     expect(verifyHotPatchEntry(signed), isTrue);
     // 篡改 sha256 后签名失效（代理改清单下不了毒补丁）。
@@ -321,7 +356,8 @@ void main() {
       sha256: signed.sha256,
       size: signed.size,
       notes: signed.notes,
-      sig: 'ppukxAWFuqZIBOUhKSlYdkdn6Y4QwyitvFWTkGqI3AfTgq27OTvpLyLszc5_hlMxsVq81Ri0zKSxkg296dUFlA',
+      sig:
+          'ppukxAWFuqZIBOUhKSlYdkdn6Y4QwyitvFWTkGqI3AfTgq27OTvpLyLszc5_hlMxsVq81Ri0zKSxkg296dUFlA',
     );
     expect(verifyHotPatchEntry(legacySigned), isTrue);
     // 挑补丁同闸：无签名补丁5 不选，签名补丁5 选。
@@ -356,10 +392,7 @@ void main() {
       ),
       isTrue,
     );
-    expect(
-      hotPatchUrlAllowed('https://evil.example/libapp.so'),
-      isFalse,
-    );
+    expect(hotPatchUrlAllowed('https://evil.example/libapp.so'), isFalse);
     expect(
       hotPatchUrlAllowed(
         'http://github.com/hoyittvggfh45/fanren-apk-plugins/x',
@@ -393,5 +426,4 @@ void main() {
     expect(hotPatchPromptText(5, ''), isNot(contains('更新内容')));
     expect(hotPatchPromptText(null, ''), contains('新补丁'));
   });
-
 }

@@ -10,6 +10,8 @@
     <!-- 数据库导入前台服务（2026-11-28 后台导入批）：dataSync 类型声明 + 导入期间防休眠 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- 热补丁后台推送下载：闹钟周期查仓库信号+开机恢复排程 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <!-- 短剧 / 漫剧悬浮窗播放（#24）：切后台时把画面搬进系统悬浮窗，需要用户在系统设置里允许 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <!-- 本地数据库公开目录：手机根目录火蚁聚合文件夹，Android 11+ 写根目录
@@ -27,6 +29,16 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
         android:extractNativeLibs="true">
+        <receiver
+            android:name=".HotPatchAlarmReceiver"
+            android:exported="false"/>
+        <receiver
+            android:name=".HotPatchBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
+        </receiver>
         <service
             android:name=".ListenKeepAliveService"
             android:exported="false"

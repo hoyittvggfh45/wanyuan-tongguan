@@ -275,6 +275,9 @@ class HotPatchPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "fqapp/hot_patch")
         channel.setMethodCallHandler(this)
+        // 排原生后台闹钟：息屏/后台/进程被杀也周期查仓库推送
+        // 信号自动下载补丁（随整包生效）。
+        HotPatchBackground.schedule(binding.applicationContext)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {

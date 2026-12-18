@@ -72,7 +72,9 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     // 进页自动更新：整包查新版 + 热更新查补丁并自动下载落盘，
     // 用户不用再点检查；失败各自在本页明示、可点检查更新重试。
     _check();
-    _hot.checkManually();
+    if (_hot.state.value.phase != HotUpdatePhase.restartRequired) {
+      _hot.checkManually();
+    }
     _builtinSites.checkManually();
   }
 
@@ -82,7 +84,14 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
 
   String get _hotSubtitle {
     final hot = _hot.state.value;
-    return switch (hot.phase) {
+    final checked = hot.lastCheckedAt;
+    final checkedText = checked == null
+        ? ''
+        : '\n上次自动检查 ${checked.hour.toString().padLeft(2, '0')}:${checked.minute.toString().padLeft(2, '0')}，仓库推送新补丁会自动后台下载';
+    final latestText = hot.latestPatch == null
+        ? ''
+        : '，仓库最新补丁${hot.latestPatch}';
+    final base = switch (hot.phase) {
       HotUpdatePhase.unavailable => '本平台不支持热更新',
       HotUpdatePhase.checking =>
         hot.progressPercent == null
@@ -90,11 +99,14 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             : '正在下载补丁 ${hot.progressPercent}%（${(hot.progressReceived / 1048576).toStringAsFixed(1)}/${(hot.progressTotal / 1048576).toStringAsFixed(1)} MB）',
       HotUpdatePhase.restartRequired =>
         '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装'
-        '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
-      HotUpdatePhase.failed => '检查失败，点检查更新重试',
+            '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
+      HotUpdatePhase.failed => '检查失败，正在自动重试换路（也可点检查更新）',
       HotUpdatePhase.upToDate =>
-        hot.currentPatch == null ? '已是最新（基线原码）' : '已是最新（补丁${hot.currentPatch}）',
+        hot.currentPatch == null
+            ? '已是最新（基线原码$latestText）'
+            : '已是最新（当前补丁${hot.currentPatch}$latestText）',
     };
+    return '$base$checkedText';
   }
 
   String get _builtinSiteSubtitle {
