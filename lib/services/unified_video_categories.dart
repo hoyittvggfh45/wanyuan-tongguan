@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import '../security/hardening.dart';
 
@@ -231,6 +232,15 @@ Future<UnifiedVideoCategories> loadUnifiedVideoCategories({
       unifiedVideoCategoriesAsset,
       bundle: bundle,
     );
+    // 4.6MB JSON 解析进隔离线程（2026-12-18卡死定根：解密已
+    // 隔离，jsonDecode+四万条标签组装再同步跑仍冻主线程）。
+    if (text.length > 256 * 1024) {
+      try {
+        return await compute(parseUnifiedVideoCategories, text);
+      } catch (_) {
+        return parseUnifiedVideoCategories(text);
+      }
+    }
     return parseUnifiedVideoCategories(text);
   } catch (_) {
     return UnifiedVideoCategories.empty;

@@ -21,10 +21,12 @@
 // 6. B 精简版 libapp 加密存放：开关默认关
 //    （--dart-define=HM_LIBAPP_ENC=true 才开），原生解密短窗
 //    加载；卓易通兼容未真机验前不许默认开。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:pointycastle/export.dart' as pc;
 
@@ -230,6 +232,14 @@ class HmEnc {
   }
 }
 
+/// 隔离线程解密入口（compute 要求顶层函数）：大资产
+/// AES-GCM 不占主线程，首屏不冻结（2026-12-18 卡死定根）。
+Uint8List? _decryptContainerJob(
+  ({Uint8List bytes, String purpose, Uint8List key}) job,
+) {
+  return HmEnc.decrypt(job.bytes, purpose: job.purpose, key: job.key);
+}
+
 /// 资产双读装载：先 `path.hmenc` 解密，没有/解不开再读
 /// 明文 `path`（明文若本身是容器也解）。purpose=资产路径，
 /// 与 scripts/hardening/encrypt_assets.py 同口径。
@@ -253,11 +263,55 @@ class HardeningAssets {
     'assets/onekey_templates.json',
   ];
 
+  /// 大容器解密阈值（2026-12-18 群报149进软件卡死定根）：
+  /// AES-256-GCM 是纯 Dart 同步运算，site_library.sql.gz
+  /// 11MB + zakatv.jar 8.4MB + 分类 4.6MB 首装全挤主线程
+  /// 解密，界面整段冻结拉丝。≥256KB 进隔离线程解，主线程
+  /// 只等结果；小资产同步解免隔离启动开销。
+  static const int isolateDecryptThreshold = 256 * 1024;
+
+  /// 解密结果进程内缓存（只缓存默认 rootBundle 路径）：
+  /// 同一资产启动链多处读（装库/校验/兜底）只解一次。
+  static final Map<String, Future<ByteData>> _cache =
+      <String, Future<ByteData>>{};
+
+  static Future<Uint8List?> _decryptMaybeIsolate(
+    Uint8List encBytes,
+    String path,
+  ) async {
+    if (encBytes.length < isolateDecryptThreshold) {
+      return HmEnc.decrypt(encBytes, purpose: path);
+    }
+    try {
+      return await compute(_decryptContainerJob, (
+        bytes: encBytes,
+        purpose: path,
+        key: HmEnc.masterKeySync(),
+      ));
+    } catch (_) {
+      // 隔离线程不可用（极端环境）：回落同步解，不挡装载。
+      return HmEnc.decrypt(encBytes, purpose: path);
+    }
+  }
+
   static Future<ByteData> loadBytes(
     String path, {
     AssetBundle? bundle,
-  }) async {
-    final b = bundle ?? rootBundle;
+  }) {
+    if (bundle == null) {
+      return _cache.putIfAbsent(path, () {
+        final future = _loadBytes(path, rootBundle);
+        // 失败不缓存：下次读重试，不把一次失败钉死整场会话。
+        unawaited(future.then<void>((_) {}, onError: (_) {
+          _cache.remove(path);
+        }));
+        return future;
+      });
+    }
+    return _loadBytes(path, bundle);
+  }
+
+  static Future<ByteData> _loadBytes(String path, AssetBundle b) async {
     // 加密版优先。
     try {
       final enc = await b.load('$path.hmenc');
@@ -266,7 +320,7 @@ class HardeningAssets {
       // .hmenc 在场就必须是真容器：坏容器/假容器回落明文，
       // 不把垃圾字节当资产交出去。
       final plain = HmEnc.isContainer(encBytes)
-          ? HmEnc.decrypt(encBytes, purpose: path)
+          ? await _decryptMaybeIsolate(encBytes, path)
           : null;
       if (plain != null) return ByteData.sublistView(plain);
       AppLog.w('hardening', '资产容器解密失败，回落明文: $path');
@@ -279,7 +333,7 @@ class HardeningAssets {
       data.lengthInBytes,
     );
     if (HmEnc.isContainer(bytes)) {
-      final plain = HmEnc.decrypt(bytes, purpose: path);
+      final plain = await _decryptMaybeIsolate(bytes, path);
       if (plain != null) return ByteData.sublistView(plain);
       throw StateError('资产容器解密失败: $path');
     }

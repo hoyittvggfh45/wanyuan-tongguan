@@ -111,6 +111,29 @@ void main() {
       expect(text, '{"plain":1}');
     });
 
+    test('大容器走隔离线程解密往返一致（149卡死修复）', () async {
+      final plain = Uint8List.fromList(
+        List<int>.generate(300 * 1024, (i) => i % 251),
+      );
+      final enc = HmEnc.encrypt(
+        plain,
+        purpose: 'assets/site_library/site_library.sql.gz',
+      );
+      expect(enc.length, greaterThan(HardeningAssets.isolateDecryptThreshold));
+      final bundle = _FakeBundle({
+        'assets/site_library/site_library.sql.gz.hmenc': enc,
+      });
+      final data = await HardeningAssets.loadBytes(
+        'assets/site_library/site_library.sql.gz',
+        bundle: bundle,
+      );
+      final out = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      expect(out, orderedEquals(plain));
+    });
+
     test('.hmenc 坏了回落明文不硬崩', () async {
       final bundle = _FakeBundle({
         'assets/site_library/roster.json.hmenc': List<int>.filled(80, 7),

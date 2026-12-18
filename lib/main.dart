@@ -388,6 +388,12 @@ Future<void> _initializeLocalData() async {
   // 内置源定根之一：抽取被装载拖住、弹窗等满超时只剩两源）。
   unawaited(LiveSources.ensureBuiltinLoaded());
   unawaited(() async {
+    // 首屏先可交互再装库（2026-12-18 群报149进软件卡死）：
+    // 149换签名卸载重装=首装，站点库976站全量装载+登记对账
+    // 与首帧同抢主线程，界面冻结拉丝。延后1.2秒让首屏先出、
+    // 可点，再后台装；用户先点站/弹窗时读路径自己共飞同一程
+    // ensureLoadedForRead，不等这个延时。
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
     // 走读路径共用的就绪口：与切站弹窗/直播/管理页的补装共
     // 飞同一程（见 SiteLibraryService.ensureLoadedForRead）。
     await MidnightGate.load();
@@ -397,20 +403,22 @@ Future<void> _initializeLocalData() async {
   // 内置 jar 启动时校验一次落盘：覆盖安装后指纹变了就重解，避免用户
   // 第一次点站才解包、还撞上并发（见 jar_bridge 的竞态修复说明）。
   // 尽力而为，不挡启动；已落盘且指纹对得上时只是两次 MD5 读盘。
-  unawaited(
-    JarBridge.verifyBuiltinJar(
+  // jar校验延后错峰（2026-12-18卡死定根）：zakatv.jar 8.4MB
+  // 解密+MD5与装库同抢首帧。首屏可交互后6秒再验、两jar错开，
+  // 用户先点jar站时取流链自己按需装，不等校验。
+  unawaited(() async {
+    await Future<void>.delayed(const Duration(seconds: 6));
+    await JarBridge.verifyBuiltinJar(
       assetPath: zakatvJarAsset,
       configId: zakatvJarId,
       md5: zakatvJarMd5,
-    ),
-  );
-  unawaited(
-    JarBridge.verifyBuiltinJar(
+    );
+    await JarBridge.verifyBuiltinJar(
       assetPath: youtubeJarAsset,
       configId: youtubeJarId,
       md5: youtubeJarMd5,
-    ),
-  );
+    );
+  }());
   // （内置导入站的 ensureBuiltinImportedSites 启动调用同样已解除，
   // 见上方站点库对账说明。）
   // 插件系统接线（用户 2026-11-26 令）：试加载走 QuickJS 运行时
@@ -466,7 +474,11 @@ Future<void> _initializeLocalData() async {
     AppLog.w('startup', '连通性监听注册失败，自动暂停下载不可用');
   }
   // 海报缓存的字节预算清扫：超额时删最旧的图。失败不影响任何页面。
-  unawaited(PosterCache.instance.enforceBudget());
+  // 延后10秒错峰首帧（2026-12-18卡死定根：目录扫描不抢启动）。
+  unawaited(() async {
+    await Future<void>.delayed(const Duration(seconds: 10));
+    await PosterCache.instance.enforceBudget();
+  }());
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   // 注册失败只退化为「无公平内存回调」，不许拖住启动（20261129 加固）。
