@@ -47,7 +47,12 @@
 //   reg:<ID>       → {tg_id, exp}       一次性注册 ID、24 小时
 //   pkgdone:<nonce> → {device_id, tg_id} 个人包令牌已绑回执（同机幂等）
 //   regof:<tg_id>  → <ID>               每人同时只留一个有效注册 ID
-//   device:<id>    → {tg_id, bound_at, last_seen, device_name}
+//   act:<ID>       → {tg_id, device_id} 激活码（Windows 密匙口径
+//                    2026-12-18 用户令）：一 TG 号一激活码一设备 ID
+//                    三者一一绑定，同设备重装不限次认回旧 ID 自动
+//                    写入激活，换设备重绑旧作废，多设备激活拒绝。
+//   actof:<tg_id>  → <ID>               每人只留一个激活码
+//   device:<id>    → {tg_id, bound_at, last_seen, device_name, activation_id}
 //   tg:<tg_id>     → {device_id, bound_at, last_seen, device_name}
 //                    一号一设备；已绑定再要注册 ID 须走换设备重绑
 //                    （二次确认），发码即作废旧绑定，旧凭证不能续期
@@ -1231,17 +1236,21 @@ async function bindDevice(env, deviceId, tgId, now, deviceName = '',
   // 换设备新记录不继承旧设备 hash。
   const devSecretHash = validSecretHash(secretHash) ||
     (sameDeviceOld ? validSecretHash(sameDeviceOld.secret_hash) : '');
+  const activationId = sameDeviceOld?.activation_id ||
+    (await safeGet(env, `actof:${tgId}`)) || '';
   const okDevice = await safePut(
     env,
     `device:${deviceId}`,
     JSON.stringify({ tg_id: tgId, bound_at: boundAt, last_seen: boundAt,
       device_name: name,
+      ...(activationId ? { activation_id: activationId } : {}),
       ...(devSecretHash ? { secret_hash: devSecretHash } : {}) }),
   );
   const okTg = await safePut(
     env,
     `tg:${tgId}`,
-    JSON.stringify({ device_id: deviceId, bound_at: boundAt, last_seen: boundAt, device_name: name }),
+    JSON.stringify({ device_id: deviceId, bound_at: boundAt, last_seen: boundAt, device_name: name,
+      ...(activationId ? { activation_id: activationId } : {}) }),
   );
   return okDevice && okTg;
 }
@@ -1302,6 +1311,50 @@ async function boundRecord(env, tgId) {
   try { return JSON.parse(raw); } catch (_) { return null; }
 }
 
+/// 激活码一一绑定：确保该 TG 号有且只有一个激活码，绑当前
+/// 设备 ID。已有码只更新设备指向（换设备重绑后旧设备激活
+/// 被拒），不发新码；无码生成一个落 act:/actof: 两条。
+async function ensureActivationId(env, tgId, deviceId) {
+  const existing = await safeGet(env, `actof:${tgId}`);
+  if (existing && /^[A-Z2-9]{10}$/.test(existing)) {
+    const raw = await safeGet(env, `act:${existing}`);
+    let rec = null;
+    try { rec = raw ? JSON.parse(raw) : null; } catch (_) {}
+    if (!rec || String(rec.tg_id) !== String(tgId) ||
+        rec.device_id !== deviceId) {
+      await safePut(env, `act:${existing}`,
+        JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+    }
+    return existing;
+  }
+  for (let i = 0; i < 5; i++) {
+    const code = randomRegId();
+    if (await safeGet(env, `act:${code}`)) continue;
+    const okAct = await safePut(env, `act:${code}`,
+      JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+    const okOf = await safePut(env, `actof:${tgId}`, code);
+    if (okAct && okOf) return code;
+    return '';
+  }
+  return '';
+}
+
+/// 把指定 ID 定为该号激活码（claim 成功时注册 ID 即激活码，
+/// 重装填同一 ID 激活）。旧码与新码不同时删旧码，一号一码。
+async function adoptActivationId(env, tgId, deviceId, code) {
+  if (!/^[A-Z2-9]{10}$/.test(code || '')) {
+    return ensureActivationId(env, tgId, deviceId);
+  }
+  const existing = await safeGet(env, `actof:${tgId}`);
+  if (existing && existing !== code) {
+    await safeDelete(env, `act:${existing}`);
+  }
+  await safePut(env, `act:${code}`,
+    JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+  await safePut(env, `actof:${tgId}`, code);
+  return code;
+}
+
 // 绑定状态对账（2026-12-14 用户报「鉴权状态显示还没绑定，
 // 软件也进去了」）：面板只读 tg: 一条，半写（device: 写成
 // tg: 没写成）/负缓存时显还没绑定，壳却凭 device:/凭证缓存
@@ -1338,6 +1391,11 @@ async function unbindTg(env, tgId) {
   if (regId) {
     await env.TG_AUTH.delete(`reg:${regId}`);
     await env.TG_AUTH.delete(`regof:${tgId}`);
+  }
+  const actId = await safeGet(env, `actof:${tgId}`);
+  if (actId) {
+    await safeDelete(env, `act:${actId}`);
+    await safeDelete(env, `actof:${tgId}`);
   }
   // 退群清新人邀请记录，重新进群再发注册邀请。
   await safeDelete(env, `welcome:${tgId}`);
@@ -4589,6 +4647,36 @@ async function handleRequestInner(request, env, deps = {}) {
     if (!/^[A-Z2-9]{10}$/.test(regId)) {
       return json({ in_group: false, reason: 'bad_format' });
     }
+    // 激活码重装激活（Windows 密匙口径）：ID 已绑定本设备时
+    // 不限重装次数直接激活，不消费不作废；绑的是别的设备
+    // 拒绝明示 already_bound，换设备走面板二次确认重绑。
+    const actRaw = await safeGet(env, `act:${regId}`);
+    if (actRaw) {
+      let act = null;
+      try { act = JSON.parse(actRaw); } catch (_) {}
+      if (act?.tg_id) {
+        const bound = await boundRecord(env, act.tg_id);
+        const boundDevice = bound?.device_id || act.device_id;
+        if (boundDevice !== body.device_id) {
+          return json({ in_group: false, reason: 'already_bound',
+            tg_id: act.tg_id });
+        }
+        const member = await checkMember(env, act.tg_id, fetchImpl);
+        if (!member.ok) return json({ in_group: false, reason: 'lookup_failed' });
+        if (!member.inGroup) {
+          return json({ in_group: false, reason: 'not_member', tg_id: act.tg_id });
+        }
+        const wrote = await bindDevice(env, body.device_id, act.tg_id,
+          now, body.device_name,
+          await deviceSecretHash(body.device_secret));
+        if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
+        const unlock = await issueUnlock(env, body.device_id, act.tg_id,
+          now, fetchImpl);
+        return json(await withCheckin(env,
+          { ...unlock, activation_id: regId },
+          act.tg_id, now, fetchImpl));
+      }
+    }
     const raw = await safeGet(env, `reg:${regId}`);
     if (!raw) {
       // 幂等回放：壳超时重试/响应丢失时码已被本机消费，
@@ -4606,8 +4694,11 @@ async function handleRequestInner(request, env, deps = {}) {
             now, body.device_name,
             await deviceSecretHash(body.device_secret));
           if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
+          const actId = await adoptActivationId(env, done.tg_id,
+            body.device_id, regId);
           return json(await withCheckin(env,
-            await issueUnlock(env, body.device_id, done.tg_id, now, fetchImpl),
+            { ...(await issueUnlock(env, body.device_id, done.tg_id, now, fetchImpl)),
+              activation_id: actId },
             done.tg_id, now, fetchImpl));
         }
         return json({ in_group: false, reason: 'used_reg' });
@@ -4617,8 +4708,11 @@ async function handleRequestInner(request, env, deps = {}) {
         env, body.device_id, regId, body.device_name, now, fetchImpl,
         await deviceSecretHash(body.device_secret));
       if (preset?.ok) {
+        const actId = await adoptActivationId(env, preset.tgId,
+          body.device_id, regId);
         return json(await withCheckin(env,
-          await issueUnlock(env, body.device_id, preset.tgId, now, fetchImpl),
+          { ...(await issueUnlock(env, body.device_id, preset.tgId, now, fetchImpl)),
+            activation_id: actId },
           preset.tgId, now, fetchImpl));
       }
       if (preset?.error) {
@@ -4650,8 +4744,11 @@ async function handleRequestInner(request, env, deps = {}) {
     }
     await safeDelete(env, `reg:${regId}`);
     await safeDelete(env, `regof:${rec.tg_id}`);
+    const actId = await adoptActivationId(env, rec.tg_id,
+      body.device_id, regId);
     return json(await withCheckin(env,
-      await issueUnlock(env, body.device_id, rec.tg_id, now, fetchImpl),
+      { ...(await issueUnlock(env, body.device_id, rec.tg_id, now, fetchImpl)),
+        activation_id: actId },
       rec.tg_id, now, fetchImpl));
   }
 
@@ -4729,8 +4826,11 @@ async function handleRequestInner(request, env, deps = {}) {
         }));
       }
     } catch (_) {}
+    const actId = rec.activation_id ||
+      await ensureActivationId(env, tg_id, body.device_id);
     return json(await withCheckin(env,
-      await issueUnlock(env, body.device_id, tg_id, now, fetchImpl),
+      { ...(await issueUnlock(env, body.device_id, tg_id, now, fetchImpl)),
+        ...(actId ? { activation_id: actId } : {}) },
       tg_id, now, fetchImpl));
   }
 
