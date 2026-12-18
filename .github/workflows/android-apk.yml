@@ -553,6 +553,33 @@ jobs:
       # （hmenc.mjs decrypt <file> <out> hm-symbols）。
       # Secret 未配时跳过（符号表随 runner 销毁，崩溃栈不可还原，
       # 发布整包前必须配齐）。
+      # v1签名补齐（2026-12-18用户截图MT管理器签名校验不通过定根）：
+      # minSdk>=24时AGP即使enableV1Signing=true也跳过v1(JAR)签名,
+      # 包内无META-INF/MANIFEST.MF/.SF/.RSA,MT类工具按v1口径判
+      # 校验不通过。编译后用同一正式钥apksigner重签强制
+      # v1+v2+v3全开,验签门再以--min-sdk-version 21断言三true,
+      # 签名不全不许发布。
+      - name: Re-sign APK with v1+v2+v3
+        if: steps.signing.outputs.has_release_signing == 'true'
+        run: |
+          apk="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" sign \
+            --ks "$RELEASE_KEYSTORE_FILE" \
+            --ks-pass "pass:$RELEASE_STORE_PASSWORD" \
+            --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --key-pass "pass:$RELEASE_KEY_PASSWORD" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/resigned.apk" "$apk"
+          mv "$RUNNER_TEMP/resigned.apk" "$apk"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify \
+            --verbose --min-sdk-version 21 "$apk" | tee "$RUNNER_TEMP/apksigner-v123.log"
+          grep -q "Verified using v1 scheme (JAR signing): true" "$RUNNER_TEMP/apksigner-v123.log"
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/apksigner-v123.log"
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/apksigner-v123.log"
+
       - name: Encrypt obfuscation symbols
         env:
           HM_HARDENING_KEY_B64: ${{ secrets.HM_HARDENING_KEY_B64 }}

@@ -455,10 +455,26 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
                 "apksigner output establishes neither a signature nor an unsigned "
                 "package; refusing to treat it as unsigned (see apksigner.log)")
     else:
+        # --min-sdk-version 21 forces apksigner to actually check the v1
+        # (JAR) signature: with the package minSdk >= 24 it reports v1
+        # false even when present, and MT-manager-class tools judge the
+        # package by the v1 entries (2026-12-18 user report). Signed
+        # packages must verify v1+v2+v3 all true, no exceptions.
         signature = run_logged([java, "-jar", str(signer), "verify", "--verbose",
+                                "--min-sdk-version", "21",
                                 "--print-certs", str(apk)], report_dir, "apksigner.log")
         signer_digests = certificate_digests(signature)
+        schemes = {}
+        for scheme in ("v1", "v2", "v3"):
+            match = re.search(r"Verified using " + scheme + r" scheme[^:]*:\s*(true|false)",
+                              signature)
+            schemes[scheme] = bool(match and match.group(1) == "true")
+        report.setdefault("signature", {})["schemes"] = schemes
+        if not all(schemes.values()):
+            raise VerificationError(
+                f"APK signature schemes incomplete (need v1+v2+v3 all true): {schemes}")
     report["signature"] = {
+        **report.get("signature", {}),
         "certificate_sha256": signer_digests,
         "signed": bool(signer_digests),
     }
