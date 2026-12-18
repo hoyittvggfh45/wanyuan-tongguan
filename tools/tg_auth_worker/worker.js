@@ -221,6 +221,15 @@ function validDeviceId(id) {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(id);
 }
 
+/// 手机 UID 串码打码显示（2026-12-18 用户令：开头和结尾显示、
+/// 中间 *）：完整 device_id 服务端绑定记录里有，只回打码版
+/// 给面板/机器人，完整串码不下发。
+export function maskDeviceUid(id) {
+  const s = String(id ?? '');
+  if (s.length <= 12) return s ? s.slice(0, 2) + '****' : '';
+  return s.slice(0, 6) + '****' + s.slice(-6);
+}
+
 function normalizeRegId(id) {
   return typeof id === 'string' ? id.trim().toUpperCase().replace(/[\s-]/g, '') : '';
 }
@@ -3761,12 +3770,12 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
         '我的设备：还没绑定。点底部「📝 注册」拿到注册 ID，回软件填好验证即绑定本机。');
     } else {
       const rec = JSON.parse(boundRaw);
-      const tail = String(rec.device_id ?? '').slice(-6);
+      const tail = maskDeviceUid(rec.device_id);
       const fmt = (t) => t
         ? new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')
         : '-';
       await botReply(env, fetchImpl, chatId,
-        `我的设备：${rec.device_name || '已绑定设备'}（尾号 …${tail}）\n` +
+        `我的设备：${rec.device_name || '已绑定设备'}（手机 UID ${tail}）\n` +
         `绑定时间：${fmt(rec.bound_at)}（UTC）\n` +
         `最近验证：${fmt(rec.last_seen ?? rec.bound_at)}（UTC）\n` +
         '一号一设备：换手机走「换设备重新绑定」，旧设备凭证作废。');
@@ -4987,6 +4996,17 @@ async function handleRequestInner(request, env, deps = {}) {
     await maybeAwardInvite(env, fetchImpl, now, user,
       body.invite || '', member, nowBound || autoReg?.ok === true);
     const prof = await profileRecord(env, user.id);
+    // 已绑定回激活码+打码手机 UID（2026-12-18 用户令：绑定
+    // 设备显示手机 UID 开头结尾中间 *，已绑定鉴权 ID 支持
+    // 复制）：旧绑定没激活码的顺手补建一号一码，复制到真实
+    // 绑定 ID，不再提示先领取。完整 device_id 不下发。
+    const boundDeviceId = bound?.device_id ||
+      (autoBind?.ok ? body.device_id : '');
+    let boundActivationId = bound?.activation_id || '';
+    if (nowBound && boundDeviceId && !boundActivationId) {
+      boundActivationId = await ensureActivationId(env, user.id,
+        boundDeviceId);
+    }
     const ckNow = await checkinStatus(env, user.id, now);
     const stats = {
       points: ckNow.points,
@@ -5031,11 +5051,15 @@ async function handleRequestInner(request, env, deps = {}) {
       device: bound ? {
         name: bound.device_name || '',
         tail: String(bound.device_id ?? '').slice(-6),
+        uid_masked: maskDeviceUid(bound.device_id),
+        activation_id: boundActivationId || null,
         bound_at: bound.bound_at ?? null,
         last_seen: bound.last_seen ?? bound.bound_at ?? null,
       } : (autoBind?.ok ? {
         name: '',
         tail: String(body.device_id ?? '').slice(-6),
+        uid_masked: maskDeviceUid(body.device_id),
+        activation_id: boundActivationId || null,
         bound_at: now(),
         last_seen: now(),
       } : null),
@@ -6216,9 +6240,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
       var fmtT = function (t) {
         return t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '-';
       };
+      regId = d.device.activation_id || '';
       document.getElementById('u-device').textContent =
         (d.device.name || '已绑定设备') +
-        (d.device.tail ? '（尾号 …' + d.device.tail + '）' : '');
+        (d.device.uid_masked
+          ? '（手机 UID ' + d.device.uid_masked + '）'
+          : (d.device.tail ? '（尾号 …' + d.device.tail + '）' : ''));
       document.getElementById('u-bound-at').textContent = fmtT(d.device.bound_at);
       document.getElementById('u-last-seen').textContent = fmtT(d.device.last_seen);
       ['dev-row','bound-row','seen-row'].forEach(function (id) {
@@ -6978,7 +7005,9 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function copyReg(silent) {
     if (!regId) {
-      if (tg && tg.showAlert) tg.showAlert('先领取注册 ID 再复制');
+      if (tg && tg.showAlert) tg.showAlert(panelData && panelData.bound
+        ? '已绑定，但鉴权 ID 暂没取到，刷新面板再复制'
+        : '先领取注册 ID 再复制');
       return;
     }
     var done = function () {

@@ -471,6 +471,11 @@ test('一次性注册：已绑定不发码，换设备重绑二次确认后发�
   assert.equal(panel.bound, true);
   assert.equal(panel.auto_reg, null);
   assert.equal(panel.device.name, 'HUAWEI ALN-AL00');
+  // 手机 UID 开头结尾显示中间打码，完整串码不下发；已绑定
+  // 鉴权 ID 回显供复制（claim 的注册 ID 即激活码）。
+  assert.equal(panel.device.uid_masked, 'device****aaaaaa');
+  assert.equal(panel.device.activation_id, 'ABCDEFGHJK');
+  assert.ok(!JSON.stringify(panel).includes('device-aaaaaaaaaaaaaaaa'));
   assert.equal(panel.device.bound_at, 1_700_000_000);
   assert.equal(panel.device.last_seen, 1_700_000_000);
 
