@@ -10,6 +10,7 @@ import 'actress_category_works_page.dart';
 import 'actress_film_library.dart';
 import 'actress_json_fallback.dart';
 import 'actress_models.dart';
+import 'actress_profile_info.dart';
 import 'javdb_actress_merge.dart';
 import 'javdb_api.dart';
 import 'actress_tag_sheet.dart';
@@ -1120,6 +1121,19 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                         height: 1.35,
                       ),
                     ),
+                    // 头像旁女优信息行（2026-12-18 用户令）：
+                    // 年龄/出道年/身高/三围，有真实资料才显、
+                    // 缺的隐藏不编造，全缺整行不出。
+                    if (actressProfileInfoLine(person.about)
+                        .isNotEmpty)
+                      Text(
+                        actressProfileInfoLine(person.about),
+                        style: TextStyle(
+                          color: AvStyle.dim,
+                          fontSize: 13.5,
+                          height: 1.35,
+                        ),
+                      ),
                   ],
                 ),
               ),

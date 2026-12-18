@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import 'actress_db_kind.dart';
 import 'actress_generic_db.dart';
 import 'actress_models.dart';
+import 'actress_profile_info.dart';
 import 'actress_working_db.dart';
 import 'video_db_normalize.dart';
 
@@ -589,6 +590,12 @@ ActressPerson videoLibraryPersonFromRow(Map<String, Object?> row) {
     chaoliuId: chaoliuId,
     whosSlug: whosSlug,
     missavPath: missavPath,
+    // 资料列（debut_year 等，missav5 合并带入）归一进 about，
+    // 头像旁信息行只认真实资料、缺的隐藏。
+    about: {
+      ...actressProfileAboutFromRow(row),
+      ..._decodeAbout(row['about']),
+    },
   );
 }
 
@@ -1306,6 +1313,23 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 没有显示数据”）：外来库可能只有 videos + video_actress +
   /// video_category，没有这张表；没它时人物查询走 video_actress
   /// 分组回退（见 listPersons / countPersons），不抛错。
+  /// actresses 可选资料列（missav5 起合并带入 debut_year/
+  /// measurements/height/birth；老库没有就回空集不查）。
+  Future<Set<String>> _actressProfileColumns(Database db) async {
+    try {
+      final rows = await db.rawQuery('PRAGMA table_info(actresses)');
+      final names = {for (final r in rows) r['name']?.toString() ?? ''};
+      return names.intersection(const {
+        'debut_year',
+        'measurements',
+        'height',
+        'birth',
+      });
+    } catch (_) {
+      return const {};
+    }
+  }
+
   Future<bool> _hasActressesTable(Database db) async {
     final cached = _probeHit(db, _probeHasActresses);
     if (cached != null) return cached;
@@ -1886,9 +1910,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         // 列不在瘦身格式里，sex 回未知）。
         final name = await _slimPersonName(db, localId);
         if (name == null) return null;
+        final profileCols = await _actressProfileColumns(db);
+        final profileSelect = [
+          for (final c in profileCols) 'MAX(a.$c) AS $c, ',
+        ].join();
         final slimRows = await db.rawQuery(
           'SELECT ? AS id, a.name AS display_name, '
           'MIN(a.cate_id) AS cate_id, '
+          '$profileSelect'
           "COALESCE(MAX(CASE WHEN a.avatar LIKE '%://%/%' "
           "AND a.avatar NOT LIKE '%/' THEN a.avatar END),'') "
           'AS avatar_url, '
@@ -1905,9 +1934,14 @@ class SqfliteActressDatabase implements ActressDatabase {
       // 2026-11-23：sex 列存在时一起取出来（详情页头显性别靠它；
       // 没这列时 videoLibraryPersonFromRow 按未知处理，不默认女）。
       final hasSex = await _hasActressSexColumn(db);
+      final profileCols = await _actressProfileColumns(db);
+      final profileSelect = [
+        for (final c in profileCols) 'a.$c AS $c, ',
+      ].join();
       final rows = await db.rawQuery(
         'SELECT a.rowid AS id, a.name AS display_name, '
         'a.cate_id AS cate_id, a.avatar AS avatar_url, '
+        '$profileSelect'
         "${hasSex ? 'a.sex AS sex, ' : ''}"
         'COUNT(va.vod_id) AS works_count '
         'FROM actresses a '
