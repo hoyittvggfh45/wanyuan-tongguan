@@ -100,6 +100,7 @@ class TestSigner {
 
 void main() {
   hashAuthTests();
+  activationTests();
   updatePromptTests();
   TestWidgetsFlutterBinding.ensureInitialized();
   final auth = TgGroupAuth.instance;
@@ -830,5 +831,13 @@ void hashAuthTests() {
       TgGroupAuth.regIdHash('TESTID1234'),
       '9a9197eb7ec0ad79895099d6851cba49a97fa3060a2104a690a8dd91685dfed9',
     );
+  });
+}
+
+void activationTests() {
+  test('绑定设备ID提取：稳定哈希派生 device_id，重装同机不变', () {
+    final hash = 'a' * 64;
+    expect(TgGroupAuth.stableDeviceIdFromKeyHash(hash), 'hm${'a' * 30}');
+    expect(TgGroupAuth.stableDeviceIdFromKeyHash(hash).length, 32);
   });
 }

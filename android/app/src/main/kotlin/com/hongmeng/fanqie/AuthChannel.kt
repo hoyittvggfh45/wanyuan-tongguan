@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
+import android.provider.Settings
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.security.MessageDigest
@@ -95,8 +96,25 @@ object AuthChannel {
         val signatures = (history?.toList() ?: signers?.toList() ?: emptyList())
             .map { sha256Hex(it.toByteArray()) }
             .distinct()
+        // 绑定设备ID提取（2026-12-18 用户令）：ANDROID_ID 同签名
+        // 同用户重装不变，作激活码绑定的稳定设备标识。只回
+        // 双盐哈希不回原值：deviceKeyHash 派生 device_id，
+        // deviceSecretSeed 派生设备密钥，知 device_id 推不出密钥。
+        val androidId = try {
+            Settings.Secure.getString(
+                context.contentResolver, Settings.Secure.ANDROID_ID)
+        } catch (_: Throwable) { null }
+        val validAndroidId = androidId?.takeIf {
+            it.length >= 8 && it != "9774d56d682e549c"
+        }
         return mapOf(
             "packageName" to pkg,
+            "deviceKeyHash" to validAndroidId?.let {
+                sha256Hex("hm-device-key-v1:$it".toByteArray())
+            },
+            "deviceSecretSeed" to validAndroidId?.let {
+                sha256Hex("hm-device-secret-v1:$it".toByteArray())
+            },
             // 本机安装包路径：Dart 侧读签名块个人标识（机器人下载
             // 个人版注入，首启免输入自动鉴权，见 package_auth.dart）。
             "sourceDir" to (context.applicationInfo.sourceDir ?: ""),

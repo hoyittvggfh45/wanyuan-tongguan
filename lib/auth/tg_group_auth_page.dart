@@ -87,6 +87,14 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
     WidgetsBinding.instance.addObserver(this);
     TgGroupAuth.instance.fetchLatestUpdate();
     TgGroupAuth.instance.state.addListener(_maybeAutoRegister);
+    // 旧 ID 自动写入输入框（激活码口径）：绑定过/服务端下发过
+    // 的 ID 自动填好，重装不用手填，点验证即可激活。
+    final savedAct = TgGroupAuth.instance.activationId.value;
+    if (savedAct != null && savedAct.isNotEmpty) {
+      _regIdController.text = savedAct;
+    }
+    TgGroupAuth.instance.activationId.addListener(_fillActivationId);
+    TgGroupAuth.instance.lastBindMessage.addListener(_showBindMessage);
     _scheduleAutoCheck();
     // 打开软件自动注册（原方式）：鉴权页一打开、未绑定就自动
     // 带 device_id 跳机器人面板绑定，不用先点按钮。首帧后触发，
@@ -98,6 +106,8 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     TgGroupAuth.instance.state.removeListener(_maybeAutoRegister);
+    TgGroupAuth.instance.activationId.removeListener(_fillActivationId);
+    TgGroupAuth.instance.lastBindMessage.removeListener(_showBindMessage);
     _autoTimer?.cancel();
     _regIdController.dispose();
     super.dispose();
@@ -127,6 +137,21 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   /// 未绑定/锁定且本进程还没自动跳过：自动走一键自动注册。
   /// 已解锁/未启用不跳；自动跳过一次后状态再变也不重复跳，
   /// 失败保留手动按钮与手动注册 ID 兜底。
+  void _fillActivationId() {
+    final act = TgGroupAuth.instance.activationId.value;
+    if (!mounted || act == null || act.isEmpty) return;
+    if (_regIdController.text.trim().isEmpty) {
+      _regIdController.text = act;
+    }
+  }
+
+  void _showBindMessage() {
+    final msg = TgGroupAuth.instance.lastBindMessage.value;
+    if (!mounted || msg == null || msg.isEmpty) return;
+    if (TgGroupAuth.instance.state.value == TgAuthState.unlocked) return;
+    setState(() => _hint = msg);
+  }
+
   void _maybeAutoRegister() {
     if (!mounted || TgGroupAuthPage._autoLaunchedThisProcess) return;
     final auth = TgGroupAuth.instance;

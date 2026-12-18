@@ -295,6 +295,16 @@ class TgGroupAuth {
   static const _kCredential = 'tg_auth_credential_v1';
   static const _kSourceKey = 'tg_auth_source_key_v1';
   static const _kTgId = 'tg_auth_tg_id_v1';
+  static const _kActivationId = 'tg_auth_activation_id_v1';
+
+  /// 激活码 ID（Windows 密匙口径，2026-12-18 用户令）：绑定成功
+  /// 后服务端按绑定关系下发、壳自动写入本机；重装同设备 ID
+  /// 自动认回旧 ID 激活，不用重新注册不用手填。换设备重绑
+  /// 旧作废口径不变。
+  final ValueNotifier<String?> activationId = ValueNotifier(null);
+
+  /// 最近一次绑定检查失败原因明示（不静默不黑屏）。
+  final ValueNotifier<String?> lastBindMessage = ValueNotifier(null);
   static const _kLastOnlineCheck = 'tg_auth_last_online_check_v1';
   // 第四路哈希兜底绑定：ID 哈希 + 手机型号 + 过期 + 报废名单。
   static const _kHashUnlock = 'tg_auth_hash_unlock_v1';
@@ -523,11 +533,49 @@ class TgGroupAuth {
     });
   }
 
+  Map<String, String>? _stableIdentity;
+  bool _stableIdentityTried = false;
+
+  /// 提取绑定设备 ID（2026-12-18 用户令）：原生 ANDROID_ID
+  /// 双盐哈希，同签名重装不变。旧口径 device_id/密钥全随机
+  /// 存 prefs，卸载即全丢，服务端认不出是同一台机、绑定
+  /// 记录对不上，用户反馈卸载重装一直绑定不了。现新装先
+  /// 按稳定设备标识派生，重装自动认回原绑定与旧 ID。
+  Future<Map<String, String>?> _stableDeviceIdentity() async {
+    if (_stableIdentityTried) return _stableIdentity;
+    _stableIdentityTried = true;
+    try {
+      final info = await const AppMethodChannel('fqapp/auth')
+          .invokeMapMethod<dynamic, dynamic>('packageInfo')
+          .timeout(const Duration(seconds: 2));
+      final keyHash = '${info?['deviceKeyHash'] ?? ''}';
+      final seed = '${info?['deviceSecretSeed'] ?? ''}';
+      if (RegExp(r'^[0-9a-f]{64}$').hasMatch(keyHash) &&
+          RegExp(r'^[0-9a-f]{64}$').hasMatch(seed)) {
+        _stableIdentity = {'keyHash': keyHash, 'seed': seed};
+      }
+    } catch (_) {
+      _stableIdentity = null;
+    }
+    return _stableIdentity;
+  }
+
+  /// 稳定 device_id 派生（单测可验）：hm + 哈希前 30 位。
+  static String stableDeviceIdFromKeyHash(String keyHash) =>
+      'hm${keyHash.substring(0, 30)}';
+
   Future<String> deviceId() async {
     if (_deviceId != null) return _deviceId!;
     final prefs = await SharedPreferences.getInstance();
     var id = prefs.getString(_kDeviceId);
     if (id == null || id.length < 16) {
+      final stable = await _stableDeviceIdentity();
+      if (stable != null) {
+        id = stableDeviceIdFromKeyHash(stable['keyHash']!);
+        await prefs.setString(_kDeviceId, id);
+        _deviceId = id;
+        return id;
+      }
       final rnd = Random.secure();
       id = List.generate(
         32,
@@ -548,6 +596,16 @@ class TgGroupAuth {
     final prefs = await SharedPreferences.getInstance();
     var secret = prefs.getString(_kDeviceSecret);
     if (secret == null || secret.length < 32) {
+      // 稳定设备密钥：与 device_id 同源双盐派生，重装同机
+      // 自动对上服务端 secret_hash，不再 bad_device_secret。
+      // 存量随机密钥在 prefs 里照旧用，不动已绑定用户。
+      final stable = await _stableDeviceIdentity();
+      if (stable != null) {
+        secret = stable['seed']!;
+        await prefs.setString(_kDeviceSecret, secret);
+        _deviceSecret = secret;
+        return secret;
+      }
       final rnd = Random.secure();
       secret = List.generate(
         48,
@@ -698,7 +756,12 @@ class TgGroupAuth {
     }
     if (res['in_group'] == true) {
       final ok = await _applyUnlock(res);
-      if (ok) return (ok: true, message: '验证通过，内置源已解锁');
+      if (ok) {
+        activationId.value = id;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kActivationId, id);
+        return (ok: true, message: '验证通过，内置源已解锁（ID 已绑定本机，重装自动认回）');
+      }
       // 服务端已认码放行、壳验凭证不过：明示哪一项不过
       // （2026-12-14 群反馈「机器人发的码软件说凭证校验失败」，
       // 只报这一句用户无从下手）。签名不过多为老版本壳不认
@@ -727,6 +790,10 @@ class TgGroupAuth {
       'quota_exceeded' => (
         ok: false,
         message: '服务器今日额度满了，明早 8 点恢复后再验证（已绑定的不受影响）',
+      ),
+      'already_bound' => (
+        ok: false,
+        message: '这个 ID 已绑定其他设备：同设备重装会自动认回，换设备点「一键自动注册」在面板确认换设备重新绑定',
       ),
       _ => (ok: false, message: '验证失败，重新要一个注册 ID 再试'),
     };
@@ -899,6 +966,7 @@ class TgGroupAuth {
     }
     final prefs = await SharedPreferences.getInstance();
     _tgId = prefs.getString(_kTgId);
+    activationId.value = prefs.getString(_kActivationId);
     final cachedOk = await _loadCachedCredential(prefs);
     if (cachedOk) {
       _setState(TgAuthState.unlocked);
@@ -1147,6 +1215,17 @@ class TgGroupAuth {
             reason == 'not_member' ||
             reason == 'bad_device_secret') &&
         res['_partial'] != true;
+    if (res?['in_group'] != true) {
+      lastBindMessage.value = switch (reason) {
+        'bad_device_secret' =>
+          '本机绑定记录对不上（重装后设备标识变化）：点「一键自动注册」，面板确认同设备后自动认回旧 ID 激活',
+        'unbound' => '还没绑定：点「一键自动注册」在机器人面板绑定，绑好自动解锁',
+        'not_member' => '不在鸿蒙群内，进群后点「一键自动注册」重新绑定',
+        'quota_exceeded' => '服务器今日额度满了，稍后再试（已绑定的不受影响）',
+        'lookup_failed' => '服务器查不到在群状态，稍后自动重试',
+        _ => res == null ? '连不上鉴权服务器，检查网络后自动重试' : null,
+      };
+    }
     if (!definitiveNegative && res?['in_group'] != true) {
       // 签到状态未知时接口故障不锁人：启动盖页确认失败撤页
       // 放行（凭证有效期内）；已明确未签到盖页的不撤，页内
@@ -1223,6 +1302,14 @@ class TgGroupAuth {
     await prefs.setString(_kCredential, cred);
     await prefs.setString(_kSourceKey, keyB64);
     if (_tgId!.isNotEmpty) await prefs.setString(_kTgId, _tgId!);
+    // 旧 ID 自动写入：服务端按绑定关系下发 activation_id，
+    // 落本机供鉴权页自动填、重装认回。
+    final actId = '${res['activation_id'] ?? ''}'.trim().toUpperCase();
+    if (RegExp(r'^[A-Z2-9]{10}$').hasMatch(actId)) {
+      activationId.value = actId;
+      await prefs.setString(_kActivationId, actId);
+    }
+    lastBindMessage.value = null;
     await prefs.setInt(
       _kLastOnlineCheck,
       DateTime.now().millisecondsSinceEpoch ~/ 1000,

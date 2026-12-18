@@ -183,10 +183,12 @@ test('注册 ID 全链：私聊要 ID→软件 claim 绑定→凭证验签带 ke
     new TextEncoder().encode(bodyB64));
   assert.equal(ok, true);
 
-  // 注册 ID 一次性：重放不再绑定新设备，明示 used_reg。
+  // 激活码一一绑定（2026-12-18）：同一 ID 绑别的设备拒绝
+  // 明示 already_bound，一号一码一设备，多设备激活不放行。
   const replay = await (await handleRequest(req('/bind/claim',
     { device_id: 'device-9999999999999999', reg_id: regId }), env, deps)).json();
-  assert.equal(replay.reason, 'used_reg');
+  assert.equal(replay.reason, 'already_bound');
+  assert.equal(claim.activation_id, regId);
 
   // 同设备超时重试幂等补发（响应丢失不报无效）。
   const again = await (await handleRequest(req('/bind/claim',
@@ -276,16 +278,27 @@ test('/start panel 深链：回 web_app 面板按钮带身份（群按钮走此�
 test('一号一设备：新绑顶旧绑', async () => {
   const { env } = await makeEnv();
   const deps = { fetch: makeFetch(), now: () => 1_700_000_000 };
-  const claimAs = async (device) => {
-    await env.TG_AUTH.put('reg:ABCDEFGHJK',
+  const claimAs = async (device, code = 'ABCDEFGHJK') => {
+    await env.TG_AUTH.put(`reg:${code}`,
       JSON.stringify({ tg_id: 42, exp: 1_700_000_600 }));
-    await handleRequest(req('/bind/claim',
-      { device_id: device, reg_id: 'ABCDEFGHJK' }), env, deps);
+    return (await handleRequest(req('/bind/claim',
+      { device_id: device, reg_id: code }), env, deps)).json();
   };
   await claimAs('device-aaaaaaaaaaaaaaaa');
-  await claimAs('device-bbbbbbbbbbbbbbbb');
+  // 同一激活码激活第二台设备：拒绝，旧绑定不动。
+  const second = await claimAs('device-bbbbbbbbbbbbbbbb');
+  assert.equal(second.reason, 'already_bound');
+  assert.notEqual(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
+  // 换设备重绑发新码 claim：新绑顶旧绑，旧设备记录清掉。
+  await claimAs('device-bbbbbbbbbbbbbbbb', 'BCDEFGHJKM');
   assert.equal(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
   assert.notEqual(await env.TG_AUTH.get('device:device-bbbbbbbbbbbbbbbb'), null);
+  // 同设备重装填同一激活码不限次激活。
+  const again = await (await handleRequest(req('/bind/claim',
+    { device_id: 'device-bbbbbbbbbbbbbbbb', reg_id: 'BCDEFGHJKM' }),
+    env, deps)).json();
+  assert.equal(again.in_group, true);
+  assert.equal(again.activation_id, 'BCDEFGHJKM');
 });
 
 test('旧发码接口下线', async () => {
@@ -668,9 +681,10 @@ test('省额度：群消息不写群号、check 不写 KV、写满不锁已绑�
     device_id: 'device-qqqqqqqqqqqqqqqq', device_name: 'HUAWEI X',
   }), env, deps)).json();
   assert.equal(chk.in_group, true);
-  // /check 带最新版摘要+发版群通知：首次至多两写（Release 缓存
-  // 10 分钟一写 + 发版标记每版一写），紧接着第二次零写。
-  assert.ok(puts <= 2);
+  // /check 带最新版摘要+发版群通知+首次补激活码两写，
+  // 紧接着第二次零写。旧 ID 随 /check 下发壳自动写入。
+  assert.ok(puts <= 4);
+  assert.match(chk.activation_id, /^[A-Z2-9]{10}$/);
   assert.equal(chk.latest.tag, 'v2026.12.96');
   puts = 0;
   const chkAgain = await (await handleRequest(req('/check', {
