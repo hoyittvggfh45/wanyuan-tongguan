@@ -166,6 +166,27 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     });
   });
 
+  Future<void> _pickCapture() => _run(() async {
+    setState(() {
+      _libraryPreview = null;
+      _captureProgress = '等待选择采集包';
+    });
+    final request = BackendRequest();
+    _request = request;
+    final preview = await _libraryImporter.pickAndPrepare(request, (message) {
+      if (mounted) setState(() => _captureProgress = message);
+    });
+    if (!mounted) return;
+    setState(() {
+      if (preview == null) {
+        _message = '已取消选择';
+      } else {
+        _previewSource = '采集包';
+        _libraryPreview = preview;
+      }
+    });
+  });
+
   Future<void> _resumeMetadata() => _run(() async {
     final seed = _capture;
     if (seed == null) return;
@@ -306,6 +327,14 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                           subtitle: '打开官方页面登录，保留本机登录状态',
                           enabled: enabled,
                           onTap: enabled ? _collect : null,
+                        ),
+                        SettingsRow(
+                          icon: LucideIcons.file_archive,
+                          iconTile: true,
+                          title: '从采集包导入',
+                          subtitle: '此前导出的 fanqie-library 采集 zip，书架与进度一起导回',
+                          enabled: enabled,
+                          onTap: enabled ? _pickCapture : null,
                         ),
                         SettingsRow(
                           icon: LucideIcons.file_input,
