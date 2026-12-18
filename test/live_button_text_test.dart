@@ -119,19 +119,29 @@ void main() {
       ),
       findsOneWidget,
     );
-    // 刷剧直播入口在「站点」钮正下方（2026-12-18 用户令）：
-    // 同宽右对齐、纵向在站点之下。
+    // 刷剧直播与「站点」平铺一排（2026-12-18 23:15 用户
+    // 截图令：不好看，刷剧看看能不能和站点平铺一排）：
+    // 同排同高同宽，刷剧在站点左侧、间隔 8，不再下方小钮。
     final shuajuButton = find.byKey(const ValueKey('live-shuaju-button'));
     expect(shuajuButton, findsOneWidget);
     expect(
       find.descendant(of: shuajuButton, matching: find.text('刷剧直播')),
       findsOneWidget,
     );
+    expect(
+      find.descendant(
+        of: shuajuButton,
+        matching: find.byIcon(Icons.swipe_vertical_rounded),
+      ),
+      findsOneWidget,
+    );
     final sourceRect = tester.getRect(sourceButton);
     final shuajuRect = tester.getRect(shuajuButton);
-    expect(shuajuRect.top, greaterThanOrEqualTo(sourceRect.bottom));
-    expect(shuajuRect.right, closeTo(sourceRect.right, 1));
+    expect(shuajuRect.top, closeTo(sourceRect.top, 1));
+    expect(shuajuRect.bottom, closeTo(sourceRect.bottom, 1));
+    expect(shuajuRect.height, closeTo(sourceRect.height, 1));
     expect(shuajuRect.width, closeTo(sourceRect.width, 1));
+    expect(shuajuRect.right, closeTo(sourceRect.left - 8, 1));
     // 悬浮 + 恢复纯 +：只有图标、没有「站点」字。
     final addButton = find.byKey(const ValueKey('live-import-add'));
     expect(addButton, findsOneWidget);

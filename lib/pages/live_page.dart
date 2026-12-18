@@ -1943,53 +1943,6 @@ class _LivePageState extends State<LivePage> {
   Widget _panel() => Column(
     children: [
       _infoCards(),
-      // 刷剧直播入口钉在「站点」钮正下方（用户 2026-12-18
-      // 截图令：把点播那边的刷剧直播也加一个就加到站点下面）：
-      // 同宽 56、同右对齐，点开竖屏全屏上下滑换频道。
-      Align(
-        alignment: Alignment.centerRight,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(0, 0, 12, 6),
-          child: SizedBox(
-            width: 56,
-            height: 48,
-            child: Material(
-              key: const ValueKey('live-shuaju-card'),
-              color: moyiDarkCardFill,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: moyiDarkCardBorder),
-              ),
-              child: InkWell(
-                key: const ValueKey('live-shuaju-button'),
-                borderRadius: BorderRadius.circular(12),
-                onTap: _channels.isEmpty
-                    ? null
-                    : () => unawaited(_openFullscreen(shuajuLive: true)),
-                child: const Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.swipe_vertical_rounded,
-                      color: Colors.white,
-                      size: 18,
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      '刷剧直播',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
       if (_importError != null)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -2097,42 +2050,81 @@ class _LivePageState extends State<LivePage> {
               ),
             ),
             const SizedBox(width: 8),
+            // 刷剧直播与站点平铺一排（用户 2026-12-18 23:15
+            // 截图令：不好看，刷剧看看能不能和站点平铺一排）：
+            // 两钮同宽 60、与信息行同高 80、同卡面同圆角，
+            // 图标同尺寸、文字同基线对齐，不再站点下方小钮。
+            _infoActionButton(
+              cardKey: const ValueKey('live-shuaju-card'),
+              buttonKey: const ValueKey('live-shuaju-button'),
+              icon: Icons.swipe_vertical_rounded,
+              label: '刷剧直播',
+              labelFontSize: 11,
+              onTap: _channels.isEmpty
+                  ? null
+                  : () => unawaited(_openFullscreen(shuajuLive: true)),
+            ),
+            const SizedBox(width: 8),
             // 切源钮：信息行右侧电视图标钮（线路列上方那个），
-            // 56 宽与行同高 80；图标下加「站点」两字
-            // （2026-12-14 用户补令：站点加在这个图标上，
+            // 与刷剧直播同宽 60、与行同高 80；图标下加「站点」
+            // 两字（2026-12-14 用户补令：站点加在这个图标上，
             // 不是悬浮 + 按钮）。
-            SizedBox(
-              width: 56,
-              child: Material(
-                key: const ValueKey('live-source-card'),
-                color: moyiDarkCardFill,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: moyiDarkCardBorder),
-                ),
-                child: InkWell(
-                  key: const ValueKey('live-source-button'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: _pickSource,
-                  child: const Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.tv_rounded, color: Colors.white),
-                      SizedBox(height: 4),
-                      Text(
-                        '站点',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            _infoActionButton(
+              cardKey: const ValueKey('live-source-card'),
+              buttonKey: const ValueKey('live-source-button'),
+              icon: Icons.tv_rounded,
+              label: '站点',
+              labelFontSize: 13,
+              onTap: _pickSource,
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 信息行右侧动作钮（刷剧直播/站点共用）：同宽 60、随行
+  /// 拉满 80 高、同卡面圆角边框，图标 24 + 文字居中对齐，
+  /// 两钮平铺一排版式完全一致，只差图标与字数（四字标签
+  /// 字号略小防溢出，基线仍对齐）。
+  Widget _infoActionButton({
+    required Key cardKey,
+    required Key buttonKey,
+    required IconData icon,
+    required String label,
+    required double labelFontSize,
+    required VoidCallback? onTap,
+  }) {
+    return SizedBox(
+      width: 60,
+      child: Material(
+        key: cardKey,
+        color: moyiDarkCardFill,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: moyiDarkCardBorder),
+        ),
+        child: InkWell(
+          key: buttonKey,
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: 24),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: labelFontSize,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
