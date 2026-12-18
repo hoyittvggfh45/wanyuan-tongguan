@@ -39,6 +39,22 @@ class PyBridge(context: Context) {
                         runAsync(result) { dispatch(path, request) }
                     }
                 }
+                "runScript" -> {
+                    val name = call.argument<String>("name") ?: "script.py"
+                    val source = call.argument<String>("source")
+                    if (source == null) {
+                        result.error("invalid_argument", "缺少脚本源码", null)
+                    } else {
+                        val workDir = call.argument<String>("workDir") ?: ""
+                        val args = call.argument<List<String>>("args") ?: emptyList()
+                        val extraPaths =
+                            call.argument<List<String>>("extraPaths") ?: emptyList()
+                        val logFile = call.argument<String>("logFile") ?: ""
+                        runAsync(result) {
+                            runScript(name, source, workDir, args, extraPaths, logFile)
+                        }
+                    }
+                }
                 "dispose" -> {
                     val path = call.argument<String>("path")
                     if (path == null) {
@@ -86,6 +102,27 @@ class PyBridge(context: Context) {
 
     private fun dispatch(path: String, request: String): String =
         host().callAttr("handle", path, request).toString()
+
+    private fun runScript(
+        name: String,
+        source: String,
+        workDir: String,
+        args: List<String>,
+        extraPaths: List<String>,
+        logFile: String,
+    ): String {
+        fun jsonArray(values: List<String>): String =
+            values.joinToString(",", "[", "]") { jsonString(it) }
+        return host().callAttr(
+            "run_generic_script_json",
+            name,
+            source,
+            workDir,
+            jsonArray(args),
+            jsonArray(extraPaths),
+            logFile,
+        ).toString()
+    }
 
     private fun dispose(path: String): String =
         host().callAttr("dispose", path).toString()

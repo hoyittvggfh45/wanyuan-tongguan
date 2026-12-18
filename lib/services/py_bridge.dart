@@ -120,6 +120,49 @@ class PyBridge {
     }
   }
 
+  /// 通用 Termux 脚本随包直跑（2026-12-18 用户令：导入
+  /// 这类 py 直接自动运行爬虫）：Chaquopy Python 3.11 +
+  /// 随包依赖（requests/pycryptodome/bs4/lxml/pyquery/
+  /// cloudscraper/websocket/httpx）直接 exec，工作目录与
+  /// 保存统一 [workDir]，[args] 是自动选的爬取动作参数，
+  /// 输出实时写 [logFile] 供 Dart 轮询进日志框。原生旧包
+  /// 没有 runScript 方法时回 null，调用方自动装 python
+  /// 工具包续跑，不停在缺工具。
+  static Future<({bool ok, int exitCode, String output})?> runGenericScript(
+    String name,
+    String source, {
+    required String workDir,
+    List<String> args = const [],
+    List<String> extraPaths = const [],
+    String? logFile,
+    Duration timeout = const Duration(seconds: 300),
+  }) async {
+    final status = await PyBridge.status();
+    if (!status.available) return null;
+    try {
+      final raw = await _channel
+          .invokeMethod<String>('runScript', {
+            'name': name,
+            'source': source,
+            'workDir': workDir,
+            'args': args,
+            'extraPaths': extraPaths,
+            'logFile': ?logFile,
+          })
+          .timeout(timeout);
+      final decoded = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
+      return (
+        ok: decoded['ok'] == true,
+        exitCode: (decoded['exitCode'] as num?)?.toInt() ?? -1,
+        output: '${decoded['output'] ?? ''}',
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// 单步调用默认硬顶：一次蜘蛛调用超过此时长按超时论、
   /// dispose 掉蜘蛛实例。默认 70 秒是全树既有口径；个别实测
   /// 就是慢的调用方（py 线路探活的慢源：javmenu/memojav 单次

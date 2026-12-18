@@ -758,6 +758,61 @@ class PluginMarketStore {
     } catch (_) {}
   }
 
+  /// 自动装齐爬虫工具（2026-12-18 用户令：不会命令、要
+  /// 自动安装依赖、依赖官方优先）：缺工具先从 Termux 官方
+  /// 仓库拉（验 SHA），拉不到走自家市场镜像（爬虫工具专区
+  /// 同源条目、下载验大小 SHA），装完调用方自动续跑，
+  /// 用户不去市场手动装、不输命令。日志明示来源与版本。
+  Future<({bool ok, String message})> ensureCrawlerTool(
+    String tool, {
+    void Function(String line)? onLog,
+  }) async {
+    final runtime = CrawlerToolRuntime();
+    final installed = await runtime.installedTools();
+    if (installed.contains(tool)) return (ok: true, message: '工具 $tool 已装');
+    List<String> plan;
+    try {
+      plan = crawlerToolInstallPlan([tool], installed: installed);
+    } on FormatException catch (e) {
+      return (ok: false, message: e.message);
+    }
+    for (final name in plan) {
+      if ((await runtime.installedTools()).contains(name)) continue;
+      // 官方优先：Termux 官方 aarch64 包。
+      if (await runtime.installToolFromTermuxOfficial(name, onLog: onLog)) {
+        continue;
+      }
+      // 镜像兜底：自家市场仓爬虫工具专区。
+      onLog?.call('改从自家插件市场镜像自动下载工具 $name…');
+      final entries = await load(refresh: true);
+      MarketPluginEntry? entry;
+      for (final e in entries) {
+        if (e.isCrawlerTool && e.pluginId.split('.').last == name) {
+          entry = e;
+          break;
+        }
+      }
+      if (entry == null) {
+        return (ok: false, message: '工具 $name 官方拉不到、市场镜像也还没上架，装不了');
+      }
+      final outcome = await install(
+        entry,
+        onProgress: (value, label) {
+          if (label.isNotEmpty) onLog?.call('工具 $name：$label');
+        },
+      );
+      if (!outcome.ok) {
+        return (ok: false, message: '工具 $name 自动安装失败：${outcome.message}');
+      }
+      onLog?.call('工具 $name 已从市场镜像装好（版本 ${entry.version}，校验通过）');
+    }
+    final now = await runtime.installedTools();
+    if (!now.contains(tool)) {
+      return (ok: false, message: '工具 $tool 自动安装后仍不可用');
+    }
+    return (ok: true, message: '工具 $tool 已自动装好');
+  }
+
   Future<MarketInstallOutcome> install(
     MarketPluginEntry entry, {
     MarketProgress? onProgress,
@@ -980,9 +1035,7 @@ class PluginMarketStore {
         final res = await http
             .get(Uri.parse(url))
             // 大包（node 34MB）45 秒下不完：按大小放宽，每 MB 多 3 秒。
-            .timeout(
-              Duration(seconds: 45 + (entry.size ~/ (1024 * 1024)) * 3),
-            );
+            .timeout(Duration(seconds: 45 + (entry.size ~/ (1024 * 1024)) * 3));
         if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
           onProgress?.call(0.5, '下载完成');
           return res.bodyBytes;

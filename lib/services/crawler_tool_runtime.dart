@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 /// 爬虫工具运行时（2026-12-16 用户令：Termux 源码整合进壳爬虫、
@@ -711,13 +712,18 @@ class CrawlerToolRuntime {
 
   /// 一键跑导入的脚本文件（免输命令）：源码落工具目录
   /// scripts/ 后用对应工具直接跑——.js 走 node、.py 走
-  /// python 工具包；工具没装明示去市场装，不假装能跑。
+  /// python 工具包。调用方先自动装齐工具（用户不会命令、
+  /// 不该手动去市场装，2026-12-18 截图令）；这里仍缺工具
+  /// 时抛人话错，不报 Bad state 让用户自己处理。
   /// TVBox 蜘蛛 py 不走这里（走随包 Chaquopy 桥）。
   Future<CrawlerToolResult> runScriptFile(
     String fileName,
     String source, {
-    Duration timeout = const Duration(seconds: 120),
+    Duration timeout = const Duration(seconds: 300),
     String? workDir,
+    List<String> args = const [],
+    List<String> extraPyPaths = const [],
+    void Function(String line)? onOutput,
   }) async {
     final lower = fileName.toLowerCase();
     final tool = lower.endsWith('.js')
@@ -730,7 +736,7 @@ class CrawlerToolRuntime {
     }
     final installed = await installedTools();
     if (!installed.contains(tool)) {
-      throw StateError('工具 $tool 还没装：去插件市场「爬虫工具」专区装上再一键运行');
+      throw StateError('缺工具 $tool，自动安装没成功，脚本还没跑');
     }
     final dir = await root();
     final scripts = Directory('${dir.path}/scripts');
@@ -740,8 +746,29 @@ class CrawlerToolRuntime {
         .last
         .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final file = File('${scripts.path}/$safe');
-    await file.writeAsString(source, flush: true);
-    return run(tool, [file.path], timeout: timeout, workDir: workDir);
+    var body = source;
+    if (tool == 'python' && extraPyPaths.isNotEmpty) {
+      final inject = [
+        'import sys as _sys',
+        for (final p in extraPyPaths) "_sys.path.insert(0, r'$p')",
+      ].join('\n');
+      final lines = body.split('\n');
+      var at = 0;
+      while (at < lines.length &&
+          (lines[at].startsWith('#!') || lines[at].contains('coding'))) {
+        at++;
+      }
+      lines.insert(at, inject);
+      body = lines.join('\n');
+    }
+    await file.writeAsString(body, flush: true);
+    return run(
+      tool,
+      [file.path, ...args],
+      timeout: timeout,
+      workDir: workDir,
+      onOutput: onOutput,
+    );
   }
 
   /// 跑白名单工具：参数数组直传不拼 shell，超时杀进程、
@@ -752,11 +779,20 @@ class CrawlerToolRuntime {
   /// 为工作目录时，脚本相对落盘的文件运行后扫回统一目录，
   /// 不留在用户看不见的内部目录。不传 [workDir]（取页链
   /// 临时文件等内部用途）行为与统一前一致。
+  /// 停止正在跑的工具进程（原生 cancel 随下一整包；旧原生
+  /// 无此方法时静默，本轮跑完为止，不假装已停）。
+  Future<void> cancelRunning() async {
+    try {
+      await _channel.invokeMethod<void>('cancel');
+    } catch (_) {}
+  }
+
   Future<CrawlerToolResult> run(
     String tool,
     List<String> args, {
     Duration timeout = const Duration(seconds: 30),
     String? workDir,
+    void Function(String line)? onOutput,
   }) async {
     if (!isCrawlerToolName(tool)) {
       throw FormatException('不在白名单的爬虫工具：$tool');
@@ -771,13 +807,42 @@ class CrawlerToolRuntime {
       await Directory(saveDir).create(recursive: true);
       before = await _outputSnapshot(dir);
     }
+    File? outFile;
+    var polled = 0;
+    var polling = onOutput != null;
+    if (onOutput != null) {
+      final tmpDir = Directory('${dir.path}/tmp');
+      await tmpDir.create(recursive: true);
+      outFile = File(
+        '${tmpDir.path}/run-${DateTime.now().microsecondsSinceEpoch}.log',
+      );
+      () async {
+        while (polling) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          try {
+            final file = outFile;
+            if (file != null && await file.exists()) {
+              final text = await file.readAsString();
+              if (text.length > polled) {
+                for (final line in text.substring(polled).split('\n')) {
+                  if (line.trim().isNotEmpty) onOutput(line);
+                }
+                polled = text.length;
+              }
+            }
+          } catch (_) {}
+        }
+      }();
+    }
     final raw = await _channel.invokeMapMethod<String, dynamic>('run', {
       'root': dir.path,
       'tool': tool,
       'args': effectiveArgs,
       'timeoutMs': timeout.inMilliseconds.clamp(1000, 300000),
       if (saveDir.isNotEmpty) 'workDir': saveDir,
+      if (outFile != null) 'outputFile': outFile.path,
     });
+    polling = false;
     var saved = const <String>[];
     if (saveDir.isNotEmpty) {
       saved = await _sweepOutputs(dir, saveDir, before);
@@ -788,6 +853,370 @@ class CrawlerToolRuntime {
       output: '${raw?['output'] ?? ''}',
       savedFiles: saved,
     );
+  }
+
+  /// 官方优先装工具（2026-12-18 用户问「不能从官方拉取
+  /// 吗」）：curl/sqlite3/git/openssl/ca-certificates/node/
+  /// python 先从 Termux 官方仓库 packages.termux.dev 拉
+  /// aarch64 deb（索引 SHA256 逐包校验、依赖闭包一并拉），
+  /// 解出 bin 入口与 lib/ 支撑库落运行时；官方拉不到/解
+  /// 不了才由调用方走自家市场镜像兜底。日志明示来源与版本。
+  static const _termuxPackages = {
+    'curl': 'curl',
+    'sqlite3': 'sqlite',
+    'git': 'git',
+    'openssl': 'openssl',
+    'ca-certificates': 'ca-certificates',
+    'node': 'nodejs-lts',
+    'python': 'python',
+  };
+  static const _termuxEntry = {
+    'curl': 'curl',
+    'sqlite3': 'sqlite3',
+    'git': 'git',
+    'openssl': 'openssl',
+    'node': 'node',
+    'python': 'python3.14',
+  };
+
+  Future<bool> installToolFromTermuxOfficial(
+    String tool, {
+    void Function(String line)? onLog,
+  }) async {
+    final pkgName = _termuxPackages[tool];
+    if (pkgName == null) return false;
+    const base = 'https://packages.termux.dev/apt/termux-main';
+    try {
+      onLog?.call('缺工具 $tool，正在从 Termux 官方仓库拉取…');
+      final indexRes = await http
+          .get(Uri.parse('$base/dists/stable/main/binary-aarch64/Packages.gz'))
+          .timeout(const Duration(seconds: 60));
+      if (indexRes.statusCode != 200) {
+        onLog?.call('Termux 官方索引拉不到（HTTP ${indexRes.statusCode}），改走市场镜像');
+        return false;
+      }
+      final indexText = utf8.decode(
+        GZipDecoder().decodeBytes(indexRes.bodyBytes),
+        allowMalformed: true,
+      );
+      final stanzas = <String, Map<String, String>>{};
+      for (final block in indexText.split('\n\n')) {
+        final fields = <String, String>{};
+        for (final line in block.split('\n')) {
+          final i = line.indexOf(': ');
+          if (i > 0) fields[line.substring(0, i)] = line.substring(i + 2);
+        }
+        final name = fields['Package'];
+        if (name != null) stanzas.putIfAbsent(name, () => fields);
+      }
+      // 依赖闭包（只认索引里有的包，版本约束剥掉）。
+      final wanted = <String>[];
+      final seen = <String>{};
+      void visit(String name) {
+        if (!seen.add(name)) return;
+        final stanza = stanzas[name];
+        if (stanza == null) return;
+        for (final dep in (stanza['Depends'] ?? '').split(',')) {
+          final depName = dep
+              .trim()
+              .split('|')
+              .first
+              .trim()
+              .split(' ')
+              .first
+              .trim();
+          if (depName.isNotEmpty) visit(depName);
+        }
+        wanted.add(name);
+      }
+
+      visit(pkgName);
+      if (!stanzas.containsKey(pkgName) || wanted.isEmpty) {
+        onLog?.call('Termux 官方索引里没有 $pkgName，改走市场镜像');
+        return false;
+      }
+      final dir = await root();
+      final binDir = Directory('${dir.path}/bin');
+      final libDir = Directory('${dir.path}/lib');
+      await binDir.create(recursive: true);
+      await libDir.create(recursive: true);
+      var entryWritten = tool == 'ca-certificates';
+      for (final name in wanted) {
+        final stanza = stanzas[name]!;
+        final filename = stanza['Filename'] ?? '';
+        final expectSha = (stanza['SHA256'] ?? '').toLowerCase();
+        if (filename.isEmpty) continue;
+        final res = await http
+            .get(Uri.parse('$base/$filename'))
+            .timeout(const Duration(seconds: 180));
+        if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
+          onLog?.call('官方包 $name 下载失败（HTTP ${res.statusCode}），改走市场镜像');
+          return false;
+        }
+        if (expectSha.isNotEmpty &&
+            sha256.convert(res.bodyBytes).toString() != expectSha) {
+          onLog?.call('官方包 $name 校验没通过，改走市场镜像');
+          return false;
+        }
+        final files = _extractDebData(res.bodyBytes);
+        if (files == null) {
+          onLog?.call('官方包 $name 解不开，改走市场镜像');
+          return false;
+        }
+        // 先建全量表解符号链接（installBytes 同口径不还原软链）。
+        for (final entry in files.entries) {
+          final rel = entry.key;
+          String? dest;
+          final entryName = _termuxEntry[tool];
+          if (name == pkgName &&
+              entryName != null &&
+              rel.endsWith('/usr/bin/$entryName')) {
+            dest = '${binDir.path}/$tool';
+            entryWritten = true;
+          } else if (tool == 'ca-certificates' &&
+              (rel.endsWith('/etc/tls/cert.pem') ||
+                  rel.endsWith('/share/ca-certificates/cacert.pem'))) {
+            dest = '${libDir.path}/cacert.pem';
+          } else {
+            final libAt = rel.indexOf('/usr/lib/');
+            if (libAt >= 0) {
+              final libRel = rel.substring(libAt + 9);
+              // 裁无用大件：python test/idle/tkinter、node 文档。
+              if (libRel.contains('/test/') ||
+                  libRel.contains('idlelib') ||
+                  libRel.contains('tkinter') ||
+                  libRel.endsWith('.a')) {
+                continue;
+              }
+              dest = '${libDir.path}/$libRel';
+            } else if (rel.contains('/usr/share/git-core/')) {
+              dest =
+                  '${libDir.path}/git-core/${rel.split('/usr/share/git-core/').last}';
+            }
+          }
+          if (dest == null) continue;
+          final out = File(dest);
+          await out.parent.create(recursive: true);
+          await out.writeAsBytes(entry.value, flush: true);
+        }
+        onLog?.call('官方包 $name ${stanza['Version'] ?? ''} 已拉取校验通过');
+      }
+      if (!entryWritten) {
+        onLog?.call('官方包里没找到 $tool 入口，改走市场镜像');
+        return false;
+      }
+      if (tool == 'ca-certificates') {
+        // 证书包无可执行入口：落标记文件供已装判定。
+        await File('${binDir.path}/ca-certificates').writeAsString('cert');
+      }
+      await File('${dir.path}/$tool.json').writeAsString(
+        jsonEncode({
+          'name': tool,
+          'version': stanzas[pkgName]?['Version'] ?? '',
+          'source': 'termux-official',
+        }),
+      );
+      onLog?.call('工具 $tool 已从 Termux 官方装好');
+      return true;
+    } catch (e) {
+      onLog?.call(
+        'Termux 官方拉取 $tool 失败（${e.toString().split('\n').first}），改走市场镜像',
+      );
+      return false;
+    }
+  }
+
+  /// 解 deb 的 data.tar.*（ar 容器 + xz/gz），回路径→字节
+  /// （符号链接解引用到目标内容）。zstd 等不支持回 null。
+  Map<String, List<int>>? _extractDebData(List<int> deb) {
+    try {
+      if (deb.length < 8 || utf8.decode(deb.sublist(0, 8)) != '!<arch>\n') {
+        return null;
+      }
+      var offset = 8;
+      List<int>? dataTar;
+      String? dataName;
+      while (offset + 60 <= deb.length) {
+        final header = utf8.decode(deb.sublist(offset, offset + 60));
+        final name = header.substring(0, 16).trim();
+        final size = int.tryParse(header.substring(48, 58).trim()) ?? 0;
+        final body = deb.sublist(offset + 60, offset + 60 + size);
+        if (name.startsWith('data.tar')) {
+          dataTar = body;
+          dataName = name;
+          break;
+        }
+        offset += 60 + size + (size.isOdd ? 1 : 0);
+      }
+      if (dataTar == null || dataName == null) return null;
+      final List<int> tarBytes;
+      if (dataName.endsWith('.xz')) {
+        tarBytes = XZDecoder().decodeBytes(dataTar);
+      } else if (dataName.endsWith('.gz')) {
+        tarBytes = GZipDecoder().decodeBytes(dataTar);
+      } else if (dataName == 'data.tar') {
+        tarBytes = dataTar;
+      } else {
+        return null;
+      }
+      final archive = TarDecoder().decodeBytes(tarBytes);
+      final raw = <String, ArchiveFile>{};
+      for (final f in archive.files) {
+        raw[f.name] = f;
+      }
+      final out = <String, List<int>>{};
+      for (final f in archive.files) {
+        if (f.isFile) {
+          out[f.name] = f.content as List<int>;
+        } else if (f.isSymbolicLink) {
+          // 软链解引用：同目录目标优先，再按尾名找。
+          final target = f.symbolicLink ?? '';
+          final dirPart = f.name.contains('/')
+              ? f.name.substring(0, f.name.lastIndexOf('/') + 1)
+              : '';
+          final hit = raw['$dirPart$target'] ?? raw[target];
+          if (hit != null && hit.isFile) {
+            out[f.name] = hit.content as List<int>;
+          }
+        }
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 自动装纯 Python 依赖（来源 PyPI，2026-12-18 用户令
+  /// 要自动安装依赖）：下 py3-none-any wheel 解到工具根
+  /// pydeps/，运行注入 sys.path。装不了（无纯 wheel/网络
+  /// 失败）明示原因回空，不让用户自己装。
+  Future<String?> ensurePyPackages(
+    List<String> packages, {
+    void Function(String line)? onLog,
+  }) async {
+    if (packages.isEmpty) return null;
+    final dir = await root();
+    final depsDir = Directory('${dir.path}/pydeps');
+    await depsDir.create(recursive: true);
+    var okAny = false;
+    for (final pkg in packages) {
+      if (await Directory('${depsDir.path}/$pkg').exists() ||
+          await Directory(
+            '${depsDir.path}/${pkg.replaceAll('-', '_')}',
+          ).exists()) {
+        okAny = true;
+        continue;
+      }
+      onLog?.call('缺 Python 依赖 $pkg，正在从 PyPI 自动下载安装…');
+      try {
+        final meta = await http
+            .get(Uri.parse('https://pypi.org/pypi/$pkg/json'))
+            .timeout(const Duration(seconds: 30));
+        if (meta.statusCode != 200) {
+          onLog?.call('依赖 $pkg 在 PyPI 没找到（HTTP ${meta.statusCode}），装不了');
+          continue;
+        }
+        final decoded = jsonDecode(meta.body) as Map<String, dynamic>;
+        final urls = (decoded['urls'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e));
+        final wheel = urls.where(
+          (e) => '${e['filename']}'.endsWith('-py3-none-any.whl'),
+        );
+        if (wheel.isEmpty) {
+          onLog?.call(
+            '依赖 $pkg 没有纯 Python 包（带原生扩展），'
+            '走随包集成或爬虫工具包，自动装不了',
+          );
+          continue;
+        }
+        final res = await http
+            .get(Uri.parse('${wheel.first['url']}'))
+            .timeout(const Duration(seconds: 120));
+        if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
+          onLog?.call('依赖 $pkg 下载失败（HTTP ${res.statusCode}）');
+          continue;
+        }
+        final archive = ZipDecoder().decodeBytes(res.bodyBytes);
+        for (final f in archive.files) {
+          if (!f.isFile) continue;
+          if (f.name.startsWith('/') || f.name.split('/').contains('..')) {
+            continue;
+          }
+          final out = File('${depsDir.path}/${f.name}');
+          await out.parent.create(recursive: true);
+          await out.writeAsBytes(f.content as List<int>, flush: true);
+        }
+        okAny = true;
+        onLog?.call('依赖 $pkg 已从 PyPI 装好');
+      } catch (e) {
+        onLog?.call('依赖 $pkg 自动安装失败：${e.toString().split('\n').first}');
+      }
+    }
+    return okAny ? depsDir.path : null;
+  }
+
+  /// 自动装纯 JS 依赖（来源 npm registry）：tarball 解到
+  /// 保存目录 node_modules/，node 按脚本位置向上找得到。
+  Future<bool> ensureNodeModules(
+    List<String> modules,
+    String saveDir, {
+    void Function(String line)? onLog,
+  }) async {
+    var okAny = modules.isEmpty;
+    for (final mod in modules) {
+      final target = Directory('$saveDir/node_modules/$mod');
+      if (await target.exists()) {
+        okAny = true;
+        continue;
+      }
+      onLog?.call('缺 JS 依赖 $mod，正在从 npm 自动下载安装…');
+      try {
+        final encoded = Uri.encodeComponent(mod);
+        final meta = await http
+            .get(Uri.parse('https://registry.npmjs.org/$encoded/latest'))
+            .timeout(const Duration(seconds: 30));
+        if (meta.statusCode != 200) {
+          onLog?.call('依赖 $mod 在 npm 没找到（HTTP ${meta.statusCode}），装不了');
+          continue;
+        }
+        final decoded = jsonDecode(meta.body) as Map<String, dynamic>;
+        final tarball = (decoded['dist'] as Map?)?['tarball']?.toString() ?? '';
+        if (tarball.isEmpty) {
+          onLog?.call('依赖 $mod 没有可下载的包，装不了');
+          continue;
+        }
+        final res = await http
+            .get(Uri.parse(tarball))
+            .timeout(const Duration(seconds: 120));
+        if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
+          onLog?.call('依赖 $mod 下载失败（HTTP ${res.statusCode}）');
+          continue;
+        }
+        final archive = TarDecoder().decodeBytes(
+          GZipDecoder().decodeBytes(res.bodyBytes),
+        );
+        await target.create(recursive: true);
+        for (final f in archive.files) {
+          if (!f.isFile) continue;
+          var name = f.name;
+          if (name.startsWith('package/')) name = name.substring(8);
+          if (name.isEmpty ||
+              name.startsWith('/') ||
+              name.split('/').contains('..')) {
+            continue;
+          }
+          final out = File('${target.path}/$name');
+          await out.parent.create(recursive: true);
+          await out.writeAsBytes(f.content as List<int>, flush: true);
+        }
+        okAny = true;
+        onLog?.call('依赖 $mod 已从 npm 装好');
+      } catch (e) {
+        onLog?.call('依赖 $mod 自动安装失败：${e.toString().split('\n').first}');
+      }
+    }
+    return okAny;
   }
 
   /// 工具内部目录顶层产出快照（bin/lib/tmp/scripts 与工具

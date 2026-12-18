@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/whos_fetch.dart';
 import 'package:fqapp/services/crawler_tool_runtime.dart';
+import 'package:fqapp/services/generic_script_plan.dart';
 
 List<int> toolZip(
   String name,
@@ -298,5 +299,56 @@ import rsa
       await File('${tmp.path}/crawler_tools/result.json').exists(),
       isFalse,
     );
+  });
+
+  test('Termux argparse 脚本一键计划：默认 update 带详情播放落统一库', () {
+    final source = File('test/fixtures/reny_crawler_sample.py').existsSync()
+        ? File('test/fixtures/reny_crawler_sample.py').readAsStringSync()
+        : 'sub.add_parser("cats", help="拉分类目录")\n'
+              'sub.add_parser("update", help="爬最近更新")\n'
+              'sub.add_parser("search", help="搜索")\n'
+              'p.add_argument("--db", default="reny.db")\n'
+              'p.add_argument("--detail", action="store_true")\n'
+              'p.add_argument("--play", action="store_true")\n'
+              'p.add_argument("--delay", type=float, default=0.5)\n'
+              'p.add_argument("--timeout", type=float, default=20)\n';
+    final plan = genericScriptPlanOf(source);
+    expect(plan.isArgparseCli, isTrue);
+    expect(plan.defaultCommand, 'update');
+    expect(plan.labelOf('cats'), '看分类');
+    expect(plan.defaultArgs('/storage/emulated/0/MYTV/db'), [
+      'update',
+      '1',
+      '--detail',
+      '--play',
+      '--db',
+      '/storage/emulated/0/MYTV/db/reny.db',
+      '--delay',
+      '0.5',
+      '--timeout',
+      '60',
+    ]);
+    expect(
+      plan.argsFor('search', '/db', pages: 3, keyword: '中文字幕'),
+      containsAllInOrder(['search', '中文字幕', '3']),
+    );
+  });
+
+  test('缺模块识别与 JS require 扫描供自动装依赖', () {
+    expect(
+      missingModuleOf("ModuleNotFoundError: No module named 'yaml'"),
+      'yaml',
+    );
+    expect(missingModuleOf("Error: Cannot find module 'axios'"), 'axios');
+    expect(missingModuleOf('正常输出'), isNull);
+    expect(
+      jsRequireModules(
+        "const fs=require('fs');const a=require('axios');"
+        "const b=require('@scope/pkg/sub');const c=require('./local');",
+      ),
+      ['@scope/pkg', 'axios'],
+    );
+    expect(kCrawlerDepSources, contains('Termux 官方'));
+    expect(kCrawlerDepSources, contains('PyPI'));
   });
 }

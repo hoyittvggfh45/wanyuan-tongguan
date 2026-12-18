@@ -2297,3 +2297,115 @@ def dispose_all():
     for path in paths:
         dispose(path)
     return json.dumps({"ok": True}, ensure_ascii=False)
+
+
+_generic_lock = threading.Lock()
+
+
+def run_generic_script_json(name, source, work_dir, args_json, extra_paths_json, log_file):
+    """通用 Termux 脚本随包直跑（2026-12-18 用户令导入直接
+    自动运行爬虫）：Chaquopy 内 exec，argv 给自动选的爬取
+    动作，cwd=统一保存目录，stdout/stderr 实时 tee 到
+    log_file 供 Dart 轮询进日志框。signal.signal 在非主
+    线程会抛 ValueError，运行期打桩成无操作（reny 等脚本
+    顶层注册 SIGINT 的兼容）。"""
+    import io
+    import signal as _signal
+
+    args = json.loads(args_json or "[]")
+    extra_paths = json.loads(extra_paths_json or "[]")
+    out_buf = io.StringIO()
+    log_handle = None
+    if log_file:
+        try:
+            log_handle = open(log_file, "w", encoding="utf-8")
+        except Exception:
+            log_handle = None
+
+    class _Tee(io.TextIOBase):
+        def write(self, text):
+            out_buf.write(text)
+            if log_handle is not None:
+                try:
+                    log_handle.write(text)
+                    log_handle.flush()
+                except Exception:
+                    pass
+            return len(text)
+
+        def flush(self):
+            if log_handle is not None:
+                try:
+                    log_handle.flush()
+                except Exception:
+                    pass
+
+    exit_code = 0
+    with _generic_lock:
+        old_cwd = os.getcwd()
+        old_argv = sys.argv
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+        old_signal = _signal.signal
+        added_paths = []
+        try:
+            if work_dir:
+                os.makedirs(work_dir, exist_ok=True)
+                os.chdir(work_dir)
+                if work_dir not in sys.path:
+                    sys.path.insert(0, work_dir)
+                    added_paths.append(work_dir)
+            for path in extra_paths:
+                if path and path not in sys.path:
+                    sys.path.insert(0, path)
+                    added_paths.append(path)
+            sys.argv = [name] + [str(a) for a in args]
+            tee = _Tee()
+            sys.stdout = tee
+            sys.stderr = tee
+            _signal.signal = lambda *a, **k: None
+            globals_dict = {
+                "__name__": "__main__",
+                "__file__": os.path.join(work_dir or old_cwd, name),
+                "__builtins__": __builtins__,
+            }
+            try:
+                code = compile(source, name, "exec")
+                exec(code, globals_dict)
+            except SystemExit as error:
+                code_value = error.code
+                if code_value is None:
+                    exit_code = 0
+                elif isinstance(code_value, int):
+                    exit_code = code_value
+                else:
+                    print(code_value)
+                    exit_code = 1
+            except BaseException:
+                traceback.print_exc()
+                exit_code = 1
+        finally:
+            _signal.signal = old_signal
+            sys.stdout, sys.stderr = old_stdout, old_stderr
+            sys.argv = old_argv
+            for path in added_paths:
+                try:
+                    sys.path.remove(path)
+                except ValueError:
+                    pass
+            try:
+                os.chdir(old_cwd)
+            except Exception:
+                pass
+            if log_handle is not None:
+                try:
+                    log_handle.close()
+                except Exception:
+                    pass
+    return json.dumps(
+        {
+            "ok": exit_code == 0,
+            "exitCode": exit_code,
+            "output": out_buf.getvalue()[-262144:],
+        },
+        ensure_ascii=False,
+    )
