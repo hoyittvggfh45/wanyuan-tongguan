@@ -166,6 +166,9 @@ flutter:
     - assets/haikuo_builtin_rules.json
     - assets/py_tools/yijianxiepy.py
     - assets/py_tools/universal_spider_template.py
+    # VodPlus 1.5.0 融合批：Anime4K 画质增强着色器（6 个 GLSL），
+    # MPV 内核走 mpv 的 glsl-shaders 属性加载（lib/services/anime4k_shaders.dart）。
+    - assets/vodplus/shaders/anime4k/
     - assets/images/app_logo.webp
     - assets/images/bubble/
     # 评论/回复正文的官方表情（`emoji_config.json` 的 53 个令牌），

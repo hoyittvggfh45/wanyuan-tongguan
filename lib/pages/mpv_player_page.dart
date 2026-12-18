@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
+import '../services/anime4k_shaders.dart';
 import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/drama_download_store.dart';
@@ -169,6 +171,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   /// 画面模式（铺满批）：与 EXO 面同一份落盘状态（loadMode＋
   /// loadFillScreen 推导，见 _bootstrap），默认等比铺满。
   PlayerDisplayMode _displayMode = PlayerDisplayMode.zoom;
+
+  /// 画质增强（VodPlus 融合批）：Anime4K 着色器档位，落盘记忆、
+  /// 改档即时写 libmpv 的 glsl-shaders 属性；默认关。
+  Anime4kPreset _anime4k = Anime4kPreset.off;
   double _rate = 1.0;
   bool _controlsVisible = true;
   Map<String, dynamic>? _saved;
@@ -226,6 +232,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     });
     _setupDanmaku();
     unawaited(_loadSkipSettings());
+    unawaited(_loadAnime4k());
     unawaited(_bootstrap());
   }
 
@@ -480,6 +487,72 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     await IntroOutroSkipStore.saveEnabled(true);
   }
 
+  /// 读画质增强偏好（VodPlus 融合批）。读盘失败按「关」处理。
+  Future<void> _loadAnime4k() async {
+    final preset = await loadAnime4kPreset();
+    if (_disposed || !mounted) return;
+    if (preset != _anime4k) setState(() => _anime4k = preset);
+    await _applyAnime4k();
+  }
+
+  /// 改档：内存即时生效 + 落盘 + 写 mpv 属性。
+  Future<void> _setAnime4k(Anime4kPreset preset) async {
+    if (_disposed) return;
+    setState(() => _anime4k = preset);
+    unawaited(saveAnime4kPreset(preset));
+    await _applyAnime4k();
+    _pokeControls();
+  }
+
+  /// 把当前档位的 GLSL 串联串交给 libmpv 的 `glsl-shaders` 属性。
+  /// 播放器还没起来（或不是 NativePlayer）时静默跳过，下次起播补上。
+  Future<void> _applyAnime4k() async {
+    final player = _player;
+    if (player == null) return;
+    final platform = player.platform;
+    if (platform is! mk.NativePlayer) return;
+    try {
+      final cacheDir = await getTemporaryDirectory();
+      final chain = await anime4kShaderChain(
+        _anime4k,
+        cacheDir: Directory(cacheDir.path),
+      );
+      await platform.setProperty('glsl-shaders', chain);
+    } catch (error) {
+      // 着色器没挂上不挡播放（关掉档位就恢复原样）。
+      AppLog.w('mpv', 'Anime4K 画质增强设置失败：$error');
+    }
+  }
+
+  /// 画质增强档位选择面板。
+  Future<void> _showAnime4kSheet() async {
+    final picked = await showModalBottomSheet<Anime4kPreset>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(dense: true, title: Text('画质增强（Anime4K）')),
+            for (final preset in Anime4kPreset.values)
+              ListTile(
+                leading: Icon(
+                  preset == _anime4k
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                ),
+                title: Text(preset.label),
+                subtitle: preset.description.isEmpty
+                    ? null
+                    : Text(preset.description),
+                onTap: () => Navigator.of(context).pop(preset),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && picked != _anime4k) unawaited(_setAnime4k(picked));
+  }
+
   Future<void> _loadEpisode(int index) async {
     if (index < 0 || index >= widget.eps.length) return;
     final generation = ++_loadGeneration;
@@ -597,6 +670,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       _controller = mkv.VideoController(player);
       _player = player;
       _wirePlayer(player);
+      unawaited(_applyAnime4k());
       return player;
     } catch (error, stack) {
       AppLog.w('mpv', 'MPV 内核启动失败', error: error, stack: stack);
@@ -1435,6 +1509,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                         _showDanmakuSettings();
                       } else if (value == 'skip') {
                         unawaited(_showSkipSettings());
+                      } else if (value == 'anime4k') {
+                        unawaited(_showAnime4kSheet());
                       }
                     },
                     itemBuilder: (context) => [
@@ -1452,6 +1528,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                       PopupMenuItem(
                         value: 'display',
                         child: Text('画面模式 · ${_displayMode.label}'),
+                      ),
+                      PopupMenuItem(
+                        value: 'anime4k',
+                        child: Text('画质增强 · ${_anime4k.label}'),
                       ),
                       // 弹幕入口只在红果内容出现（与 EXO 页同口径：
                       // 其他站不显示弹幕入口）。
