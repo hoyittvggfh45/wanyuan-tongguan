@@ -519,6 +519,68 @@ void main() {
       );
     });
 
+    test('厂商筛选一本道三路证据与数字番号', () async {
+      Future<void> seed(String name, List<RosterFilm> films) async {
+        final person = (await db.upsertRosterPerson(
+          RosterPerson(
+            source: ActressRosterSourceId.chaoliu,
+            sourceId: 'mk-$name',
+            name: name,
+            sex: 'female',
+          ),
+        ))!;
+        await db.upsertWorks(person.localId, films);
+      }
+
+      // 番号前缀路：1pondo- 与 pondo- 两种写法都是一本道。
+      await seed('前缀甲', const [
+        RosterFilm(code: '1pondo-010123_001', category: '无码'),
+      ]);
+      await seed('前缀乙', const [
+        RosterFilm(code: 'pondo-010124_001', category: '无码'),
+      ]);
+      // 标题路：素人桶哈希 id 只在标题写一本道+数字番号。
+      await seed('素人', const [
+        RosterFilm(
+          code: 'lsp-00dbc50563d1d358',
+          title: '1Pondo 一本道 041323_001 真白あむ',
+          category: '无码',
+        ),
+        RosterFilm(code: 'SSIS-001', category: '有码'),
+      ]);
+      // 数字番号路：6 位日期码与数字+字母厂牌，演员照样关联。
+      await seed('数字丙', const [
+        RosterFilm(code: '041613_001', category: '无码'),
+        RosterFilm(code: '259LUXU-1234', category: '素人'),
+      ]);
+      await seed('普通丁', const [RosterFilm(code: 'IPX-001', category: '有码')]);
+
+      Future<List<String>> names(String maker) async => (await db.listPersons(
+        sex: ActressSexFilter.all,
+        sort: ActressSort.nameAsc,
+        query: '',
+        offset: 0,
+        limit: 20,
+        maker: maker,
+      )).map((p) => p.displayName).toList();
+
+      expect(await names('1pondo'), ['前缀乙', '前缀甲', '素人']);
+      expect(
+        await db.countPersons(
+          sex: ActressSexFilter.all,
+          query: '',
+          maker: '1pondo',
+        ),
+        3,
+      );
+      // 数字番号：1pondo 前缀与日期码/259luxu 都数字开头，
+      // pondo-/lsp-/IPX 不算。
+      expect(await names('numeric'), ['前缀甲', '数字丙']);
+      final facets = await db.makerFacets();
+      expect(facets.firstWhere((f) => f.key == '1pondo').count, 3);
+      expect(facets.firstWhere((f) => f.key == 'numeric').count, 3);
+    });
+
     test('排行只保留最好名次', () async {
       final person = (await db.upsertRosterPerson(
         const RosterPerson(

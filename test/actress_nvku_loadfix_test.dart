@@ -53,6 +53,7 @@ class _FakeDb implements ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+    String maker = '',
   }) {
     listPersonsCalls++;
     return onListPersons();
@@ -64,6 +65,7 @@ class _FakeDb implements ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+    String maker = '',
   }) async => 0;
 
   @override

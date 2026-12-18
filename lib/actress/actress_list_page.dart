@@ -263,6 +263,11 @@ class _ActressListPageState extends State<ActressListPage> {
 
   var _sex = ActressSexFilter.all;
 
+  /// 厂商筛选键（2026-12-18 用户令厂商筛选，见 ActressMaker）：
+  /// 空 = 不筛；与性别筛选 AND（选一本道时素人桶名下有一本
+  /// 道作品、名单里就有素人）。
+  var _makerKey = '';
+
   // 名单页分类片行已于 2026-12-02 按用户令整栏摘除：名单
   // 恒为全量、不再有分类筛选维度（分类作品页仍由演员库首
   // 页/详情页直达，不经本页）。
@@ -342,7 +347,8 @@ class _ActressListPageState extends State<ActressListPage> {
       _source == ActressSiteFilter.all &&
       _query.isEmpty &&
       _sex != ActressSexFilter.male &&
-      !_sex.isFemaleCategory;
+      !_sex.isFemaleCategory &&
+      _makerKey.isEmpty;
 
   /// 兜底加载器是不是本页自己建的：是才按绑定结果改它的本地
   /// 目录；测试注入的实例不动（注入的假目录优先）。
@@ -1215,6 +1221,7 @@ class _ActressListPageState extends State<ActressListPage> {
               query: _query,
               offset: 0,
               limit: _pageSize,
+              maker: _makerKey,
             )
             .timeout(_firstTimeout);
         _rawOffset = raw.length;
@@ -1257,6 +1264,7 @@ class _ActressListPageState extends State<ActressListPage> {
             query: _query,
             offset: _rawOffset,
             limit: _pageSize,
+            maker: _makerKey,
           )
           .timeout(_nextTimeout);
       _rawOffset += raw.length;
@@ -1432,7 +1440,7 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 第一页缓存的 key：筛选条件的全部维度。任一维度变了就是另一个
   /// key。只用于主模式（站源模式有自己的列表，不走这份缓存）。
   String _pageCacheKey() {
-    return [_sex.name, _sort.name, _query, _source.siteId].join('|');
+    return [_sex.name, _sort.name, _query, _source.siteId, _makerKey].join('|');
   }
 
   /// 把刚查回的第一页写进缓存（key 是当前筛选条件）。超过上限时
@@ -1733,6 +1741,15 @@ class _ActressListPageState extends State<ActressListPage> {
                     label: '无码女优',
                     selected: _sex == ActressSexFilter.uncensoredFemale,
                     onTap: () => _setSex(ActressSexFilter.uncensoredFemale),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-maker-filter'),
+                    label: _makerKey.isEmpty
+                        ? '厂商'
+                        : '厂商·${actressMakerLabel(_makerKey)}',
+                    selected: _makerKey.isNotEmpty,
+                    onTap: _openMakerSheet,
                   ),
                 ],
               ),
@@ -2082,6 +2099,101 @@ class _ActressListPageState extends State<ActressListPage> {
     _saveScrollOffsetForCache();
     setState(() => _sex = sex);
     _reloadAfterFilterChange();
+  }
+
+  void _setMaker(String makerKey) {
+    if (makerKey == _makerKey) return;
+    _saveScrollOffsetForCache();
+    setState(() => _makerKey = makerKey);
+    _reloadAfterFilterChange();
+  }
+
+  /// 厂商弹窗（2026-12-18 用户令）：厂商列表 + 作品计数，
+  /// 已知厂商（一本道/数字番号/东京热…）在前、分类厂商与
+  /// 厂牌按作品数倒序在后，带搜索；点一家按厂商筛名单，
+  /// 「全部厂商」清筛选。计数现算可能慢，弹窗先出转圈。
+  Future<void> _openMakerSheet() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      builder: (sheetContext) {
+        var query = '';
+        return StatefulBuilder(
+          builder: (context, setSheetState) => SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.7,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TextField(
+                      key: const ValueKey('actress-maker-search'),
+                      decoration: const InputDecoration(
+                        hintText: '搜厂商（一本道 / 数字番号 / 厂牌）',
+                        prefixIcon: Icon(Icons.search_rounded),
+                        isDense: true,
+                      ),
+                      onChanged: (value) =>
+                          setSheetState(() => query = value.trim()),
+                    ),
+                  ),
+                  Expanded(
+                    child:
+                        FutureBuilder<
+                          List<({String key, String label, int count})>
+                        >(
+                          future: _db.makerFacets(),
+                          builder: (context, snapshot) {
+                            if (!snapshot.hasData) {
+                              return const Center(
+                                child: CircularProgressIndicator(),
+                              );
+                            }
+                            final makers = [
+                              for (final maker in snapshot.data!)
+                                if (query.isEmpty ||
+                                    maker.label.contains(query) ||
+                                    maker.key.contains(query.toLowerCase()))
+                                  maker,
+                            ];
+                            return ListView(
+                              children: [
+                                ListTile(
+                                  key: const ValueKey('actress-maker-all'),
+                                  title: const Text('全部厂商'),
+                                  trailing: _makerKey.isEmpty
+                                      ? const Icon(Icons.check_rounded)
+                                      : null,
+                                  onTap: () => Navigator.pop(sheetContext, ''),
+                                ),
+                                for (final maker in makers)
+                                  ListTile(
+                                    key: ValueKey('actress-maker-${maker.key}'),
+                                    title: Text(maker.label),
+                                    subtitle: Text('${maker.count} 部作品'),
+                                    trailing: _makerKey == maker.key
+                                        ? const Icon(Icons.check_rounded)
+                                        : null,
+                                    onTap: () =>
+                                        Navigator.pop(sheetContext, maker.key),
+                                  ),
+                                if (makers.isEmpty)
+                                  const ListTile(title: Text('没有匹配的厂商')),
+                              ],
+                            );
+                          },
+                        ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (picked != null) _setMaker(picked);
   }
 
   /// 宫格列数（2/3/4 轮换，默认 3 列）；存本地，下次进来沿用。

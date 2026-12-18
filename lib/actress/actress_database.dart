@@ -169,6 +169,12 @@ abstract class ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+
+    /// 厂商筛选键（见 ActressMaker：已知厂商键 / brand:<前缀> /
+    /// cat:<分类名> / numeric 数字番号），空 = 不筛。与性别/
+    /// 分类筛选 AND 关系（素人桶名下有一本道作品时，厂商筛
+    /// 一本道名单里就有素人）。
+    String maker = '',
   });
 
   /// 人物总数（与 [listPersons] 同一过滤口径，含 [videoTag]）。
@@ -177,6 +183,7 @@ abstract class ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+    String maker = '',
   });
 
   /// 排行榜全量取数（榜内 Dart 侧按综合分排，读本地不联网）。
@@ -404,6 +411,13 @@ abstract class ActressDatabase {
   /// 序）：MissAV 框架映射的厂牌输入（与主分类清单并列，
   /// 见 [mainCategoryFacets]）。没有库/没有番号维度时回空。
   Future<List<({String brand, int count})>> brandFacets() async => const [];
+
+  /// 厂商清单（厂商弹窗数据源）：已知厂商（kActressMakers，
+  /// 含数字番号档）在前、分类厂商与未知厂牌按作品数倒序在
+  /// 后，只出作品数 >0 的；count 是作品数。默认回空——测试
+  /// 替身不用实现。
+  Future<List<({String key, String label, int count})>> makerFacets() async =>
+      const [];
 
   Future<void> close();
 }
@@ -938,6 +952,97 @@ String actressSlimNameInTagSql(String outerName) =>
       'WHERE v9.category LIKE ?)',
   ['%$keyword%'],
 );
+
+/// 厂商归属谓词（2026-12-18 用户令厂商筛选，见 ActressMaker）：
+/// 对作品行别名 [alias] 拼三路证据 OR——番号厂牌前缀 GLOB
+/// （下划线在 LIKE 里是通配符，必须走 GLOB 的 [-_] 字符集，
+/// 否则 pondo_% 会误中 pondoX）、标题带厂商名、分类带厂商
+/// 名。数字番号档只认 vod_id 数字开头（6 位日期码与数字+
+/// 字母厂牌都在内，日期码分不清厂家不硬塞）。[oldWorks] 是
+/// 旧 persons/works 结构（番号在 code_display、分类在
+/// category）；完整库分类走 type_name（主分类在
+/// video_category 表里、这里不 JOIN，分类厂商在完整库按
+/// type_name 包含近似，瘦身库 category 精确）。
+(String, List<Object?>) actressMakerWorkPredicate(
+  String alias,
+  String makerKey, {
+  required bool slim,
+  bool oldWorks = false,
+}) {
+  final code = oldWorks ? '$alias.code_display' : '$alias.vod_id';
+  final category = (oldWorks || slim) ? '$alias.category' : '$alias.type_name';
+  if (makerKey == ActressMaker.numericKey) {
+    return ("$code GLOB '[0-9]*'", const []);
+  }
+  if (makerKey.startsWith('brand:')) {
+    final brand = makerKey
+        .substring(6)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9-]'), '');
+    if (brand.isEmpty) return ('1 = 0', const []);
+    return ('LOWER($code) GLOB ?', ['$brand[-_]*']);
+  }
+  if (makerKey.startsWith('cat:')) {
+    final name = makerKey.substring(4);
+    if (oldWorks || slim) return ('$category = ?', [name]);
+    return ('$category LIKE ?', ['%$name%']);
+  }
+  final maker = actressMakerOf(makerKey);
+  if (maker == null) return ('1 = 0', const []);
+  final branches = <String>[];
+  final args = <Object?>[];
+  for (final prefix in maker.brandPrefixes) {
+    branches.add('LOWER($code) GLOB ?');
+    args.add('$prefix[-_]*');
+  }
+  for (final keyword in maker.titleKeywords) {
+    branches.add('LOWER($alias.title) LIKE ?');
+    args.add('%$keyword%');
+  }
+  branches.add('$category LIKE ?');
+  args.add('%${maker.label}%');
+  return ('(${branches.join(' OR ')})', args);
+}
+
+/// 按厂商筛人的名字集合条件（与国产/有码同形：集合先行，
+/// 外层 IN 一次物化，不逐人相关扫）。
+(String, List<Object?>) actressMakerNameCondition(
+  String outerName,
+  String makerKey, {
+  required bool slim,
+}) {
+  final (pred, predArgs) = actressMakerWorkPredicate(
+    'v9',
+    makerKey,
+    slim: slim,
+  );
+  return (
+    '$outerName IN (SELECT a9.name FROM videos v9 '
+        'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
+        'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+        'WHERE $pred)',
+    predArgs,
+  );
+}
+
+/// 按厂商筛人的 cate_id 条件（没有 actresses 表的外来库）。
+(String, List<Object?>) actressMakerCateIdCondition(
+  String cateIdExpr,
+  String makerKey, {
+  required bool slim,
+}) {
+  final (pred, predArgs) = actressMakerWorkPredicate(
+    'v2',
+    makerKey,
+    slim: slim,
+  );
+  return (
+    'EXISTS (SELECT 1 FROM video_actress va2 '
+        'JOIN videos v2 ON v2.vod_id = va2.vod_id '
+        'WHERE va2.cate_id = $cateIdExpr AND $pred)',
+    predArgs,
+  );
+}
 
 /// 瘦身库版 MissAV 框架筛人集合条件（与
 /// [actressCategorySetCondition] 同形：主分类名集合走瘦身分
@@ -1494,6 +1599,71 @@ class SqfliteActressDatabase implements ActressDatabase {
               count: (row['c'] as num?)?.toInt() ?? 0,
             ),
       ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 厂商清单：已知厂商一趟聚合扫作品表计数（每家一个
+  /// SUM(CASE...)，65 万行只扫一遍，不逐家全表扫），分类
+  /// 厂商（分类名带传媒/VLOG）与未知厂牌（brandFacets 减
+  /// 已知前缀与来源桶前缀 hsck/lsp/magnet/lyt/mdq——那是
+  /// 合库来源标记不是厂商）按作品数倒序接在后面。
+  @override
+  Future<List<({String key, String label, int count})>> makerFacets() async {
+    try {
+      final db = await _open();
+      final slim = _videoLibraryMode && await _isSlimLibrary(db);
+      final table = _videoLibraryMode ? 'videos v' : 'works v';
+      final selects = <String>[];
+      final args = <Object?>[];
+      for (final (i, maker) in kActressMakers.indexed) {
+        final (pred, predArgs) = actressMakerWorkPredicate(
+          'v',
+          maker.key,
+          slim: slim,
+          oldWorks: !_videoLibraryMode,
+        );
+        selects.add('SUM(CASE WHEN $pred THEN 1 ELSE 0 END) AS m$i');
+        args.addAll(predArgs);
+      }
+      final rows = await db.rawQuery(
+        'SELECT ${selects.join(', ')} FROM $table',
+        args,
+      );
+      final out = <({String key, String label, int count})>[];
+      if (rows.isNotEmpty) {
+        for (final (i, maker) in kActressMakers.indexed) {
+          final count = (rows.first['m$i'] as num?)?.toInt() ?? 0;
+          if (count > 0) {
+            out.add((key: maker.key, label: maker.label, count: count));
+          }
+        }
+      }
+      final rest = <({String key, String label, int count})>[];
+      for (final facet in await mainCategoryFacets()) {
+        final name = facet.name.trim();
+        if (facet.count <= 0) continue;
+        if (name.contains('传媒') || name.contains('VLOG')) {
+          rest.add((key: 'cat:$name', label: name, count: facet.count));
+        }
+      }
+      const sourceBuckets = {'hsck', 'lsp', 'magnet', 'lyt', 'mdq'};
+      final knownPrefixes = {
+        for (final maker in kActressMakers) ...maker.brandPrefixes,
+      };
+      for (final facet in await brandFacets()) {
+        if (facet.count <= 0) continue;
+        if (sourceBuckets.contains(facet.brand)) continue;
+        if (knownPrefixes.contains(facet.brand)) continue;
+        rest.add((
+          key: 'brand:${facet.brand}',
+          label: facet.brand.toUpperCase(),
+          count: facet.count,
+        ));
+      }
+      rest.sort((a, b) => b.count.compareTo(a.count));
+      return [...out, ...rest];
     } catch (_) {
       return const [];
     }
@@ -2088,6 +2258,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+    String maker = '',
   }) =>
       retryOnceOnClosedDb(
         () => _listPersonsImpl(
@@ -2101,6 +2272,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           videoTag: videoTag,
           categoryNames: categoryNames,
           categoryBrands: categoryBrands,
+          maker: maker,
         ),
       );
 
@@ -2115,6 +2287,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+    String maker = '',
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
@@ -2171,6 +2344,15 @@ class SqfliteActressDatabase implements ActressDatabase {
             "AND (COALESCE(vc2.main_category, '') LIKE '%$keyword%' "
             "OR COALESCE(v2.type_name, '') LIKE '%$keyword%'))",
           );
+        }
+        if (maker.isNotEmpty) {
+          final (makerSql, makerArgs) = actressMakerCateIdCondition(
+            'pc.cate_id',
+            maker,
+            slim: slim,
+          );
+          args.addAll(makerArgs);
+          conditions.add(makerSql);
         }
         if (category.isNotEmpty) {
           args.add(category);
@@ -2279,6 +2461,15 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.addAll(domArgs);
           conditions.add(domSql);
         }
+        if (maker.isNotEmpty) {
+          final (makerSql, makerArgs) = actressMakerNameCondition(
+            'r.name',
+            maker,
+            slim: slim,
+          );
+          args.addAll(makerArgs);
+          conditions.add(makerSql);
+        }
         if (category.isNotEmpty) {
           final (categorySql, categoryArgs) = slim
               ? actressSlimCategoryCondition('r.name', category)
@@ -2366,6 +2557,15 @@ class SqfliteActressDatabase implements ActressDatabase {
             : actressKeywordCategoryCondition('a.name', keyword);
         args.addAll(domArgs);
         conditions.add(domSql);
+      }
+      if (maker.isNotEmpty) {
+        final (makerSql, makerArgs) = actressMakerNameCondition(
+          'a.name',
+          maker,
+          slim: slim,
+        );
+        args.addAll(makerArgs);
+        conditions.add(makerSql);
       }
       if (category.isNotEmpty) {
         // 该人有该分类的作品才留：分类口径与 workCategories 同
@@ -2492,7 +2692,22 @@ class SqfliteActressDatabase implements ActressDatabase {
     } else {
       categoryClause = _categoryWhere(category, args);
     }
-    final where = '$sexClause AND $queryClause AND $tagClause AND $categoryClause';
+    var makerClause = '1 = 1';
+    if (maker.isNotEmpty) {
+      final (pred, predArgs) = actressMakerWorkPredicate(
+        'w',
+        maker,
+        slim: false,
+        oldWorks: true,
+      );
+      args.addAll(predArgs);
+      makerClause =
+          'EXISTS (SELECT 1 FROM works w '
+          'WHERE w.person_id = persons.id AND $pred)';
+    }
+    final where =
+        '$sexClause AND $queryClause AND $tagClause AND $categoryClause '
+        'AND $makerClause';
     final rows = await db.query(
       'persons',
       where: where,
@@ -2510,6 +2725,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+    String maker = '',
   }) =>
       retryOnceOnClosedDb(
         () => _countPersonsImpl(
@@ -2517,6 +2733,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           query: query,
           tag: tag,
           videoTag: videoTag,
+          maker: maker,
         ),
       );
 
@@ -2525,6 +2742,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+    String maker = '',
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
@@ -2564,6 +2782,15 @@ class SqfliteActressDatabase implements ActressDatabase {
             "AND (COALESCE(vc2.main_category, '') LIKE '%$keyword%' "
             "OR COALESCE(v2.type_name, '') LIKE '%$keyword%'))",
           );
+        }
+        if (maker.isNotEmpty) {
+          final (makerSql, makerArgs) = actressMakerCateIdCondition(
+            'video_actress.cate_id',
+            maker,
+            slim: slim,
+          );
+          args.addAll(makerArgs);
+          conditions.add(makerSql);
         }
         if (tag.isNotEmpty) {
           // 2026-11-24 册别筛按视频主分类计数（guochang 口径，
@@ -2618,6 +2845,15 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.addAll(domArgs);
         conditions.add(domSql);
       }
+      if (maker.isNotEmpty) {
+        final (makerSql, makerArgs) = actressMakerNameCondition(
+          'actresses.name',
+          maker,
+          slim: slim,
+        );
+        args.addAll(makerArgs);
+        conditions.add(makerSql);
+      }
       if (tag.isNotEmpty) {
         // 2026-11-24 册别筛按视频主分类计数（guochang 口径，
         // 见 listPersons 无 actresses 表分支的注释）。
@@ -2648,9 +2884,23 @@ class SqfliteActressDatabase implements ActressDatabase {
       return (rows.first['c'] as num?)?.toInt() ?? 0;
     }
     final args = <Object?>[];
-    final where =
+    final baseWhere =
         '${_sexWhere(sex, args)} AND ${_queryWhere(query, args)} '
         'AND ${_tagWhere(tag, args)}';
+    var makerClause = '1 = 1';
+    if (maker.isNotEmpty) {
+      final (pred, predArgs) = actressMakerWorkPredicate(
+        'w',
+        maker,
+        slim: false,
+        oldWorks: true,
+      );
+      args.addAll(predArgs);
+      makerClause =
+          'EXISTS (SELECT 1 FROM works w '
+          'WHERE w.person_id = persons.id AND $pred)';
+    }
+    final where = '$baseWhere AND $makerClause';
     final rows = await db.rawQuery(
       'SELECT COUNT(*) AS c FROM persons WHERE $where',
       args,
@@ -4405,6 +4655,7 @@ class MemoryActressDatabase implements ActressDatabase {
     String videoTag = '',
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
+    String maker = '',
   }) async {
     var filtered = _filtered(
       sex: sex,
@@ -4442,6 +4693,24 @@ class MemoryActressDatabase implements ActressDatabase {
               final brand = dash > 0 ? code.substring(0, dash) : code;
               return brandKeys.contains(brand);
             }),
+          )
+          .toList();
+    }
+    if (maker.isNotEmpty) {
+      // 厂商筛选（内存版）：名下有归属该厂商的作品即留，
+      // 口径见 actressWorkMatchesMaker。
+      filtered = filtered
+          .where(
+            (person) => _works.values.any(
+              (work) =>
+                  work.personId == person.localId &&
+                  actressWorkMatchesMaker(
+                    maker,
+                    code: work.codeDisplay,
+                    title: work.title,
+                    category: work.category,
+                  ),
+            ),
           )
           .toList();
     }
@@ -4497,21 +4766,82 @@ class MemoryActressDatabase implements ActressDatabase {
     required String query,
     String tag = '',
     String videoTag = '',
+    String maker = '',
   }) async {
-    if (videoTag.isEmpty) {
-      return _filtered(sex: sex, query: query, tag: tag).length;
+    var persons = _filtered(sex: sex, query: query, tag: tag);
+    if (maker.isNotEmpty) {
+      persons = persons
+          .where(
+            (person) => _works.values.any(
+              (work) =>
+                  work.personId == person.localId &&
+                  actressWorkMatchesMaker(
+                    maker,
+                    code: work.codeDisplay,
+                    title: work.title,
+                    category: work.category,
+                  ),
+            ),
+          )
+          .toList();
     }
-    return _filtered(
-      sex: sex,
-      query: query,
-      tag: tag,
-    ).where(
-      (person) => _works.values.any(
-        (work) =>
-            work.personId == person.localId &&
-            _workHasVideoTag(work, videoTag),
-      ),
-    ).length;
+    if (videoTag.isEmpty) return persons.length;
+    return persons
+        .where(
+          (person) => _works.values.any(
+            (work) =>
+                work.personId == person.localId &&
+                _workHasVideoTag(work, videoTag),
+          ),
+        )
+        .length;
+  }
+
+  /// 内存库厂商清单：已知厂商按作品现算计数，分类厂商与
+  /// 未知厂牌接在后面（与 SQL 版同一口径）。
+  @override
+  Future<List<({String key, String label, int count})>> makerFacets() async {
+    final out = <({String key, String label, int count})>[];
+    for (final maker in kActressMakers) {
+      final count = _works.values
+          .where(
+            (work) => actressWorkMatchesMaker(
+              maker.key,
+              code: work.codeDisplay,
+              title: work.title,
+              category: work.category,
+            ),
+          )
+          .length;
+      if (count > 0) {
+        out.add((key: maker.key, label: maker.label, count: count));
+      }
+    }
+    final rest = <({String key, String label, int count})>[];
+    for (final facet in await mainCategoryFacets()) {
+      if (facet.name.contains('传媒') || facet.name.contains('VLOG')) {
+        rest.add((
+          key: 'cat:${facet.name}',
+          label: facet.name,
+          count: facet.count,
+        ));
+      }
+    }
+    const sourceBuckets = {'hsck', 'lsp', 'magnet', 'lyt', 'mdq'};
+    final knownPrefixes = {
+      for (final maker in kActressMakers) ...maker.brandPrefixes,
+    };
+    for (final facet in await brandFacets()) {
+      if (sourceBuckets.contains(facet.brand)) continue;
+      if (knownPrefixes.contains(facet.brand)) continue;
+      rest.add((
+        key: 'brand:${facet.brand}',
+        label: facet.brand.toUpperCase(),
+        count: facet.count,
+      ));
+    }
+    rest.sort((a, b) => b.count.compareTo(a.count));
+    return [...out, ...rest];
   }
 
   @override

@@ -341,6 +341,171 @@ extension ActressSexFilterCategory on ActressSexFilter {
   bool get isFemaleCategory => workCategoryKeyword != null;
 }
 
+/// 厂商筛选（2026-12-18 用户令「素人哪些有一本道 厂商也给我
+/// 筛选出来」+「还有一些前面是数字的番号」+「是数字番号的
+/// 演员」）：库里没有厂商列（missav5 瘦身库 videos 只有
+/// vod_id/title/category），厂商按作品现算三路证据任一命中
+/// 即归属——番号厂牌前缀（一本道在库里有 1pondo-/pondo- 两
+/// 种写法）、标题带厂商名（素人桶里大量 lsp- 哈希 id 的一本
+/// 道作品只在标题写「1Pondo 一本道 041323_001」，不认标题
+/// 就漏掉大半）、分类名就是厂商名（麻豆传媒等国产厂）。
+/// [key] 是筛选键：已知厂商用固定键，未知厂牌用 `brand:<前
+/// 缀>`，分类厂商用 `cat:<分类名>`，数字番号用 [numericKey]
+/// （vod_id 数字开头：6 位日期码 041613_001 类 + 259luxu/
+/// 10musume/1pondo 等数字+字母厂牌，missav5 实查 10709 部、
+/// 已关联演员 9326 部；日期码本身分不清一本道/东京热/加勒
+/// 比，不硬塞给某一家，只进「数字番号」一档）。
+class ActressMaker {
+  const ActressMaker(
+    this.key,
+    this.label, {
+    this.brandPrefixes = const [],
+    this.titleKeywords = const [],
+  });
+
+  final String key;
+  final String label;
+
+  /// 番号厂牌前缀（小写，vod_id 以「前缀-」或「前缀_」打头）。
+  final List<String> brandPrefixes;
+
+  /// 标题关键词（小写比对，任一出现即归属）。
+  final List<String> titleKeywords;
+
+  static const numericKey = 'numeric';
+
+  bool get isNumeric => key == numericKey;
+}
+
+/// 已知厂商表（无码厂 + 素人系厂牌 + 数字番号档，顺序即厂商
+/// 弹窗里的摆位；计数为 0 的不摆）。一本道 missav5 实查：
+/// 三路证据并集 1663 部、关联演员 126 人（素人桶占 969 部），
+/// 未关联 552 部（无演员行，名单筛人自然筛不到，见交卷）。
+const kActressMakers = <ActressMaker>[
+  ActressMaker(
+    '1pondo',
+    '一本道',
+    brandPrefixes: ['1pondo', 'pondo'],
+    titleKeywords: ['一本道', '1pondo'],
+  ),
+  ActressMaker(ActressMaker.numericKey, '数字番号'),
+  ActressMaker(
+    'tokyohot',
+    '东京热',
+    brandPrefixes: ['tokyohot'],
+    titleKeywords: ['东京热', '東京熱', 'tokyohot', 'tokyo-hot'],
+  ),
+  ActressMaker(
+    'caribbeancom',
+    'Caribbeancom',
+    brandPrefixes: ['caribbeancom', 'caribbeancompr'],
+    titleKeywords: ['caribbeancom', '加勒比'],
+  ),
+  ActressMaker('heyzo', 'HEYZO', brandPrefixes: ['heyzo']),
+  ActressMaker(
+    '10musume',
+    '10musume',
+    brandPrefixes: ['10musume', 'musume'],
+    titleKeywords: ['10musume', '天然むすめ'],
+  ),
+  ActressMaker(
+    'pacopacomama',
+    'pacopacomama',
+    brandPrefixes: ['pacopacomama'],
+    titleKeywords: ['pacopacomama', 'パコパコママ'],
+  ),
+  ActressMaker(
+    'gachinco',
+    'Gachinco',
+    brandPrefixes: ['gachinco'],
+    titleKeywords: ['gachinco', 'ガチん娘'],
+  ),
+  ActressMaker('xxxav', 'XXX-AV', brandPrefixes: ['xxxav', 'xxx']),
+  ActressMaker(
+    'marriedslash',
+    '人妻斩',
+    brandPrefixes: ['marriedslash'],
+    titleKeywords: ['人妻斩', '人妻斬り'],
+  ),
+  ActressMaker(
+    'naughty4610',
+    '顽皮4610',
+    brandPrefixes: ['h4610', 'naughty4610'],
+  ),
+  ActressMaker(
+    'naughty0930',
+    '顽皮0930',
+    brandPrefixes: ['h0930', 'c0930', 'naughty0930'],
+  ),
+  ActressMaker('siro', 'SIRO', brandPrefixes: ['siro']),
+  ActressMaker('luxu', 'LUXU', brandPrefixes: ['luxu', '259luxu']),
+  ActressMaker('gana', 'GANA', brandPrefixes: ['gana', '200gana', '00gana']),
+  ActressMaker('maan', 'PRESTIGE', brandPrefixes: ['maan']),
+  ActressMaker(
+    'scute',
+    'S-CUTE',
+    brandPrefixes: ['scute', '229scute', '29scute'],
+  ),
+  ActressMaker('ara', 'ARA', brandPrefixes: ['ara']),
+  ActressMaker('fc2', 'FC2', brandPrefixes: ['fc2', 'fc2ppv']),
+];
+
+/// 按筛选键查已知厂商（brand:/cat: 动态键回 null）。
+ActressMaker? actressMakerOf(String key) {
+  for (final maker in kActressMakers) {
+    if (maker.key == key) return maker;
+  }
+  return null;
+}
+
+/// 厂商筛选键的显示名：已知厂商用表内名，brand: 前缀大写，
+/// cat: 用分类名本身，空键回空。
+String actressMakerLabel(String key) {
+  if (key.isEmpty) return '';
+  final known = actressMakerOf(key);
+  if (known != null) return known.label;
+  if (key.startsWith('brand:')) return key.substring(6).toUpperCase();
+  if (key.startsWith('cat:')) return key.substring(4);
+  return key;
+}
+
+/// 一部作品（番号/标题/分类）是否归属某厂商筛选键——内存版
+/// 与单测共用的纯函数口径，与 SQL 版谓词同一语义。
+bool actressWorkMatchesMaker(
+  String makerKey, {
+  required String code,
+  required String title,
+  required String category,
+}) {
+  if (makerKey.isEmpty) return true;
+  final lowerCode = code.trim().toLowerCase();
+  if (makerKey == ActressMaker.numericKey) {
+    return lowerCode.isNotEmpty &&
+        lowerCode.codeUnitAt(0) >= 0x30 &&
+        lowerCode.codeUnitAt(0) <= 0x39;
+  }
+  if (makerKey.startsWith('brand:')) {
+    final brand = makerKey.substring(6).toLowerCase();
+    return lowerCode.startsWith('$brand-') || lowerCode.startsWith('${brand}_');
+  }
+  if (makerKey.startsWith('cat:')) {
+    return category.trim() == makerKey.substring(4);
+  }
+  final maker = actressMakerOf(makerKey);
+  if (maker == null) return false;
+  for (final prefix in maker.brandPrefixes) {
+    if (lowerCode.startsWith('$prefix-') ||
+        lowerCode.startsWith('${prefix}_')) {
+      return true;
+    }
+  }
+  final lowerTitle = title.toLowerCase();
+  for (final keyword in maker.titleKeywords) {
+    if (lowerTitle.contains(keyword)) return true;
+  }
+  return category.contains(maker.label);
+}
+
 /// 浏览排序：作品数从多到少，或名字升序，或最近更新（入库作品里
 /// 最新作品日期倒序，无入库作品的人沉底）。
 enum ActressSort { worksDesc, nameAsc, recentDesc }
