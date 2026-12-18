@@ -7,10 +7,10 @@ import '../services/site_thumb_cache.dart';
 
 /// 站点透视缩图（魔蚁同步批 C1）：卡片里 16:9 的封面区。
 ///
-/// 宫格是 shrinkWrap 嵌在外层 ListView 里，首帧全区卡片都会建出来，
-/// 只靠 initState 拉取会在打开瞬间打遍全区站点——所以多一道可见性
-/// gate：卡片进入最外层滚动视口（含上下 200px 预取边距）才触发
-/// 取数；不可见时在外层滚动位置上挂一次监听，滚动后再查。
+/// 宫格已改懒加载 sliver（2026-12-18 滑动卡顿定根），卡只在进
+/// cacheExtent 时才建；旧逐卡滚动监听+可见性 gate 每帧 O(站数)
+/// 树遍历已撤，改停留门槛：建卡后停稳 300ms 才取数，快滑扫过
+/// 的卡 dispose 时取消定时器不触发整站目录请求。
 ///
 /// 任一环失败（取数回 null、图片加载失败）回落 [fallback]（站标 /
 /// 首字块），卡片形状不变、不塌、不挂假图；失败不记缓存，下次打开
@@ -45,7 +45,7 @@ class _SiteThumbImageState extends State<SiteThumbImage> {
   String? _url;
   bool _started = false;
   bool _done = false;
-  ScrollPosition? _listenedPosition;
+  Timer? _dwellTimer;
 
   @override
   void initState() {
@@ -55,7 +55,12 @@ class _SiteThumbImageState extends State<SiteThumbImage> {
       _done = true;
       return;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeFetch());
+    _scheduleFetch();
+  }
+
+  void _scheduleFetch() {
+    _dwellTimer?.cancel();
+    _dwellTimer = Timer(const Duration(milliseconds: 300), _maybeFetch);
   }
 
   @override
@@ -64,69 +69,18 @@ class _SiteThumbImageState extends State<SiteThumbImage> {
     if (oldWidget.siteId != widget.siteId ||
         !identical(oldWidget.cache, widget.cache) ||
         !identical(oldWidget.fetcher, widget.fetcher)) {
-      _detachScrollListener();
+      _dwellTimer?.cancel();
       _url = widget.cache?.cachedUrl(widget.siteId);
       _started = false;
       _done = _url != null;
-      if (_url == null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _maybeFetch());
-      }
+      if (_url == null) _scheduleFetch();
     }
   }
 
   @override
   void dispose() {
-    _detachScrollListener();
+    _dwellTimer?.cancel();
     super.dispose();
-  }
-
-  void _detachScrollListener() {
-    _listenedPosition?.removeListener(_onScroll);
-    _listenedPosition = null;
-  }
-
-  /// 沿 Scrollable 祖先逐层往外找，取最外层的滚动位置：宫格自己
-  /// 的 Scrollable 从不滚动，用它判可见是错的。
-  ScrollPosition? _outerScrollPosition() {
-    ScrollPosition? outermost;
-    var element = context as Element;
-    // 从当前上下文向上遍历祖先，收集所有 Scrollable 的 position。
-    element.visitAncestorElements((ancestor) {
-      final widget = ancestor.widget;
-      if (widget is Scrollable) {
-        final state = ancestor is StatefulElement
-            ? ancestor.state
-            : null;
-        if (state is ScrollableState) {
-          outermost = state.position;
-        }
-      }
-      return true;
-    });
-    return outermost;
-  }
-
-  bool _isVisible() {
-    final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return false;
-    final position = _outerScrollPosition();
-    if (position == null) return true;
-    final viewportObject =
-        position.context.notificationContext?.findRenderObject();
-    if (viewportObject is! RenderBox || !viewportObject.hasSize) return true;
-    final topLeft = renderObject.localToGlobal(Offset.zero);
-    final viewportTopLeft = viewportObject.localToGlobal(Offset.zero);
-    const margin = 200.0;
-    final cardTop = topLeft.dy;
-    final cardBottom = cardTop + renderObject.size.height;
-    final viewTop = viewportTopLeft.dy - margin;
-    final viewBottom = viewportTopLeft.dy + viewportObject.size.height + margin;
-    return cardBottom >= viewTop && cardTop <= viewBottom;
-  }
-
-  void _onScroll() {
-    // 通知到达时布局还是滚前那帧，排到下一帧布局完成再查位置。
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeFetch());
   }
 
   void _maybeFetch() {
@@ -145,16 +99,6 @@ class _SiteThumbImageState extends State<SiteThumbImage> {
       });
       return;
     }
-    if (!_isVisible()) {
-      final position = _outerScrollPosition();
-      if (position != null && !identical(position, _listenedPosition)) {
-        _detachScrollListener();
-        _listenedPosition = position;
-        position.addListener(_onScroll);
-      }
-      return;
-    }
-    _detachScrollListener();
     _started = true;
     unawaited(_load(cache, fetcher));
   }
@@ -177,8 +121,8 @@ class _SiteThumbImageState extends State<SiteThumbImage> {
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.cover,
-      // 卡片缩图按 480 解码，不全尺寸进内存。
-      memCacheWidth: 480,
+      // 卡片缩图按卡宽量级解码，不全尺寸进内存。
+      memCacheWidth: 360,
       placeholder: (context, _) => widget.fallback,
       errorWidget: (context, _, _) => widget.fallback,
     );

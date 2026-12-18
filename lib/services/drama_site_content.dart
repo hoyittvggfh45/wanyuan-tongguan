@@ -4623,15 +4623,37 @@ class CoreDramaContentClient implements DramaSiteContentClient {
     }, () => _fallback.categories());
   }
 
+  List<DramaSiteCategory>? _categoriesCache;
+
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    // 伪分类 all/空归一（2026-12-18 先修站点：core 三站 hgdj
+    // 拼 HOST+"all"、hgdj58/hgdjv 把 all 发给接口必错，登记
+    // 分类只有「全部」时首屏必打不开）。先取本站真分类换首个
+    // 非 all，不依赖网格兜底；真分类取不到才原样发。
+    var effectiveCategoryId = categoryId;
+    if (categoryId.isEmpty || categoryId == 'all') {
+      try {
+        final categories = _categoriesCache ??= await this.categories();
+        for (final category in categories) {
+          if (category.id.isNotEmpty && category.id != 'all') {
+            effectiveCategoryId = category.id;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
     return _coreOrFallback(() async {
-      final payload = await _api.dramaCatalog(siteId, categoryId, page);
+      final payload = await _api.dramaCatalog(
+        siteId,
+        effectiveCategoryId,
+        page,
+      );
       return DramaSiteCatalogPage(
         items: _itemsOf(payload['items']),
         hasMore: payload['has_more'] == true,
       );
-    }, () => _fallback.catalog(categoryId, page));
+    }, () => _fallback.catalog(effectiveCategoryId, page));
   }
 
   @override

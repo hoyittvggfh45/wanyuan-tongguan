@@ -679,9 +679,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 旧内容，不整页转圈、不整页报错。
   List<Widget> _refreshNoticeSlivers() {
     if (_items.isEmpty) return const [];
-    final text = _refreshing
-        ? '正在后台刷新…'
-        : _refreshError;
+    final text = _refreshing ? '正在后台刷新…' : _refreshError;
     if (text == null) return const [];
     return [
       SliverToBoxAdapter(
@@ -780,6 +778,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         ],
       );
     }
+    // id→下标预建 Map：findChildIndexCallback 逐卡 indexWhere
+    // 在翻页数百条后是 O(可见×全表)（2026-12-18 卡顿审计）。
+    final indexById = <String, int>{
+      for (var i = 0; i < visibleItems.length; i++) visibleItems[i].id: i,
+    };
     return SliverMainAxisGroup(
       slivers: [
         if (widget.showFilterBar && _filterGroups.isNotEmpty)
@@ -840,9 +843,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
               // 过滤后下标变了不串卡重载封面、不重启预览。
               findChildIndexCallback: (key) {
                 if (key is! ValueKey<String>) return null;
-                final id = key.value.replaceFirst('site-card-', '');
-                final index = visibleItems.indexWhere((e) => e.id == id);
-                return index < 0 ? null : index;
+                return indexById[key.value.replaceFirst('site-card-', '')];
               },
             ),
           ),
@@ -960,6 +961,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
           );
         case MixedBlockKind.grid:
           final columns = block.columns.clamp(1, 5);
+          final blockIndexById = <String, int>{
+            for (var i = 0; i < block.items.length; i++) block.items[i].id: i,
+          };
           final width =
               (widget.gridWidth - (columns - 1) * homeGridGap) / columns;
           slivers.add(
@@ -1018,9 +1022,10 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                   childCount: block.items.length,
                   findChildIndexCallback: (key) {
                     if (key is! ValueKey<String>) return null;
-                    final id = key.value.replaceFirst('site-card-', '');
-                    final index = block.items.indexWhere((e) => e.id == id);
-                    return index < 0 ? null : index;
+                    return blockIndexById[key.value.replaceFirst(
+                      'site-card-',
+                      '',
+                    )];
                   },
                 ),
               ),

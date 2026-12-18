@@ -364,6 +364,10 @@ class SiteGridDialog extends StatefulWidget {
 
 class _SiteGridDialogState extends State<SiteGridDialog> {
   final _searchController = TextEditingController();
+  final _listScrollController = ScrollController();
+  List<SiteGridEntry> _lastFiltered = const [];
+  List<SiteGridGroup> _lastGroups = const [];
+  bool _lastSearching = false;
   late List<SiteGridEntry> _entries;
   late int _zoneIndex;
   int _flipDirection = 1;
@@ -398,13 +402,21 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     return row?.extra['isAdult'] == true || row?.extra['adult'] == true;
   }
 
-  bool _isAdultEntry(SiteGridEntry entry) =>
-      _registryAdultEntry(entry) ||
-      _layout.isAdult(
-        id: entry.id,
-        name: entry.name,
-        groupIsAdult: _groupIsAdult(entry.group),
-      );
+  /// 成人判定缓存（2026-12-18 滑动卡顿定根）：旧实现每次 build
+  /// 逐站线性扫登记表+68 个关键词子串匹配，一次 build 跑约 7 遍
+  /// 全表。弹窗生命周期内判定不变（改区/整理时清缓存）。
+  final Map<String, bool> _adultCache = {};
+
+  bool _isAdultEntry(SiteGridEntry entry) => _adultCache.putIfAbsent(
+    entry.id,
+    () =>
+        _registryAdultEntry(entry) ||
+        _layout.isAdult(
+          id: entry.id,
+          name: entry.name,
+          groupIsAdult: _groupIsAdult(entry.group),
+        ),
+  );
 
   /// 可见条目：回收站里的不显示，一键整理隐藏的重复站不显示。
   List<SiteGridEntry> get _visibleEntries {
@@ -428,6 +440,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     final layout = await SiteGridLayoutStore.load();
     await SiteRecycleBin.instance.load();
     if (!mounted) return;
+    _adultCache.clear();
     setState(() {
       _layout = layout;
       _landOnNonEmptyZone();
@@ -453,6 +466,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
 
   /// 手动改区（长按菜单/拖到页签）：记住，一键整理不覆盖。
   Future<void> _moveEntryToAdultZone(SiteGridEntry entry, bool adult) async {
+    _adultCache.remove(entry.id);
     setState(() {
       _layout.adultOverrides[entry.id] = adult;
       _layout.manualIds.add(entry.id);
@@ -770,12 +784,51 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 动画后位置才稳定，再补滚一次。
   void _scrollToFocus() {
     final targetContext = _focusTileKey.currentContext;
-    if (targetContext == null || !targetContext.mounted) return;
-    Scrollable.ensureVisible(
-      targetContext,
-      alignment: 0.25,
-      duration: const Duration(milliseconds: 300),
+    if (targetContext != null && targetContext.mounted) {
+      Scrollable.ensureVisible(
+        targetContext,
+        alignment: 0.25,
+        duration: const Duration(milliseconds: 300),
+      );
+      return;
+    }
+    // 懒加载后目标卡可能未建（2026-12-18 卡顿修复联动点）：
+    // 按组标题高+行高估算偏移先跳滚，下一帧卡建出来再微调。
+    final focusId = _focusTarget;
+    if (focusId == null || !_listScrollController.hasClients) return;
+    final width = (MediaQuery.sizeOf(context).width.clamp(0, 560) - 32)
+        .toDouble();
+    final columns = width >= 500 ? 4 : 3;
+    const spacing = 8.0;
+    final tileWidth = (width - spacing * (columns - 1)) / columns;
+    final stride = tileWidth * 9 / 16 + 42 + 10;
+    var offset = 0.0;
+    var found = false;
+    for (final group in _lastGroups) {
+      final entries = [
+        for (final e in _lastFiltered)
+          if (e.group == group) e,
+      ];
+      final index = entries.indexWhere((e) => e.id == focusId);
+      if (!_lastSearching) offset += 34;
+      if (index >= 0) {
+        offset += (index ~/ columns) * stride;
+        found = true;
+        break;
+      }
+      offset += ((entries.length + columns - 1) ~/ columns) * stride;
+    }
+    if (!found) return;
+    final position = _listScrollController.position;
+    _listScrollController.jumpTo(
+      offset.clamp(0, position.maxScrollExtent).toDouble(),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _focusTileKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(ctx, alignment: 0.25);
+      }
+    });
   }
 
   /// 区号 → 区：0 内置区，1 导入区；启用插件区时 2 是插件区。
@@ -901,6 +954,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     }
     _focusTimers.clear();
     _searchController.dispose();
+    _listScrollController.dispose();
     super.dispose();
   }
 
@@ -1581,6 +1635,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         visibleGroups.add(group);
       }
     }
+    _lastFiltered = filtered;
+    _lastGroups = visibleGroups;
+    _lastSearching = searching;
     return XpDialogShell(
       key: const ValueKey('site-grid-dialog'),
       title: '站点库',
@@ -2100,9 +2157,13 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         ),
       );
     }
-    return ListView(
-      shrinkWrap: true,
-      children: _groupSections(
+    // 懒加载 sliver（2026-12-18 滑动卡顿定根）：旧 ListView
+    // shrinkWrap+内层 GridView shrinkWrap 首帧全区站卡全部
+    // build+layout 且滚动无回收，成人区 77 卡常驻。
+    return CustomScrollView(
+      controller: _listScrollController,
+      cacheExtent: 700,
+      slivers: _groupSections(
         filtered,
         visibleGroups,
         searching,
@@ -2141,9 +2202,13 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         ),
       );
     }
-    return ListView(
-      shrinkWrap: true,
-      children: _groupSections(
+    // 懒加载 sliver（2026-12-18 滑动卡顿定根）：旧 ListView
+    // shrinkWrap+内层 GridView shrinkWrap 首帧全区站卡全部
+    // build+layout 且滚动无回收，成人区 77 卡常驻。
+    return CustomScrollView(
+      controller: _listScrollController,
+      cacheExtent: 700,
+      slivers: _groupSections(
         filtered,
         visibleGroups,
         searching,
@@ -2191,33 +2256,35 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       return _layout.sorted(detectSorted, (entry) => entry.id);
     }
 
+    // 每组条目只算一次（旧实现标题与网格各算一遍全表过滤排序）。
+    final grouped = <SiteGridGroup, List<SiteGridEntry>>{
+      for (final group in visibleGroups) group: groupEntries(group),
+    };
     return [
       for (final group in visibleGroups) ...[
         if (!searching)
-          Padding(
-            padding: const EdgeInsets.only(top: 12, bottom: 4),
-            child: Text(
-              // 组标题纯文本「名 + 空格 + 数」，不用括号。
-              '${group.label} ${groupEntries(group).length}',
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 4),
+              child: Text(
+                '${group.label} ${grouped[group]!.length}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
               ),
             ),
           ),
-        LayoutBuilder(
+        SliverLayoutBuilder(
           builder: (context, constraints) {
-            final width = constraints.maxWidth;
+            final width = constraints.crossAxisExtent;
             final columns = width >= 500 ? 4 : 3;
             const spacing = 8.0;
             final tileWidth = (width - spacing * (columns - 1)) / columns;
-            // 卡高：16:9 封面区 + 站名区（间距 4 + 两行站名约 34）。
             final extent = tileWidth * 9 / 16 + 42;
-            final entries = groupEntries(group);
-            return GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
+            final entries = grouped[group]!;
+            return SliverGrid.builder(
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: columns,
                 mainAxisSpacing: 10,
@@ -2225,8 +2292,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 mainAxisExtent: extent,
               ),
               itemCount: entries.length,
-              itemBuilder: (ctx, index) =>
-                  _draggableTile(entries[index], selectedColor, entries),
+              itemBuilder: (ctx, index) => RepaintBoundary(
+                child: _draggableTile(entries[index], selectedColor, entries),
+              ),
             );
           },
         ),

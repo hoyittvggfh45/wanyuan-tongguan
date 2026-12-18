@@ -14,12 +14,13 @@ import 'package:fqapp/pages/video_page.dart';
 /// 核心侧返回的 canned 数据（与 Rust 影视区路由的字段一致）。
 class FakeApiClient extends ApiClient {
   FakeApiClient({this.throwCore = false})
-      : super(
-          client: MockClient((_) async => http.Response('{}', 200)),
-          baseUrl: 'http://localhost',
-        );
+    : super(
+        client: MockClient((_) async => http.Response('{}', 200)),
+        baseUrl: 'http://localhost',
+      );
 
   final bool throwCore;
+  String? lastCatalogCategoryId;
 
   Future<Map<String, dynamic>> _orThrow(Map<String, dynamic> payload) async {
     if (throwCore) throw const ApiException('核心未起');
@@ -28,24 +29,26 @@ class FakeApiClient extends ApiClient {
 
   @override
   Future<Map<String, dynamic>> dramaCategories(String siteId) => _orThrow({
-        'categories': [
-          {'id': 'c1', 'name': '核心分类'},
-          {'id': 'c2', 'name': '核心榜单'},
-        ],
-      });
+    'categories': [
+      {'id': 'c1', 'name': '核心分类'},
+      {'id': 'c2', 'name': '核心榜单'},
+    ],
+  });
 
   @override
   Future<Map<String, dynamic>> dramaCatalog(
     String siteId,
     String categoryId,
     int page,
-  ) =>
-      _orThrow({
-        'items': [
-          {'id': 'i1', 'title': '核心剧', 'cover': 'cov', 'remark': '共10集'},
-        ],
-        'has_more': true,
-      });
+  ) {
+    lastCatalogCategoryId = categoryId;
+    return _orThrow({
+      'items': [
+        {'id': 'i1', 'title': '核心剧', 'cover': 'cov', 'remark': '共10集'},
+      ],
+      'has_more': true,
+    });
+  }
 
   @override
   Future<Map<String, dynamic>> dramaDetail(String siteId, String id) =>
@@ -113,6 +116,14 @@ void main() {
     expect(dramaSiteContentClient('yaguo'), isA<CoreDramaContentClient>());
   });
 
+  test('core catalog all归一首真分类', () async {
+    final api = FakeApiClient();
+    final client = CoreDramaContentClient.coreOnly(siteId: 'hgdj', api: api);
+    final page = await client.catalog('all', 1);
+    expect(page.items, isNotEmpty);
+    expect(api.lastCatalogCategoryId, 'c1');
+  });
+
   test('factory routes all core video sites to the core client', () {
     // 批量转站后核心只剩 hgdj/hgdj58/hgdjv 3 站（见 coreVideoSiteIds
     // 注释）；其余 198 站已转内嵌版 py/jar，不再进核心表。
@@ -120,11 +131,7 @@ void main() {
     for (final siteId in coreVideoSiteIds) {
       final client = dramaSiteContentClient(siteId);
       expect(client, isA<CoreDramaContentClient>(), reason: siteId);
-      expect(
-        (client as CoreDramaContentClient).siteId,
-        siteId,
-        reason: siteId,
-      );
+      expect((client as CoreDramaContentClient).siteId, siteId, reason: siteId);
     }
   });
 
@@ -132,26 +139,25 @@ void main() {
     final byId = {for (final site in dramaSites) site.id: site};
     for (final siteId in coreVideoSiteIds) {
       expect(byId.containsKey(siteId), isTrue, reason: siteId);
-      expect(
-        byId[siteId]!.name.startsWith('🔞'),
-        isTrue,
-        reason: siteId,
-      );
+      expect(byId[siteId]!.name.startsWith('🔞'), isTrue, reason: siteId);
     }
   });
 
-  test('video zone only lists film core sites, short-drama core sites excluded', () {
-    // 影视区只留影视：3 个核心站全是「黄果短剧」，按短剧判据全被
-    // 摘掉，区表为空；区表只能是核心站表的子集。
-    final ids = videoZoneSites().map((site) => site.id).toSet();
-    expect(ids, isNot(contains('hgdj')));
-    expect(ids, isNot(contains('hgdj58')));
-    expect(ids, isNot(contains('hgdjv')));
-    expect(ids.every(coreVideoSiteIds.contains), isTrue);
-    // yaguo 不在核心站表里（它走工厂默认分支进核心），也不进影视区表。
-    expect(coreVideoSiteIds.contains('yaguo'), isFalse);
-    expect(ids.contains('yaguo'), isFalse);
-  });
+  test(
+    'video zone only lists film core sites, short-drama core sites excluded',
+    () {
+      // 影视区只留影视：3 个核心站全是「黄果短剧」，按短剧判据全被
+      // 摘掉，区表为空；区表只能是核心站表的子集。
+      final ids = videoZoneSites().map((site) => site.id).toSet();
+      expect(ids, isNot(contains('hgdj')));
+      expect(ids, isNot(contains('hgdj58')));
+      expect(ids, isNot(contains('hgdjv')));
+      expect(ids.every(coreVideoSiteIds.contains), isTrue);
+      // yaguo 不在核心站表里（它走工厂默认分支进核心），也不进影视区表。
+      expect(coreVideoSiteIds.contains('yaguo'), isFalse);
+      expect(ids.contains('yaguo'), isFalse);
+    },
+  );
 
   test('factory routes the four fixed sites to the core client', () {
     for (final entry in {
@@ -165,10 +171,7 @@ void main() {
       expect((client as CoreDramaContentClient).siteId, entry.value);
     }
     // huangdou_yh 是黄豆变体，不进核心，仍走原 Dart 客户端。
-    expect(
-      dramaSiteContentClient('huangdou_yh'),
-      isA<HuangdouContentClient>(),
-    );
+    expect(dramaSiteContentClient('huangdou_yh'), isA<HuangdouContentClient>());
   });
 
   test('core failure falls back to the per-site client, not yaguo', () async {
@@ -233,72 +236,82 @@ void main() {
     expect(ApiClient.dramaSearchTimeout, const Duration(seconds: 45));
   });
 
-  test('core-only site timeout throws a timeout error, not the fallback text',
-      () async {
-    final client = CoreDramaContentClient.coreOnly(
-      siteId: 'mjv011',
-      api: _ThrowingApiClient(
-        BackendRequestAborted('请求超时', timedOut: true),
-      ),
-    );
-    // 超时不再被说成「核心未返回目录」：抛带 timedOut 的超时错，
-    // 文案就是界面要显示的「加载超时，请重试」。
-    await expectLater(
-      client.catalog('c1', 1),
-      throwsA(
-        isA<BackendRequestAborted>()
-            .having((e) => e.timedOut, 'timedOut', isTrue)
-            .having((e) => e.message, 'message', '加载超时，请重试'),
-      ),
-    );
-    await expectLater(
-      client.categories(),
-      throwsA(isA<BackendRequestAborted>()),
-    );
-    await expectLater(client.search('核心'), throwsA(isA<BackendRequestAborted>()));
-  });
+  test(
+    'core-only site timeout throws a timeout error, not the fallback text',
+    () async {
+      final client = CoreDramaContentClient.coreOnly(
+        siteId: 'mjv011',
+        api: _ThrowingApiClient(BackendRequestAborted('请求超时', timedOut: true)),
+      );
+      // 超时不再被说成「核心未返回目录」：抛带 timedOut 的超时错，
+      // 文案就是界面要显示的「加载超时，请重试」。
+      await expectLater(
+        client.catalog('c1', 1),
+        throwsA(
+          isA<BackendRequestAborted>()
+              .having((e) => e.timedOut, 'timedOut', isTrue)
+              .having((e) => e.message, 'message', '加载超时，请重试'),
+        ),
+      );
+      await expectLater(
+        client.categories(),
+        throwsA(isA<BackendRequestAborted>()),
+      );
+      await expectLater(
+        client.search('核心'),
+        throwsA(isA<BackendRequestAborted>()),
+      );
+    },
+  );
 
   test('core-only site widget timeout is a timeout error too', () async {
     final client = CoreDramaContentClient.coreOnly(
       siteId: 'mjv011',
-      api: _ThrowingApiClient(TimeoutException('超时', const Duration(seconds: 45))),
+      api: _ThrowingApiClient(
+        TimeoutException('超时', const Duration(seconds: 45)),
+      ),
     );
     await expectLater(
       client.catalog('c1', 1),
       throwsA(
-        isA<BackendRequestAborted>()
-            .having((e) => e.timedOut, 'timedOut', isTrue),
+        isA<BackendRequestAborted>().having(
+          (e) => e.timedOut,
+          'timedOut',
+          isTrue,
+        ),
       ),
     );
   });
 
-  test('core-only site non-timeout error rethrows the original error',
-      () async {
-    final client = CoreDramaContentClient.coreOnly(
-      siteId: 'mjv011',
-      api: _ThrowingApiClient(const ApiException('核心未起')),
-    );
-    // 非超时错（核心未起、格式错、被墙拦等）不再走回退：原错直接抛出去，
-    // 界面显示的就是核心返回的真实原因，不再是笼统的「核心未返回…」。
-    await expectLater(
-      client.catalog('c1', 1),
-      throwsA(
-        isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
-      ),
-    );
-    await expectLater(
-      client.categories(),
-      throwsA(
-        isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
-      ),
-    );
-    await expectLater(
-      client.detail('s1'),
-      throwsA(
-        isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
-      ),
-    );
-  });
+  test(
+    'core-only site non-timeout error rethrows the original error',
+    () async {
+      final client = CoreDramaContentClient.coreOnly(
+        siteId: 'mjv011',
+        api: _ThrowingApiClient(const ApiException('核心未起')),
+      );
+      // 非超时错（核心未起、格式错、被墙拦等）不再走回退：原错直接抛出去，
+      // 界面显示的就是核心返回的真实原因，不再是笼统的「核心未返回…」。
+      await expectLater(
+        client.catalog('c1', 1),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
+        ),
+      );
+      await expectLater(
+        client.categories(),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
+        ),
+      );
+      await expectLater(
+        client.detail('s1'),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, 'message', '核心未起'),
+        ),
+      );
+    },
+  );
 
   test('real-fallback site still falls back on non-timeout error', () async {
     final client = CoreDramaContentClient(
@@ -311,25 +324,25 @@ void main() {
     expect(categories.map((c) => c.id), ['stub1']);
   });
 
-  test('core-only site empty catalog returns an empty page, not an error',
-      () async {
-    final client = CoreDramaContentClient.coreOnly(
-      siteId: 'mjv011',
-      api: _EmptyApiClient(),
-    );
-    final page = await client.catalog('c1', 1);
-    expect(page.items, isEmpty);
-    expect(page.hasMore, isFalse);
-    expect(await client.categories(), isEmpty);
-    expect(await client.search('核心'), isEmpty);
-  });
+  test(
+    'core-only site empty catalog returns an empty page, not an error',
+    () async {
+      final client = CoreDramaContentClient.coreOnly(
+        siteId: 'mjv011',
+        api: _EmptyApiClient(),
+      );
+      final page = await client.catalog('c1', 1);
+      expect(page.items, isEmpty);
+      expect(page.hasMore, isFalse);
+      expect(await client.categories(), isEmpty);
+      expect(await client.search('核心'), isEmpty);
+    },
+  );
 
   test('real-fallback site still falls back on timeout', () async {
     final client = CoreDramaContentClient(
       siteId: 'huangju',
-      api: _ThrowingApiClient(
-        BackendRequestAborted('请求超时', timedOut: true),
-      ),
+      api: _ThrowingApiClient(BackendRequestAborted('请求超时', timedOut: true)),
       fallback: _StubFallbackClient(),
     );
     // 有真实 Dart 回退客户端的站保持原有回退行为：超时也走回退。
@@ -345,16 +358,14 @@ class _ThrowingApiClient extends FakeApiClient {
   final Object error;
 
   @override
-  Future<Map<String, dynamic>> dramaCategories(String siteId) =>
-      throw error;
+  Future<Map<String, dynamic>> dramaCategories(String siteId) => throw error;
 
   @override
   Future<Map<String, dynamic>> dramaCatalog(
     String siteId,
     String categoryId,
     int page,
-  ) =>
-      throw error;
+  ) => throw error;
 
   @override
   Future<Map<String, dynamic>> dramaDetail(String siteId, String id) =>
@@ -372,16 +383,16 @@ class _ThrowingApiClient extends FakeApiClient {
 /// 核心正常回空列表的 ApiClient：验回空不抛错用。
 class _EmptyApiClient extends FakeApiClient {
   @override
-  Future<Map<String, dynamic>> dramaCategories(String siteId) async =>
-      {'categories': []};
+  Future<Map<String, dynamic>> dramaCategories(String siteId) async => {
+    'categories': [],
+  };
 
   @override
   Future<Map<String, dynamic>> dramaCatalog(
     String siteId,
     String categoryId,
     int page,
-  ) async =>
-      {'items': [], 'has_more': false};
+  ) async => {'items': [], 'has_more': false};
 
   @override
   Future<Map<String, dynamic>> dramaSearch(String siteId, String query) async =>
@@ -390,23 +401,24 @@ class _EmptyApiClient extends FakeApiClient {
 
 class _MalformedApiClient extends FakeApiClient {
   @override
-  Future<Map<String, dynamic>> dramaCategories(String siteId) async =>
-      {'categories': '不是列表'};
+  Future<Map<String, dynamic>> dramaCategories(String siteId) async => {
+    'categories': '不是列表',
+  };
 }
 
 /// 桩回退客户端：只验核心失败时是否走到“本站的回退”，不走任何真实站流。
 class _StubFallbackClient implements DramaSiteContentClient {
   @override
-  Future<List<DramaSiteCategory>> categories() async =>
-      [const DramaSiteCategory('stub1', '桩分类')];
+  Future<List<DramaSiteCategory>> categories() async => [
+    const DramaSiteCategory('stub1', '桩分类'),
+  ];
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) =>
       throw UnimplementedError();
 
   @override
-  Future<DramaSiteDetail> detail(String seriesId) =>
-      throw UnimplementedError();
+  Future<DramaSiteDetail> detail(String seriesId) => throw UnimplementedError();
 
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) =>
