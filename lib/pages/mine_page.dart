@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../auth/tg_group_auth.dart';
+import '../auth/tg_group_auth_page.dart';
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/book_open_preferences.dart';
@@ -158,6 +159,10 @@ class _MinePageState extends State<MinePage> {
                   // 这里明示今日状态/连签积分，也可立即签到。
                   const MineCheckinTile(),
                   const SizedBox(height: 8),
+                  // 机器人面板行在红果账号/自动签到下面、插件市场
+                  // 上面（2026-12-18 用户截图澄清+「插件市场往下
+                  // 移」）：列表内插入，市场自然下移不遮挡。
+                  const BotPanelRow(),
                   const PluginMarketSection(key: Key('mine-plugin-section')),
                   MineHeatmap(stats: _stats, today: today),
                   MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
@@ -169,6 +174,7 @@ class _MinePageState extends State<MinePage> {
     );
   }
 }
+
 
 /// 「我的」页自动签到卡（2026-12-18 用户令「自动签到在我的
 /// 里面」）：打开软件已绑定未签到自动签到保活，本卡明示
@@ -228,6 +234,85 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
           ),
         );
       },
+    );
+  }
+}
+
+/// 机器人网页面板行（2026-12-18 用户截图澄清原话：「是红果账号
+/// 下面 插件市场上面这一行」）：红果账号卡下面、插件市场卡上面
+/// 整行入口，点开机器人面板签到/注册/下载/反馈，不上架市场
+/// 条目。tg:// 深链直达，拉不起 https 兜底，失败明示。
+class BotPanelRow extends StatelessWidget {
+  const BotPanelRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: InkWell(
+        key: const Key('mine-bot-panel-row'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () async {
+          final opened = await launchTelegramUri(
+            tgBotPanelDeepLinkUri(),
+            tgBotPanelUri(),
+          );
+          if (!opened && context.mounted) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                const SnackBar(
+                  content: Text('机器人面板打不开，检查是否安装 Telegram'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: moyiPink.withValues(alpha: 0.18),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: moyiPink.withValues(alpha: 0.55)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.smart_toy_outlined, size: 20, color: moyiPink),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '机器人面板',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: moyiInkNow,
+                      ),
+                    ),
+                    // 面板行带自动签到状态（与自动签到批协调，
+                    // 同一 checkinStatusText）。
+                    ValueListenableBuilder<String?>(
+                      valueListenable:
+                          TgGroupAuth.instance.checkinStatusText,
+                      builder: (_, status, _) => Text(
+                        status == null
+                            ? '自动签到 · 注册 · 下载 · 反馈'
+                            : '$status · 注册 · 下载 · 反馈',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: moyiMutedNow),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 20, color: moyiMutedNow),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

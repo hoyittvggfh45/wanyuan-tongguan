@@ -6,6 +6,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/detail_page.dart';
+import 'package:fqapp/pages/hongguo_login_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
@@ -109,6 +110,15 @@ void main() {
     final children =
         (list.childrenDelegate as SliverChildListDelegate).children;
     final pluginAt = children.indexWhere((w) => w is PluginMarketSection);
+    // 机器人面板行在红果账号下面、插件市场上面（2026-12-18 用户
+    // 截图澄清位置）。
+    final hongguoAt = children.indexWhere((w) => w is HongguoAccountTile);
+    final panelAt = children.indexWhere((w) => w is BotPanelRow);
+    expect(hongguoAt, isNonNegative);
+    expect(panelAt, greaterThan(hongguoAt), reason: '面板行在红果账号下面');
+    expect(pluginAt, greaterThan(panelAt), reason: '面板行在插件市场上面');
+    expect(find.byKey(const Key('mine-bot-panel-row')), findsOneWidget);
+    expect(find.text('机器人面板'), findsOneWidget);
     final summaryAt = children.indexWhere((w) => w is MineSummary);
     final entriesAt = children.indexWhere((w) => w is MineEntries);
     expect(pluginAt, isNonNegative);
