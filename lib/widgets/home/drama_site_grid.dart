@@ -176,9 +176,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final category =
         widget.browseCategory ??
         DramaSiteCategory(widget.categoryId, widget.categoryId);
+    // 站名查不到回空，不拿首站名冒充（2026-12-18 复查：首站
+    // 是成人站时，未知站会被误判午夜区整页挡住）。
     final siteName =
         SourceRegistry.instance.customById(widget.siteId)?.name ??
-        dramaSiteById(widget.siteId).name;
+        dramaSiteNameOrNull(widget.siteId) ??
+        '';
     unawaited(
       saveBrowsedCatalogToDb(
         siteId: widget.siteId,
@@ -205,7 +208,43 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (haikuo != null && _filters.isNotEmpty) {
       return haikuo.catalogFiltered(categoryId, page, _filters);
     }
-    return client.catalog(categoryId, page);
+    return _catalogWithAllFallback(client, categoryId, page);
+  }
+
+  /// 伪分类 'all' 空回包兜底（2026-12-18 短剧复查）：登记
+  /// 分类只有「全部」的站（内置种子/jar/Hope）首屏喂 'all'，
+  /// 一批站对 'all' 回空列表或直接抛错，看着就是打不开。
+  /// 空/抛错时取本站真实分类、换首个非 'all' 分类重试一次；
+  /// 真分类也空才如实回空/抛错，不吞站方故障。
+  Future<DramaSiteCatalogPage> _catalogWithAllFallback(
+    DramaSiteContentClient client,
+    String categoryId,
+    int page,
+  ) async {
+    if (page != 1 || (categoryId != 'all' && categoryId.isNotEmpty)) {
+      return client.catalog(categoryId, page);
+    }
+    DramaSiteCatalogPage? first;
+    Object? firstError;
+    try {
+      first = await client.catalog(categoryId, page);
+      if (first.items.isNotEmpty) return first;
+    } catch (e) {
+      firstError = e;
+    }
+    try {
+      final categories = await client.categories();
+      for (final category in categories) {
+        if (category.id.isEmpty || category.id == 'all') continue;
+        if (category.id == 'author') continue;
+        final retry = await client.catalog(category.id, page);
+        if (retry.items.isNotEmpty) return retry;
+      }
+    } catch (_) {
+      if (firstError != null) throw firstError;
+    }
+    if (first != null) return first;
+    throw firstError ?? StateError('该站源当前不可用');
   }
 
   /// XBPQ 扩展 API 要真客户端：健康记录包装层（clientFor 出口）
@@ -364,9 +403,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final gen = ++_loadGen;
     await MidnightGate.ensureLoaded();
     if (!mounted || gen != _loadGen) return;
+    // 站名查不到回空，不拿首站名冒充（2026-12-18 复查：首站
+    // 是成人站时，未知站会被误判午夜区整页挡住）。
     final siteName =
         SourceRegistry.instance.customById(widget.siteId)?.name ??
-        dramaSiteById(widget.siteId).name;
+        dramaSiteNameOrNull(widget.siteId) ??
+        '';
     if (!MidnightGate.activated.value && MidnightGate.isAdultName(siteName)) {
       setState(() {
         _loading = false;

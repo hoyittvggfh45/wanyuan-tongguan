@@ -485,7 +485,9 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     // 四路并行竞速，不再串行各等 20 秒（raw 被墙时光清单就
     // 要等一分多钟，界面恒显正在检查）。首个成功后多等 3 秒
     // 收其余路，取补丁号最新的一份，防 jsDelivr 缓存旧清单
-    // 先到把新补丁判成没有；总上限 12 秒。
+    // 先到把新补丁判成没有。单路 30 秒（2026-12-18 复查：
+    // jsDelivr/playdreamer 实测 17 秒才回，旧 12 秒上限把
+    // 慢路全掐死、只剩 raw 一路，raw 不通就吃不到补丁）。
     final results = <List<HotPatchEntry>>[];
     var failures = 0;
     var notFounds = 0;
@@ -495,7 +497,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
     void maybeDone() {
       if (done.isCompleted) return;
       if (results.isNotEmpty) {
-        grace ??= Timer(const Duration(seconds: 3), () {
+        grace ??= Timer(const Duration(seconds: 5), () {
           if (!done.isCompleted) done.complete();
         });
         if (results.length + failures + notFounds >= manifestUrls.length) {
@@ -512,7 +514,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         try {
           final response = await _client
               .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
-              .timeout(const Duration(seconds: 12));
+              .timeout(const Duration(seconds: 30));
           if (response.statusCode == 404) {
             notFounds++;
           } else if (response.statusCode != 200) {
@@ -537,7 +539,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         maybeDone();
       }());
     }
-    await done.future.timeout(const Duration(seconds: 15), onTimeout: () {});
+    await done.future.timeout(const Duration(seconds: 35), onTimeout: () {});
     grace?.cancel();
     if (results.isEmpty) {
       if (notFounds >= manifestUrls.length) {

@@ -193,6 +193,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 取到后分类条用它，不再只显示全部；取不到时退回站点登记的分类。
   List<DramaSiteCategory>? _engineCategories;
   String _engineCategoriesSiteId = '';
+  DateTime? _engineCategoriesLastTry;
 
   /// 小说区合并分类：一般小说核心站（去成人站）的分类按名合并，
   /// 只在小说分类下取一次，取到后分类条用它；取不到时分类条不出现。
@@ -239,8 +240,20 @@ class _HomePageState extends ConsumerState<HomePage> {
       }
       return;
     }
-    if (_engineCategoriesSiteId == siteId) return;
+    // 失败/空回包不钉死（2026-12-18 短剧复查）：旧逻辑一进
+    // 门就记 siteId，分类拉失败整场会话停在伪分类 'all' 不再
+    // 重试；现成功才钉，失败 60 秒冷却后切回本区自动再拉。
+    if (_engineCategoriesSiteId == siteId && _engineCategories != null) {
+      return;
+    }
+    final lastTry = _engineCategoriesLastTry;
+    if (_engineCategoriesSiteId == siteId &&
+        lastTry != null &&
+        DateTime.now().difference(lastTry) < const Duration(seconds: 60)) {
+      return;
+    }
     _engineCategoriesSiteId = siteId;
+    _engineCategoriesLastTry = DateTime.now();
     // 分类条按站 24 小时缓存（2026-12-14 用户令）：24 小时内切回
     // 该站直接出落盘分类，不现拉；满 24 小时才真拉重新计时。
     final cateKey = SectionRefreshGate.categoriesKey(
@@ -1775,7 +1788,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 引擎导入站的分类从蜘蛛 class 列表动态取，取到后替换全部。
   Widget _dramaCategoryStrip() {
     final site = dramaSiteById(_dramaSiteId);
-    if (_engineCategoriesSiteId != _dramaSiteId) {
+    if (_engineCategoriesSiteId != _dramaSiteId ||
+        _engineCategories == null) {
       _refreshEngineCategories(_dramaSiteId);
     }
     final categories =
