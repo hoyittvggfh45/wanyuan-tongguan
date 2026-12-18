@@ -152,6 +152,12 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- TG 深链 tg://resolve 直达 Telegram app（鉴权注册/面板/进群），
+             声明后 canLaunchUrl/包可见性才认得到 TG 处理者。 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="tg"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>

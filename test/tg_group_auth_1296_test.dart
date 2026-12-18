@@ -316,7 +316,7 @@ void main() {
       probe: () async => {
         'packageName': kAuthOfficialPackage,
         'signature':
-            '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c' // 2026-12-18 新钥，core_v3,
+            '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c', // 2026-12-18 新钥，core_v3,
       },
       android: true,
     );
@@ -441,7 +441,7 @@ void main() {
     expect(prefs.getString('tg_auth_credential_v1'), isNotNull);
   });
 
-  test('已绑定凭证过期启动：先查绑定不闪未绑定弹窗，查通直解锁', () async {
+  test('已绑定凭证过期启动：先出鉴权页不等待联网，查通后台解锁撤页', () async {
     final device = await auth.deviceId();
     SharedPreferences.setMockInitialValues({
       'tg_auth_device_id_v1': device,
@@ -460,12 +460,12 @@ void main() {
     final seen = <TgAuthState>[];
     void listener() => seen.add(auth.state.value);
     auth.state.addListener(listener);
-    final startup = auth.ensureStartupState();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(seen, isNot(contains(TgAuthState.unbound)));
-    expect(seen, isNot(contains(TgAuthState.locked)));
+    // 联网认绑定挂着不回，启动定状态也不能等（录屏15秒定根）：
+    // 先置锁定出鉴权页，checkNow 后台跑。
+    await auth.ensureStartupState().timeout(const Duration(seconds: 2));
+    expect(seen, contains(TgAuthState.locked));
     gate.complete();
-    await startup;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     auth.state.removeListener(listener);
     expect(auth.state.value, TgAuthState.unlocked);
   });
@@ -481,7 +481,9 @@ void main() {
           : {'in_group': false, 'reason': 'unbound'};
     };
     auth.state.value = TgAuthState.unbound;
-    await tester.pumpWidget(const MaterialApp(home: TgGroupAuthPage()));
+    await tester.pumpWidget(
+      MaterialApp(home: TgGroupAuthPage(launchUriOverride: (_) async => true)),
+    );
     expect(find.text('还没绑定，内置源已锁定'), findsOneWidget);
     bound = true; // 用户去面板绑好回来，不点任何按钮。
     await tester.pump(const Duration(seconds: 6));
@@ -491,11 +493,12 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('打开软件自动注册：未绑定自动带 device_id 跳机器人面板，每进程只跳一次',
-      (tester) async {
+  testWidgets('打开软件自动注册：未绑定自动带 device_id 跳机器人面板，每进程只跳一次', (tester) async {
     final device = await auth.deviceId();
-    auth.debugPostOverride = (path, body) async =>
-        {'in_group': false, 'reason': 'unbound'};
+    auth.debugPostOverride = (path, body) async => {
+      'in_group': false,
+      'reason': 'unbound',
+    };
     auth.state.value = TgAuthState.unbound;
     final launched = <Uri>[];
     Future<bool> fakeLaunch(Uri uri) async {
@@ -510,7 +513,9 @@ void main() {
     await tester.pump();
     // 没点任何按钮就自动跳了，且带本机 device_id 进机器人面板。
     expect(launched, hasLength(1));
-    expect(launched.single.host, 't.me');
+    // tg:// 深链直达 TG app，不走浏览器抢 https://t.me。
+    expect(launched.single.scheme, 'tg');
+    expect(launched.single.host, 'resolve');
     // 深链带 device_id + 设备密钥 hash16（只带 hash 不带密钥）。
     final start = launched.single.queryParameters['start'] ?? '';
     expect(start, startsWith('dev_${device}_'));
@@ -526,17 +531,18 @@ void main() {
     await tester.pump();
     expect(launched, hasLength(1));
     // 手动按钮保留：用户自己点照常能跳。
-    await tester.tap(find.text('一键自动注册（不用填 ID）'));
+await tester.tap(find.text('一键自动注册（不用填 ID）'));
     await tester.pump();
     await tester.pump();
     expect(launched, hasLength(2));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('自动跳 TG 失败：不重试自动跳，手动按钮与注册 ID 兜底保留',
-      (tester) async {
-    auth.debugPostOverride = (path, body) async =>
-        {'in_group': false, 'reason': 'unbound'};
+  testWidgets('自动跳 TG 失败：不重试自动跳，手动按钮与注册 ID 兜底保留', (tester) async {
+    auth.debugPostOverride = (path, body) async => {
+      'in_group': false,
+      'reason': 'unbound',
+    };
     auth.state.value = TgAuthState.unbound;
     var attempts = 0;
     var succeed = false;
@@ -550,7 +556,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(attempts, 1);
+    expect(attempts, 2); // tg:// 深链失败后 https 兜底也失败
     expect(find.textContaining('自动打开 Telegram 没成功'), findsOneWidget);
     expect(find.text('一键自动注册（不用填 ID）'), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget); // 手动注册 ID 兜底
@@ -559,7 +565,7 @@ void main() {
     await tester.tap(find.text('一键自动注册（不用填 ID）'));
     await tester.pump();
     await tester.pump();
-    expect(attempts, 2);
+    expect(attempts, 3);
     expect(find.textContaining('已打开 Telegram'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -581,6 +587,63 @@ void main() {
     await tester.pump();
     expect(attempts, 0);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('跳TG注册暂停倒计时：后台超时不误退，回前台续走到期才退', () async {
+    var expired = 0;
+    auth.armExitDeadline(
+      onExpire: () => expired++,
+      window: const Duration(milliseconds: 500),
+    );
+    auth.state.value = TgAuthState.unbound;
+    auth.pauseCountdownForExternalAuth();
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    expect(expired, 0);
+    expect(auth.remainingSeconds.value, isNotNull);
+    auth.resumeCountdownAfterExternalAuth();
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    expect(expired, 1);
+  });
+
+  test('TG深链优先：深链成功不走https，深链失败才兜底', () async {
+    final tried = <Uri>[];
+    final ok = await launchTelegramUri(
+      Uri.parse('tg://resolve?domain=minsaav_bot&start=panel'),
+      Uri.parse('https://t.me/minsaav_bot?start=panel'),
+      override: (uri) async {
+        tried.add(uri);
+        return uri.scheme == 'tg';
+      },
+    );
+    expect(ok, isTrue);
+    expect(tried, hasLength(1));
+    tried.clear();
+    final fallback = await launchTelegramUri(
+      Uri.parse('tg://resolve?domain=minsaav_bot&start=panel'),
+      Uri.parse('https://t.me/minsaav_bot?start=panel'),
+      override: (uri) async {
+        tried.add(uri);
+        return uri.scheme == 'https';
+      },
+    );
+    expect(fallback, isTrue);
+    expect(tried.map((u) => u.scheme), ['tg', 'https']);
+    expect(tgAuthAutoBindDeepLinkUri('dev1', 'abcd').scheme, 'tg');
+    expect(tgGroupInviteDeepLinkUri()?.scheme, 'tg');
+  });
+
+  test('首启无凭证不等联网：立即未绑定出鉴权页，后台查通解锁', () async {
+    final device = await auth.deviceId();
+    final gate = Completer<void>();
+    auth.debugPostOverride = (path, body) async {
+      await gate.future;
+      return signer.unlockResponse(device);
+    };
+    await auth.ensureStartupState().timeout(const Duration(seconds: 2));
+    expect(auth.state.value, TgAuthState.unbound);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(auth.state.value, TgAuthState.unlocked);
   });
 
   test('今日签到门：未签到盖页，签完轮询自动放行，已签到不提示', () async {
@@ -691,8 +754,11 @@ void main() {
     expect(TgGroupAuth.decryptBuiltinBlob(blob, wrong), isNull);
   });
   test('个人包免输入：包内标识 claim 自动解锁，已绑他机明示不重试', () async {
-    auth.debugPackageAuthOverride = () async =>
-        {'v': 1, 'token': 'pkg-token', 'tg': 42};
+    auth.debugPackageAuthOverride = () async => {
+      'v': 1,
+      'token': 'pkg-token',
+      'tg': 42,
+    };
     final paths = <String>[];
     auth.debugPostOverride = (path, body) async {
       paths.add(path);
@@ -708,8 +774,11 @@ void main() {
     auth.resetForTest();
     auth.debugEnforcedOverride = true;
     auth.debugPublicKeyJwkOverride = signer.publicJwk;
-    auth.debugPackageAuthOverride = () async =>
-        {'v': 1, 'token': 'pkg-token', 'tg': 42};
+    auth.debugPackageAuthOverride = () async => {
+      'v': 1,
+      'token': 'pkg-token',
+      'tg': 42,
+    };
     var calls = 0;
     auth.debugPostOverride = (path, body) async {
       calls++;
@@ -720,7 +789,6 @@ void main() {
     expect(await auth.tryClaimPackageAuth(), isFalse);
     expect(calls, 1);
   });
-
 }
 
 void updatePromptTests() {

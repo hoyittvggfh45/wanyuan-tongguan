@@ -100,7 +100,7 @@ class TgGroupAuth {
   /// 比，更新时鉴权页/签到页显「提示更新软件」入口跳面板下载。
   /// 拉不到/已是最新恒 null，不显不锁。
   final ValueNotifier<({String tag, String? apkUrl, String pageUrl})?>
-      latestUpdate = ValueNotifier(null);
+  latestUpdate = ValueNotifier(null);
 
   /// tag（v2026.12.122）是否比本机版本（2026.12.121）新：
   /// 只比主.次.修订，解析不出不提示。
@@ -118,16 +118,20 @@ class TgGroupAuth {
     final tag = latest['tag']?.toString();
     if (tag == null || tag.isEmpty) return;
     // 本机版本异步读（平台桥），读到再判新旧落 notifier。
-    AppUpdateBridge.instance.currentVersion().then((cur) {
-      if (authTagNewerThan(cur.toString(), tag)) {
-        latestUpdate.value = (
-          tag: tag,
-          apkUrl: latest['apk_url']?.toString(),
-          pageUrl: latest['page_url']?.toString() ??
-              'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/latest',
-        );
-      }
-    }).catchError((_) {});
+    AppUpdateBridge.instance
+        .currentVersion()
+        .then((cur) {
+          if (authTagNewerThan(cur.toString(), tag)) {
+            latestUpdate.value = (
+              tag: tag,
+              apkUrl: latest['apk_url']?.toString(),
+              pageUrl:
+                  latest['page_url']?.toString() ??
+                  'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/latest',
+            );
+          }
+        })
+        .catchError((_) {});
   }
 
   /// 个人分发包自动鉴权状态文案（机器人下载注入个人标识的包
@@ -164,11 +168,11 @@ class TgGroupAuth {
       } catch (_) {}
     }
     if (credential == null || credential.isEmpty) return false;
-    final res = await _post('/api/scrape-notify', {
-      'device_id': await deviceId(),
-      'credential': credential,
-      'items': items,
-    }, continueReasons: const {'bad_credential', 'unbound', 'not_member'});
+    final res = await _post(
+      '/api/scrape-notify',
+      {'device_id': await deviceId(), 'credential': credential, 'items': items},
+      continueReasons: const {'bad_credential', 'unbound', 'not_member'},
+    );
     return res?['ok'] == true;
   }
 
@@ -187,7 +191,10 @@ class TgGroupAuth {
   /// 回报云端任务状态（submitted/done/failed，服务端私发通知）。
   Future<bool> mpTaskReport(String id, String status, String note) async {
     final res = await _mpPost({
-      'action': 'report', 'id': id, 'status': status, 'note': note,
+      'action': 'report',
+      'id': id,
+      'status': status,
+      'note': note,
     });
     return res?['ok'] == true;
   }
@@ -201,11 +208,11 @@ class TgGroupAuth {
       } catch (_) {}
     }
     if (credential == null || credential.isEmpty) return null;
-    return _post('/api/mp-tasks', {
-      'device_id': await deviceId(),
-      'credential': credential,
-      ...body,
-    }, continueReasons: const {'bad_credential', 'unbound'});
+    return _post(
+      '/api/mp-tasks',
+      {'device_id': await deviceId(), 'credential': credential, ...body},
+      continueReasons: const {'bad_credential', 'unbound'},
+    );
   }
 
   Future<void> fetchLatestUpdate() async {
@@ -308,6 +315,12 @@ class TgGroupAuth {
   Duration _window = kTgAuthVerifyWindow;
   Timer? _tickTimer;
   DateTime? _deadline;
+
+  /// 跳 Telegram 注册期间暂停的剩余倒计时（2026-12-18 录屏
+  /// 定根）：旧口径墙钟倒计时在后台照走，用户在 TG/浏览器里
+  /// 注册超过剩余时间，回 app 进程已被 kill、整屏黑屏卡死。
+  /// 跳出注册时暂停、回前台按剩余续走，不因跳转误退。
+  Duration? _pausedRemaining;
   Timer? _watchdogTimer;
   DateTime? _nextOnlineRecheck;
   Future<TgAuthState>? _checkInFlight;
@@ -369,6 +382,7 @@ class TgGroupAuth {
     debugNegativeConfirmDelay = const Duration(seconds: 30);
     _onExpire = null;
     _deadline = null;
+    _pausedRemaining = null;
     remainingSeconds.value = null;
     checkinGate.value = false;
     _checkinPending = false;
@@ -422,10 +436,12 @@ class TgGroupAuth {
     _scheduleWatchdog();
   }
 
-  void _startCountdown() {
+  void _startCountdown([Duration? duration]) {
     if (_tickTimer != null) return; // 已在计时，不重置（防刷续命）
-    _deadline = DateTime.now().add(_window);
-    remainingSeconds.value = _window.inSeconds;
+    if (_pausedRemaining != null) return; // 跳 TG 注册暂停中，不偷跑
+    final span = duration ?? _window;
+    _deadline = DateTime.now().add(span);
+    remainingSeconds.value = (span.inMilliseconds / 1000).ceil();
     _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       final left = _deadline!.difference(DateTime.now());
       if (left <= Duration.zero) {
@@ -437,10 +453,38 @@ class TgGroupAuth {
     });
   }
 
+  /// 跳 Telegram 注册/进群前调用：冻结剩余倒计时，后台停留
+  /// 多久都不误退（录屏黑屏定根）。没在计时/已解锁无操作。
+  void pauseCountdownForExternalAuth() {
+    if (_tickTimer == null || _deadline == null) return;
+    final left = _deadline!.difference(DateTime.now());
+    _pausedRemaining = left <= Duration.zero
+        ? const Duration(seconds: 1)
+        : left;
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    _deadline = null;
+    remainingSeconds.value = (_pausedRemaining!.inMilliseconds / 1000).ceil();
+  }
+
+  /// 回前台调用：按暂停时的剩余时间续走倒计时；已解锁则
+  /// 直接取消（_setState 解锁路已清，这里兜底）。
+  void resumeCountdownAfterExternalAuth() {
+    final remaining = _pausedRemaining;
+    if (remaining == null) return;
+    _pausedRemaining = null;
+    if (state.value == TgAuthState.unlocked) {
+      remainingSeconds.value = null;
+      return;
+    }
+    _startCountdown(remaining);
+  }
+
   void _cancelCountdown() {
     _tickTimer?.cancel();
     _tickTimer = null;
     _deadline = null;
+    _pausedRemaining = null;
     remainingSeconds.value = null;
   }
 
@@ -483,8 +527,8 @@ class TgGroupAuth {
       secret = List.generate(
         48,
         (_) =>
-            'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-                [rnd.nextInt(62)],
+            'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[rnd
+                .nextInt(62)],
       ).join();
       await prefs.setString(_kDeviceSecret, secret);
     }
@@ -554,8 +598,7 @@ class TgGroupAuth {
               )
               .timeout(const Duration(seconds: 15));
           if (res.statusCode == 200) {
-            final decoded =
-                jsonDecode(res.body) as Map<String, dynamic>;
+            final decoded = jsonDecode(res.body) as Map<String, dynamic>;
             final reason = '${decoded['reason'] ?? ''}';
             if (continueReasons.contains(reason) &&
                 i + 1 < kTgAuthServerUrls.length) {
@@ -584,7 +627,7 @@ class TgGroupAuth {
   /// 填注册 ID 完成绑定：Worker 校验一次性 ID → 绑 device↔tg →
   /// 查在鸿蒙群 → 回凭证+密钥。返回给用户看的结果文案。
   /// 从粘贴文本提取注册 ID：去空格/连字符转大写；整段消息粘进来
-    /// 时抽其中 10 位码，不让用户手工挑。
+  /// 时抽其中 10 位码，不让用户手工挑。
   static String extractRegId(String input) {
     final cleaned = input.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
     if (RegExp(r'^[A-Z2-9]{10}$').hasMatch(cleaned)) return cleaned;
@@ -598,18 +641,22 @@ class TgGroupAuth {
     if (!RegExp(r'^[A-Z2-9]{10}$').hasMatch(id)) {
       return (ok: false, message: '注册 ID 格式不对（10 位字母数字），重新复制机器人发的 ID');
     }
-    final res = await _post('/bind/claim', {
-      'device_id': await deviceId(),
-      'device_secret': await deviceSecret(),
-      'reg_id': id,
-      // 面板显绑定设备用（厂商+型号，取不到不带、面板显尾号）。
-      if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
-    }, continueReasons: const {
-      'invalid_reg',
-      'expired_reg',
-      'quota_exceeded',
-      'lookup_failed',
-    });
+    final res = await _post(
+      '/bind/claim',
+      {
+        'device_id': await deviceId(),
+        'device_secret': await deviceSecret(),
+        'reg_id': id,
+        // 面板显绑定设备用（厂商+型号，取不到不带、面板显尾号）。
+        if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+      },
+      continueReasons: const {
+        'invalid_reg',
+        'expired_reg',
+        'quota_exceeded',
+        'lookup_failed',
+      },
+    );
     if (res == null ||
         res['reason'] == 'quota_exceeded' ||
         res['reason'] == 'lookup_failed') {
@@ -634,8 +681,7 @@ class TgGroupAuth {
       return (
         ok: false,
         message: switch (_lastUnlockFailReason) {
-          'bad_signature' =>
-            '软件版本太旧，验不了新凭证：装最新版后填同一个注册 ID 即可（不用重新要码）',
+          'bad_signature' => '软件版本太旧，验不了新凭证：装最新版后填同一个注册 ID 即可（不用重新要码）',
           'expired' => '凭证已过期（或手机时间不对）：校准手机时间后填同一个注册 ID 重试',
           'device_mismatch' => '凭证绑的不是这台设备：私聊机器人重新要一个注册 ID',
           'key_mismatch' => '服务器下发密钥对不上：稍后填同一个注册 ID 重试，仍失败私聊机器人',
@@ -646,11 +692,17 @@ class TgGroupAuth {
     return switch (res['reason']) {
       'bad_format' => (ok: false, message: '注册 ID 格式不对（10 位字母数字），重新复制机器人发的 ID'),
       'invalid_reg' => (ok: false, message: '注册 ID 不存在（可能已被新码顶掉），私聊机器人重新要一个'),
-      'used_reg' => (ok: false, message: '这个注册 ID 已被使用，私聊机器人重新要一个（换设备走换设备重新绑定）'),
+      'used_reg' => (
+        ok: false,
+        message: '这个注册 ID 已被使用，私聊机器人重新要一个（换设备走换设备重新绑定）',
+      ),
       'expired_reg' => (ok: false, message: '注册 ID 已过期（24 小时有效），私聊机器人重新要一个'),
       'not_member' => (ok: false, message: '不在鸿蒙群内，进鸿蒙群后再重新要注册 ID（无需关注频道）'),
       'lookup_failed' => (ok: false, message: '服务器查不到在群状态，稍后重试'),
-      'quota_exceeded' => (ok: false, message: '服务器今日额度满了，明早 8 点恢复后再验证（已绑定的不受影响）'),
+      'quota_exceeded' => (
+        ok: false,
+        message: '服务器今日额度满了，明早 8 点恢复后再验证（已绑定的不受影响）',
+      ),
       _ => (ok: false, message: '验证失败，重新要一个注册 ID 再试'),
     };
   }
@@ -677,9 +729,11 @@ class TgGroupAuth {
       return false;
     }
     final model = await deviceName();
-    final old = _hashUnlockHash ??
+    final old =
+        _hashUnlockHash ??
         (jsonDecode(prefs.getString(_kHashUnlock) ?? '{}')
-            as Map<String, dynamic>)['hash'] as String?;
+                as Map<String, dynamic>)['hash']
+            as String?;
     if (old != null && old != hash && !voided.contains(old)) {
       await prefs.setStringList(_kHashVoided, [...voided, old]);
     }
@@ -731,9 +785,7 @@ class TgGroupAuth {
     }
   }
 
-  Future<Map<String, dynamic>?> _fetchHashList(
-    SharedPreferences prefs,
-  ) async {
+  Future<Map<String, dynamic>?> _fetchHashList(SharedPreferences prefs) async {
     try {
       final res = await http
           .get(Uri.parse(kAuthIdHashesUrl))
@@ -764,8 +816,7 @@ class TgGroupAuth {
         _hashUnlockHash = m['hash'] as String?;
         _hashUnlockModel = m['model'] as String?;
         _hashUnlockExp = (m['exp'] as num?)?.toInt() ?? 0;
-        _hashUnlockClaimedAt =
-            (m['claimed_at'] as num?)?.toInt() ?? 0;
+        _hashUnlockClaimedAt = (m['claimed_at'] as num?)?.toInt() ?? 0;
         _hashUnlockDeviceId = m['device_id'] as String?;
       } catch (_) {
         return false;
@@ -829,8 +880,7 @@ class TgGroupAuth {
       // 今日签到门：本机没记今天签过 → 先盖签到提示页并强制
       // 联网确认（不受 20 分钟节流），签过/确认失败撤页，
       // 明确没签到保持盖页去群里签。已签到当天不再提示。
-      final signedToday =
-          prefs.getString(_kCheckinSignedDay) == checkinToday();
+      final signedToday = prefs.getString(_kCheckinSignedDay) == checkinToday();
       if (!signedToday) {
         checkinGate.value = true;
         _checkinPending = true;
@@ -847,18 +897,14 @@ class TgGroupAuth {
       _setState(TgAuthState.unlocked);
       unawaited(checkNow());
     } else {
-      // 个人版首启免输入：先拿包内个人标识 claim 绑本设备，
-      // 通了直接解锁；没标识/没通再走下面认绑定老路。
-      if (await tryClaimPackageAuth()) return state.value;
-      // 先联网认绑定、后决定弹不弹（12.118）：已绑定但凭证过期
-      // 的人旧口径先置未绑定弹验证页、查通才撤，面板显已绑定
-      // 壳却弹窗。查的期间保持 dormant 不盖验证页（启动装配
-      // 还没完成、主界面没露，2 分钟倒计时照常走）；查完仍
-      // 没解锁才置未绑定/锁定弹窗。
-      await checkNow();
-      if (state.value == TgAuthState.dormant) {
-        _setState(_tgId == null ? TgAuthState.unbound : TgAuthState.locked);
-      }
+      // 首启先出鉴权页、联网后台认绑定（2026-12-18 录屏定根：
+      // 旧口径 await checkNow 多路联网才定状态，本地数据页
+      // 「正在读取本地数据」转圈约 15 秒才出鉴权页）。无有效
+      // 凭证立即置未绑定/锁定盖鉴权页，包内标识 claim 与
+      // /check 认绑定全走后台（checkNow 内含 claim 路），
+      // 通了自动解锁撤页；本地数据装配不再等联网。
+      _setState(_tgId == null ? TgAuthState.unbound : TgAuthState.locked);
+      unawaited(checkNow());
     }
     return state.value;
   }
@@ -900,7 +946,7 @@ class TgGroupAuth {
     final payload = override != null
         ? verifyCredential(credential, override)
         : verifyCredential(credential, kTgAuthPublicKeyJwkV2) ??
-            verifyCredential(credential, kTgAuthPublicKeyJwk);
+              verifyCredential(credential, kTgAuthPublicKeyJwk);
     if (payload == null) {
       _lastUnlockFailReason = 'bad_signature';
       return null;
@@ -962,8 +1008,9 @@ class TgGroupAuth {
               .invokeMapMethod<dynamic, dynamic>('packageInfo')
               .timeout(const Duration(milliseconds: 500));
           _ownCertFp = '${info?['signature'] ?? ''}'.toLowerCase();
-          _packageAuth =
-              await readOwnPackageAuth('${info?['sourceDir'] ?? ''}');
+          _packageAuth = await readOwnPackageAuth(
+            '${info?['sourceDir'] ?? ''}',
+          );
         } catch (_) {
           _packageAuth = null;
         }
@@ -972,27 +1019,30 @@ class TgGroupAuth {
     final token = _packageAuth?['token'];
     if (token is! String || token.isEmpty) return false;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (nowSec - _packageClaimLastTrySec < 30 &&
-        _packageClaimLastTrySec != 0) {
+    if (nowSec - _packageClaimLastTrySec < 30 && _packageClaimLastTrySec != 0) {
       return false;
     }
     _packageClaimLastTrySec = nowSec;
     packageAuthHint.value = '正在自动鉴权（免输入）…';
-    final res = await _post('/bind/claim-package', {
-      'device_id': await deviceId(),
-      'device_secret': await deviceSecret(),
-      'package_token': token,
-      if (_ownCertFp.isNotEmpty) 'cert_fp': _ownCertFp,
-      if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
-    }, continueReasons: const {
-      'invalid_package',
-      'expired_package',
-      'used_package',
-      'already_bound',
-      'cert_mismatch',
-      'quota_exceeded',
-      'lookup_failed',
-    });
+    final res = await _post(
+      '/bind/claim-package',
+      {
+        'device_id': await deviceId(),
+        'device_secret': await deviceSecret(),
+        'package_token': token,
+        if (_ownCertFp.isNotEmpty) 'cert_fp': _ownCertFp,
+        if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+      },
+      continueReasons: const {
+        'invalid_package',
+        'expired_package',
+        'used_package',
+        'already_bound',
+        'cert_mismatch',
+        'quota_exceeded',
+        'lookup_failed',
+      },
+    );
     if (res?['in_group'] == true && await _applyUnlock(res!)) {
       packageAuthHint.value = null;
       return true;
@@ -1012,16 +1062,14 @@ class TgGroupAuth {
       packageAuthHint.value = switch (reason) {
         'already_bound' =>
           '这个包的账号已绑定其他设备：点「一键自动注册」在机器人面板确认换设备后重新绑定，或填注册 ID 验证。',
-        'cert_mismatch' =>
-          '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」下官方版，打开自动注册绑定。',
+        'cert_mismatch' => '这个包的签名证书与账号绑定的证书对不上：私聊机器人点「软件下载」下官方版，打开自动注册绑定。',
         'not_member' => '账号不在鸿蒙群内，进群后点「一键自动注册」重新绑定。',
         'expired_package' => '包内鉴权标识已过期，点「一键自动注册」自动注册绑定即可。',
         'used_package' => '包内鉴权标识已被使用，点「一键自动注册」自动注册绑定即可。',
         _ => '包内鉴权标识无效，点「一键自动注册」自动注册，或填注册 ID 验证。',
       };
     } else {
-      packageAuthHint.value =
-          '自动鉴权暂时没通（网络/服务器忙），会自动重试；也可以点「一键自动注册」或填注册 ID 验证。';
+      packageAuthHint.value = '自动鉴权暂时没通（网络/服务器忙），会自动重试；也可以点「一键自动注册」或填注册 ID 验证。';
     }
     return false;
   }
@@ -1038,25 +1086,28 @@ class TgGroupAuth {
     }
     final generationAtStart = _authGeneration;
     final prefs = await SharedPreferences.getInstance();
-    final storedCredential =
-        _credentialRaw ?? prefs.getString(_kCredential);
-    final res = await _post('/check', {
-      'device_id': await deviceId(),
-      'device_secret': await deviceSecret(),
-      // 存量绑定首次登记设备密钥时作持有证明（服务端验签）。
-      if (storedCredential != null && storedCredential.isNotEmpty)
-        'credential': storedCredential,
-      if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
-    }, continueReasons: const {
-      'unbound',
-      'bad_device_secret',
-      // 一路说不在群不许短路：绑定可能在另一路（部署/存储
-      // 分叉时第一路查到的 tg 与第二路不同），切下一路再判，
-      // 任一路认绑定即解锁；全路阴性才进阴性确认计数。
-      'not_member',
-      'quota_exceeded',
-      'lookup_failed',
-    });
+    final storedCredential = _credentialRaw ?? prefs.getString(_kCredential);
+    final res = await _post(
+      '/check',
+      {
+        'device_id': await deviceId(),
+        'device_secret': await deviceSecret(),
+        // 存量绑定首次登记设备密钥时作持有证明（服务端验签）。
+        if (storedCredential != null && storedCredential.isNotEmpty)
+          'credential': storedCredential,
+        if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+      },
+      continueReasons: const {
+        'unbound',
+        'bad_device_secret',
+        // 一路说不在群不许短路：绑定可能在另一路（部署/存储
+        // 分叉时第一路查到的 tg 与第二路不同），切下一路再判，
+        // 任一路认绑定即解锁；全路阴性才进阴性确认计数。
+        'not_member',
+        'quota_exceeded',
+        'lookup_failed',
+      },
+    );
     // 复查在途期间刚验证通过（代次变了）：本次结果读的是
     // 绑定落盘前的旧状态，整份作废，不许清新凭证锁人。
     if (_authGeneration != generationAtStart) return state.value;
@@ -1113,9 +1164,7 @@ class TgGroupAuth {
     } else {
       _resetNegativeStreak();
       await _clearCachedUnlock();
-      _setState(
-        reason == 'unbound' ? TgAuthState.unbound : TgAuthState.locked,
-      );
+      _setState(reason == 'unbound' ? TgAuthState.unbound : TgAuthState.locked);
     }
     return state.value;
   }
@@ -1235,9 +1284,13 @@ class TgGroupAuth {
       final hash = _hashUnlockHash;
       if (hash == null || state.value != TgAuthState.unlocked) return null;
       return Uint8List.fromList(
-        sha256.convert(
-          utf8.encode('|$hash|${boot.seed}|${AuthGate.tgPublicKeyFingerprint()}'),
-        ).bytes,
+        sha256
+            .convert(
+              utf8.encode(
+                '|$hash|${boot.seed}|${AuthGate.tgPublicKeyFingerprint()}',
+              ),
+            )
+            .bytes,
       );
     }
     if (!_credentialStillValid()) return null;

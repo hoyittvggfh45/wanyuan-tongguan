@@ -3,8 +3,32 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-
 import 'tg_group_auth.dart';
+
+/// 拉起 Telegram：tg:// 深链优先直达 TG app（装了 TG 不走
+/// 浏览器，2026-12-18 录屏 vivo 浏览器抢 https://t.me 加载
+/// 不出定根），深链拉不起（没装 TG/抛错/超时）才 https 兜底。
+/// 每路带超时，launchUrl 挂死不黑屏死等。
+Future<bool> launchTelegramUri(
+  Uri deepLink,
+  Uri httpsFallback, {
+  Future<bool> Function(Uri uri)? override,
+}) async {
+  for (final uri in [deepLink, httpsFallback]) {
+    try {
+      final opened = override != null
+          ? await override(uri).timeout(const Duration(seconds: 6))
+          : await launchUrl(
+              uri,
+              mode: LaunchMode.externalApplication,
+            ).timeout(const Duration(seconds: 6));
+      if (opened) return true;
+    } catch (_) {
+      // 深链没人接/超时：切 https 兜底；https 也失败回 false 明示。
+    }
+  }
+  return false;
+}
 
 /// TG 鉴权绑定页（恢复原方式，2026-12-17 用户令）：打开软件
 /// 未绑定即自动走一键自动注册——带本机 device_id 打开机器人
@@ -47,6 +71,16 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   Timer? _autoTimer;
   bool _autoWaiting = false;
 
+  /// 正在拉起 Telegram（点按钮到跳出之间）：界面明示进度、
+  /// 按钮防重复点，旧口径这段无任何状态、跳出过渡整屏黑
+  /// 像卡死（2026-12-18 录屏）。
+  bool _launching = false;
+
+  /// 已跳出到 TG/浏览器等回前台：切后台时暂停退出倒计时，
+  /// 回前台续走+立即复查，不因注册耗时误退黑屏。
+  bool _externalJumpPending = false;
+  DateTime? _waitingSince;
+
   @override
   void initState() {
     super.initState();
@@ -71,9 +105,20 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 从 Telegram 面板绑完切回软件：立即复查自动解锁，
-    // 不等下一轮 5 秒轮询（后台时定时器可能被系统暂停）。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // 跳去 Telegram 注册：冻结退出倒计时，后台注册多久
+      // 都不误退（旧口径倒计时后台照走、回来进程已死黑屏）。
+      if (_externalJumpPending) {
+        TgGroupAuth.instance.pauseCountdownForExternalAuth();
+      }
+      return;
+    }
+    // 从 Telegram 面板绑完切回软件：续走倒计时+立即复查
+    // 自动解锁，不等下一轮 5 秒轮询（后台定时器可能被暂停）。
     if (state == AppLifecycleState.resumed) {
+      _externalJumpPending = false;
+      TgGroupAuth.instance.resumeCountdownAfterExternalAuth();
       unawaited(TgGroupAuth.instance.checkNow());
       _scheduleAutoCheck();
     }
@@ -105,9 +150,22 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
       if (auth.state.value == TgAuthState.unlocked) {
         setState(() {
           _autoWaiting = false;
+          _waitingSince = null;
           _hint = '已自动注册并解锁，直接使用即可。';
         });
         return;
+      }
+      // 等待超时明示可重试（不黑屏干等）：跳过去没绑好/没
+      // 跳成功，60 秒还没解锁就提示再点一键或手动填 ID。
+      final since = _waitingSince;
+      if (_autoWaiting &&
+          since != null &&
+          DateTime.now().difference(since) > const Duration(seconds: 60)) {
+        setState(
+          () => _hint =
+              '还没等到绑定完成：确认已在 Telegram 面板点过注册，'
+              '没跳过去就再点「一键自动注册」重试，或手动填注册 ID 验证。',
+        );
       }
       _scheduleAutoCheck();
     });
@@ -116,31 +174,77 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
   /// 一键自动注册：带上本机 device_id 打开机器人面板（Mini App），
   /// 面板内自动绑定 -> 这里轮询到已绑定即解锁。全程不用复制粘贴 ID。
   Future<void> _autoRegister() async {
+    if (_launching) return;
     final auth = TgGroupAuth.instance;
-    final deviceId = await auth.deviceId();
-    final uri = tgAuthAutoBindUri(deviceId, await auth.deviceSecretHash());
+    // 先上等待界面再跳转：点下去立即明示「正在打开」，
+    // 跳出过渡不再整屏黑像卡死（2026-12-18 录屏）。
+    setState(() {
+      _launching = true;
+      _autoWaiting = true;
+      _waitingSince = DateTime.now();
+      _hint = '正在打开 Telegram 机器人面板…';
+    });
     var opened = false;
     try {
-      opened = widget.launchUriOverride != null
-          ? await widget.launchUriOverride!(uri)
-          : await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final deviceId = await auth.deviceId().timeout(
+        const Duration(seconds: 5),
+      );
+      final secretHash = await auth.deviceSecretHash().timeout(
+        const Duration(seconds: 5),
+      );
+      _externalJumpPending = true;
+      // tg:// 深链直达 TG app，https 只兜底（浏览器抢链接定根）。
+      opened = await launchTelegramUri(
+        tgAuthAutoBindDeepLinkUri(deviceId, secretHash),
+        tgAuthAutoBindUri(deviceId, secretHash),
+        override: widget.launchUriOverride,
+      );
     } catch (_) {
       opened = false;
     }
     if (!mounted) return;
     if (!opened) {
-      setState(
-        () => _hint = '自动打开 Telegram 没成功：确认已装 TG 后点下面'
-            '「一键自动注册」再试，或手动填注册 ID 验证。',
-      );
+      _externalJumpPending = false;
+      auth.resumeCountdownAfterExternalAuth();
+      setState(() {
+        _launching = false;
+        _autoWaiting = false;
+        _waitingSince = null;
+        _hint =
+            '自动打开 Telegram 没成功：确认已装 TG 后点下面'
+            '「一键自动注册」再试，或手动填注册 ID 验证。';
+      });
       return;
     }
     setState(() {
+      _launching = false;
       _autoWaiting = true;
-      _hint = '已打开 Telegram：点面板里的「直接注册/打开面板」，绑好回来自动解锁'
-          '（本页每 5 秒自动查一次，不用手点）。';
+      _hint =
+          '已打开 Telegram：点面板里的「直接注册/打开面板」，绑好回来自动解锁'
+          '（本页每 5 秒自动查一次，不用手点；注册期间倒计时暂停，不会误退）。';
     });
     _scheduleAutoCheck();
+  }
+
+  /// 进鸿蒙群：深链直达 TG，跳出期间同样暂停倒计时。
+  Future<void> _openGroup() async {
+    _externalJumpPending = true;
+    final deep = tgGroupInviteDeepLinkUri();
+    final opened = deep == null
+        ? await launchTelegramUri(
+            Uri.parse(kTgGroupInviteUrl),
+            Uri.parse(kTgGroupInviteUrl),
+            override: widget.launchUriOverride,
+          )
+        : await launchTelegramUri(
+            deep,
+            Uri.parse(kTgGroupInviteUrl),
+            override: widget.launchUriOverride,
+          );
+    if (!mounted || opened) return;
+    _externalJumpPending = false;
+    TgGroupAuth.instance.resumeCountdownAfterExternalAuth();
+    setState(() => _hint = '打不开 Telegram，确认已装 TG 后再点一次。');
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -168,12 +272,13 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
           // 未绑定时以本机状态为准）。
           final statusText = switch (state) {
             TgAuthState.dormant => '未启用（空壳版不鉴权）',
-            TgAuthState.unlocked => auth.unlockRoute == 'hash'
-                ? '已验证通过 · 注册 ID 本机绑定（软件已放行；'
-                    '面板查不到服务端绑定记录属正常）'
-                : '已绑定设备 · 已验证通过'
-                    '（TG ${auth.tgId ?? ''} 在鸿蒙群内'
-                    '${auth.credentialExp == null ? '' : '，凭证有效至 ${DateTime.fromMillisecondsSinceEpoch(auth.credentialExp! * 1000).toLocal().toString().substring(0, 16)}'}）',
+            TgAuthState.unlocked =>
+              auth.unlockRoute == 'hash'
+                  ? '已验证通过 · 注册 ID 本机绑定（软件已放行；'
+                        '面板查不到服务端绑定记录属正常）'
+                  : '已绑定设备 · 已验证通过'
+                        '（TG ${auth.tgId ?? ''} 在鸿蒙群内'
+                        '${auth.credentialExp == null ? '' : '，凭证有效至 ${DateTime.fromMillisecondsSinceEpoch(auth.credentialExp! * 1000).toLocal().toString().substring(0, 16)}'}）',
             TgAuthState.unbound => '还没绑定，内置源已锁定',
             TgAuthState.locked => '不在鸿蒙群内或凭证过期，内置源已锁定',
           };
@@ -217,9 +322,9 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                         child: Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .primaryContainer,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primaryContainer,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(hint),
@@ -239,18 +344,49 @@ class _TgGroupAuthPageState extends State<TgGroupAuthPage>
                 '退鸿蒙群内置源锁死；凭证 24 小时过期，过期联网自动续期，'
                 '没续上同样 2 分钟后退出。',
               ),
+              if (_launching || _autoWaiting) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _launching
+                              ? '正在打开 Telegram 机器人面板…'
+                              : '等待自动绑定：绑好切回软件自动解锁，'
+                                    '注册期间倒计时暂停。',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               FilledButton(
-                onPressed: _busy || !auth.enforced ? null : _autoRegister,
-                child: Text(_autoWaiting ? '等待自动绑定…' : '一键自动注册（不用填 ID）'),
+                onPressed: _busy || _launching || !auth.enforced
+                    ? null
+                    : _autoRegister,
+                child: Text(
+                  _launching
+                      ? '正在打开 Telegram…'
+                      : _autoWaiting
+                      ? '等待自动绑定…（点这里重试）'
+                      : '一键自动注册（不用填 ID）',
+                ),
               ),
               const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: () =>
-                    launchUrl(Uri.parse(kTgGroupInviteUrl),
-                        mode: LaunchMode.externalApplication),
-                child: const Text('进鸿蒙群'),
-              ),
+              OutlinedButton(onPressed: _openGroup, child: const Text('进鸿蒙群')),
               const SizedBox(height: 16),
               TextField(
                 controller: _regIdController,
@@ -374,15 +510,11 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
   }
 
   Future<void> _openPanel() async {
-    final uri = Uri.parse(
-      'https://t.me/${kTgAuthBotUsername.replaceFirst('@', '')}?start=panel',
+    // tg:// 深链直达 TG app，https 兜底（浏览器抢链接定根）。
+    final opened = await launchTelegramUri(
+      tgBotPanelDeepLinkUri(),
+      tgBotPanelUri(),
     );
-    var opened = false;
-    try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
-      opened = false;
-    }
     if (!mounted) return;
     setState(() {
       _hint = opened
@@ -398,10 +530,7 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text(
-            '📅 今天还没签到',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
+          Text('📅 今天还没签到', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
           const TgAuthUpdateBanner(),
           const SizedBox(height: 12),
@@ -415,15 +544,12 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
             '已签到当天不再提示。',
           ),
           const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _openPanel,
-            child: const Text('打开面板签到'),
-          ),
+          FilledButton(onPressed: _openPanel, child: const Text('打开面板签到')),
           const SizedBox(height: 8),
           OutlinedButton(
-            onPressed: () => launchUrl(
+            onPressed: () => launchTelegramUri(
+              tgGroupInviteDeepLinkUri() ?? Uri.parse(kTgGroupInviteUrl),
               Uri.parse(kTgGroupInviteUrl),
-              mode: LaunchMode.externalApplication,
             ),
             child: const Text('进鸿蒙群签到'),
           ),
@@ -432,10 +558,7 @@ class _TgCheckinGatePageState extends State<TgCheckinGatePage>
             onPressed: _checking ? null : _check,
             child: Text(_checking ? '检测中…' : '我签完了，重新检查'),
           ),
-          if (_hint != null) ...[
-            const SizedBox(height: 12),
-            Text(_hint!),
-          ],
+          if (_hint != null) ...[const SizedBox(height: 12), Text(_hint!)],
         ],
       ),
     );
@@ -452,7 +575,8 @@ class TgAuthUpdateBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<
-        ({String tag, String? apkUrl, String pageUrl})?>(
+      ({String tag, String? apkUrl, String pageUrl})?
+    >(
       valueListenable: TgGroupAuth.instance.latestUpdate,
       builder: (context, update, _) {
         if (update == null) return const SizedBox.shrink();
@@ -475,13 +599,10 @@ class TgAuthUpdateBanner extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               FilledButton(
-                onPressed: () => launchUrl(
-                  Uri.parse(
-                    'https://t.me/'
-                    '${kTgAuthBotUsername.replaceFirst('@', '')}?start=panel',
-                  ),
-                  mode: LaunchMode.externalApplication,
-                ),
+                onPressed: () {
+                  TgGroupAuth.instance.pauseCountdownForExternalAuth();
+                  launchTelegramUri(tgBotPanelDeepLinkUri(), tgBotPanelUri());
+                },
                 child: const Text('打开面板下载最新版'),
               ),
               if (update.apkUrl != null && update.apkUrl!.isNotEmpty) ...[
