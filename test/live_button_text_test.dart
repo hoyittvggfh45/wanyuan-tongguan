@@ -119,6 +119,19 @@ void main() {
       ),
       findsOneWidget,
     );
+    // 刷剧直播入口在「站点」钮正下方（2026-12-18 用户令）：
+    // 同宽右对齐、纵向在站点之下。
+    final shuajuButton = find.byKey(const ValueKey('live-shuaju-button'));
+    expect(shuajuButton, findsOneWidget);
+    expect(
+      find.descendant(of: shuajuButton, matching: find.text('刷剧直播')),
+      findsOneWidget,
+    );
+    final sourceRect = tester.getRect(sourceButton);
+    final shuajuRect = tester.getRect(shuajuButton);
+    expect(shuajuRect.top, greaterThanOrEqualTo(sourceRect.bottom));
+    expect(shuajuRect.right, closeTo(sourceRect.right, 1));
+    expect(shuajuRect.width, closeTo(sourceRect.width, 1));
     // 悬浮 + 恢复纯 +：只有图标、没有「站点」字。
     final addButton = find.byKey(const ValueKey('live-import-add'));
     expect(addButton, findsOneWidget);

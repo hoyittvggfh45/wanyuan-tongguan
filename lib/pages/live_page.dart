@@ -1142,7 +1142,7 @@ class _LivePageState extends State<LivePage> {
     ).showSnackBar(SnackBar(content: Text('回看：${programme.title}')));
   }
 
-  Future<void> _openFullscreen() async {
+  Future<void> _openFullscreen({bool shuajuLive = false}) async {
     if (_channels.isEmpty || !mounted) return;
     await _player?.pause();
     if (!mounted) return;
@@ -1155,6 +1155,7 @@ class _LivePageState extends State<LivePage> {
           startIndex: _index,
           source: _source,
           startRoute: _route,
+          shuajuLive: shuajuLive,
         ),
       ),
     );
@@ -1942,6 +1943,53 @@ class _LivePageState extends State<LivePage> {
   Widget _panel() => Column(
     children: [
       _infoCards(),
+      // 刷剧直播入口钉在「站点」钮正下方（用户 2026-12-18
+      // 截图令：把点播那边的刷剧直播也加一个就加到站点下面）：
+      // 同宽 56、同右对齐，点开竖屏全屏上下滑换频道。
+      Align(
+        alignment: Alignment.centerRight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(0, 0, 12, 6),
+          child: SizedBox(
+            width: 56,
+            height: 48,
+            child: Material(
+              key: const ValueKey('live-shuaju-card'),
+              color: moyiDarkCardFill,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: moyiDarkCardBorder),
+              ),
+              child: InkWell(
+                key: const ValueKey('live-shuaju-button'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: _channels.isEmpty
+                    ? null
+                    : () => unawaited(_openFullscreen(shuajuLive: true)),
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.swipe_vertical_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      '刷剧直播',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
       if (_importError != null)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),

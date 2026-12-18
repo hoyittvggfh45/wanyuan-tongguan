@@ -35,6 +35,7 @@ class LivePlayerPage extends StatefulWidget {
     required this.startIndex,
     required this.source,
     this.startRoute = 0,
+    this.shuajuLive = false,
   });
 
   final List<LiveChannel> channels;
@@ -44,6 +45,13 @@ class LivePlayerPage extends StatefulWidget {
   /// 进全屏时的起始线路（内嵌页当前线路带过来，两页线路状态
   /// 不再各走各的）。
   final int startRoute;
+
+  /// 刷剧直播形态（用户 2026-12-18 令照点播刷剧加一个）：
+  /// 竖屏全屏钉死、上滑下一频道下滑上一频道，方向不跟随
+  /// 画面比例横过来。频道表就是直播页当前源/当前分类的表
+  /// （内置源与成人直播都在站点选择里，没开 18 成人源不进
+  /// 表、刷剧里自然也刷不到）。
+  final bool shuajuLive;
 
   @override
   State<LivePlayerPage> createState() => _LivePlayerPageState();
@@ -106,6 +114,12 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _index = widget.startIndex.clamp(0, widget.channels.length - 1);
     _route = widget.startRoute;
     _source = widget.source;
+    if (widget.shuajuLive) {
+      // 刷剧直播钉死竖屏：_rotated 置真后方向不再跟随画面
+      // 比例，横屏流也竖着刷（完整显示留黑边不裁）。
+      _landscape = false;
+      _rotated = true;
+    }
     _sleepTimer.addListener(_sleepChanged);
     _sleepTimer.pausePlayback = _pauseForSleepHandler;
     // 睡眠定时默认时长：与内嵌页共用同一单例与同一默认应用
@@ -641,7 +655,49 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
             else if (_controlsVisible) ...[
               _topBar(channel),
               Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar()),
-            ],
+              if (widget.shuajuLive) _shuajuLiveHint(channel),
+            ] else if (widget.shuajuLive)
+              _shuajuLiveHint(channel),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 刷剧直播底部信息：频道名 + 当前/总数 + 上下滑提示，
+  /// 控件显隐都在（照点播刷剧底部片名副行口径）。
+  Widget _shuajuLiveHint(LiveChannel channel) {
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: _controlsVisible ? 96 : 28,
+      child: IgnorePointer(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              channel.title,
+              key: const ValueKey('live-shuaju-title'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${_index + 1}/${_channels.length} · 上滑下一频道 · 下滑上一频道',
+              key: const ValueKey('live-shuaju-hint'),
+              style: const TextStyle(
+                color: Color(0xCCFFFFFF),
+                fontSize: 12,
+                shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+              ),
+            ),
           ],
         ),
       ),
