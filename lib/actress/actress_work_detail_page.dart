@@ -3641,11 +3641,64 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               ],
               if (_cast.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(
-                  [for (final person in _cast) person.name].join('、'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+                // 头区演员行（照点播影视详情 _filmActorRow）：
+                // 追剧芯片上方小头像 + 名字，点开当前页看她的
+                // 作品（与下方演员区同一入口）；此前头区只有
+                // 名字纯文字，用户2026-12-19报追剧旁边没有
+                // 演员头像。头像走 ActressAvatar 多地址兜底链
+                // （本行地址 → 同番号互补 → JavDB/潮流按名），
+                // 与下方演员区同一份数据、同一缓存。
+                Wrap(
+                  key: const ValueKey('work-detail-header-cast'),
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final person in _cast)
+                      InkWell(
+                        key: ValueKey(
+                          'work-detail-header-cast-${person.name}',
+                        ),
+                        onTap: () =>
+                            setState(() => _inlineActressName = person.name),
+                        borderRadius: BorderRadius.circular(99),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(3, 3, 10, 3),
+                          decoration: detailTransparentCardDecoration(
+                            radius: 99,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ClipOval(
+                                child: SizedBox(
+                                  width: 26,
+                                  height: 26,
+                                  child: ActressAvatar(
+                                    name: person.name,
+                                    avatarUrl: person.avatar,
+                                    sameCodeAvatarUrl:
+                                        _sameCodeAvatars[actressNameKey(
+                                          person.name,
+                                        )] ??
+                                        '',
+                                    javdbClient: _javdb,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                person.name,
+                                style: TextStyle(
+                                  color: Neon.text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
               const SizedBox(height: 10),

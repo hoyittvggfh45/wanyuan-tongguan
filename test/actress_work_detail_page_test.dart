@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
+import 'package:fqapp/actress/actress_avatar.dart' show ActressAvatar;
 import 'package:fqapp/actress/actress_adapter_models.dart';
 import 'package:fqapp/actress/actress_adapter_repository.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
@@ -309,6 +310,24 @@ void main() {
     expect(find.text('sigl-020'), findsWidgets);
     expect(find.text('2024-05-06'), findsOneWidget);
     expect(find.text('这是 SIGL-020 的简介内容。'), findsOneWidget);
+    // 头区演员行（追剧芯片上方）：小头像 + 名字都在，
+    // 不是只有名字纯文字（2026-12-19 用户报追剧旁边
+    // 没有演员头像）。
+    expect(
+      find.byKey(const ValueKey('work-detail-header-cast-演员甲')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('work-detail-header-cast-男演员乙')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('work-detail-header-cast')),
+        matching: find.byType(ActressAvatar),
+      ),
+      findsNWidgets(2),
+    );
     // 演员区两名都在（含男演员），点名断言。
     expect(
       find.byKey(const ValueKey('work-detail-cast-演员甲')),
