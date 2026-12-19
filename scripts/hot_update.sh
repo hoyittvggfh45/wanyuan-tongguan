@@ -3,12 +3,25 @@
 # Shorebird 账号）：补丁 = 新代码构建出的 libapp.so，清单与
 # 补丁文件放公开仓库 fanren-apk-plugins（hotpatch/manifest.json
 # + Release 资产），壳从仓库拉取验 SHA-256 后落盘，重启生效
-# 不用重装。原生/assets/权限/新插件变更不许打补丁，必须发
-# 整包基线（补丁绑基线 versionCode，整包升级旧补丁自动失效）。
+# 不用重装。
+#
+# 全版本+补丁包（2026-12-19 用户令所有版本支持热更新、
+# 不能热更新的也要热更新）：环境变量 HOTPATCH_MIN_BASE /
+# HOTPATCH_MAX_BASE / HOTPATCH_TARGET_VERSION /
+# HOTPATCH_TARGET_CODE / HOTPATCH_NOTES / HOTPATCH_PERMISSIONS
+# 给条目带适用范围与目标版，旧基线直接热更到目标版；
+# pack-bundle 把 libapp+native/assets/python/dex/exec 打成
+# 补丁包 zip，原生库/资产/Python/dex 一并热更。逐基线条目
+# 生成见 scripts/hotpatch_all_bases.mjs。唯一硬边界是
+# AndroidManifest 新权限/组件（安装期声明），条目带
+# permissions 时壳核对明示，缺的仍须整包。
 #
 # 用法：
 #   scripts/hot_update.sh pack <基线versionCode> <补丁号> [auth|test]
+#   scripts/hot_update.sh pack-bundle <暂存目录> <基线versionCode> <补丁号> [auth|test]
 # 例：scripts/hot_update.sh pack 202612133 1 auth
+# 暂存目录结构：libapp.so、native/*.so、assets/**、
+#   python/**、dex/*.dex、exec/*（任一可缺，至少一件）
 #
 # 产物：build/hotpatch/<flavor>-<基线>-<补丁号>/libapp.so +
 # manifest-entry.json。发布两步（用现有 GitHub 令牌，与在线库/
@@ -22,13 +35,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cmd="${1:-}"
-if [ "$cmd" != "pack" ] || [ $# -lt 3 ]; then
+bundle_dir=""
+if [ "$cmd" = "pack-bundle" ]; then
+  if [ $# -lt 4 ]; then
+    echo "用法: $0 pack-bundle <暂存目录> <基线versionCode> <补丁号> [auth|test]" >&2
+    exit 1
+  fi
+  bundle_dir="$2"
+  base_code="$3"
+  patch="$4"
+  flavor="${5:-auth}"
+elif [ "$cmd" = "pack" ] && [ $# -ge 3 ]; then
+  base_code="$2"
+  patch="$3"
+  flavor="${4:-auth}"
+else
   echo "用法: $0 pack <基线versionCode> <补丁号> [auth|test]" >&2
+  echo "      $0 pack-bundle <暂存目录> <基线versionCode> <补丁号> [auth|test]" >&2
   exit 1
 fi
-base_code="$2"
-patch="$3"
-flavor="${4:-auth}"
 case "$flavor" in
   auth) defines=() ;;
   test) defines=(--dart-define=HMYS_TEST=true); export HMYS_TEST=1 ;;
@@ -40,6 +65,115 @@ flutter_version="$("$flutter_bin" --version --machine 2>/dev/null \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["frameworkVersion"])' \
   || echo "${FLUTTER_VERSION:-3.50.0}")"
 echo "基线 versionCode=$base_code 补丁$patch flavor=$flavor Flutter $flutter_version"
+
+if [ "$cmd" = "pack-bundle" ]; then
+  out="build/hotpatch/$flavor-$base_code-$patch"
+  mkdir -p "$out"
+  python3 - "$bundle_dir" "$out" "$flavor" "$base_code" "$patch" "$flutter_version" <<'PYEOF'
+import hashlib, json, os, sys, zipfile
+src, out, flavor, base, patch, flutter = sys.argv[1:7]
+allowed = []
+for root, _dirs, names in os.walk(src):
+    for name in names:
+        rel = os.path.relpath(os.path.join(root, name), src).replace(os.sep, '/')
+        parts = rel.split('/')
+        ok = (
+            rel == 'libapp.so'
+            or (len(parts) == 2 and parts[0] == 'native' and rel.endswith('.so'))
+            or (len(parts) >= 2 and parts[0] in ('assets', 'python'))
+            or (len(parts) == 2 and parts[0] == 'dex' and rel.endswith('.dex'))
+            or (len(parts) == 2 and parts[0] == 'exec')
+        )
+        if not ok:
+            sys.exit(f'补丁包不认的路径: {rel}（只认 libapp.so/native/*.so/assets/**/'
+                     'python/**/dex/*.dex/exec/*）')
+        allowed.append(rel)
+if not allowed:
+    sys.exit('补丁包暂存目录为空')
+# 原生库加载顺序：libflutter 最前，其余按路径；libapp 次之。
+def order_key(rel):
+    if rel == 'native/libflutter.so':
+        return (0, rel)
+    if rel.startswith('native/'):
+        return (1, rel)
+    if rel == 'libapp.so':
+        return (2, rel)
+    return (3, rel)
+allowed.sort(key=order_key)
+files = []
+zip_path = os.path.join(out, 'bundle.zip')
+with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
+    for rel in allowed:
+        data = open(os.path.join(src, rel), 'rb').read()
+        files.append({
+            'path': rel,
+            'sha256': hashlib.sha256(data).hexdigest(),
+            'size': len(data),
+        })
+        z.writestr(rel, data)
+data = open(zip_path, 'rb').read()
+tag = f'hotpatch-{flavor}-{base}-{patch}'
+url = (f'https://github.com/hoyittvggfh45/fanren-apk-plugins'
+       f'/releases/download/{tag}/bundle.zip')
+entry = {
+    'flavor': flavor,
+    'baseVersionCode': int(base),
+    'patch': int(patch),
+    'flutter': flutter,
+    'url': url,
+    'mirrors': [f'https://gh-proxy.playdreamer.cn/{url}',
+                f'https://gh-proxy.com/{url}',
+                f'https://gh-proxy.org/{url}'],
+    'sha256': hashlib.sha256(data).hexdigest(),
+    'size': len(data),
+    'kind': 'bundle',
+    'files': files,
+}
+for env, key, cast in [
+    ('HOTPATCH_MIN_BASE', 'minBaseVersionCode', int),
+    ('HOTPATCH_MAX_BASE', 'maxBaseVersionCode', int),
+    ('HOTPATCH_TARGET_CODE', 'targetVersionCode', int),
+    ('HOTPATCH_TARGET_VERSION', 'targetVersion', str),
+    ('HOTPATCH_NOTES', 'notes', str),
+]:
+    value = os.environ.get(env, '')
+    if value:
+        entry[key] = cast(value)
+perms = os.environ.get('HOTPATCH_PERMISSIONS', '')
+if perms:
+    entry['permissions'] = [p.strip() for p in perms.split(',') if p.strip()]
+with open(os.path.join(out, 'manifest-entry.json'), 'w') as f:
+    json.dump(entry, f, ensure_ascii=False, indent=2)
+print(json.dumps(entry, ensure_ascii=False, indent=2))
+print(f'发布: fanren-apk-plugins 建 Release {tag} 上传 {zip_path}，'
+      '再把 manifest-entry.json 并入 hotpatch/manifest.json 提交')
+PYEOF
+  # 补丁包加密传输（HM_HOTPATCH_ENC=1）：bundle.zip 加密成
+  # bundle.zip.hmenc 上传，壳验签后解密再解包逐文件验。
+  if [ "${HM_HOTPATCH_ENC:-}" = "1" ]; then
+    node scripts/hardening/hmenc.mjs encrypt \
+      "$out/bundle.zip" "$out/bundle.zip.hmenc" hotpatch-libapp
+    python3 - "$out" <<'PYEOF'
+import hashlib, json, os, sys
+out = sys.argv[1]
+entry = json.load(open(os.path.join(out, 'manifest-entry.json')))
+enc = open(os.path.join(out, 'bundle.zip.hmenc'), 'rb').read()
+entry['plainSha256'] = entry['sha256']
+entry['plainSize'] = entry['size']
+entry['sha256'] = hashlib.sha256(enc).hexdigest()
+entry['size'] = len(enc)
+entry['enc'] = 'hmenc1'
+entry['url'] = entry['url'].replace('/bundle.zip', '/bundle.zip.hmenc')
+entry['mirrors'] = [m.replace('/bundle.zip', '/bundle.zip.hmenc')
+                    for m in entry['mirrors']]
+json.dump(entry, open(os.path.join(out, 'manifest-entry.json'), 'w'),
+          ensure_ascii=False, indent=2)
+print('补丁包已加密: 上传 bundle.zip.hmenc，不要上传明文 bundle.zip')
+PYEOF
+  fi
+  node scripts/sign_hotpatch_entry.mjs "$out/manifest-entry.json"
+  exit 0
+fi
 
 # 与整包同口径构建（arm64 单架构、同 define），只取 libapp.so。
 # --no-pub：依赖已解析时别再 pub get（本机出口代理会让 pub 挂死）。
@@ -109,6 +243,19 @@ entry = {
     'sha256': hashlib.sha256(data).hexdigest(),
     'size': len(data),
 }
+for env, key, cast in [
+    ('HOTPATCH_MIN_BASE', 'minBaseVersionCode', int),
+    ('HOTPATCH_MAX_BASE', 'maxBaseVersionCode', int),
+    ('HOTPATCH_TARGET_CODE', 'targetVersionCode', int),
+    ('HOTPATCH_TARGET_VERSION', 'targetVersion', str),
+    ('HOTPATCH_NOTES', 'notes', str),
+]:
+    value = os.environ.get(env, '')
+    if value:
+        entry[key] = cast(value)
+perms = os.environ.get('HOTPATCH_PERMISSIONS', '')
+if perms:
+    entry['permissions'] = [p.strip() for p in perms.split(',') if p.strip()]
 if enc_file:
     enc = open(enc_file, 'rb').read()
     entry['plainSha256'] = entry['sha256']

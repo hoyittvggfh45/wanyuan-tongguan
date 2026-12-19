@@ -28,6 +28,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
+
+import '../services/hot_asset_override.dart';
 import 'package:pointycastle/export.dart' as pc;
 
 import '../services/app_log.dart';
@@ -334,6 +336,35 @@ class HardeningAssets {
   }
 
   static Future<ByteData> _loadBytes(String path, AssetBundle b) async {
+    // 热更新资产覆盖层优先（补丁包 assets/**）：覆盖的
+    // .hmenc/明文都先于包内，资产随热更新下发不用整包。
+    if (identical(b, rootBundle)) {
+      final overrideEnc =
+          await HotAssetOverride.loadOverride('$path.hmenc');
+      if (overrideEnc != null) {
+        final encBytes = overrideEnc.buffer.asUint8List(
+          overrideEnc.offsetInBytes,
+          overrideEnc.lengthInBytes,
+        );
+        final plain = HmEnc.isContainer(encBytes)
+            ? await _decryptMaybeIsolate(encBytes, path)
+            : null;
+        if (plain != null) return ByteData.sublistView(plain);
+      }
+      final override = await HotAssetOverride.loadOverride(path);
+      if (override != null) {
+        final bytes = override.buffer.asUint8List(
+          override.offsetInBytes,
+          override.lengthInBytes,
+        );
+        if (HmEnc.isContainer(bytes)) {
+          final plain = await _decryptMaybeIsolate(bytes, path);
+          if (plain != null) return ByteData.sublistView(plain);
+          throw StateError('资产容器解密失败: $path');
+        }
+        return override;
+      }
+    }
     // 加密版优先。
     try {
       final enc = await b.load('$path.hmenc');

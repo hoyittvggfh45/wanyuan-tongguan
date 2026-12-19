@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../services/hot_asset_override.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -108,7 +109,7 @@ _set(3, _CheckState.running, '准备样本并转码中…');
 Directory? dir;
 try {
 dir = await Directory.systemTemp.createTemp('bytevc2_verify_');
-final data = await rootBundle.load(_sampleAsset);
+final data = await HotAssets.load(_sampleAsset);
 final input = File('${dir.path}/sample.mp4');
 await input.writeAsBytes(
 data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),

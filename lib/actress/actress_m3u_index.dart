@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../services/hot_asset_override.dart';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -37,7 +38,7 @@ import 'actress_models.dart';
 typedef WhosM3uBytesReader = Future<Uint8List> Function(String assetPath);
 
 Future<Uint8List> _defaultM3uReader(String assetPath) async {
-  final data = await rootBundle.load(assetPath);
+  final data = await HotAssets.load(assetPath);
   return data.buffer.asUint8List();
 }
 

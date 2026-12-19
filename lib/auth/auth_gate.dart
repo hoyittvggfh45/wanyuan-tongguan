@@ -1,11 +1,11 @@
 import 'dart:async';
+import '../services/hot_asset_override.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:pointycastle/export.dart' as pc;
 
 import '../services/platform_channel.dart';
@@ -285,7 +285,7 @@ class AuthGate {
     // 解不开就试下一份，全部解不开才算改包。
     for (final path in kAuthCoreAssets) {
       try {
-        final data = await rootBundle.load(path);
+        final data = await HotAssets.load(path);
         final bytes = data.buffer.asUint8List(
           data.offsetInBytes,
           data.lengthInBytes,
@@ -301,7 +301,7 @@ class AuthGate {
     // 预设100证书包：逐份试解，命中所选证书那份即放行；
     // 100 份全不命中才是真改包。
     try {
-      final data = await rootBundle.load(kAuthPreset100CoreAsset);
+      final data = await HotAssets.load(kAuthPreset100CoreAsset);
       final bytes = data.buffer.asUint8List(
         data.offsetInBytes,
         data.lengthInBytes,

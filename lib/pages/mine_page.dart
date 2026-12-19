@@ -8,6 +8,7 @@ import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/book_open_preferences.dart';
 import '../services/app_update.dart';
+import '../services/hot_update.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../widgets/home/home_shelf.dart';
@@ -363,7 +364,7 @@ class SoftwareUpdateRow extends StatelessWidget {
                       future: AppUpdateChecker.instance.currentVersion(),
                       builder: (_, snap) => Text(
                         snap.hasData
-                            ? '当前 ${snap.data} · 点开在 app 内检查更新'
+                            ? '当前 ${HotUpdateService.versionLabel(snap.data.toString(), HotUpdateService.instance.state.value.currentPatch, targetVersion: HotUpdateService.instance.state.value.currentTargetVersion)} · 点开在 app 内检查更新'
                             : '点开在 app 内检查更新',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,

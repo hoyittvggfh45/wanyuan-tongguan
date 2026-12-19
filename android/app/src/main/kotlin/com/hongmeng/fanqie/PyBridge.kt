@@ -82,12 +82,7 @@ class PyBridge(context: Context) {
         }
     }
 
-    private fun python(): Python {
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(appContext))
-        }
-        return Python.getInstance()
-    }
+    private fun python(): Python = startPython(appContext)
 
     private fun host() = python().getModule("py_spider_host")
 
@@ -153,16 +148,45 @@ class PyBridge(context: Context) {
             globalContext = context.applicationContext
         }
 
+        @Volatile
+        private var overrideInserted = false
+
+        /**
+         * 启动 Python 并把热更新补丁包 python/ 目录插到
+         * sys.path 最前：py_spider_host 与纯 Python 包/扩展
+         * 随补丁包热更，不用整包。只插一次，失败不挡启动。
+         */
+        fun startPython(context: Context): Python {
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(context.applicationContext))
+            }
+            val py = Python.getInstance()
+            if (!overrideInserted) {
+                overrideInserted = true
+                try {
+                    val override = HotPatchStore.pythonOverrideDir(context)
+                    if (override != null) {
+                        val path = py.getModule("sys").get("path")
+                        val count = path?.callAttr("count", override.absolutePath)
+                            ?.toInt() ?: 0
+                        if (count == 0) {
+                            path?.callAttr("insert", 0, override.absolutePath)
+                        }
+                    }
+                } catch (error: Throwable) {
+                    // 覆盖插入失败走包内 Python，不挡蜘蛛链。
+                }
+            }
+            return py
+        }
+
         /// 同步调 Python 的 cf_fetch：urllib → curl_cffi 伪装浏览器 TLS
         /// 指纹重取一次。返回 Python 侧原样 JSON 串，失败回 null（调用方
         /// 按「没有这条通道」处理，不抛错）。
         fun cfFetchSync(url: String, headersJson: String, method: String, body: String): String? {
             val context = globalContext ?: return null
             return try {
-                if (!Python.isStarted()) {
-                    Python.start(AndroidPlatform(context))
-                }
-                Python.getInstance()
+                startPython(context)
                     .getModule("py_spider_host")
                     .callAttr("cf_fetch", url, headersJson, method, body)
                     .toString()
@@ -179,10 +203,7 @@ class PyBridge(context: Context) {
         fun cfFetchBytesSync(url: String, headersJson: String): String? {
             val context = globalContext ?: return null
             return try {
-                if (!Python.isStarted()) {
-                    Python.start(AndroidPlatform(context))
-                }
-                Python.getInstance()
+                startPython(context)
                     .getModule("py_spider_host")
                     .callAttr("cf_fetch_bytes", url, headersJson)
                     .toString()

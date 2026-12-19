@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/hot_asset_override.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -2973,7 +2974,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
         manifest: manifest,
       );
       if (resolved == null) return null;
-      final data = await rootBundle.load('assets/haikuo_modules/$resolved');
+      final data = await HotAssets.load('assets/haikuo_modules/$resolved');
       final bytes = data.buffer.asUint8List();
       _presetModuleCache[name] = bytes;
       return bytes;
@@ -3009,7 +3010,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
     if (!_runtimeScriptNames.contains(name)) return null;
     if (_runtimeScriptCache.containsKey(name)) return _runtimeScriptCache[name];
     try {
-      final data = await rootBundle.load('assets/hiker_runtime/$name');
+      final data = await HotAssets.load('assets/hiker_runtime/$name');
       final bytes = data.buffer.asUint8List(
         data.offsetInBytes,
         data.lengthInBytes,
@@ -3024,7 +3025,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
 
   Future<Map<String, List<String>>> _loadPresetManifest() async {
     try {
-      final text = await rootBundle.loadString(
+      final text = await HotAssets.loadString(
         'assets/haikuo_modules_manifest.json',
       );
       final decoded = jsonDecode(text);

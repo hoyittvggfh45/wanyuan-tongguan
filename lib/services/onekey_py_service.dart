@@ -1,7 +1,7 @@
 import 'dart:convert';
+import 'hot_asset_override.dart';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'py_bridge.dart';
@@ -119,7 +119,7 @@ class OneKeyPyService {
     if (!await dir.exists()) await dir.create(recursive: true);
     final file = File('${dir.path}/$_toolFileName');
     try {
-      final text = await rootBundle.loadString(_toolAsset);
+      final text = await HotAssets.loadString(_toolAsset);
       if (!await file.exists() || await file.readAsString() != text) {
         await file.writeAsString(text);
       }

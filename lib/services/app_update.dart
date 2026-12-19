@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_variant.dart';
+import 'hot_update.dart';
 
 /// 软件内远程更新（魔蚁同步批 B8）：按魔蚁设计在修仙版重写——
 /// 更新源是修仙版自己的发布仓，选版跳过草稿/预发布/核发布标签
@@ -513,7 +514,19 @@ class AppUpdateChecker {
   /// 一次启动最多弹一次：进程内静态标志，第一次尝试即置真。
   static bool _promptAttempted = false;
 
-  Future<AppVersion> currentVersion() => _bridge.currentVersion();
+  /// 有效当前版本：跨基线热更到新版后认热更新目标版，
+  /// 不拿已装基线版号反复提示整包升级同一版（2026-12-19
+  /// 用户令没有升级上来的版本可通过热更新更新版本号）。
+  Future<AppVersion> currentVersion() async {
+    final package = await _bridge.currentVersion();
+    final hot = HotUpdateService.instance;
+    final targetCode = hot.effectiveTargetVersionCode;
+    final target = AppVersion.tryParse(hot.effectiveTargetVersion);
+    if (target != null && targetCode > package.build) {
+      return AppVersion(target.major, target.minor, target.patch, targetCode);
+    }
+    return package;
+  }
 
   /// 查整包最新版：先查本版发布仓 Releases API；鉴权版查不到
   /// （限流 403、断网）再走公开仓 app-update 清单兜底。

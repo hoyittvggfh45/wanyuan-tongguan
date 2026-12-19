@@ -1,5 +1,6 @@
 package com.hongmeng.fanqie
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.view.KeyEvent
@@ -9,6 +10,13 @@ import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        // 热更新补丁包原生库预加载（引擎/插件 loadLibrary 之前）：
+        // native/*.so 先 System.load，后续同 SONAME 复用。
+        HotPatchStore.beginBoot(this)
+    }
+
     // 系统画中画桥：插件本身是 ActivityAware，但 PiP 模式变化与
     // onUserLeaveHint 是 Activity 方法、插件拿不到，只能在这里转发。
     private var pipPlugin: PipPlugin? = null
@@ -77,6 +85,8 @@ class MainActivity : FlutterActivity() {
         // 仓库热更新桥（fqapp/hot_patch）：补丁落盘/启动确认/回滚，
         // 见 HotPatch.kt 与 lib/services/hot_update.dart。
         flutterEngine.plugins.add(HotPatchPlugin())
+        // 热更新补丁包 dex 入口插件（Kotlin/Java 新通道代码）。
+        HotPatchStore.loadDexPlugins(this, flutterEngine)
         // 壳加密加固桥（fqapp/hardening）：密钥分片/完整性自检/
         // 软检测，见 HardeningPlugin.kt。只记录降级不硬杀。
         flutterEngine.plugins.add(HardeningPlugin())

@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../services/hot_asset_override.dart';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
@@ -50,7 +51,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
 
   Future<void> _importBundledSample() async {
     try {
-      final bytes = await rootBundle.load(_bundledSampleAsset);
+      final bytes = await HotAssets.load(_bundledSampleAsset);
       final tempDir = await getTemporaryDirectory();
       final tempFile = File(p.join(tempDir.path, 'short_drama_discover.zip'));
       await tempFile.writeAsBytes(

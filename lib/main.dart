@@ -153,6 +153,13 @@ Future<void> _bootSequence() async {
     );
     HttpOverrides.global = ResilientHttpOverrides();
   } catch (_) {}
+  // 热更新补丁包资产覆盖/目标版先登记，鉴权与站点库读
+  // 资产时覆盖层才生效（超时不挡启动，包内资产兜底）。
+  try {
+    await HotUpdateService.instance.prime().timeout(
+      const Duration(seconds: 2),
+    );
+  } catch (_) {}
   // 鉴权门（包名/签名自检 → 解密核心，本地运算无联网）：
   // 通道死等超时进错误页重试，不白屏；判定篡改直接退出。
   final auth = await AuthGate.instance.enforce().timeout(

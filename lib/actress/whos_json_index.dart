@@ -20,8 +20,8 @@
 //   全量 339,526 行视频不常驻——没有女优的视频走演员索引本来也到不了，
 //   封面/标题由数据库兜底。以后要全量再放开（资源已内置，只改加载范围）。
 import 'dart:convert';
+import '../services/hot_asset_override.dart';
 
-import 'package:flutter/services.dart';
 
 import '../services/gzip_sniff.dart';
 import 'actress_models.dart';
@@ -134,8 +134,8 @@ class WhosJsonIndex {
 
   static Future<WhosJsonIndex> _load() async {
     try {
-      final catalogBytes = await rootBundle.load(catalogAsset);
-      final mapBytes = await rootBundle.load(mapAsset);
+      final catalogBytes = await HotAssets.load(catalogAsset);
+      final mapBytes = await HotAssets.load(mapAsset);
       // 解压按内容嗅探：打包会把 .gz 资产摊平成明文（见 gzip_sniff.dart）。
       final catalogText = utf8.decode(
         maybeGunzipBytes(catalogBytes.buffer.asUint8List()),

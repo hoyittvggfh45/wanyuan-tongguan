@@ -15,8 +15,8 @@
 // 超出 10 个字段的部分忽略、缺失的尾字段当空，换新数据文件不用改代码）。
 // 只读：加载后只查，不写盘、不改库、不联网。播放地址不进资源。
 import 'dart:convert';
+import '../services/hot_asset_override.dart';
 
-import 'package:flutter/services.dart';
 
 import '../services/gzip_sniff.dart';
 import 'actress_crosssite_probe.dart';
@@ -147,7 +147,7 @@ class JavCodeMeta {
   static const assetPath = 'assets/jav_code_meta.txt.gz';
 
   static Future<JavCodeMeta> _load() async {
-    final bytes = await rootBundle.load(assetPath);
+    final bytes = await HotAssets.load(assetPath);
     // 解压按内容嗅探：打包会把 .gz 资产摊平成明文（见 gzip_sniff.dart）。
     final text = utf8.decode(
       maybeGunzipBytes(bytes.buffer.asUint8List()),

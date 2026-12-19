@@ -1,9 +1,9 @@
 import 'dart:async';
+import 'hot_asset_override.dart';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -3359,7 +3359,7 @@ class SourceRegistry {
         if (custom.extra['youtubeConfig'] == true) {
           // YouTube 站的 ext 是 84KB 的 youtube3.json，使用时现取，不进登记表。
           try {
-            ext = await rootBundle.loadString(youtubeConfigAsset);
+            ext = await HotAssets.loadString(youtubeConfigAsset);
           } catch (_) {}
         }
         return JarSiteContentClient(

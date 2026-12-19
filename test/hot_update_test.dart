@@ -43,10 +43,22 @@ class _FakeGateway implements HotUpdateGateway {
   @override
   String get nextPatchNotes => update ? '修甲、修乙' : '';
   int? signal;
+  int signalTarget = 202612148;
   @override
   int? get latestPatch => signal ?? (update ? next : 2);
   @override
-  Future<int?> pollPushSignal() async => signal;
+  Future<HotPatchSignal?> pollPushSignal() async =>
+      signal == null ? null : (targetVersionCode: signalTarget, patch: signal!);
+  @override
+  Future<({int targetVersionCode, String targetVersion})>
+  currentTarget() async => (targetVersionCode: 202612148, targetVersion: '');
+  @override
+  Future<({int targetVersionCode, String targetVersion})> nextTarget() async =>
+      downloaded
+      ? (targetVersionCode: 202612148, targetVersion: '')
+      : (targetVersionCode: 0, targetVersion: '');
+  @override
+  int get latestTargetVersionCode => signalTarget;
 }
 
 void main() {
@@ -215,6 +227,15 @@ void main() {
   test('版本展示带补丁号', () {
     expect(HotUpdateService.versionLabel('2026.12.134', null), '2026.12.134');
     expect(HotUpdateService.versionLabel('2026.12.134', 3), '2026.12.134·补丁3');
+    // 跨基线热更后版本号认目标版，基线只作注记。
+    expect(
+      HotUpdateService.versionLabel(
+        '2026.12.149',
+        1,
+        targetVersion: '2026.12.150',
+      ),
+      '2026.12.150·补丁1（基线 2026.12.149）',
+    );
   });
 
   HotPatchEntry entry({
@@ -224,6 +245,12 @@ void main() {
     String flutter = '3.50.0',
     String sig = '',
     String notes = '',
+    int minBase = 0,
+    int maxBase = 0,
+    String targetVersion = '',
+    int targetCode = 0,
+    String kind = '',
+    List<HotPatchBundleFile> files = const <HotPatchBundleFile>[],
     List<String> urls = const [
       'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612148-1/libapp.so',
     ],
@@ -237,6 +264,12 @@ void main() {
     size: 1024,
     notes: notes,
     sig: sig,
+    minBaseVersionCode: minBase,
+    maxBaseVersionCode: maxBase,
+    targetVersion: targetVersion,
+    targetVersionCode: targetCode,
+    kind: kind,
+    files: files,
   );
 
   test('清单条目解析：镜像并入下载地址，坏条目丢弃', () {
@@ -271,7 +304,7 @@ void main() {
       baseVersionCode: 202612148,
       flutterVersion: '3.50.0',
       installedPatch: 0,
-      blacklist: const {},
+      blacklist: const <String>{},
     );
     expect(picked?.patch, 3);
   });
@@ -285,7 +318,7 @@ void main() {
         baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 3,
-        blacklist: const {},
+        blacklist: const <String>{},
       ),
       isNull,
     );
@@ -296,7 +329,7 @@ void main() {
         baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 0,
-        blacklist: const {3},
+        blacklist: const {'202612148:3'},
       )?.patch,
       2,
     );
@@ -387,7 +420,7 @@ void main() {
         baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 4,
-        blacklist: const {},
+        blacklist: const <String>{},
       ),
       isNull,
     );
@@ -398,7 +431,7 @@ void main() {
         baseVersionCode: 202612148,
         flutterVersion: '3.50.0',
         installedPatch: 4,
-        blacklist: const {},
+        blacklist: const <String>{},
       )?.patch,
       5,
     );
@@ -444,5 +477,105 @@ void main() {
     expect(text, contains('立即重启'));
     expect(hotPatchPromptText(5, ''), isNot(contains('更新内容')));
     expect(hotPatchPromptText(null, ''), contains('新补丁'));
+  });
+
+  test('全版本：旧基线在范围内吃目标版补丁，排序先比目标版', () {
+    final range = entry(
+      base: 202612150,
+      patch: 1,
+      minBase: 202612149,
+      targetVersion: '2026.12.150',
+      targetCode: 202612150,
+      urls: const [
+        'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612150-1/libapp.so',
+      ],
+    );
+    expect(range.appliesToBase(202612149), isTrue);
+    expect(range.appliesToBase(202612150), isTrue);
+    expect(range.appliesToBase(202612148), isFalse);
+    expect(range.appliesToBase(202612151), isFalse);
+    // 149 已装补丁7，目标150补丁1 仍是更新（补丁号重置）。
+    final picked = selectHotPatch(
+      [range],
+      flavor: 'auth',
+      baseVersionCode: 202612149,
+      flutterVersion: '3.50.0',
+      installedPatch: 7,
+      installedTargetVersionCode: 202612149,
+      blacklist: const <String>{},
+      verifyEntry: (_) => true,
+    );
+    expect(picked?.effectiveTargetVersionCode, 202612150);
+    // 已热更到150补丁1后不再重复下；黑名单按目标版:补丁号。
+    expect(
+      selectHotPatch(
+        [range],
+        flavor: 'auth',
+        baseVersionCode: 202612149,
+        flutterVersion: '3.50.0',
+        installedPatch: 1,
+        installedTargetVersionCode: 202612150,
+        blacklist: const <String>{},
+        verifyEntry: (_) => true,
+      ),
+      isNull,
+    );
+    expect(
+      selectHotPatch(
+        [range],
+        flavor: 'auth',
+        baseVersionCode: 202612149,
+        flutterVersion: '3.50.0',
+        installedPatch: 7,
+        installedTargetVersionCode: 202612149,
+        blacklist: const {'202612150:1'},
+        verifyEntry: (_) => true,
+      ),
+      isNull,
+    );
+    // 无签名范围条目一律拒（v3 字段必须签名覆盖）。
+    expect(verifyHotPatchEntry(range), isFalse);
+  });
+
+  test('补丁包路径白名单与 v3 签名原文', () {
+    expect(hotPatchBundlePathAllowed('libapp.so'), isTrue);
+    expect(hotPatchBundlePathAllowed('native/libflutter.so'), isTrue);
+    expect(hotPatchBundlePathAllowed('assets/config/config.json'), isTrue);
+    expect(hotPatchBundlePathAllowed('python/py_spider_host.py'), isTrue);
+    expect(hotPatchBundlePathAllowed('dex/entry.dex'), isTrue);
+    expect(hotPatchBundlePathAllowed('exec/tool'), isTrue);
+    expect(hotPatchBundlePathAllowed('../evil.so'), isFalse);
+    expect(hotPatchBundlePathAllowed('/etc/passwd'), isFalse);
+    expect(hotPatchBundlePathAllowed('native/sub/libx.so'), isFalse);
+    expect(hotPatchBundlePathAllowed('res/drawable/x.png'), isFalse);
+    final bundle = entry(
+      base: 202612150,
+      patch: 1,
+      minBase: 202612149,
+      targetVersion: '2026.12.150',
+      targetCode: 202612150,
+      kind: 'bundle',
+      notes: '原生与资产热更',
+      urls: const [
+        'https://github.com/hoyittvggfh45/fanren-apk-plugins/releases/download/hotpatch-auth-202612150-1/bundle.zip',
+      ],
+      files: [
+        HotPatchBundleFile(path: 'libapp.so', sha256: 'b' * 64, size: 1024),
+        HotPatchBundleFile(
+          path: 'native/libflutter.so',
+          sha256: 'c' * 64,
+          size: 512,
+        ),
+      ],
+    );
+    final canonical = hotPatchEntryCanonicalV3(bundle);
+    expect(canonical, startsWith('hotpatch-v3\nauth\n202612150\n1\n'));
+    expect(
+      canonical,
+      contains('202612149\n0\n2026.12.150\n202612150\nbundle\n'),
+    );
+    expect(canonical, contains('libapp.so:${'b' * 64}:1024'));
+    expect(bundle.isBundle, isTrue);
+    expect(verifyHotPatchEntry(bundle), isFalse);
   });
 }

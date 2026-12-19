@@ -25,9 +25,9 @@
 library;
 
 import 'dart:async';
+import '../services/hot_asset_override.dart';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 
 import '../services/onekey_py_service.dart';
 import '../services/py_bridge.dart';
@@ -232,7 +232,7 @@ class ScrapePyService {
   static Future<String> _defaultFetch(String url) => fetchScrapeHtml(url);
 
   static Future<String> _defaultTemplateText() =>
-      rootBundle.loadString(templateAssetPath);
+      HotAssets.loadString(templateAssetPath);
 
   /// 由地址推导默认源名（与原工具 `_safe_name` 一致：host 去 www./端口，
   /// 仅留字母数字与汉字，空则“生成源”）。
