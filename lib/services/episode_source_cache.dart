@@ -162,6 +162,15 @@ EpisodeVariant? fallbackVariant(List<EpisodeVariant> variants, String failed) {
   return null;
 }
 
+/// 当前地址在档位表里的名字；主地址不在表里（站源只列备选
+/// 线路）时为 null，调用方退回按地址避档。
+String? currentVariantNameOf(EpisodeSource source) {
+  for (final variant in source.variants) {
+    if (variant.url == source.url) return variant.name;
+  }
+  return null;
+}
+
 /// The stream to try after the one at [currentUrl] failed to start.
 ///
 /// [failed] is the failed variant's name when the playing stream is listed

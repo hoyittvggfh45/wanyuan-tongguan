@@ -18,6 +18,7 @@ import 'hongguo_fallback.dart';
 import 'library_store.dart';
 import 'long_press_seek.dart';
 import 'native_player.dart';
+import 'playback_fallback.dart';
 import 'playback_issue.dart';
 import 'play_route_save.dart';
 import 'playback_resume.dart';
@@ -60,6 +61,7 @@ class InlineVideoPlayback {
     EpisodeSourceCache? sources,
     this.historyStore,
     PlayerPool? pool,
+    this.firstFrameTimeout = const Duration(seconds: 15),
   }) : pool = pool ?? PlayerPool() {
     // The address cache is page-local: it keeps {url,keyHex} for at most six
     // entries (current + next five) with a ten minute TTL and never
@@ -71,15 +73,12 @@ class InlineVideoPlayback {
             // 自带核心（无站 loader）番茄取流失败走红果兜底，与 EXO
             // 整页同口径；站 loader 剧名重名会串台，不兜。
             if (contentLoader != null) {
-              return EpisodeSource.fromResponse(
-                await _content(chapter.itemId),
-              );
+              return EpisodeSource.fromResponse(await _content(chapter.itemId));
             }
             final index = _episodes.indexOf(chapter);
             return episodeSourceWithHongguoFallback(
-              primary: () async => EpisodeSource.fromResponse(
-                await _content(chapter.itemId),
-              ),
+              primary: () async =>
+                  EpisodeSource.fromResponse(await _content(chapter.itemId)),
               seriesTitle: _active?.title ?? '',
               episodeIndex: index >= 0 ? index : (_activeIndex ?? 0),
             );
@@ -99,6 +98,10 @@ class InlineVideoPlayback {
   contentLoader;
   final NativePlayer Function()? playerFactory;
   final ReaderStore? historyStore;
+
+  /// 首帧看门狗窗口（与整页播放页 FirstFrameDeadline 同口径
+  /// 15 秒）；测试可注入短窗口。
+  final Duration firstFrameTimeout;
   late final EpisodeSourceCache _sources;
 
   /// Texture of the current player, `null` while nothing is mounted.
@@ -218,6 +221,24 @@ class InlineVideoPlayback {
   List<Chapter> _episodes = const [];
   int? _activeIndex;
   int _generation = 0;
+
+  /// 首帧看门狗：内嵌面此前没有——流卡在 buffering 不报错时
+  /// 永远转圈，既不重取新链也不换档（整页播放页有
+  /// FirstFrameDeadline + 静默阶梯，上游 player_page_recovery
+  /// 亦有解码恢复）。到期未出首帧按失败走 [_fail] 的
+  /// 重取→换档阶梯。
+  late final FirstFrameDeadline _firstFrameDeadline = FirstFrameDeadline(
+    timeout: firstFrameTimeout,
+  );
+  Timer? _firstFrameTimer;
+
+  /// 已自动换档重试过的集（seriesId|itemId）：重取新链仍败后
+  /// 换一条备选线路/档位再试一次，出首帧即清。
+  final _variantRetried = <String>{};
+
+  /// 换档重试要避开的坏地址（集键 -> url）：下一次 activate
+  /// 解析出同址时改挑备选档，消费即清。
+  final _pendingAvoidVariant = <String, String>{};
   bool _hasDisplayed = false;
   bool _wantsPlay = true;
   bool _playIssued = false;
@@ -459,12 +480,28 @@ class InlineVideoPlayback {
       // [resolveAutoVariant]）。记忆由 [QualityMemory] 在 Feed 与
       // 播放页之间共享；只记名、不搬 variant 对象——variant 的
       // URL 属于它自己的集。
+      await QualityMemory.load();
       final autoVariant = resolveAutoVariant(
         source.variants,
         currentUrl: source.url,
         rememberedName: QualityMemory.nameFor(contentId),
+        rememberedHeight: QualityMemory.heightFor(contentId),
       );
       if (autoVariant != null) source = source.withVariant(autoVariant);
+      // 换档重试避档：上一轮这条地址起播失败（看门狗/报错），
+      // 重取回来的还是同址就改挑备选线路/档位（与整页
+      // _retrySilently 的 switchVariant 步同口径）；重取已换了
+      // 新址则不避，签名刷新本身就是修复。
+      final avoidKey = '$contentId|${episodes[index].itemId}';
+      final avoidUrl = _pendingAvoidVariant.remove(avoidKey);
+      if (avoidUrl != null && avoidUrl == source.url) {
+        final alternate = variantAfterFailure(
+          source.variants,
+          currentVariantNameOf(source) ?? source.url,
+          source.url,
+        );
+        if (alternate != null) source = source.withVariant(alternate);
+      }
       _currentSource = source;
       if (!_current(generation)) return;
       final uri = Uri.tryParse(source.url);
@@ -489,6 +526,7 @@ class InlineVideoPlayback {
       }
       if (player.lastError case final Object failure) throw failure;
       _subscribe(player, generation);
+      _armFirstFrameWatchdog(player, generation);
       textureId.value = player.textureId;
       _adoptVideoSize(player);
       rotation.value = player.videoRotationCorrection ~/ 90;
@@ -603,6 +641,7 @@ class InlineVideoPlayback {
       }
       if (player.lastError case final Object failure) throw failure;
       _subscribe(player, generation);
+      _armFirstFrameWatchdog(player, generation);
       textureId.value = player.textureId;
       _adoptVideoSize(player);
       rotation.value = player.videoRotationCorrection ~/ 90;
@@ -684,7 +723,11 @@ class InlineVideoPlayback {
     _detachSubscriptions();
     if (identical(_player, player)) _player = null;
     _currentSource = source.withVariant(variant);
-    QualityMemory.remember(_poolKey(series), variant.name);
+    QualityMemory.remember(
+      _poolKey(series),
+      variant.name,
+      height: variantQualityScore(variant),
+    );
     // A replacement texture must not inherit the previous rendition's frame,
     // size, or rotation. The layer keeps its cover until the new stream is ready.
     textureId.value = null;
@@ -711,6 +754,7 @@ class InlineVideoPlayback {
       }
       if (fresh.lastError case final Object failure) throw failure;
       _subscribe(fresh, generation);
+      _armFirstFrameWatchdog(fresh, generation);
       textureId.value = fresh.textureId;
       _adoptVideoSize(fresh);
       rotation.value = fresh.videoRotationCorrection ~/ 90;
@@ -798,6 +842,7 @@ class InlineVideoPlayback {
     _activeIndex = restored?.index;
     activeVid.value = activeEpisode?.itemId;
     _subscribe(player, generation);
+    _armFirstFrameWatchdog(player, generation);
     textureId.value = player.textureId;
     _adoptVideoSize(player);
     rotation.value = player.videoRotationCorrection ~/ 90;
@@ -812,6 +857,7 @@ class InlineVideoPlayback {
   /// when a player is parked: it must stop feeding this session's notifiers,
   /// but stay alive for the pool.
   void _detachSubscriptions() {
+    _disarmFirstFrameWatchdog();
     for (final subscription in _subs) {
       unawaited(subscription.cancel());
     }
@@ -1311,10 +1357,48 @@ class InlineVideoPlayback {
 
   void _onFirstFrame(NativePlayer player, int generation) {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
+    _satisfyFirstFrameWatchdog();
     if (!_hasDisplayed) _hasDisplayed = true;
     firstFrame.value = true;
-    // 真出画了：本集自动重取额度恢复，下次断链还能再救一次。
+    // 真出画了：本集自动重取/换档额度恢复，下次断链还能再救。
     _freshRetried.clear();
+    _variantRetried.clear();
+  }
+
+  /// 挂首帧看门狗：已出首帧（入池复用）直接满足不挂；用户
+  /// 已暂停/切后台（!_wantsPlay）时帧本来就不会渲染，顺延
+  /// 一个窗口再看，不误判卡死。
+  void _armFirstFrameWatchdog(NativePlayer player, int generation) {
+    _firstFrameTimer?.cancel();
+    if (player.firstFrameRendered) {
+      _firstFrameDeadline.satisfy();
+      _firstFrameTimer = null;
+      return;
+    }
+    _firstFrameDeadline.arm(DateTime.now());
+    _firstFrameTimer = Timer(_firstFrameDeadline.timeout, () {
+      _firstFrameTimer = null;
+      if (!_current(generation, player)) return;
+      if (player.firstFrameRendered) return;
+      if (!_wantsPlay) {
+        _armFirstFrameWatchdog(player, generation);
+        return;
+      }
+      if (!_firstFrameDeadline.expired(DateTime.now())) return;
+      unawaited(_fail(const FirstFrameTimeoutException()));
+    });
+  }
+
+  void _satisfyFirstFrameWatchdog() {
+    _firstFrameDeadline.satisfy();
+    _firstFrameTimer?.cancel();
+    _firstFrameTimer = null;
+  }
+
+  void _disarmFirstFrameWatchdog() {
+    _firstFrameDeadline.disarm();
+    _firstFrameTimer?.cancel();
+    _firstFrameTimer = null;
   }
 
   /// 边播边预解析下一集的播放地址（只解析地址、不下载媒体字节）：
@@ -1397,8 +1481,7 @@ class InlineVideoPlayback {
     // 重取仍败才显错误层。
     final series = _active;
     final index = _activeIndex;
-    final episodeId =
-        (index != null && index >= 0 && index < _episodes.length)
+    final episodeId = (index != null && index >= 0 && index < _episodes.length)
         ? _episodes[index].itemId
         : null;
     if (episodeId != null) _sources.invalidate(episodeId);
@@ -1423,6 +1506,50 @@ class InlineVideoPlayback {
       if (_disposed) return;
       await activate(series, startEpisodeIndex: index);
       return;
+    }
+    // 第二阶梯换档/换线：重取新链仍败（或本集已重取过），且
+    // 本集有备选线路/档位时，避开刚失败的地址换一条再试
+    // 一次——此前内嵌面到此直接显错误层，备选线路永远轮不到
+    // （整页有 switchVariant 步，内嵌缺）。换档仍败才报错。
+    final failedSource = _currentSource;
+    if (series != null &&
+        index != null &&
+        retryKey != null &&
+        failedSource != null &&
+        !_variantRetried.contains(retryKey) &&
+        issue != PlaybackIssue.missing &&
+        issue != PlaybackIssue.empty &&
+        variantAfterFailure(
+              failedSource.variants,
+              currentVariantNameOf(failedSource) ?? failedSource.url,
+              failedSource.url,
+            ) !=
+            null) {
+      _variantRetried.add(retryKey);
+      _pendingAvoidVariant[retryKey] = failedSource.url;
+      await _teardown();
+      if (_disposed) return;
+      await activate(series, startEpisodeIndex: index);
+      return;
+    }
+    // 直达卡（无目录集号）失败重取一次：地址是验活过的，
+    // 签名过期/偶发卡死时同址重建一次，出首帧清额度。
+    if (series != null &&
+        index == null &&
+        failedSource != null &&
+        failedSource.url.isNotEmpty &&
+        issue != PlaybackIssue.missing &&
+        issue != PlaybackIssue.empty) {
+      final directKey = 'direct|${_poolKey(series)}|${failedSource.url}';
+      if (!_freshRetried.contains(directKey)) {
+        _freshRetried.add(directKey);
+        final url = failedSource.url;
+        final keyHex = failedSource.keyHex;
+        await _teardown();
+        if (_disposed) return;
+        await activateDirect(series, url, keyHex: keyHex);
+        return;
+      }
     }
     ++_generation;
     error.value = failure is NativePlaybackException
@@ -1460,9 +1587,10 @@ class InlineVideoPlayback {
         }
       }
     }();
-    _releases = Future.wait([_releases, release])
-        .then<void>((_) {})
-        .catchError((Object _) {});
+    _releases = Future.wait([
+      _releases,
+      release,
+    ]).then<void>((_) {}).catchError((Object _) {});
     return _releases;
   }
 
@@ -1482,9 +1610,10 @@ class InlineVideoPlayback {
       }
       await player.dispose();
     }();
-    _releases = Future.wait([_releases, release])
-        .then<void>((_) {})
-        .catchError((Object _) {});
+    _releases = Future.wait([
+      _releases,
+      release,
+    ]).then<void>((_) {}).catchError((Object _) {});
   }
 
   Map<String, dynamic> _historyEntry(

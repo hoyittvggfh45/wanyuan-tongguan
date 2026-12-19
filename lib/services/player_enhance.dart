@@ -4,6 +4,7 @@
 library;
 
 import 'episode_source_cache.dart';
+import 'quality_memory.dart';
 
 // ── 倍速 ──────────────────────────────────────────────────────────────
 
@@ -38,10 +39,8 @@ class SpeedHudState {
 
   static const int displayMs = 900;
 
-  SpeedHudState show(double nextRate, int nowMs) => SpeedHudState(
-    rate: nextRate,
-    visibleUntilMs: nowMs + displayMs,
-  );
+  SpeedHudState show(double nextRate, int nowMs) =>
+      SpeedHudState(rate: nextRate, visibleUntilMs: nowMs + displayMs);
 
   bool isVisibleAt(int nowMs) => nowMs < visibleUntilMs;
 
@@ -55,14 +54,8 @@ class SpeedHudState {
 /// height 是长边（720P 竖屏 height=1280），直接比 height 会把
 /// 竖屏 720P 排到横屏 1080P 前面；同为竖屏时名字分也单调。
 /// 线路名（`线路1`/`HEVC`/`原画` 无高度）分数为 0 = 不是清晰度档。
-int variantQualityScore(EpisodeVariant variant) {
-  final name = variant.name.trim().toUpperCase();
-  if (name.contains('4K') || name.contains('2160')) return 2160;
-  if (name.contains('2K') || name.contains('1440')) return 1440;
-  final match = RegExp(r'(\d{3,4})\s*P').firstMatch(name);
-  if (match != null) return int.parse(match.group(1)!);
-  return variant.height > 0 ? variant.height : 0;
-}
+int variantQualityScore(EpisodeVariant variant) =>
+    qualityScoreOf(variant.name, variant.height);
 
 /// 清晰度档从高到低排（同分保原序，Dart sort 不稳定所以带下标比）。
 /// 分数为 0 的线路档排最后、保原序，选档表里不丢条目。
@@ -94,7 +87,10 @@ EpisodeVariant? highestQualityVariant(List<EpisodeVariant> variants) {
   return best;
 }
 
-/// 起播自动选档：用户在本会话选过的档（[rememberedName]）永远
+/// 起播自动选档：用户选过的档（[rememberedName] 精确名优先，
+/// 名字认不出再按持久化的高度分 [rememberedHeight] 认领——
+/// 同一档跨集/跨站名字写法不同、重启后名字也可能对不上，
+/// 高度分是上游 `__quality_height_v1` 的认领口径）永远
 /// 优先；没选过才自动上最高档，但只在主地址本身就在档位表里
 /// （完整阶梯）且最高档确实比主地址高时才切。主地址不在表里
 /// 说明 variants 只是备选线路/兜底档（如 360P 公开直链），主
@@ -104,11 +100,34 @@ EpisodeVariant? resolveAutoVariant(
   List<EpisodeVariant> variants, {
   required String currentUrl,
   String? rememberedName,
+  int? rememberedHeight,
 }) {
   if (rememberedName != null) {
     for (final variant in variants) {
       if (variant.name == rememberedName) return variant;
     }
+  }
+  if (rememberedHeight != null && rememberedHeight > 0) {
+    // 高度认领：同分精确档优先；没有同分退到不超过记住高度的
+    // 最高档（用户选 720 是嫌 1080 卡/费流量，退 480 也别
+    // 擅自上 1080）；全比记住的高才取最低的那档。
+    EpisodeVariant? atOrBelow;
+    EpisodeVariant? lowestAbove;
+    for (final variant in variants) {
+      final score = variantQualityScore(variant);
+      if (score <= 0) continue;
+      if (score == rememberedHeight) return variant;
+      if (score < rememberedHeight) {
+        if (atOrBelow == null || score > variantQualityScore(atOrBelow)) {
+          atOrBelow = variant;
+        }
+      } else if (lowestAbove == null ||
+          score < variantQualityScore(lowestAbove)) {
+        lowestAbove = variant;
+      }
+    }
+    final claimed = atOrBelow ?? lowestAbove;
+    if (claimed != null) return claimed;
   }
   EpisodeVariant? current;
   for (final variant in variants) {
@@ -139,9 +158,7 @@ double theaterStageHeight({
   required bool theater,
 }) {
   final landscape = screenWidth > screenHeight;
-  final normal = landscape
-      ? screenHeight * 0.62
-      : screenWidth * 9 / 16;
+  final normal = landscape ? screenHeight * 0.62 : screenWidth * 9 / 16;
   if (!theater) return normal;
   final enlarged = screenHeight * (landscape ? 0.9 : 0.72);
   return enlarged < normal ? normal : enlarged;

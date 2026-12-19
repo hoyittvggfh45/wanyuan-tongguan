@@ -77,6 +77,55 @@ void main() {
       expect(variantQualityScore(_v('HEVC', 'u')), 0);
     });
 
+    test('名字认不出按高度认领：同分精确、缺档退低不擅自升', () {
+      // 跨集/跨站同档名字写法不同（高清 vs 720P）：名字落空，
+      // 靠持久化高度分认领（上游 __quality_height_v1 口径）。
+      final renamed = [
+        _v('超清', 'https://x/hd.mp4', 1080),
+        _v('高清', 'https://x/sd.mp4', 720),
+        _v('流畅', 'https://x/low.mp4', 360),
+      ];
+      expect(
+        resolveAutoVariant(
+          renamed,
+          currentUrl: 'https://x/hd.mp4',
+          rememberedName: '720P',
+          rememberedHeight: 720,
+        )?.name,
+        '高清',
+      );
+      // 记的是 720、本集只有 1080/480：退 480，不擅自上 1080。
+      expect(
+        resolveAutoVariant(
+          [
+            _v('1080P', 'https://x/1080.mp4', 1080),
+            _v('480P', 'https://x/480.mp4', 480),
+          ],
+          currentUrl: 'https://x/1080.mp4',
+          rememberedHeight: 720,
+        )?.name,
+        '480P',
+      );
+      // 全比记住的高：取最低档，不跳最高。
+      expect(
+        resolveAutoVariant(
+          ladder,
+          currentUrl: 'https://x/720.mp4',
+          rememberedHeight: 240,
+        )?.name,
+        '360P',
+      );
+      // 线路档分数 0 不参与高度认领。
+      expect(
+        resolveAutoVariant(
+          [_v('线路1', 'https://x/1.mp4'), _v('线路2', 'https://x/2.mp4')],
+          currentUrl: 'https://x/1.mp4',
+          rememberedHeight: 720,
+        ),
+        isNull,
+      );
+    });
+
     test('档位表高到低排、同分保原序、线路档垫底', () {
       final sorted = sortedVariantsByQuality([
         _v('线路1', 'https://x/l1.mp4'),

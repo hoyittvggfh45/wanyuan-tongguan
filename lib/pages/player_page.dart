@@ -2445,7 +2445,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final resumeMs = resume.inMilliseconds;
     final wasPlaying = _playing;
     final episode = widget.eps[_index];
-    QualityMemory.remember(widget.bookId, variant.name);
+    QualityMemory.remember(
+      widget.bookId,
+      variant.name,
+      height: variantQualityScore(variant),
+    );
     // 预热的下一集还是旧档位：作废，快播完时按新档位重新预热。
     _dropWarm();
     _currentSource = source.withVariant(variant);

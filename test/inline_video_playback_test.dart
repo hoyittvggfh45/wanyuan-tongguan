@@ -390,4 +390,73 @@ void main() {
       expect(session.playing.value, isTrue);
     });
   });
+
+  test('首帧看门狗：卡 buffering 不出帧自动重取、再败换备选档', () async {
+    // 上游整页有解码恢复/静默阶梯，内嵌面此前无首帧看门狗：
+    // 流卡住不报错就永远转圈。现到期走 _fail 阶梯：先重取
+    // 新链（同址），仍不出帧换备选档，备选出帧即恢复。
+    final players = <ControlledNativePlayer>[];
+    var contentCalls = 0;
+    final session = InlineVideoPlayback(
+      directoryLoader: (id, tab) async => [
+        [Chapter(itemId: '$id-1', title: '第 1 集', volumeName: '剧集')],
+      ],
+      contentLoader: (itemId, tab) async {
+        contentCalls++;
+        return {
+          'video_url': 'https://example.invalid/$itemId-720.mp4',
+          'variants': [
+            {
+              'name': '720P',
+              'url': 'https://example.invalid/$itemId-720.mp4',
+              'key_hex': '',
+              'height': 720,
+            },
+            {
+              'name': '360P',
+              'url': 'https://example.invalid/$itemId-360.mp4',
+              'key_hex': '',
+              'height': 360,
+            },
+          ],
+        };
+      },
+      playerFactory: () {
+        // 前两台（720 主档两次）永不出首帧；第三台（换到的
+        // 360 备选）正常出帧。注意自动选档会先上最高档 720。
+        final player = ControlledNativePlayer(
+          hasFirstFrame: players.length >= 2,
+        );
+        players.add(player);
+        return player;
+      },
+      historyStore: MemoryReaderStore(),
+      firstFrameTimeout: const Duration(milliseconds: 60),
+    );
+    addTearDown(session.dispose);
+
+    await session.activate(_series('a'));
+    // 等看门狗两轮：重取（第2台）→ 换档（第3台 360）。
+    for (var i = 0; i < 50 && players.length < 3; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+    expect(players, hasLength(3));
+    expect(
+      players[0].calls,
+      contains('create:https://example.invalid/a-1-720.mp4'),
+    );
+    expect(
+      players[1].calls,
+      contains('create:https://example.invalid/a-1-720.mp4'),
+      reason: '第一阶梯重取新链',
+    );
+    expect(
+      players[2].calls,
+      contains('create:https://example.invalid/a-1-360.mp4'),
+      reason: '第二阶梯换备选档',
+    );
+    expect(session.error.value, isNull);
+    expect(session.firstFrame.value, isTrue);
+    expect(contentCalls, greaterThanOrEqualTo(2));
+  });
 }

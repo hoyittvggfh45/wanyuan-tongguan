@@ -321,10 +321,12 @@ extension _PlayerPagePreload on _PlayerPageState {
     // 解码教训在下面继续收窄，最高档坏了仍会降下来）。记忆由
     // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
     // variant 对象——variant 的 URL 属于它自己的集。
+    await QualityMemory.load();
     final autoVariant = resolveAutoVariant(
       online.variants,
       currentUrl: online.url,
       rememberedName: QualityMemory.nameFor(widget.bookId),
+      rememberedHeight: QualityMemory.heightFor(widget.bookId),
     );
     if (autoVariant != null) {
       online = online.withVariant(autoVariant);
