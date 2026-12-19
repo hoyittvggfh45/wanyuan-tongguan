@@ -415,15 +415,20 @@ fn unwrap(resp: Value) -> Value {
 /// 新版接口把 authCoverImg 等字段从数组改成字符串时，旧代码只认
 /// 数组整卡没封面只剩占位（2026-12-19 用户截图黄果短剧列表全占位）。
 fn cover_raw_of(v: &Value) -> String {
-    for key in ["authCoverImg", "authVerticalImg", "coverImg", "verticalImg", "cover", "pic"] {
+    for key in [
+        "authCoverImg",
+        "authVerticalImg",
+        "coverImg",
+        "verticalImg",
+        "cover",
+        "pic",
+    ] {
         match get(v, key) {
             Some(Value::String(s)) if !s.trim().is_empty() => return s.trim().to_string(),
             Some(Value::Array(arr)) => {
                 for x in arr {
                     match x {
-                        Value::String(s) if !s.trim().is_empty() => {
-                            return s.trim().to_string()
-                        }
+                        Value::String(s) if !s.trim().is_empty() => return s.trim().to_string(),
                         Value::Object(_) => {
                             let u = text_of(x, &["url", "src", "path"]);
                             if !u.is_empty() {
