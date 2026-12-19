@@ -360,4 +360,51 @@ void main() {
     expect(results.every((r) => r.readingCore), isTrue);
     expect(results.every((r) => r.contentType == ContentType.audio), isTrue);
   });
+
+  test('渐进上屏：快站先回调、慢站后回调，最终列表保持站表序', () async {
+    final emitted = <String>[];
+    final results = await searchGlobalTargets(
+      '神瞳',
+      const [
+        GlobalSearchTarget(id: 'slow', name: '慢站', contentType: ContentType.video),
+        GlobalSearchTarget(id: 'fast', name: '快站', contentType: ContentType.video),
+      ],
+      clientResolver: (target) async => _FakeClient(
+        items: [_item('1', '神瞳')],
+        delay: target.id == 'slow'
+            ? const Duration(milliseconds: 120)
+            : Duration.zero,
+      ),
+      onResult: (r) => emitted.add(r.siteId),
+    );
+    expect(emitted, ['fast', 'slow']);
+    expect(results.map((r) => r.siteId), ['slow', 'fast']);
+  });
+
+  test('并发封顶：同时在搜的站不超过池子上限', () async {
+    var active = 0;
+    var peak = 0;
+    final targets = [
+      for (var i = 0; i < 30; i++)
+        GlobalSearchTarget(
+          id: 's$i',
+          name: '站$i',
+          contentType: ContentType.video,
+        ),
+    ];
+    final results = await searchGlobalTargets(
+      '神瞳',
+      targets,
+      concurrency: 4,
+      clientResolver: (target) async {
+        active++;
+        if (active > peak) peak = active;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        active--;
+        return _FakeClient(items: [_item('1', '神瞳')]);
+      },
+    );
+    expect(results.length, 30);
+    expect(peak, lessThanOrEqualTo(4));
+  });
 }

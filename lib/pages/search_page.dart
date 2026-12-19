@@ -221,6 +221,7 @@ class _SearchPageState extends State<SearchPage> {
   HotSearch _hot = HotSearch.empty;
   List<SearchSuggestion> _suggestions = const [];
   Timer? _suggestDebounce;
+  Timer? _draftDebounce;
   int _suggestGeneration = 0;
 
   /// 全局 / 站源搜索的可取消超时计时器：`Future.timeout` 的计时器外部
@@ -380,10 +381,22 @@ class _SearchPageState extends State<SearchPage> {
     // Invalidate at the edit, before the debounce window. A response for the
     // previous draft must not become selectable under the new text.
     final generation = ++_suggestGeneration;
-    setState(() {
-      _draft = value;
-      _suggestions = const [];
-    });
+    // 输入不卡：逐字 setState 会整页重建结果网格。只在跨越
+    // 「编辑中/结果态」边界或联想词可见时立即重建，其余合并
+    // 100ms 一次（历史过滤/联想词到达时自然刷新）。
+    final wasRefining = _refining;
+    final hadSuggestions = _suggestions.isNotEmpty;
+    _draft = value;
+    _suggestions = const [];
+    if (wasRefining != _refining || hadSuggestions) {
+      _draftDebounce?.cancel();
+      setState(() {});
+    } else {
+      _draftDebounce?.cancel();
+      _draftDebounce = Timer(const Duration(milliseconds: 100), () {
+        if (mounted) setState(() {});
+      });
+    }
     final query = value.trim();
     if (query.isEmpty) {
       _showHistory();
@@ -684,10 +697,7 @@ class _SearchPageState extends State<SearchPage> {
       case SearchCategory.manga:
         return (types: {ContentType.comic}, shortDramaOnly: false);
       case SearchCategory.audio:
-        return (
-          types: {ContentType.audio},
-          shortDramaOnly: false,
-        );
+        return (types: {ContentType.audio}, shortDramaOnly: false);
       case SearchCategory.sites:
         return (types: null, shortDramaOnly: false);
     }
@@ -762,6 +772,26 @@ class _SearchPageState extends State<SearchPage> {
     // 不用 Future.timeout：它的计时器外部无句柄，dispose 撤不掉）；
     // 超时 / 报错都按空结果处理，番茄结果不受影响；加载标记在下面的
     // setState 里一定清掉，不留永久转圈。
+    // 渐进上屏：快站结果先显示，不等几百站全搜完；120ms
+    // 合并一次 setState，防结果洪峰逐站重建整页。
+    final progressive = <DramaSiteSearchResult>[];
+    Timer? flush;
+    void onResult(DramaSiteSearchResult result) {
+      if (!mounted || generation != _requestGeneration) return;
+      if (progressive.any((r) => r.siteId == result.siteId)) return;
+      progressive.add(result);
+      flush ??= Timer(const Duration(milliseconds: 120), () {
+        flush = null;
+        if (!mounted || generation != _requestGeneration) return;
+        setState(() {
+          _globalResultsByTab = {
+            ..._globalResultsByTab,
+            tabIndex: List.of(progressive),
+          };
+        });
+      });
+    }
+
     List<DramaSiteSearchResult> results;
     try {
       results = await _withCancellableSearchTimeout(
@@ -770,11 +800,18 @@ class _SearchPageState extends State<SearchPage> {
           types: scope.types,
           shortDramaOnly: scope.shortDramaOnly,
           siteIds: widget.initialSiteIds,
+          onResult: onResult,
         ),
         const <DramaSiteSearchResult>[],
       );
     } catch (_) {
       results = const [];
+    } finally {
+      flush?.cancel();
+    }
+    // 超时兜底回空时保留已渐进上屏的结果，不闪没。
+    if (results.isEmpty && progressive.isNotEmpty) {
+      results = List.of(progressive);
     }
     if (!mounted) return;
     if (generation != _requestGeneration) {
@@ -973,14 +1010,36 @@ class _SearchPageState extends State<SearchPage> {
     // 永久拦住。超时用可取消计时器（见 _withCancellableSearchTimeout，
     // 不用 Future.timeout：它的计时器外部无句柄，dispose 撤不掉）；
     // 超时 / 报错按空结果处理，加载标记一定清掉。
+    final progressive = <DramaSiteSearchResult>[];
+    Timer? flush;
+    void onResult(DramaSiteSearchResult result) {
+      if (!mounted || generation != _requestGeneration) return;
+      if (progressive.any((r) => r.siteId == result.siteId)) return;
+      progressive.add(result);
+      flush ??= Timer(const Duration(milliseconds: 120), () {
+        flush = null;
+        if (!mounted || generation != _requestGeneration) return;
+        setState(() => _siteResults = List.of(progressive));
+      });
+    }
+
     List<DramaSiteSearchResult> results;
     try {
       results = await _withCancellableSearchTimeout(
-        searchAllDramaSites(_query, siteIds: widget.initialSiteIds),
+        searchAllDramaSites(
+          _query,
+          siteIds: widget.initialSiteIds,
+          onResult: onResult,
+        ),
         const <DramaSiteSearchResult>[],
       );
     } catch (_) {
       results = const [];
+    } finally {
+      flush?.cancel();
+    }
+    if (results.isEmpty && progressive.isNotEmpty) {
+      results = List.of(progressive);
     }
     if (!mounted) return;
     if (generation != _requestGeneration) {
@@ -1102,6 +1161,7 @@ class _SearchPageState extends State<SearchPage> {
     ++_suggestGeneration;
     _activeRequest?.cancel();
     _suggestDebounce?.cancel();
+    _draftDebounce?.cancel();
     // 可取消超时计时器：在途搜索的 60 秒计时器在这里撤掉，不留
     // pending timer（Future.timeout 的计时器做不到这一点）。
     for (final timer in _searchTimeouts) {
@@ -1647,7 +1707,9 @@ class _SearchPageState extends State<SearchPage> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(homeGutter, 20, homeGutter, 4),
           child: Text(
-            '全部站点 · ${results.length} 个站有结果',
+            _globalLoadingForTab
+                ? '全部站点 · 已出 ${results.length} 个站，继续搜索中…'
+                : '全部站点 · ${results.length} 个站有结果',
             style: const TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w700,

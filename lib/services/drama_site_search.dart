@@ -32,6 +32,65 @@ class DramaSiteSearchResult {
   final bool readingCore;
 }
 
+/// 单站结果一出来就回调（渐进上屏）：不等全部站搜完，
+/// 快站结果先显示，慢站/死站不拖住整页（搜索卡顿修复）。
+typedef SearchResultCallback = void Function(DramaSiteSearchResult result);
+
+/// 全局/站源搜索并发上限：此前几百站同时扇出，请求在网关后
+/// 排队、py/js 引擎与解析挤主线程，输入与滚动一起卡。
+/// 12 路池子滚动取站，快站先回、慢站占位不扩散。
+const int kSearchConcurrency = 12;
+
+/// 搜索结果内存缓存（同词重搜/切页签回来看秒出）：5 分钟、
+/// 最多 20 条，过期重搜。只缓存生产路（注入假客户端不缓存）。
+final Map<String, ({DateTime at, List<DramaSiteSearchResult> results})>
+_searchCache = {};
+
+List<DramaSiteSearchResult>? _cachedSearch(String key) {
+  final hit = _searchCache[key];
+  if (hit == null) return null;
+  if (DateTime.now().difference(hit.at) > const Duration(minutes: 5)) {
+    _searchCache.remove(key);
+    return null;
+  }
+  return hit.results;
+}
+
+void _storeSearchCache(String key, List<DramaSiteSearchResult> results) {
+  _searchCache.remove(key);
+  _searchCache[key] = (at: DateTime.now(), results: results);
+  while (_searchCache.length > 20) {
+    _searchCache.remove(_searchCache.keys.first);
+  }
+}
+
+/// 测试用：清搜索缓存。
+void clearSearchResultCacheForTest() => _searchCache.clear();
+
+/// 并发池：[concurrency] 个 worker 滚动取任务，结果按完成
+/// 顺序回调 [onDone]，最终列表保持任务原序（站表序）。
+Future<List<R?>> _runSearchPool<T, R>(
+  List<T> tasks,
+  int concurrency,
+  Future<R?> Function(T task) run, {
+  void Function(R result)? onDone,
+}) async {
+  final results = List<R?>.filled(tasks.length, null);
+  var next = 0;
+  Future<void> worker() async {
+    while (next < tasks.length) {
+      final index = next++;
+      final result = await run(tasks[index]);
+      results[index] = result;
+      if (result != null) onDone?.call(result);
+    }
+  }
+
+  final workers = concurrency.clamp(1, tasks.isEmpty ? 1 : tasks.length);
+  await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+  return results;
+}
+
 /// 本地库进全局搜索：按库里各站分别成组，站名后挂“·本地库”作
 /// 来源标识，与线上站同列展示，不替换任何线上站的结果。
 Future<List<DramaSiteSearchResult>> searchLocalDbSites(
@@ -83,54 +142,70 @@ Future<List<DramaSiteSearchResult>> searchAllDramaSites(
   String query, {
   M3uExportDbSink? dbSink,
   Set<String>? siteIds,
+  SearchResultCallback? onResult,
 }) async {
   final trimmed = query.trim();
   if (trimmed.isEmpty) return const [];
+  final cacheKey = dbSink == null
+      ? 'drama|$trimmed|${(siteIds?.toList()?..sort())?.join(',') ?? ''}'
+      : null;
+  if (cacheKey != null) {
+    final cached = _cachedSearch(cacheKey);
+    if (cached != null) {
+      for (final result in cached) {
+        onResult?.call(result);
+      }
+      return cached;
+    }
+  }
   await SourceRegistry.instance.load();
   await MidnightGate.ensureLoaded();
   final gateOpen = MidnightGate.activated.value;
-  final futures = <Future<DramaSiteSearchResult>>[];
-  for (final site in SourceRegistry.instance.visibleDramaSites()) {
-    if (site.id == 'original') continue;
-    if (siteIds != null && !siteIds.contains(site.id)) continue;
-    if (!gateOpen && MidnightGate.isAdultName(site.name)) continue;
-    final client = await SourceRegistry.instance.clientFor(site.id);
-    if (client == null) continue;
-    futures.add(
-      // 单站搜索超时按 ApiClient 的搜索预算 + 5 秒余量：ApiClient
-      // 是主预算，调用层只当兜底，不盖帽；超时的站回空组，
-      // 不卡住整轮搜索。
-      client
+  final sites = [
+    for (final site in SourceRegistry.instance.visibleDramaSites())
+      if (site.id != 'original' &&
+          (siteIds == null || siteIds.contains(site.id)) &&
+          (gateOpen || !MidnightGate.isAdultName(site.name)))
+        site,
+  ];
+  // 本地库与线上站并行、谁先回谁先上屏（缓存优先），
+  // 不再等全部线上站搜完才并本地库。
+  final localFuture = siteIds != null
+      ? Future<List<DramaSiteSearchResult>>.value(const [])
+      : searchLocalDbSites(
+              trimmed,
+              dbSink: dbSink ?? HiveM3uExportDb.instance,
+              gateOpen: gateOpen,
+            )
+            .then((groups) {
+              for (final group in groups) {
+                onResult?.call(group);
+              }
+              return groups;
+            })
+            .catchError((_) => const <DramaSiteSearchResult>[]);
+  // 并发池滚动搜：客户端解析也在池内，不再串行 await 几百站
+  // 建客户端（旧口径光建客户端就卡半天才开始搜）。
+  final pooled = await _runSearchPool(sites, kSearchConcurrency, (site) async {
+    try {
+      final client = await SourceRegistry.instance.clientFor(site.id);
+      if (client == null) return null;
+      final items = await client
           .search(trimmed)
-          .timeout(ApiClient.dramaSearchTimeout + const Duration(seconds: 5))
-          .then(
-            (items) => DramaSiteSearchResult(
-              siteId: site.id,
-              siteName: site.name,
-              items: items,
-            ),
-          )
-          .catchError(
-            (_) => DramaSiteSearchResult(
-              siteId: site.id,
-              siteName: site.name,
-              items: const [],
-            ),
-          ),
-    );
-  }
-  final results = await Future.wait(futures);
-  final merged = results.where((result) => result.items.isNotEmpty).toList();
-  if (siteIds != null) return merged;
-  try {
-    merged.addAll(
-      await searchLocalDbSites(
-        trimmed,
-        dbSink: dbSink ?? HiveM3uExportDb.instance,
-        gateOpen: gateOpen,
-      ),
-    );
-  } catch (_) {}
+          .timeout(ApiClient.dramaSearchTimeout + const Duration(seconds: 5));
+      if (items.isEmpty) return null;
+      return DramaSiteSearchResult(
+        siteId: site.id,
+        siteName: site.name,
+        items: items,
+      );
+    } catch (_) {
+      return null;
+    }
+  }, onDone: onResult);
+  final merged = [for (final result in pooled) ?result];
+  merged.addAll(await localFuture);
+  if (cacheKey != null) _storeSearchCache(cacheKey, merged);
   return merged;
 }
 
@@ -296,6 +371,8 @@ Future<List<DramaSiteSearchResult>> searchGlobalTargets(
   List<GlobalSearchTarget> targets, {
   GlobalSearchClientResolver? clientResolver,
   Duration? perSiteTimeout,
+  SearchResultCallback? onResult,
+  int concurrency = kSearchConcurrency,
 }) async {
   final trimmed = query.trim();
   if (trimmed.isEmpty || targets.isEmpty) return const [];
@@ -303,26 +380,26 @@ Future<List<DramaSiteSearchResult>> searchGlobalTargets(
   final timeout =
       perSiteTimeout ??
       ApiClient.dramaSearchTimeout + const Duration(seconds: 5);
-  final results = await Future.wait(
-    targets.map((target) async {
-      try {
-        final client = await resolve(target);
-        if (client == null) return null;
-        final items = await client.search(trimmed).timeout(timeout);
-        if (items.isEmpty) return null;
-        return DramaSiteSearchResult(
-          siteId: target.id,
-          siteName: target.name,
-          items: items,
-          contentType: target.contentType,
-          readingCore: target.readingCore,
-        );
-      } catch (_) {
-        return null;
-      }
-    }),
-  );
-  return [for (final result in results) ?result];
+  // 并发池 + 渐进回调：旧口径 Future.wait 几百站全扇出、等最慢
+  // 一站（50 秒超时）才整批上屏，看着就是搜索卡死。
+  final pooled = await _runSearchPool(targets, concurrency, (target) async {
+    try {
+      final client = await resolve(target);
+      if (client == null) return null;
+      final items = await client.search(trimmed).timeout(timeout);
+      if (items.isEmpty) return null;
+      return DramaSiteSearchResult(
+        siteId: target.id,
+        siteName: target.name,
+        items: items,
+        contentType: target.contentType,
+        readingCore: target.readingCore,
+      );
+    } catch (_) {
+      return null;
+    }
+  }, onDone: onResult);
+  return [for (final result in pooled) ?result];
 }
 
 /// 全局搜索：查全部内置站 + 用户导入站 + 核心阅读站（登记表为准）。
@@ -339,9 +416,23 @@ Future<List<DramaSiteSearchResult>> searchAllSites(
   M3uExportDbSink? dbSink,
   GlobalSearchClientResolver? clientResolver,
   Duration? perSiteTimeout,
+  SearchResultCallback? onResult,
 }) async {
   final trimmed = query.trim();
   if (trimmed.isEmpty) return const [];
+  final cacheKey = clientResolver == null && dbSink == null
+      ? 'all|$trimmed|${(types?.map((t) => t.name).toList()?..sort())?.join(',') ?? ''}'
+            '|$shortDramaOnly|${(siteIds?.toList()?..sort())?.join(',') ?? ''}'
+      : null;
+  if (cacheKey != null) {
+    final cached = _cachedSearch(cacheKey);
+    if (cached != null) {
+      for (final result in cached) {
+        onResult?.call(result);
+      }
+      return cached;
+    }
+  }
   await SourceRegistry.instance.load();
   final targets = globalSearchTargets(
     dramaSiteRows: dramaSites,
@@ -351,22 +442,29 @@ Future<List<DramaSiteSearchResult>> searchAllSites(
     siteIds: siteIds,
     shortDramaOnly: shortDramaOnly,
   );
-  final merged = await searchGlobalTargets(
+  // 本地库并行先行（缓存优先上屏），不等线上几百站搜完。
+  final localFuture = siteIds != null
+      ? Future<List<DramaSiteSearchResult>>.value(const [])
+      : searchLocalDbSites(
+              trimmed,
+              dbSink: dbSink ?? HiveM3uExportDb.instance,
+              gateOpen: true,
+            )
+            .then((groups) {
+              for (final group in groups) {
+                onResult?.call(group);
+              }
+              return groups;
+            })
+            .catchError((_) => const <DramaSiteSearchResult>[]);
+  final merged = [...await searchGlobalTargets(
     trimmed,
     targets,
     clientResolver: clientResolver,
     perSiteTimeout: perSiteTimeout,
-  );
-  if (siteIds != null) return merged;
-  try {
-    // 本地库是用户自己的收藏，与站源搜索同款：不卡门禁，全量并入。
-    merged.addAll(
-      await searchLocalDbSites(
-        trimmed,
-        dbSink: dbSink ?? HiveM3uExportDb.instance,
-        gateOpen: true,
-      ),
-    );
-  } catch (_) {}
+    onResult: onResult,
+  )];
+  merged.addAll(await localFuture);
+  if (cacheKey != null) _storeSearchCache(cacheKey, merged);
   return merged;
 }
