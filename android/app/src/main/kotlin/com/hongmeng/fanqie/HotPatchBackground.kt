@@ -118,7 +118,8 @@ object HotPatchBackground {
                     if (e.optLong("baseVersionCode") != base) continue
                     if (e.optString("flutter") != FLUTTER_VERSION) continue
                     val patch = e.optInt("patch")
-                    if (patch <= bestPatch || blacklist.contains(patch)) continue
+                    val target = e.optLong("targetVersionCode").takeIf { it > 0 } ?: base
+                    if (patch <= bestPatch || blacklist.contains("$target:$patch")) continue
                     if (!verifyEntry(e)) continue
                     best = e
                     bestPatch = patch
