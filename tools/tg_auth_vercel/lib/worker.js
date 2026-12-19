@@ -2251,7 +2251,8 @@ export function releaseNotesExcerpt(body, tag) {
   const lines = body.split(/\r?\n/)
     .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '')
       .replace(/\*\*/g, '').trim())
-    .filter((l) => l && !/^https?:\/\//.test(l));
+    .filter((l) => l && !/^https?:\/\//.test(l))
+    .filter((l) => !/换签名|不能覆盖|须先卸载|自动注册|ID 自动填|旧绑定作废/.test(l));
   return lines.slice(0, 6).join('\n').slice(0, 600);
 }
 
@@ -2288,11 +2289,11 @@ function publicReleaseView(release) {
   };
 }
 
-/// 149 起换签名不覆盖安装（2026-12-18 用户令）：面板下载弹窗
-/// 内明示卸载旧版重装/装前导出备份/鉴权重绑。149 还没发布，
-/// 按 tag 版本判定，发布后自动生效；148 及以前仍是覆盖安装
-/// 数据保留，不误报。混装提示：旧版与新版签名不同不能共存
-/// 覆盖，装不上先卸旧版，别反复点覆盖安装。
+/// 安装提示（2026-12-19 用户令纠正）：149 起换新钥，150 与
+/// 149 同钥可直接覆盖不用卸载、数据保留；只有 148 及以前
+/// 旧钥用户升 149/150 才须卸载重装。鉴权全手动：面板复制
+/// ID 回软件粘贴绑定，不自动注册不自动填。面板点下载直接
+/// 弹窗给下载链接，文案按此口径。
 const RESIGN_FROM_TAG = 'v2026.12.149';
 function tagVersionNum(tag) {
   const m = String(tag ?? '').match(/v?(\d+)\.(\d+)\.(\d+)/);
@@ -2301,12 +2302,12 @@ function tagVersionNum(tag) {
 function installNotice(tag) {
   if (tagVersionNum(tag) >= tagVersionNum(RESIGN_FROM_TAG)) {
     return {
-      resign: true,
+      resign: false,
       lines: [
-        '⚠ 本版换签名，不能覆盖安装：直接覆盖会报签名冲突/安装失败，须先卸载旧版再装新版。',
-        '卸载会清数据：书架/历史/收藏/已装站点/网盘登录态/鉴权绑定全部丢失，装前先在旧版里导出备份（女优库/书架等导出到 MYTV/db），装后导回。',
-        '装完打开软件自动注册鉴权、ID 自动填，须重新绑定（一号一台，旧绑定作废）；自动注册没通再点面板注册填 ID。',
-        '新旧版签名不同不能混装共存，装不上不要反复覆盖，先确认旧版已卸载。',
+        '✅ 已装 149 的直接覆盖安装本版，不用卸载，书架/历史/收藏/已装站点/网盘登录态数据保留。',
+        '⚠ 还在 148 及以前旧版的：149 起换了签名，须先卸载旧版再装本版（卸载清数据，装前先导出备份到 MYTV/db，装后导回）。',
+        '鉴权全手动：装完打开软件，在面板复制鉴权 ID，回软件粘贴点验证绑定（一号一台）；不会自动注册、不会自动填 ID。',
+        '点下面按钮直接下载安装包。',
       ],
     };
   }
@@ -2314,7 +2315,7 @@ function installNotice(tag) {
     resign: false,
     lines: [
       '官方签名整包，覆盖安装数据保留。',
-      '装完打开软件自动注册鉴权：在鸿蒙群内自动绑定，不用输注册 ID。',
+      '鉴权全手动：面板复制鉴权 ID，回软件粘贴验证绑定。',
     ],
   };
 }
@@ -2348,7 +2349,7 @@ async function maybeNotifyRelease(env, fetchImpl, now, release) {
     if (release.notes) lines.push('', '更新要点：', release.notes);
     // 2026-12-18 用户令：群里只通知有新版，不发包、不带下载
     // 直链；下载链接只在网页面板点「下载最新版」时弹窗给出，
-    // 群通知只引导打开面板（换签名卸载重装等提示在面板弹窗内）。
+    // 群通知只引导打开面板（覆盖安装/手动绑定提示在面板弹窗内）。
     lines.push('',
       '点下面「打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接；' +
       '群里不发安装包和下载链接。');
@@ -3321,17 +3322,17 @@ function groupKeyboard(env) {
 
 const MENU_TEXT =
   '鸿蒙视界 · 鸿蒙群菜单\n' +
-  '点「打开面板」自动注册/签到/下载最新版；' +
+  '点「打开面板」手动复制鉴权 ID/签到/下载最新版；' +
   '点「直接注册」注册 ID 私发本人；每天签到保活鉴权 ID，' +
   '没签到软件提示去群里签到。\n' +
-  '老版本鉴权进不去的装最新版，面板自动注册。\n' +
+  '老版本鉴权进不去的装最新版，面板手动复制 ID 回软件粘贴绑定。\n' +
   '有问题发 /feedback 加说明（可带截图），@wodepachon_bot 收进 bug 清单改善。';
 
 const HELP_TEXT =
   '使用说明：\n' +
   '1. 在鸿蒙群内即可，无需关注频道；\n' +
   '2. 点底部「📝 注册」（群里点「直接注册」），在鸿蒙群内直接发一串一次性注册 ID（24 小时有效），不在群不发码；\n' +
-  '3. 点底部「🏠 打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接（机器人私聊/群里不发下载链接）；装完打开软件自动注册鉴权，自动注册没通再回软件填注册 ID 验证；\n' +
+  '3. 点底部「🏠 打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接（机器人私聊/群里不发下载链接）；装完打开软件，面板复制鉴权 ID 回软件粘贴验证绑定（全手动，不自动注册）；\n' +
   '4. 验证通过正常使用；没验证软件 2 分钟后自动退出。\n' +
   '5. 每天打开面板点「签到保活」签到：没签到软件会提示去群里签到，签完才能进界面，签到完成战绩卡发群里。\n' +
   '6. 有问题发 /feedback 加文字说明（可发截图、写版本号），收进 bug 清单排队改善；面板个人中心也能反馈。\n' +
@@ -3466,7 +3467,7 @@ async function sendDownloadPanelGuide(env, fetchImpl, now, tgId,
   const text = ver +
     '下载链接只在机器人网页面板里弹出：打开面板进「软件下载」' +
     '页签，点「下载最新版」，弹窗里就是官方签名包下载链接' +
-    '（换签名卸载重装等提示也在弹窗里）。\n' +
+    '（覆盖安装/手动绑定提示也在弹窗里）。\n' +
     '机器人私聊和群里不发安装包、不发下载链接。';
   const button = fromGroup
     ? { text: '打开面板', url: `https://t.me/${botUsernameOf(env)}?start=panel` }
@@ -5730,7 +5731,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     <button class="mode-pill" id="mode-btn" onclick="toggleDark()">☀️</button>
   </div>
 </header>
-<div class="notice">📣 <span>欢迎使用鸿蒙视界鉴权中心！在鸿蒙群内即可注册 · 每天签到保活 · 老版本装最新版面板自动注册 · 祝您观影愉快！</span></div>
+<div class="notice">📣 <span>欢迎使用鸿蒙视界鉴权中心！在鸿蒙群内即可注册 · 每天签到保活 · 老版本装最新版面板手动复制 ID 绑定 · 祝您观影愉快！</span></div>
 <main>
   <section id="page-bind">
     <div class="card">
@@ -5891,7 +5892,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
         <div class="app-ic">📺</div>
         <div style="flex:1;min-width:0">
           <div class="app-name">鸿蒙视界<span class="tag">安卓</span></div>
-          <div class="app-desc" id="dl-apk-desc">点「下载最新版」弹窗里拿官方签名包下载链接，打开软件自动注册鉴权</div>
+          <div class="app-desc" id="dl-apk-desc">点「下载最新版」弹窗里直接下载，149 直接覆盖不用卸载，鉴权手动复制 ID 绑定</div>
         </div>
         <button class="btn small" id="dl-btn" onclick="downloadPersonal()">下载最新版</button>
       </div>
@@ -5930,7 +5931,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="muted" style="margin-top:10px">
         每版发布这里自动变最新版，群里只通知有新版不发包不带链接；
         下载链接只在本面板点「下载最新版」时弹窗给出。
-        老版本鉴权进不去的装最新版，打开面板自动注册。
+        老版本鉴权进不去的装最新版，打开面板手动复制 ID 回软件粘贴绑定。
       </div>
     </div>
   </section>
@@ -6401,7 +6402,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     // 2026-12-18 用户令：下载链接只在网页面板点下载时弹窗
     // 弹出，机器人私聊/群里不发链接。点下载才带 initData 向
     // 服务端要链接（服务端验签+查在鸿蒙群），弹窗内明示
-    // 149 换签名卸载重装/导出备份/鉴权重绑（服务端按版本给）。
+    // 覆盖安装/手动绑定提示（服务端按版本给）。
     if (!initData) {
       showDownloadModal('下载最新版',
         '没拿到 TG 身份，拿不到下载链接。请从机器人私聊底部' +

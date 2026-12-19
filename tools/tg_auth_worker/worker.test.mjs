@@ -2246,18 +2246,18 @@ test('面板点下载最新版：弹窗给链接，机器人不私发；不在�
   assert.equal(denied.apk, undefined);
 });
 
-test('面板下载弹窗 149 换签名提示：卸载重装/导出备份/鉴权重绑', async () => {
+test('面板下载弹窗 150 覆盖提示：149直接覆盖/旧版卸载/手动绑定', async () => {
   const { env } = await makeEnv();
   const baseFetch = makeFetch({ sent: [] });
   const fetchImpl = async (url, init = {}) => {
     if (String(url).includes('per_page')) {
       return { status: 200, json: async () => [{
-        tag_name: 'v2026.12.149', draft: false,
+        tag_name: 'v2026.12.150', draft: false,
         published_at: '2026-12-19T00:00:00Z',
-        html_url: 'https://github.com/x/y/releases/tag/v2026.12.149',
+        html_url: 'https://github.com/x/y/releases/tag/v2026.12.150',
         body: '更新要点测试',
-        assets: [{ name: 'hmfq-v2026.12.149-arm64.apk',
-          browser_download_url: 'https://github.com/x/y/releases/download/v2026.12.149/app.apk',
+        assets: [{ name: 'hmfq-v2026.12.150-arm64.apk',
+          browser_download_url: 'https://github.com/x/y/releases/download/v2026.12.150/app.apk',
           size: 104857600 }],
       }] };
     }
@@ -2268,14 +2268,14 @@ test('面板下载弹窗 149 换签名提示：卸载重装/导出备份/鉴权�
   const data = await (await handleRequest(
     req('/api/download-personal', { initData }), env, deps)).json();
   assert.equal(data.ok, true);
-  assert.equal(data.tag, 'v2026.12.149');
-  assert.equal(data.resign, true);
+  assert.equal(data.tag, 'v2026.12.150');
+  assert.equal(data.resign, false);
   const notice = data.notice.join('\n');
-  assert.match(notice, /换签名，不能覆盖安装/);
-  assert.match(notice, /先卸载旧版再装新版/);
-  assert.match(notice, /导出备份/);
-  assert.match(notice, /重新绑定/);
-  assert.match(notice, /不能混装/);
+  assert.match(notice, /已装 149 的直接覆盖安装/);
+  assert.match(notice, /不用卸载/);
+  assert.match(notice, /148 及以前/);
+  assert.match(notice, /鉴权全手动/);
+  assert.ok(!notice.includes('自动注册鉴权、ID 自动填'));
 });
 
 test('群里点下载：只在群里引导面板，不私发不带链接', async () => {
