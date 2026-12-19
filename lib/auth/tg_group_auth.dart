@@ -192,6 +192,33 @@ class TgGroupAuth {
     return res?['ok'] == true;
   }
 
+  /// 源检测统一日志发机器人（2026-12-19 用户令）：带绑定凭证
+  /// 报服务端，服务端落 detect:log 并由机器人私发管理员，
+  /// 助手拿来分析哪个站域名哪步取不到。未绑定回 false 明示，
+  /// 不静默假成功。日志分片由服务端处理，壳只发全文。
+  Future<bool> sendDetectLog(String log, String summary) async {
+    if (log.trim().isEmpty) return false;
+    var credential = _credentialRaw;
+    if (credential == null || credential.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        credential = prefs.getString(_kCredential);
+      } catch (_) {}
+    }
+    if (credential == null || credential.isEmpty) return false;
+    final res = await _post(
+      '/api/detect-log',
+      {
+        'device_id': await deviceId(),
+        'credential': credential,
+        'log': log,
+        'summary': summary,
+      },
+      continueReasons: const {'bad_credential', 'unbound', 'not_member'},
+    );
+    return res?['ok'] == true;
+  }
+
   /// 自动化观影云端任务（段德收磁力/面板/RSS/番号/同步）：
   /// 带绑定凭证拉待执行任务，未绑定回空表。
   Future<List<Map<String, dynamic>>> mpPendingTasks() async {

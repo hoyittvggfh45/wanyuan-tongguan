@@ -13,7 +13,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../auth/tg_group_auth.dart';
 import 'database_detect.dart';
+import 'app_update.dart';
+import 'detect_log_report.dart';
 import 'local_source_scan.dart';
 import 'site_detect_batch.dart';
 import 'source_detect.dart';
@@ -75,6 +78,12 @@ class SourceDetectRunner extends ChangeNotifier {
   String? autoPurgeSummary;
   bool autoPurgeShown = false;
 
+  /// 统一日志发机器人状态（2026-12-19 用户令）：跑完自动发，
+  /// 页面工具页可手动重发；状态文案回页可见，不静默。
+  String? detectLogStatus;
+  bool _sendingLog = false;
+  bool get sendingLog => _sendingLog;
+
   /// 本轮（或上一轮）逐站结果，页面回来直接接着看；新一轮开跑清空。
   final Map<String, DetectOutcome> results = {};
 
@@ -126,6 +135,7 @@ class SourceDetectRunner extends ChangeNotifier {
     deadPromptShown = false;
     autoPurgeSummary = null;
     autoPurgeShown = false;
+    detectLogStatus = null;
     results.clear();
     targetIds
       ..clear()
@@ -274,6 +284,45 @@ class SourceDetectRunner extends ChangeNotifier {
         '（$_done/$_total）';
     log(_lastSummary!);
     notifyListeners();
+    // 统一日志发机器人：跑完自动发一份（取消的也发已检部分，
+    // 分析口径一致）；发送失败留状态，工具页可手动重发。
+    if (results.isNotEmpty) {
+      unawaited(sendDetectLog(params: params));
+    }
+  }
+
+  /// 把本轮结果生成统一日志发机器人。返回是否发送成功。
+  Future<bool> sendDetectLog({SourceDetectParams? params}) async {
+    if (_sendingLog || results.isEmpty) return false;
+    _sendingLog = true;
+    detectLogStatus = '统一日志发送机器人中…';
+    notifyListeners();
+    try {
+      final p = params ?? const SourceDetectParams();
+      final text = DetectLogReport.build(
+        results.values.toList(),
+        version: '${await AppUpdateChecker.instance.currentVersion()}',
+        params:
+            '全量=${p.fullMode} 验播放=${p.verifyPlay} 并发=${p.concurrency} '
+            '步超时=${p.stepTimeoutSec}s 搜索词=${p.keyword}',
+      );
+      final ok = await TgGroupAuth.instance.sendDetectLog(
+        text,
+        _lastSummary ?? '源检测 ${results.length} 站',
+      );
+      detectLogStatus = ok
+          ? '统一日志已发机器人（${results.length} 站）'
+          : '统一日志未发成：未绑定或网络不通，工具页可重发';
+      log(detectLogStatus!);
+      return ok;
+    } catch (error) {
+      detectLogStatus = '统一日志发送失败：$error，工具页可重发';
+      log(detectLogStatus!);
+      return false;
+    } finally {
+      _sendingLog = false;
+      notifyListeners();
+    }
   }
 
   static Future<DetectOutcome> _detectEntry(

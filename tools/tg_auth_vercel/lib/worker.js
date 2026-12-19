@@ -31,6 +31,8 @@
 //   POST /api/app-checkin {device_id,credential} → app 内自动签到
 //        （打开软件自动签，验凭证+绑定对账+实时查群，走同一签到主路）
 //   POST /api/feedback {initData,text,version?} → 面板个人中心反馈
+//   POST /api/detect-log {device_id,credential,log,summary} → 源检测统一日志发机器人
+//   POST /api/detect-log-list {limit?,since?} → 管理员只读检测日志（x-feedback-admin-token）
 //   POST /api/scrape-notify {device_id,credential,items} → 网盘刮削
 //        新入库私发通知（验绑定凭证，机器人私发绑定本人）
 //   POST /api/feedback-list {initData?,limit?,since?} → 管理员只读反馈清单
@@ -4418,6 +4420,53 @@ async function appCheckin(env, fetchImpl, now, body) {
   return { ok: true, checkin: card };
 }
 
+// 源检测统一日志（2026-12-19 用户令）：壳跑完检测把统一日志
+// 发机器人，服务端落 detect:log（最近 20 份）并私发管理员
+// 分片全文，助手经 /api/detect-log-list（管理员 token）或
+// 机器人消息拿来分析哪个站域名哪步取不到。
+const DETECT_LOG_CAP = 20;
+const DETECT_LOG_MAX_CHARS = 200000;
+async function detectLogSubmit(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
+  const payload = await verifyCredential(env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  const member = await checkMember(env, tgId, fetchImpl, { cachePositive: true });
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const log = String(body.log ?? '').slice(0, DETECT_LOG_MAX_CHARS);
+  if (!log.trim()) return { ok: false, reason: 'empty' };
+  const item = { id: `${now()}-${tgId}`, tg_id: String(tgId),
+    summary: String(body.summary ?? '').slice(0, 200), log, at: now() };
+  let items = [];
+  try { items = JSON.parse(await safeGet(env, 'detect:log') || '{}').items || []; } catch (_) {}
+  items.push(item);
+  if (!await safePut(env, 'detect:log',
+      JSON.stringify({ items: items.slice(-DETECT_LOG_CAP) }))) {
+    return { ok: false, reason: 'quota_exceeded' };
+  }
+  // 私发管理员分片全文（每片 3500 字内）；发不到不影响已落库。
+  let sent = 0;
+  try {
+    const head = `🔎 源检测统一日志（TG ${tgId}）${item.summary}\n`;
+    for (let i = 0; i < log.length; i += 3500) {
+      await tgApi(env, 'sendMessage', { chat_id: FEEDBACK_ADMIN_ID,
+        text: (i === 0 ? head : '') + log.slice(i, i + 3500) }, fetchImpl);
+      sent++;
+    }
+  } catch (_) {}
+  return { ok: true, id: item.id, sent };
+}
+async function detectLogListView(env, { limit = 5, since = 0 } = {}) {
+  let items = [];
+  try { items = JSON.parse(await safeGet(env, 'detect:log') || '{}').items || []; } catch (_) {}
+  const filtered = items.filter((it) => (it.at ?? 0) > (Number(since) || 0));
+  const n = Math.max(1, Math.min(Number(limit) || 5, DETECT_LOG_CAP));
+  return { ok: true, total: items.length, items: filtered.slice(-n).reverse() };
+}
+
 async function scrapeNotify(env, fetchImpl, now, body) {
   if (!validDeviceId(body.device_id)) {
     return { ok: false, reason: 'bad_credential' };
@@ -4673,6 +4722,14 @@ async function handleRequestInner(request, env, deps = {}) {
 
   if (url.pathname === '/api/app-checkin') {
     return json(await appCheckin(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/detect-log') {
+    return json(await detectLogSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/detect-log-list' && env.FEEDBACK_ADMIN_TOKEN &&
+      request.headers.get('x-feedback-admin-token') ===
+        env.FEEDBACK_ADMIN_TOKEN) {
+    return json(await detectLogListView(env, body));
   }
   if (url.pathname === '/api/scrape-notify') {
     return json(await scrapeNotify(env, fetchImpl, now, body));

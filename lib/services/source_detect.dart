@@ -144,6 +144,7 @@ class DetectOutcome {
     required this.steps,
     this.risk,
     this.failReason = '',
+    this.domain = '',
   });
 
   final String siteId;
@@ -161,6 +162,10 @@ class DetectOutcome {
   /// 取流空 / 流不可播 / 超时未判 / 盾挡未判 / 客户端建不出等，
   /// 成功（取流验播通过）时为空串。
   final String failReason;
+
+  /// 站点域名（统一日志分析用，2026-12-19 用户令）：地址型取
+  /// address 主机，py/js 取源码首个网址主机，取不到为空。
+  final String domain;
 
   bool get counted => total > 0;
 
@@ -321,6 +326,19 @@ class SourceDetectService {
     final watch = Stopwatch()..start();
     final steps = <DetectStep>[];
     final bookType = registeredBookTypeOf(entry);
+    var domain = _hostOf(entry.address.trim());
+    if (domain == entry.address.trim() &&
+        !entry.address.trim().startsWith('http')) {
+      domain = '';
+    }
+    if (domain.isEmpty) {
+      final path = entry.extra['path']?.toString() ?? '';
+      if (path.isNotEmpty && await File(path).exists()) {
+        final m = RegExp(r'https?://[A-Za-z0-9.\-]+')
+            .firstMatch(await _readSmallText(File(path)));
+        if (m != null) domain = _hostOf(m.group(0)!);
+      }
+    }
 
     Future<DetectOutcome> finish(
       DetectState state,
@@ -343,6 +361,7 @@ class SourceDetectService {
         steps: steps,
         risk: withRisk ? await _riskOf(entry) : null,
         failReason: failReason,
+        domain: domain,
       );
     }
 
@@ -626,6 +645,31 @@ class SourceDetectService {
         return null;
       }
       itemCount = items.length;
+      // 统一日志样本（2026-12-19 用户令）：标题/封面哪步取不到
+      // 单独记步，首条样本标题+封面有无/封面域名，不计入四步。
+      if (!steps.any((s) => s.label == '标题')) {
+        final sample = playableItems.first;
+        steps.addAll([
+          DetectStep(
+            label: '标题',
+            passed: sample.title.trim().isNotEmpty,
+            detail: sample.title.trim().isEmpty
+                ? '列表首条标题空'
+                : '样本《${sample.title.trim()}》',
+            ms: watch.elapsedMilliseconds,
+            counted: false,
+          ),
+          DetectStep(
+            label: '封面',
+            passed: sample.cover.trim().isNotEmpty,
+            detail: sample.cover.trim().isEmpty
+                ? '列表首条封面空（占位）'
+                : '封面域名 ${_hostOf(sample.cover.trim())}',
+            ms: watch.elapsedMilliseconds,
+            counted: false,
+          ),
+        ]);
+      }
 
       for (final item in playableItems) {
         DramaSiteDetail detail;

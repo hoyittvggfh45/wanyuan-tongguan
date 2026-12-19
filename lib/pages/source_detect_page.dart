@@ -454,6 +454,12 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       }));
       _toast('已导出到 源检测/${file.uri.pathSegments.last}');
       _log('导出 ${file.path}');
+      // 导出检测报告自动发机器人（2026-12-19 用户令）：导出即
+      // 把统一日志发机器人分析，发送结果明示不静默。
+      final sent = await _runner.sendDetectLog();
+      if (mounted) {
+        _toast(sent ? '检测报告已自动发机器人' : '报告已导出，自动发机器人未成可重发');
+      }
     } catch (error) {
       _toast('导出失败：$error');
     }
@@ -862,7 +868,12 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       ]),
       Row(children: [
         tool('尾巴规则库', '发现新尾巴随时添加，导入时自动剥掉', Icons.label, Colors.amber.shade800, _editTailRules),
-        const Expanded(child: SizedBox()),
+        tool('日志发机器人', _runner.detectLogStatus ?? '检测结果统一日志发机器人分析', Icons.send, Colors.teal, () async {
+          if (_results.isEmpty) { _toast('还没有结果，先跑一次检测'); return; }
+          _toast('统一日志发送中…');
+          final ok = await _runner.sendDetectLog();
+          if (mounted) _toast(ok ? '统一日志已发机器人' : (_runner.detectLogStatus ?? '发送失败'));
+        }),
       ]),
       _card(child: const Text('导入的源会进入源检测的「导入」范围，跑完四步检测后，可用源才能导出。本地目录源在「本地目录」范围，失效可直接删除文件。',
           style: TextStyle(color: _muted, fontSize: 13, height: 1.5))),
