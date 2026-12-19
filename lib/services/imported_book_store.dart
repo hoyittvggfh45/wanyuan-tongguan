@@ -6,6 +6,7 @@ import 'dart:math';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:html/parser.dart' as html_parser;
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
@@ -190,9 +191,22 @@ class ImportedBookStore {
   /// 多选文件 / 扫描文件夹批量导入：取消选择返回 null；逐本导入、
   /// 一本失败不拖垮整批，同名（书名归一后）已导入的跳过不双卡。
   Future<BatchImportOutcome?> pickAndImportMany({required bool folder}) async {
-    final selected = await _picker.invokeMethod<List<dynamic>>(
-      folder ? 'pickBookFolder' : 'pickBookFiles',
-    );
+    List<dynamic>? selected;
+    try {
+      selected = await _picker.invokeMethod<List<dynamic>>(
+        folder ? 'pickBookFolder' : 'pickBookFiles',
+      );
+    } on MissingPluginException {
+      // 151 整包原生只有单选 pickBookFile，多选/扫描文件夹是补丁4
+      // 之后才落码的原生方法，热补丁带不了原生：旧基线回落单选
+      // 导入，不让用户吃一句「导入失败：请重试」。整包带上原生后
+      // 自动走多选/扫描。
+      final single = await _picker.invokeMapMethod<Object?, Object?>(
+        'pickBookFile',
+      );
+      if (single == null) return null;
+      selected = [single];
+    }
     if (selected == null) return null;
     final existingTitles = <String>{
       for (final book in await books()) book.title.trim().toLowerCase(),

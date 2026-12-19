@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:image/image.dart' as img;
 
@@ -231,6 +233,35 @@ void main() {
         contains('保存在本地'),
       );
       expect((await store.books()).map((book) => book.id), [imported.id]);
+    });
+
+    test('旧基线无多选原生方法时回落单选导入，不报导入失败', () async {
+      // 151 整包原生只有 pickBookFile；补丁4 的多选/扫描文件夹
+      // 在旧基线上回 MissingPluginException，须回落单选。
+      PlatformChannels.invoke = (channel, method, args) async {
+        if (method == 'pickBookFiles' || method == 'pickBookFolder') {
+          throw MissingPluginException('No implementation found');
+        }
+        expect(method, 'pickBookFile');
+        const text = '第一章 开始\n清晨醒来。';
+        return <String, Object?>{
+          'name': '回落书.txt',
+          'text': text,
+          'byteLength': utf8.encode(text).length,
+        };
+      };
+      addTearDown(() => PlatformChannels.invoke = null);
+      for (final folder in [false, true]) {
+        final outcome = await store.pickAndImportMany(folder: folder);
+        expect(outcome, isNotNull);
+        expect(outcome!.failures, isEmpty);
+        expect(
+          outcome.imported.length + outcome.skipped.length,
+          1,
+          reason: 'folder=$folder 应单选导入或同名跳过',
+        );
+      }
+      expect((await store.books()).single.title, '回落书');
     });
   });
 

@@ -125,7 +125,11 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       );
     } catch (e) {
       if (mounted) {
-        final message = e is FormatException ? e.message : '请重试';
+        final message = switch (e) {
+          FormatException() => e.message,
+          PlatformException() => e.message ?? '文件选择器未就绪，请重试',
+          _ => '请重试',
+        };
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('导入失败：$message')));
