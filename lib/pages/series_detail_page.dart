@@ -420,13 +420,15 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   /// 统一内嵌播放器（2026-12-19 用户令短剧也统一按照点播
   /// 那边来）：影视站与短剧详情都钉顶 FilmInlinePlayer、选
-  /// 集内嵌起播；宿主播放页打开的详情（onPlayEpisode/
-  /// onPlaySelection 在）不重复挂播放器，阅读区
-  /// （inlineVideoPlayback 关）不挂。
+  /// 集内嵌起播，海报墙背景同挂；只有宿主播放页打开的详情
+  /// （onPlayEpisode 在，点选集是关详情回宿主切集）不重复
+  /// 挂播放器，阅读区（inlineVideoPlayback 关）不挂。
+  /// onPlaySelection 不能当关门条件：真实入口
+  /// openDramaSiteItem 与短剧 feed 恒传它（全屏/整页分流
+  /// 回落），拿它关门会把点播与短剧详情的播放器和海报墙
+  /// 一起关掉、只剩黑底加底部大钮（2026-12-19 用户实报）。
   bool get _unifiedInlinePlayer =>
-      widget.inlineVideoPlayback &&
-      widget.onPlayEpisode == null &&
-      widget.onPlaySelection == null;
+      widget.inlineVideoPlayback && widget.onPlayEpisode == null;
 
   final ScrollController _scroll = ScrollController();
 
@@ -1697,8 +1699,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       child: Scaffold(
         key: const ValueKey('series-detail-page'),
         backgroundColor: Colors.transparent,
-        // 影视区改内联播放器后不再要底部大播放钮（播放器就在顶部）；
-        // 短剧保留。
+        // 点播与短剧详情顶部都有内联播放器，不再要底部大播放钮；
+        // 只有宿主播放页/阅读区详情保留。
         bottomNavigationBar: _unifiedInlinePlayer
             ? null
             : _bottomPlayBar(palette),
@@ -1708,8 +1710,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             SafeArea(
               child: Column(
                 children: [
-                  // 影视区：返回箭头在播放器顶栏里，这里不再另画顶栏；
-                  // 短剧保留原顶栏。
+                  // 返回箭头在播放器顶栏里，这里不再另画顶栏；
+                  // 无内嵌播放器的详情保留原顶栏。
                   if (!_unifiedInlinePlayer)
                     SeriesDetailTopBar(
                       onBack: () => Navigator.of(context).maybePop(),
@@ -1808,8 +1810,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 整页背景层（Stack 底层 Positioned.fill）：背景图全页面
   /// 显示（2026-12-13 用户令），原只包头区一块、选集/剧照/
   /// 推荐区黑底；改整页铺满，滚动全程背景都在。全透明口径：
-  /// 中性黑底+中性渐变罩，不带主题红。非影视区（短剧等）
-  /// 保持中性黑底。
+  /// 中性黑底+中性渐变罩，不带主题红。点播与短剧详情
+  /// 都铺海报墙；无内嵌播放器的详情保持中性黑底。
   Widget _backdrop(HomePalette palette) {
     if (!_unifiedInlinePlayer) return const ColoredBox(color: Colors.black);
     return MoyiDetailBackground(
@@ -1853,7 +1855,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     loading: !_episodesDone,
     failed: _episodesFailed,
     onRetry: () => unawaited(_loadEpisodes()),
-    // 影视区点选集格进内联播放器起播该集；短剧仍走整页播放器。
+    // 点选集格进内联播放器起播该集；无内嵌播放器走整页分流。
     onSelect: _unifiedInlinePlayer ? _playInline : _play,
     stillResolver: _episodeStillResolver,
     episodeMeta: _tmdbEpisodeMeta,
@@ -2197,14 +2199,21 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     coverUrl: ApiClient.instance.absoluteUrl(_coverText),
     episodes: _episodes,
     episodeIndex: _currentIndex,
-    contentLoader: (itemId, tab) async {
-      if (itemId.startsWith('115-offline:') && _offlinePlayUrl.isNotEmpty) {
-        return {'video_url': _offlinePlayUrl, 'headers': _offlinePlayHeaders};
-      }
-      final loader = widget.contentLoader;
-      if (loader == null) return const <String, dynamic>{};
-      return loader(itemId, tab);
-    },
+    // 无站取流口（短剧 feed 入口）传 null 走会话默认番茄
+    // 接口；包装成回空址的闭包会把默认取流挡死，播放器
+    // 挂上了也取不到流。
+    contentLoader: widget.contentLoader == null
+        ? null
+        : (itemId, tab) async {
+            if (itemId.startsWith('115-offline:') &&
+                _offlinePlayUrl.isNotEmpty) {
+              return {
+                'video_url': _offlinePlayUrl,
+                'headers': _offlinePlayHeaders,
+              };
+            }
+            return widget.contentLoader!(itemId, tab);
+          },
     playerFactory: widget.playerFactory,
     onBack: () => Navigator.of(context).maybePop(),
     onFullscreen: _openInlineFullscreen,

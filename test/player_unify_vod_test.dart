@@ -11,10 +11,13 @@ import 'dart:io';
 
 import 'package:hive_ce/hive.dart';
 
+import 'package:fqapp/models/playlet_comment.dart';
+import 'package:fqapp/pages/series_detail_page.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/series_detail/film_inline_player.dart';
 
 import 'support/controlled_player.dart';
+import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
 void main() {
@@ -98,5 +101,48 @@ void main() {
       find.byKey(const ValueKey('series-detail-bottom-play-button')),
       findsNothing,
     );
+  });
+
+  // 真实入口形状回归（2026-12-19 用户实报短剧区点播区详情页
+  // 播放器海报墙不见）：openDramaSiteItem 恒传 onPlaySelection
+  // 与 onFullscreenSelection，此前拿 onPlaySelection 关门把
+  // 播放器和海报墙一起关掉、只剩黑底加底部大钮。测试必须按
+  // 真实入口传参，不许只测无回调的构造。
+  testWidgets('真实入口传选集回调时播放器与海报墙都在', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SeriesDetailPage(
+          seriesId: 'film-1',
+          historyStore: MemoryReaderStore(),
+          title: '抽象三国第一季',
+          cover: 'https://example.invalid/poster.jpg',
+          episodes: [for (var i = 0; i < 3; i++) chapterAt(i)],
+          seriesLoader: (_) async => seriesDetailFixture(),
+          siteDetailLoader: (_) async => const FilmSiteDetail(
+            synopsis: '简介',
+            extra: {'play_from': '在线播放'},
+            stills: ['https://example.invalid/still.jpg'],
+          ),
+          commentLoader: (_) async => const PlayletCommentPage(),
+          contentLoader: (_, _) async => throw Exception('test-no-stream'),
+          shortReviewsLoader: (_) async => const [],
+          onPlaySelection: (_, _, _) {},
+          onFullscreenSelection: (_, _, _) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byType(FilmInlinePlayer), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('moyi-detail-background-image')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('series-detail-bottom-play-button')),
+      findsNothing,
+    );
+    // 番号补全的 4 秒超时定时器冲掉，不留 pending timer。
+    await tester.pump(const Duration(seconds: 5));
   });
 }
