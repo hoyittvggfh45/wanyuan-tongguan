@@ -492,6 +492,37 @@ List<String> marketStaleRowIds(
   return stale;
 }
 
+/// 源检测自动删除市场插件的整包卸载护栏（2026-12-19 用户令
+/// 「插件市场检测失效的在app里面支持插件市场删除插件/要自动
+/// 删除」）：合集/核心/工具/模块包不是单站插件，一个站失效
+/// 不许整包卸掉连累其余站与运行时，只摘死站行（调用方口径）。
+bool marketAutoPurgeWholeRefused(String pluginId) {
+  final kind = fxpKindOfPluginId(pluginId);
+  return kind == 'sitemod' ||
+      kind == 'tool' ||
+      kind == 'module' ||
+      pluginId.split('.').last == 'core';
+}
+
+/// 已装账里按登记行 pluginId 找市场 pluginId（纯函数）：
+/// py/jar 行 extra 记完整市场 pluginId，精确命中；Hope 行
+/// extra 记 manifest id（= 市场 pluginId 尾段），只对形态段
+/// hope 的已装键做尾段匹配，防同名尾段误卸别的包。
+String? marketInstalledKeyFor(Iterable<String> installedKeys, String idOrTail) {
+  final wanted = idOrTail.trim();
+  if (wanted.isEmpty) return null;
+  for (final key in installedKeys) {
+    if (key == wanted) return key;
+  }
+  if (wanted.contains('.')) return null;
+  for (final key in installedKeys) {
+    if (fxpKindOfPluginId(key) == 'hope' && key.split('.').last == wanted) {
+      return key;
+    }
+  }
+  return null;
+}
+
 class PluginMarketStore {
   PluginMarketStore._();
 
@@ -1450,7 +1481,7 @@ class PluginMarketStore {
   }
 
   /// FXPK jar 行分发：jar 载荷落盘到包目录 jars/（与模块同根
-  /// `fxp_plugins/<pluginId>/`）→ jarMd5 声明了就验 → 登记
+  /// `fxp_plugins/pluginId/`）→ jarMd5 声明了就验 → 登记
   /// jarImport 站行（运行时 JarBridge 吃本地路径，内置 jar
   /// 同口径）。失败返回 false（调用方计数跳过）。
   Future<bool> _installFxpJarRow(
@@ -1579,6 +1610,39 @@ class PluginMarketStore {
     });
   }
 
+  /// 源检测判死自动删除市场插件（2026-12-19 用户令）：只有
+  /// 登记行 pluginId 能对上已装账才走市场整包卸载（摘登记行、
+  /// 删 fxp_plugins 包目录、摘已装记录，市场不再显示已装、
+  /// 自动更新不带回）。对不上账（侧载/存量无账）回 null，
+  /// 调用方走登记行卸载兜底；合集/核心/工具/模块包整包护栏
+  /// 拒绝同样回 null，只摘死站行不连累整包。
+  Future<MarketInstallOutcome?> uninstallByPluginIdForAutoPurge(
+    String pluginIdOrTail, {
+    String name = '',
+  }) async {
+    final installed = await installedVersions();
+    final key = marketInstalledKeyFor(installed.keys, pluginIdOrTail);
+    if (key == null || marketAutoPurgeWholeRefused(key)) return null;
+    final kind = fxpKindOfPluginId(key);
+    return uninstall(
+      MarketPluginEntry(
+        pluginId: key,
+        name: name.isEmpty ? key.split('.').last : name,
+        version: installed[key] ?? '',
+        url: '',
+        // 形态由 pluginId 段投影：hope 走 Hope 仓库卸载，
+        // 其余 fxp 形态走通用支（摘行+删包目录+摘已装账）；
+        // 无形态段的是 idj 文本包，通用支同样摘账。
+        format: kind == 'hope' ? 'hope' : (kind.isEmpty ? '' : 'fxp1'),
+        sha256: '',
+        size: 0,
+        stations: 1,
+        category: '',
+        updatedAt: '',
+      ),
+    );
+  }
+
   Future<MarketInstallOutcome> _uninstallInner(MarketPluginEntry entry) async {
     if (entry.fxpKind == 'module') {
       await ActressModuleGate.setInstalled(false);
@@ -1675,6 +1739,14 @@ class PluginMarketStore {
       liveLedger.remove(entry.pluginId);
       await _writeIdLedger(_liveIdsKey, liveLedger);
     }
+    // idj 文本包卸载：本体在 idj 仓库，只摘登记行会被对账
+    // 复活，必须连本体一起卸（源检测自动删除同路）。
+    if (entry.isIdj) {
+      try {
+        await registry.idjStore.uninstall(entry.pluginId);
+        await registry.syncIdjPluginSites();
+      } catch (_) {}
+    }
     // 海阔包卸载：按账摘规则。
     final hikerLedger = await _readIdLedger(_hikerIdsKey);
     final hikerIds = hikerLedger[entry.pluginId] ?? const <String>[];
@@ -1709,7 +1781,7 @@ class PluginMarketStore {
         // 单个删失败不影响其它站点。
       }
     }
-    // jar 包的落盘载荷在包目录里（fxp_plugins/<pluginId>），
+    // jar 包的落盘载荷在包目录里（fxp_plugins/pluginId），
     // 登记摘掉后连文件一并摘净，与登记对称（py 路 removeCustom
     // 删源文件同口径）。
     try {

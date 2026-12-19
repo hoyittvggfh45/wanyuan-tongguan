@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/fxp/plugin_market_store.dart';
 import 'package:fqapp/services/source_detect.dart';
 import 'package:fqapp/services/source_purge.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -269,6 +270,116 @@ void main() {
         isFalse,
       );
       expect(isDeletableImportedPyPath('relative/a.py', roots), isFalse);
+    });
+
+    test('市场插件自动删除只动市场插件，内置/导入/盾挡不删', () async {
+      final uninstalled = <String>[];
+      SourceEntry market(String id) => entry(
+        id,
+        extra: {
+          'pluginId': 'com.fanren.plugin.py.$id',
+          'siteZone': 'plugin',
+        },
+      );
+      final result = await autoPurgeDeadMarketPlugins(
+        [
+          outcomeOf('mdead', DetectState.dead, '域名通但取流空'),
+          outcomeOf('mshield', DetectState.dead, 'HTTP 403 cloudflare'),
+          outcomeOf('mnone', DetectState.none, '超时未判'),
+          outcomeOf('builtin', DetectState.dead, '取流空'),
+          outcomeOf('imported', DetectState.dead, '取流空'),
+        ],
+        lookup: (id) => switch (id) {
+          'builtin' => entry(
+            id,
+            extra: {'sqlManaged': true, 'siteZone': 'builtin'},
+          ),
+          'imported' => entry(id),
+          _ => market(id),
+        },
+        detectOne: (e) async => outcomeOf(e.id, DetectState.dead, '取流空'),
+        uninstallOne: (e) async {
+          uninstalled.add(e.id);
+          return (action: '市场插件自动删除', detail: '包文件与已装记录已删');
+        },
+      );
+      expect(uninstalled, ['mdead']);
+      expect(result.removed.single.name, 'mdead');
+      expect(result.shieldedSkipped, 1);
+    });
+
+    test('市场插件删除方式：全站判死整包、还有活站只摘行、合集不整包', () {
+      final single = entry(
+        'a',
+        extra: {'pluginId': 'com.fanren.plugin.py.a', 'siteZone': 'plugin'},
+      );
+      expect(
+        marketAutoDeleteModeOf(
+          single,
+          siblingIds: {'a'},
+          confirmedIds: {'a'},
+        ),
+        MarketAutoDeleteMode.wholePlugin,
+      );
+      expect(
+        marketAutoDeleteModeOf(
+          single,
+          siblingIds: {'a', 'b'},
+          confirmedIds: {'a'},
+        ),
+        MarketAutoDeleteMode.rowOnly,
+      );
+      final sitemod = entry(
+        'c',
+        extra: {
+          'pluginId': 'com.fanren.plugin.sitemod.all',
+          'siteZone': 'plugin',
+        },
+      );
+      expect(
+        marketAutoDeleteModeOf(
+          sitemod,
+          siblingIds: {'c'},
+          confirmedIds: {'c'},
+        ),
+        MarketAutoDeleteMode.rowOnly,
+      );
+      expect(isMarketPluginEntry(entry('plain')), isFalse);
+      expect(
+        isMarketPluginEntry(
+          entry('sql', extra: {'sqlManaged': true, 'siteZone': 'plugin'}),
+        ),
+        isFalse,
+      );
+    });
+
+    test('已装账匹配：完整 id 精确、Hope 尾段、别的包尾段不误配', () {
+      const keys = [
+        'com.fanren.plugin.py.foo',
+        'com.fanren.plugin.hope.bar',
+      ];
+      expect(
+        marketInstalledKeyFor(keys, 'com.fanren.plugin.py.foo'),
+        'com.fanren.plugin.py.foo',
+      );
+      expect(marketInstalledKeyFor(keys, 'bar'), 'com.fanren.plugin.hope.bar');
+      expect(marketInstalledKeyFor(keys, 'foo'), isNull);
+      expect(marketInstalledKeyFor(keys, ''), isNull);
+      expect(marketAutoPurgeWholeRefused('com.fanren.plugin.tool.git'), isTrue);
+      expect(marketAutoPurgeWholeRefused('com.fanren.plugin.py.foo'), isFalse);
+    });
+
+    test('删除记录编码新在前且上限 200', () {
+      final encoded = encodeMarketAutoPurgeLog(
+        [
+          for (var i = 0; i < 250; i++) {'name': 'old$i'},
+        ],
+        [
+          {'name': 'new'},
+        ],
+      );
+      expect(encoded.startsWith('[{"name":"new"}'), isTrue);
+      expect('old'.allMatches(encoded).length, 199);
     });
 
     test('插件区 sqlManaged 行 zone 归 plugin 不连累内置', () {

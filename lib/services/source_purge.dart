@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'fxp/plugin_market_store.dart';
 import 'public_folder.dart';
 import 'source_detect.dart';
 import 'source_registry.dart';
@@ -142,6 +145,85 @@ String purgeRecycleZoneOf(SourceEntry? entry) {
   return 'import';
 }
 
+/// 市场已装插件登记行判定（2026-12-19 用户令自动删除）：
+/// 插件区行且带 pluginId 才算。站点合集 sqlManaged 行无
+/// pluginId 的不算市场单站插件，不整包动（合集护栏）。
+bool isMarketPluginEntry(SourceEntry entry) {
+  final pluginId = entry.extra['pluginId'] as String? ?? '';
+  return pluginId.isNotEmpty &&
+      siteZoneOfEntry(entry) == 'plugin' &&
+      entry.kind != SourceKind.cloudDrive;
+}
+
+enum MarketAutoDeleteMode { none, wholePlugin, rowOnly }
+
+/// 市场插件自动删除方式（纯函数，单测覆盖）：同插件全部登记
+/// 行都在本批确认判死集合里才整包删除（卸登记+删包文件+摘
+/// 已装记录）；还有同插件站未判死只摘死站行，不连累活站；
+/// 合集/核心/工具/模块包永不整包删。
+MarketAutoDeleteMode marketAutoDeleteModeOf(
+  SourceEntry entry, {
+  required Set<String> siblingIds,
+  required Set<String> confirmedIds,
+}) {
+  if (!isMarketPluginEntry(entry)) return MarketAutoDeleteMode.none;
+  final pluginId = entry.extra['pluginId'] as String;
+  if (marketAutoPurgeWholeRefused(pluginId)) {
+    return MarketAutoDeleteMode.rowOnly;
+  }
+  final siblings = siblingIds.isEmpty ? {entry.id} : siblingIds;
+  return siblings.every(confirmedIds.contains)
+      ? MarketAutoDeleteMode.wholePlugin
+      : MarketAutoDeleteMode.rowOnly;
+}
+
+/// 自动删除记录落盘键（删了哪些/原因，事后可查不静默删）。
+const String marketAutoPurgeLogKey = 'market_auto_purge_log_v1';
+
+/// 删除记录编码（纯函数）：新记录在前，上限 200 条。
+String encodeMarketAutoPurgeLog(
+  List<Map<String, String>> existing,
+  List<Map<String, String>> added,
+) {
+  final merged = [...added, ...existing];
+  return jsonEncode(merged.take(200).toList());
+}
+
+Future<void> _recordAutoPurgeLog(DetectCleanupResult result) async {
+  if (result.removed.isEmpty) return;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(marketAutoPurgeLogKey);
+    var existing = <Map<String, String>>[];
+    if (raw != null && raw.isNotEmpty) {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        existing = [
+          for (final row in decoded)
+            if (row is Map)
+              row.map((k, v) => MapEntry('$k', '$v')),
+        ];
+      }
+    }
+    final now = DateTime.now().toIso8601String();
+    await prefs.setString(
+      marketAutoPurgeLogKey,
+      encodeMarketAutoPurgeLog(existing, [
+        for (final r in result.removed)
+          {
+            'at': now,
+            'id': r.id,
+            'name': r.name,
+            'action': r.action,
+            'detail': r.detail,
+          },
+      ]),
+    );
+  } catch (_) {
+    // 记录落盘失败不挡删除结论，报告清单照常给调用方提示。
+  }
+}
+
 /// 一轮检测确认失败自动卸载/删除结果（报告列明清单计数）。
 class DetectCleanupResult {
   const DetectCleanupResult({
@@ -219,6 +301,11 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
   Future<({String action, String detail})> Function(SourceEntry entry)?
   uninstallOne,
   List<String>? allowedRoots,
+
+  /// 只自动删除插件市场已装插件（2026-12-19 用户令）：源检测
+  /// 跑完自动触发走这一口，内置/导入源仍走手动失败删除，
+  /// 不扩大自动删除范围。断网占比仍按整批结果算。
+  bool marketOnly = false,
 }) async {
   final dead = [
     for (final outcome in outcomes)
@@ -272,6 +359,7 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
     if (!seen.add(outcome.siteId)) continue;
     final entry = find(outcome.siteId, outcome.name);
     if (entry == null || entry.kind == SourceKind.cloudDrive) continue;
+    if (marketOnly && !isMarketPluginEntry(entry)) continue;
     targets.add(entry);
     reasonOf[entry.id] = outcome.failReason.isEmpty
         ? outcome.detail
@@ -303,11 +391,16 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
     );
   }
   final confirmed = [for (final site in report.deleted) site.entry];
+  final confirmedIds = {for (final entry in confirmed) entry.id};
   final removed = <({String id, String name, String action, String detail})>[];
   for (final entry in confirmed) {
     final result = uninstallOne != null
         ? await uninstallOne(entry)
-        : await _uninstallConfirmedEntry(entry, allowedRoots: allowedRoots);
+        : await _uninstallConfirmedEntry(
+            entry,
+            allowedRoots: allowedRoots,
+            confirmedIds: confirmedIds,
+          );
     removed.add((
       id: entry.id,
       name: entry.name,
@@ -315,11 +408,34 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
       detail: '${reasonOf[entry.id] ?? ''} · ${result.detail}',
     ));
   }
-  return DetectCleanupResult(
+  final result = DetectCleanupResult(
     removed: removed,
     networkAbort: false,
     shieldedSkipped: shielded,
     retestKept: targets.length - confirmed.length,
+  );
+  await _recordAutoPurgeLog(result);
+  return result;
+}
+
+/// 源检测跑完自动删除失效的市场已装插件（2026-12-19 用户令
+/// 「要自动删除」，不用再手动点失败删除）：只动市场插件，
+/// 多轮复核全失败（域名通播放不通同判死）才删，盾挡/未判/
+/// 网络异常/断网整批不删防误杀，删除清单落记录并回给调用方
+/// 提示。内置/导入/本地源不在本口自动删，仍走手动失败删除。
+Future<DetectCleanupResult> autoPurgeDeadMarketPlugins(
+  List<DetectOutcome> outcomes, {
+  SourceEntry? Function(String id)? lookup,
+  Future<DetectOutcome> Function(SourceEntry entry)? detectOne,
+  Future<({String action, String detail})> Function(SourceEntry entry)?
+  uninstallOne,
+}) {
+  return cleanupConfirmedDeadOutcomes(
+    outcomes,
+    lookup: lookup,
+    detectOne: detectOne,
+    uninstallOne: uninstallOne,
+    marketOnly: true,
   );
 }
 
@@ -327,9 +443,47 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
 Future<({String action, String detail})> _uninstallConfirmedEntry(
   SourceEntry entry, {
   List<String>? allowedRoots,
+  Set<String>? confirmedIds,
 }) async {
   final registry = SourceRegistry.instance;
   await registry.load();
+  // 市场已装插件自动删除（2026-12-19 用户令）：同插件全站
+  // 判死走市场整包卸载（摘登记+删包文件+摘已装记录，不复活）；
+  // 同插件还有活站只摘死站行。整包对不上已装账（侧载/存量）
+  // 落回下方按形态卸载并清包目录。
+  if (isMarketPluginEntry(entry)) {
+    final pluginId = entry.extra['pluginId'] as String;
+    final siblingIds = {
+      for (final row in registry.custom)
+        if (row.extra['pluginId'] == pluginId) row.id,
+    };
+    final mode = marketAutoDeleteModeOf(
+      entry,
+      siblingIds: siblingIds,
+      confirmedIds: confirmedIds ?? {entry.id},
+    );
+    if (mode == MarketAutoDeleteMode.rowOnly) {
+      await registry.removeCustomBatch([entry.id]);
+      return (
+        action: '市场插件失效站删除',
+        detail: '同插件其余站未判死，只摘本站登记与源文件，插件保留',
+      );
+    }
+    if (mode == MarketAutoDeleteMode.wholePlugin) {
+      final outcome = await PluginMarketStore.instance
+          .uninstallByPluginIdForAutoPurge(pluginId, name: entry.name);
+      if (outcome != null) {
+        // 市场卸载后登记行仍残留（对账时序）时兜底摘净。
+        if (registry.customById(entry.id) != null) {
+          await registry.uninstallSiteEntry(entry.id);
+        }
+        return (
+          action: '市场插件自动删除',
+          detail: '${outcome.message}，包文件与已装记录已删，重启不复活',
+        );
+      }
+    }
+  }
   if (entry.id.startsWith('hiker:') || entry.extra['hiker'] == true) {
     await registry.uninstallSiteEntry(entry.id);
     return (action: '海阔规则卸载', detail: '扩展区规则已删，重启不复活');
@@ -347,6 +501,7 @@ Future<({String action, String detail})> _uninstallConfirmedEntry(
     case SourceKind.idjPlugin:
     case SourceKind.wasmPlugin:
       await registry.uninstallSiteEntry(entry.id);
+      await _deleteMarketPackageDir(entry);
       return (action: '插件卸载', detail: '市场插件本体已卸，登记已摘');
     case SourceKind.pyImport:
       final roots = allowedRoots ?? await _defaultAllowedRoots();
@@ -354,8 +509,9 @@ Future<({String action, String detail})> _uninstallConfirmedEntry(
       // 摘登记记墓碑（内置/种子/站点库行不复活）；文件已按校验
       // 删完，登记摘除不再默认删文件防绕过校验。
       await registry.removeCustomBatch([entry.id], deletePyFiles: false);
+      await _deleteMarketPackageDir(entry);
       return (
-        action: '导入 py 删除',
+        action: isMarketPluginEntry(entry) ? '市场插件自动删除' : '导入 py 删除',
         detail: deletedPaths.isEmpty
             ? '登记已摘（源文件路径未过校验或已不在，未删文件）'
             : '登记已摘，源文件已删：${deletedPaths.join('、')}',
@@ -368,11 +524,28 @@ Future<({String action, String detail})> _uninstallConfirmedEntry(
           entry.extra['seedId'] != null ||
           entry.extra['sqlManaged'] == true;
       await registry.removeCustomBatch([entry.id]);
+      await _deleteMarketPackageDir(entry);
       return (
-        action: wasBuiltin ? '内置站卸载' : '导入站卸载',
+        action: wasBuiltin
+            ? '内置站卸载'
+            : (isMarketPluginEntry(entry) ? '市场插件自动删除' : '导入站卸载'),
         detail: '已摘登记记墓碑，重启/热更新不复活',
       );
   }
+}
+
+/// 市场包落盘目录兜底清理：整包卸载对不上已装账时，登记摘掉
+/// 后包目录 fxp_plugins/pluginId 一并删，不留残包。pluginId
+/// 须是完整市场 id（含点）才拼路径，尾段形态（Hope）不拼。
+Future<void> _deleteMarketPackageDir(SourceEntry entry) async {
+  if (!isMarketPluginEntry(entry)) return;
+  final pluginId = entry.extra['pluginId'] as String;
+  if (!pluginId.contains('.') || pluginId.contains('/')) return;
+  try {
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory('${support.path}/fxp_plugins/$pluginId');
+    if (await dir.exists()) await dir.delete(recursive: true);
+  } catch (_) {}
 }
 
 /// 删导入 py 源文件：登记路径本身（校验过才删）+ 手机根目录
@@ -651,7 +824,10 @@ class SourcePurgeService {
         // 插件卸本体（2026-12-18 用户令，不再只进回收站）。
         for (final entry in targets) {
           if (!toDelete.contains(entry.id)) continue;
-          await _uninstallConfirmedEntry(entry);
+          await _uninstallConfirmedEntry(
+            entry,
+            confirmedIds: toDelete.toSet(),
+          );
         }
       }
     }

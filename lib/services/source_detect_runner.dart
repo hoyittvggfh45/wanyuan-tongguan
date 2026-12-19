@@ -17,6 +17,7 @@ import 'database_detect.dart';
 import 'local_source_scan.dart';
 import 'site_detect_batch.dart';
 import 'source_detect.dart';
+import 'source_purge.dart';
 import 'source_registry.dart';
 
 /// 一轮检测的参数快照（开跑时定格，页面改参数不影响在跑这轮）。
@@ -28,6 +29,7 @@ class SourceDetectParams {
     this.keyword = '影',
     this.concurrency = 16,
     this.stepTimeoutSec = 10,
+    this.riskMode = false,
   });
 
   final bool fullMode;
@@ -36,6 +38,7 @@ class SourceDetectParams {
   final String keyword;
   final int concurrency;
   final int stepTimeoutSec;
+  final bool riskMode;
 }
 
 typedef SourceEntryDetector =
@@ -67,6 +70,10 @@ class SourceDetectRunner extends ChangeNotifier {
 
   /// 本轮失败删除提示是否已弹过（每轮一次，页面不在时回页补弹）。
   bool deadPromptShown = false;
+
+  /// 本轮自动删除失效市场插件清单（页面回页弹一次）。
+  String? autoPurgeSummary;
+  bool autoPurgeShown = false;
 
   /// 本轮（或上一轮）逐站结果，页面回来直接接着看；新一轮开跑清空。
   final Map<String, DetectOutcome> results = {};
@@ -117,6 +124,8 @@ class SourceDetectRunner extends ChangeNotifier {
     _finishedAt = null;
     _lastSummary = null;
     deadPromptShown = false;
+    autoPurgeSummary = null;
+    autoPurgeShown = false;
     results.clear();
     targetIds
       ..clear()
@@ -158,6 +167,8 @@ class SourceDetectRunner extends ChangeNotifier {
     _total = 0;
     _lastSummary = null;
     deadPromptShown = false;
+    autoPurgeSummary = null;
+    autoPurgeShown = false;
     notifyListeners();
   }
 
@@ -223,6 +234,34 @@ class SourceDetectRunner extends ChangeNotifier {
 
     final lanes = math.min(params.concurrency, math.max(1, total));
     await Future.wait([for (var i = 0; i < lanes; i++) worker()]);
+    // 市场已装插件失效自动删除（2026-12-19 用户令「要自动
+    // 删除」）：全量取流跑完自动复测判死删除，后台跑完同样
+    // 执行；快速/风险模式不验播放不自动删，盾挡/未判/网络
+    // 异常不删。清单留 autoPurgeSummary 回页弹一次。
+    if (!_cancel && params.fullMode && params.verifyPlay && !params.riskMode) {
+      _current = '自动删除失效市场插件复测中';
+      notifyListeners();
+      try {
+        final cleanup = await autoPurgeDeadMarketPlugins(
+          results.values.toList(),
+          lookup: (id) => entries.where((e) => e.id == id).firstOrNull,
+        );
+        if (cleanup.removed.isNotEmpty) {
+          for (final r in cleanup.removed) {
+            results.remove(r.id);
+            log('自动删除市场插件 ${r.name}：${r.detail}');
+          }
+          await SiteDetectResults.instance.removeRecords(cleanup.removedIds);
+          autoPurgeSummary =
+              '已自动删除失效市场插件 ${cleanup.removed.length} 个：\n'
+              '${cleanup.removed.map((r) => '· ${r.name}（${r.detail}）').join('\n')}';
+        } else if (cleanup.networkAbort) {
+          log('多数站点连接失败疑似断网，本轮不自动删除市场插件');
+        }
+      } catch (error) {
+        log('自动删除市场插件失败：$error');
+      }
+    }
     await SiteDetectResults.instance.flush();
     _running = false;
     _current = '';

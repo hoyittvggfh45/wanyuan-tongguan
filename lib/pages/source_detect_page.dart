@@ -107,6 +107,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     setState(() {});
     if (finishedNow && _runner.lastSummary != null) {
       _toast(_runner.lastSummary!);
+      _maybeShowAutoPurge();
       _maybePromptDead();
     }
   }
@@ -127,7 +128,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     } catch (_) {}
     await _loadSources(scanLocal: widget.initialTargets == null);
     // 后台跑完回页：有失败直接提示删除卸载，不留标记等用户找。
-    if (!_runner.running) _maybePromptDead();
+    if (!_runner.running) { _maybeShowAutoPurge(); _maybePromptDead(); }
     // 后台已有轮次在跑时回页只接进度，不重开一轮。
     if (widget.autoStart && mounted && !_runner.running) {
       unawaited(_start());
@@ -274,6 +275,29 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   /// 检测失败不标记、直接提示删除卸载（2026-12-19 用户令）：
   /// 每轮只提示一次，点删除走失败删除（复核判死才真卸载，
   /// 盾挡/未判不删），点保留结果留在页里可手动删。
+  void _maybeShowAutoPurge() {
+    if (!mounted || _runner.running || _runner.autoPurgeShown) return;
+    final summary = _runner.autoPurgeSummary;
+    if (summary == null) return;
+    _runner.autoPurgeShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('自动删除失效市场插件'),
+          content: SingleChildScrollView(
+              child: Text(summary, style: const TextStyle(fontSize: 13))),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c), child: const Text('知道了'))
+          ],
+        ),
+      );
+      if (mounted) await _loadSources(scanLocal: true);
+    });
+  }
+
   void _maybePromptDead() {
     if (!mounted || _runner.running || _runner.deadPromptShown) return;
     final dead = _runner.countOf(DetectState.dead);
@@ -329,6 +353,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
         keyword: _keyword,
         concurrency: _concurrency,
         stepTimeoutSec: _stepTimeoutSec,
+        riskMode: _riskMode,
       ),
     );
     if (!started) _toast('已有检测在跑，先等它跑完');
