@@ -76,6 +76,7 @@ const Duration kHeroPreviewFailAdvance = Duration(milliseconds: 800);
 /// hero 预览播放器抽象（真机走 NativePlayer 预览模式，测试注入假的）。
 abstract interface class HeroPreviewPlayer {
   int? get textureId;
+  double get displayAspectRatio;
   Future<void> create(String url, String keyHex);
   Future<void> setVolume(double volume);
   Future<void> play();
@@ -87,6 +88,8 @@ class _NativeHeroPreviewPlayer implements HeroPreviewPlayer {
   final NativePlayer _player = NativePlayer(preview: true);
   @override
   int? get textureId => _player.textureId;
+  @override
+  double get displayAspectRatio => _player.displayAspectRatio;
   @override
   Future<void> create(String url, String keyHex) => _player.create(url, keyHex);
   @override
@@ -583,7 +586,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
                             fit: BoxFit.contain,
                             child: SizedBox(
                               width: 320,
-                              height: 180,
+                              height: 320 / _player!.displayAspectRatio,
                               child: Texture(textureId: _player!.textureId!),
                             ),
                           ),

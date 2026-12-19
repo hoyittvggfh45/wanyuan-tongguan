@@ -1019,8 +1019,11 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
           if (textureId != null)
             Center(
               child: AspectRatio(
+                // 显示比例:90/270 旋转宽高互换,否则 RotatedBox 拉伸变形。
                 aspectRatio: _videoSize.width > 0 && _videoSize.height > 0
-                    ? _videoSize.width / _videoSize.height
+                    ? (_rotationTurns % 2 == 1
+                          ? _videoSize.height / _videoSize.width
+                          : _videoSize.width / _videoSize.height)
                     : 16 / 9,
                 child: RotatedBox(
                   quarterTurns: _rotationTurns,

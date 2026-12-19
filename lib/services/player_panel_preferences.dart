@@ -24,7 +24,10 @@ class PlayerPanelPreferences {
 
   /// 官方 SP 名与键同名（`d.a.b(ctx, "is_fill_screen")`）。
   static const fillScreenStore = 'is_fill_screen';
-  static const fillScreenKey = 'is_fill_screen';
+  // 2026-12-19 用户报「我有拉伸的呀」:默认改完整显示,换键作废旧存值
+  // (旧默认恒撑满,存下的 true 分不清手动选的还是默认带出的);补丁后
+  // 手动开撑满写新键、照常记忆,铺满仍是手动档。
+  static const fillScreenKey = 'is_fill_screen_contain_v2';
 
   /// 默认静音的官方初始值：`tm3/b.java` 的 `e` 静态缺省 **false（有声）**。
   ///
@@ -48,7 +51,7 @@ class PlayerPanelPreferences {
     final preferences = await SharedPreferences.getInstance();
     final saved = preferences.getBool(fillScreenKey);
     if (saved != null) return saved;
-    return true;
+    return false;
   }
 
   static Future<void> saveFillScreen(bool enabled) async {

@@ -100,22 +100,24 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('铺满默认（PlayerPanelPreferences.loadFillScreen）', () {
-    test('未存过值 → 默认铺满 true（竖屏/横屏同口径）', () async {
+    test('未存过值 → 默认完整显示 false（2026-12-19 用户报拉伸）', () async {
       SharedPreferences.setMockInitialValues({});
-      expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
+      expect(await PlayerPanelPreferences.loadFillScreen(), isFalse);
       expect(
         await PlayerPanelPreferences.loadFillScreen(portrait: false),
-        isTrue,
+        isFalse,
       );
     });
 
-    test('存过 false → 切回完整画面优先，不被默认覆盖', () async {
-      SharedPreferences.setMockInitialValues({'is_fill_screen': false});
+    test('旧键存过 true → 作废，仍完整显示', () async {
+      SharedPreferences.setMockInitialValues({'is_fill_screen': true});
       expect(await PlayerPanelPreferences.loadFillScreen(), isFalse);
     });
 
-    test('存过 true → true', () async {
-      SharedPreferences.setMockInitialValues({'is_fill_screen': true});
+    test('新键手动开撑满 → true，铺满是手动档', () async {
+      SharedPreferences.setMockInitialValues({
+        'is_fill_screen_contain_v2': true,
+      });
       expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
     });
   });

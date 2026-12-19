@@ -28,6 +28,8 @@ class FakePlayer implements HeroPreviewPlayer {
   @override
   int? get textureId => 7;
   @override
+  double get displayAspectRatio => 16 / 9;
+  @override
   Future<void> create(String url, String keyHex) async {}
   @override
   Future<void> setVolume(double v) async => volume = v;

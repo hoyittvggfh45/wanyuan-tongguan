@@ -403,7 +403,7 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
           clipBehavior: Clip.hardEdge,
           child: SizedBox(
             width: 160,
-            height: 90,
+            height: 160 / _player!.displayAspectRatio,
             child: Texture(textureId: textureId),
           ),
         ),

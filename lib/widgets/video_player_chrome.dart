@@ -655,10 +655,15 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       ((widget.player?.playWhenReady ?? false) &&
           !(widget.player?.completed ?? false));
 
-  Size get _videoSize => Size(
-    (widget.player?.videoWidth ?? 0).toDouble(),
-    (widget.player?.videoHeight ?? 0).toDouble(),
-  );
+  // 显示尺寸:90/270 旋转元数据时宽高互换。布局矩形按编码尺寸排、
+  // 再 RotatedBox 旋转,会把画面塞回编码矩形拉伸变形(用户报拉伸)。
+  Size get _videoSize {
+    final width = (widget.player?.videoWidth ?? 0).toDouble();
+    final height = (widget.player?.videoHeight ?? 0).toDouble();
+    final swapped =
+        ((widget.player?.videoRotationCorrection ?? 0) ~/ 90) % 2 == 1;
+    return swapped ? Size(height, width) : Size(width, height);
+  }
 
   /// 全屏请求的方向：feed 的「横屏钮」进来（[openFullScreen]）一律横屏；
   /// 其余按片源宽高比，竖版片源铺满竖屏。

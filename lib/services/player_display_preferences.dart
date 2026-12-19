@@ -25,7 +25,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class PlayerDisplayPreferences {
   const PlayerDisplayPreferences._();
 
-  static const displayModeKey = 'player_display_mode';
+  // 与 is_fill_screen_contain_v2 同批换键:旧 zoom 存值作废,默认完整画面。
+  static const displayModeKey = 'player_display_mode_contain_v2';
   static const rotationKey = 'player_video_rotation';
 
   /// 没存过档位时返回 null，调用方按现有「画面撑满」开关推导。

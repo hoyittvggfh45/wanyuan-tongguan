@@ -506,7 +506,7 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
                           clipBehavior: Clip.hardEdge,
                           child: SizedBox(
                             width: 160,
-                            height: 90,
+                            height: 160 / player!.displayAspectRatio,
                             child: Texture(textureId: textureId),
                           ),
                         ),

@@ -4949,7 +4949,14 @@ class _InlineVideoLayer extends StatelessWidget {
               // The decoder's own size, so a landscape drama keeps its aspect
               // instead of being squeezed into the 9:16 fallback. `calculate`
               // uses that fallback while the size is still unknown (0×0).
-              videoSize: playback.videoSize.value,
+              // 显示尺寸:旋转片源宽高互换,否则布局矩形与 RotatedBox
+              // 叠加把画面拉伸变形。
+              videoSize: playback.rotation.value % 2 == 1
+                  ? Size(
+                      playback.videoSize.value.height,
+                      playback.videoSize.value.width,
+                    )
+                  : playback.videoSize.value,
               panelFraction: 0,
               fullScreen: true,
               // Official display mode for a feed card: fill the frame unless

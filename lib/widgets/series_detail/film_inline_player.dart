@@ -816,10 +816,13 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
 
   Widget _videoTexture(int textureId) {
     final size = _session.videoSize.value;
-    final aspect = size.width > 0 && size.height > 0
-        ? size.width / size.height
-        : 16 / 9;
     final turns = _session.rotation.value;
+    // 显示比例:90/270 旋转时宽高互换,与直播 displayAspectRatio 同口径;
+    // 用编码比例排盒再 RotatedBox 会把竖画面拉回横盒变形(用户报拉伸)。
+    final swapped = turns % 2 == 1;
+    final aspect = size.width > 0 && size.height > 0
+        ? (swapped ? size.height / size.width : size.width / size.height)
+        : 16 / 9;
     return Center(
       child: AspectRatio(
         aspectRatio: aspect,

@@ -170,7 +170,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
 
   /// 画面模式（铺满批）：与 EXO 面同一份落盘状态（loadMode＋
   /// loadFillScreen 推导，见 _bootstrap），默认等比铺满。
-  PlayerDisplayMode _displayMode = PlayerDisplayMode.zoom;
+  PlayerDisplayMode _displayMode = PlayerDisplayMode.fit;
 
   /// 画质增强（VodPlus 融合批）：Anime4K 着色器档位，落盘记忆、
   /// 改档即时写 libmpv 的 glsl-shaders 属性；默认关。
