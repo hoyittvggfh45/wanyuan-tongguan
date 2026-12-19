@@ -23,6 +23,7 @@ import 'site_health_tracking_client.dart';
 import 'site_identity.dart';
 import 'import_failure_record.dart';
 import 'builtin_core_mode.dart';
+import 'builtin_dr3_sanzhanheyi.dart';
 import 'builtin_site_modules.dart';
 import 'site_library.dart';
 import 'sql_text_stream.dart' show importFailureZh;
@@ -760,6 +761,11 @@ class SourceRegistry {
         await _persist();
       }
     }
+    // 三站合一短剧 dr3 源内置（2026-12-19 用户令）：源码内嵌
+    // 本体、启动落盘登记进内置区，不导入短剧区也有这个站。
+    try {
+      await _ensureBuiltinDr3Sanzhanheyi();
+    } catch (_) {}
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
@@ -778,6 +784,90 @@ class SourceRegistry {
     // 网盘当站：启动加载后按登录状态刷新内存站表（登录/退出后
     // 由登录界面另行调用 refresh）。fail-soft 在 refresh 内部。
     unawaited(CloudDriveStations.refresh());
+  }
+
+  /// 三站合一短剧 dr3 源内置播种：源码内嵌 Dart 本体（热补丁
+  /// 换 libapp 即到手机），启动落盘 imported_js/ 并登记一条
+  /// 内置区 jsImport 行（jsForm=dr3、站名带「短剧」进短剧区、
+  /// isAdult 认 18 门控）。常驻口径同核心短剧：不可卸载、源
+  /// 检测判死不删（residentCoreSiteIds 同 id）。用户此前手动
+  /// 导入的同一份源（内容逐字相同）摘行去重，不留两个同站；
+  /// 改过的副本内容不同、不动。源码更新后落盘文件按内容对账
+  /// 重写，登记行就地刷新。
+  Future<void> _ensureBuiltinDr3Sanzhanheyi() async {
+    final source = builtinDr3SanzhanheyiSource();
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_js');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final file = File('${dir.path}/$builtinDr3SanzhanheyiId.js');
+    var fileChanged = true;
+    try {
+      fileChanged = !await file.exists() || await file.readAsString() != source;
+    } catch (_) {}
+    if (fileChanged) await file.writeAsString(source);
+    final entry = SourceEntry(
+      id: builtinDr3SanzhanheyiId,
+      name: builtinDr3SanzhanheyiName,
+      kind: SourceKind.jsImport,
+      address: '$builtinDr3SanzhanheyiId.js',
+      detail: 'dr3 JS 源 · 内置',
+      extra: {
+        'path': file.path,
+        'contentType': ContentType.video.key,
+        'jsForm': JsSpiderForm.dr3.name,
+        'siteKey': '',
+        'builtin': true,
+        'siteZone': 'builtin',
+        'isAdult': true,
+        'shortDrama': true,
+      },
+    );
+    var changed = fileChanged;
+    final next = <SourceEntry>[];
+    var placed = false;
+    for (final row in _custom) {
+      if (row.id == builtinDr3SanzhanheyiId) {
+        next.add(entry);
+        placed = true;
+        if (row.name != entry.name ||
+            row.detail != entry.detail ||
+            row.extra['path'] != file.path ||
+            row.extra['jsForm'] != JsSpiderForm.dr3.name ||
+            row.extra['siteZone'] != 'builtin') {
+          changed = true;
+        }
+        continue;
+      }
+      // 手动导入的同一份源去重：内容逐字相同才摘行，文件留盘。
+      if (row.kind == SourceKind.jsImport &&
+          row.name == builtinDr3SanzhanheyiName) {
+        final path = row.extra['path'] as String? ?? '';
+        var same = false;
+        try {
+          same =
+              path.isNotEmpty &&
+              path != file.path &&
+              await File(path).readAsString() == source;
+        } catch (_) {}
+        if (same) {
+          changed = true;
+          continue;
+        }
+      }
+      next.add(row);
+    }
+    if (!placed) {
+      next.add(entry);
+      changed = true;
+    }
+    _custom = next;
+    // 旧墓碑/禁用残留清账：常驻站不许被历史删除状态挡住。
+    if (_deletedBuiltin.remove(builtinDr3SanzhanheyiId) ||
+        _deletedSeeds.remove(builtinDr3SanzhanheyiId) ||
+        _disabledBuiltin.remove(builtinDr3SanzhanheyiId)) {
+      changed = true;
+    }
+    if (changed) await _persist();
   }
 
   /// 2026-12-06 用户令：tdtg（TG短剧）整套下线。
@@ -2951,6 +3041,8 @@ class SourceRegistry {
   }
 
   Future<void> removeCustom(String id) async {
+    // 常驻内置站（核心短剧+三站合一）长按删也摘不掉。
+    if (BuiltinSiteModules.isResidentCoreSite(id)) return;
     await load();
     final removed = customById(id);
     _custom = [
@@ -3001,7 +3093,8 @@ class SourceRegistry {
   }) async {
     final targets = {
       for (final id in ids)
-        if (id.isNotEmpty) id,
+        // 常驻内置站批量删也摘不掉（同 removeCustom 口径）。
+        if (id.isNotEmpty && !BuiltinSiteModules.isResidentCoreSite(id)) id,
     };
     if (targets.isEmpty) return 0;
     await load();

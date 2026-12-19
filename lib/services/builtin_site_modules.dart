@@ -165,10 +165,12 @@ class BuiltinSiteModules {
     'original',
     'hongguo',
     'hgtvmirror',
+    // 三站合一短剧 dr3 内置源（源码内嵌本体、登记行播种，
+    // 不是模块文件站）：同常驻口径不可卸载、检测判死不删。
+    'builtin_dr3_sanzhanheyi',
   };
 
-  static bool isResidentCoreSite(String id) =>
-      residentCoreSiteIds.contains(id);
+  static bool isResidentCoreSite(String id) => residentCoreSiteIds.contains(id);
 
   /// 上次见过的随包模块 id 集（JSON 列表）：与本次随包清单 diff，
   /// 新出现的 id 才是「升级新增站」，自动播种；不在新集里又没
