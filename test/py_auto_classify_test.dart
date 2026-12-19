@@ -74,41 +74,45 @@ void main() {
     expect(detectPyContentType('class Spider:\n    pass\n'), isNull);
   });
 
+  test('py 书源分类扩充：显式标记不被音频字面量顶掉、无标记靠分类词', () {
+    // novel:// + 朗读 .mp3 字面量：旧口径判 mixed 进不了阅读区。
+    expect(
+      detectPyContentType('$_novelPy\n# tts http://x/a.mp3\n'),
+      ContentType.novel,
+    );
+    expect(
+      detectPyContentType('$_comicPy\n# bgm http://x/a.mp3\n'),
+      ContentType.comic,
+    );
+    // 没写 novel:// 的 py 书源：正文裸文本回 player、分类是小说。
+    expect(
+      detectPyContentType(
+        'class Spider:\n    def homeContent(self, filter):\n'
+        '        return {"class": [{"type_name": "玄幻小说"}]}\n',
+      ),
+      ContentType.novel,
+    );
+    expect(detectPyContentType('type_name = "有声小说"'), ContentType.audio);
+    expect(detectPyContentType('type_name = "漫画"'), ContentType.comic);
+    // 影视蜘蛛带视频字面量不被小说词误判。
+    expect(detectPyContentType('小说改编 http://x/v.m3u8'), isNull);
+  });
+
   test('py 自动分类：大写视频扩展名同样认作视频', () {
     expect(detectPyContentType('url = "http://x/V.M3U8"'), isNull);
   });
 
   test('影视列表：小说、漫画、听书 py 不列，视频与综合列', () {
     final entries = [
-      _entry(
-        id: 'py:novel',
-        name: '小说站',
-        extra: {'contentType': 'novel'},
-      ),
-      _entry(
-        id: 'py:comic',
-        name: '漫画站',
-        extra: {'contentType': 'comic'},
-      ),
-      _entry(
-        id: 'py:audio',
-        name: '听书站',
-        extra: {'contentType': 'audio'},
-      ),
-      _entry(
-        id: 'py:mixed',
-        name: '综合站',
-        extra: {'contentType': 'mixed'},
-      ),
-      _entry(
-        id: 'py:video',
-        name: '视频站',
-        extra: {'contentType': 'video'},
-      ),
+      _entry(id: 'py:novel', name: '小说站', extra: {'contentType': 'novel'}),
+      _entry(id: 'py:comic', name: '漫画站', extra: {'contentType': 'comic'}),
+      _entry(id: 'py:audio', name: '听书站', extra: {'contentType': 'audio'}),
+      _entry(id: 'py:mixed', name: '综合站', extra: {'contentType': 'mixed'}),
+      _entry(id: 'py:video', name: '视频站', extra: {'contentType': 'video'}),
     ];
-    expect(
-      videoPagePlayableSites(entries).map((e) => e.id),
-      ['py:mixed', 'py:video'],
-    );
+    expect(videoPagePlayableSites(entries).map((e) => e.id), [
+      'py:mixed',
+      'py:video',
+    ]);
   });
 }

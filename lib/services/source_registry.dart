@@ -140,10 +140,22 @@ ContentType contentTypeForLegadoSource(LegadoSource source) {
   }
 }
 
+/// py 内容自动分类的判据版本：判据扩充时递增，存量 mixed py
+/// 靠它在启动时按新判据复检一次（旧口径 typeDetected=true 就
+/// 永不复检，判据修了也救不回已导入的 py 书源）。
+const int pyTypeDetectVersion = 2;
+
 /// py 蜘蛛内容自动分类：只看源码里的取流标记，显式选型优先。
 /// 调用方只在 contentType == mixed（未指定）时用它：
-/// novel:// 独占 → 小说；pics:// 独占 → 漫画；纯音频标记 → 听书；
-/// 带视频标记、多种标记混用、无标记 → null（保持 mixed）。
+/// novel:// → 小说；pics:// → 漫画；纯音频标记 → 听书；
+/// 带视频标记、小说漫画双标记混用、无标记 → null（保持 mixed）。
+/// 2026-12-20 py 书源核查扩充（用户问「阅读这边支持py书源吧」）：
+/// 一是 novel/pics 显式标记不再被源码里顺带出现的音频扩展名
+/// （朗读/TTS/注释里的 .mp3）顶掉——显式阅读标记比音频字面量
+/// 可靠；二是没写 novel:// 的 py 书源（正文裸文本回 player、
+/// 章节地址回 detail）靠分类/线路词认：听书/有声、漫画/图集、
+/// 小说/书城/阅读线路，且无视频标记才认，影视蜘蛛带 .m3u8
+/// 字面量不会被「小说改编」之类词误判进阅读区。
 /// 混站（视频+小说同蜘蛛、视频地址走接口无字面量）可能误判为小说，
 /// 此时用站源管理的改类型手动纠正一次即可（显式选型不再被覆盖）。
 ContentType? detectPyContentType(String source) {
@@ -167,32 +179,70 @@ ContentType? detectPyContentType(String source) {
       lower.contains('audio_url') ||
       lower.contains('audiourl') ||
       lower.contains('audio/mpeg');
-  if (hasNovel && !hasPics && !hasVideo && !hasAudio) {
+  if (hasNovel && !hasPics && !hasVideo) {
     return ContentType.novel;
   }
-  if (hasPics && !hasNovel && !hasVideo && !hasAudio) {
+  if (hasPics && !hasNovel && !hasVideo) {
     return ContentType.comic;
   }
-  if (hasAudio && !hasNovel && !hasPics && !hasVideo) {
+  if (hasVideo || (hasNovel && hasPics)) return null;
+  if (hasAudio) {
     return ContentType.audio;
+  }
+  // 无显式取流标记的 py 书源：按站内分类/线路词认（顺序听书
+  // 先于小说，「有声小说」是听书不是小说）。
+  if (source.contains('听书') ||
+      source.contains('有声小说') ||
+      source.contains('有声书')) {
+    return ContentType.audio;
+  }
+  if (source.contains('漫画') || source.contains('图集')) {
+    return ContentType.comic;
+  }
+  if (source.contains('小说') ||
+      source.contains('书城') ||
+      source.contains('书源') ||
+      RegExp(
+        r'''vod_play_from["']?\s*[:=][^\n]{0,40}(阅读|章节|正文)''',
+      ).hasMatch(source)) {
+    return ContentType.novel;
   }
   return null;
 }
 
-/// 书源导入输入的判定：阅读（Legado）导入框同款三态——JSON 对象/数组
+/// 书源导入输入的判定：阅读（Legado）导入框同款——JSON 对象/数组
 /// 直接导入，http(s) 链接走远程拉取，其他内容不认（不硬猜、不发请求）。
-enum BookSourceImportKind { remote, json, invalid }
+/// 2026-12-20 扩 py 书源（用户问「阅读这边支持py书源吧」）：此前
+/// 书源导入框只认 JSON，py 书源只能绕道通用站源导入、分类判不出
+/// 还进不了阅读区。现 py 源码（class Spider + CatVod 方法）与
+/// .py 远程地址同走书源导入，导入后按 detectPyContentType 归
+/// 小说/漫画/听书，判不出按小说兜底（用户从书源入口导的）。
+enum BookSourceImportKind { remote, json, py, remotePy, invalid }
+
+/// 一段文本是不是 py 蜘蛛源码：class Spider 且带 CatVod 协议
+/// 方法（home/category/detail/search/player 任一 Content）。
+bool looksLikePySpiderSource(String input) {
+  final text = input.trim();
+  if (!RegExp(r'class\s+Spider\b').hasMatch(text)) return false;
+  return RegExp(
+    r'def\s+(homeContent|categoryContent|detailContent|searchContent|playerContent)\s*\(',
+  ).hasMatch(text);
+}
 
 BookSourceImportKind classifyBookSourceInput(String input) {
   final text = input.trim();
   if (text.isEmpty) return BookSourceImportKind.invalid;
   final lower = text.toLowerCase();
   if (lower.startsWith('http://') || lower.startsWith('https://')) {
-    return BookSourceImportKind.remote;
+    final path = lower.split('?').first.split('#').first;
+    return path.endsWith('.py')
+        ? BookSourceImportKind.remotePy
+        : BookSourceImportKind.remote;
   }
   if (text.startsWith('{') || text.startsWith('[')) {
     return BookSourceImportKind.json;
   }
+  if (looksLikePySpiderSource(text)) return BookSourceImportKind.py;
   return BookSourceImportKind.invalid;
 }
 
@@ -906,10 +956,12 @@ class SourceRegistry {
     await removeCustomBatch(ids);
   }
 
-  /// 存量 mixed py 站的一次性自动分类：读已导入文件跑检测，
-  /// 命中小说/漫画/听书就改类型并持久化；未命中也打标记，
-  /// 避免每次启动重复读文件。文件读不到时不动、不打标记，
-  /// 下次启动再试。整体 fail-soft，绝不打断 load。
+  /// 存量 mixed py 站的自动分类：读已导入文件跑检测，
+  /// 命中小说/漫画/听书就改类型并持久化；未命中也打版本标记，
+  /// 避免每次启动重复读文件。判据版本递增后旧标记失效、复检
+  /// 一次（py 书源判据扩充后存量 mixed 书源靠这条进阅读区）。
+  /// 文件读不到时不动、不打标记，下次启动再试。
+  /// 整体 fail-soft，绝不打断 load。
   Future<void> _autoClassifyMixedPy() async {
     try {
       var touched = false;
@@ -918,7 +970,7 @@ class SourceRegistry {
       for (final entry in _custom) {
         if (entry.kind != SourceKind.pyImport ||
             entry.contentType != ContentType.mixed ||
-            entry.extra['typeDetected'] == true) {
+            entry.extra['typeDetectVersion'] == pyTypeDetectVersion) {
           next.add(entry);
           continue;
         }
@@ -935,7 +987,8 @@ class SourceRegistry {
         }
         final detected = detectPyContentType(text);
         final extra = Map<String, dynamic>.from(entry.extra)
-          ..['typeDetected'] = true;
+          ..['typeDetected'] = true
+          ..['typeDetectVersion'] = pyTypeDetectVersion;
         if (detected != null) {
           extra['contentType'] = detected.key;
           typeChanged = true;
@@ -1938,6 +1991,8 @@ class SourceRegistry {
         'ext': '',
         'contentType': effectiveType.key,
         if (contentType == ContentType.mixed) 'typeDetected': true,
+        if (contentType == ContentType.mixed)
+          'typeDetectVersion': pyTypeDetectVersion,
         if (oneClick) 'oneClick': true,
         'downloadPath': ?downloadPath,
         'contentHash': sha256.convert(utf8.encode(text)).toString(),
@@ -2139,6 +2194,7 @@ class SourceRegistry {
             'ext': '',
             'contentType': (detectPyContentType(text) ?? ContentType.mixed).key,
             'typeDetected': true,
+            'typeDetectVersion': pyTypeDetectVersion,
             'contentHash': hashes[i],
           },
         );
@@ -2264,6 +2320,7 @@ class SourceRegistry {
         extra['contentType'] = detected.key;
       }
       extra['typeDetected'] = true;
+      extra['typeDetectVersion'] = pyTypeDetectVersion;
     }
     if (downloadPath != null) {
       extra['downloadPath'] = downloadPath;
@@ -2560,6 +2617,61 @@ class SourceRegistry {
     }
     return addLegadoImport(
       utf8.decode(response.bodyBytes, allowMalformed: true),
+    );
+  }
+
+  /// py 书源导入（2026-12-20 用户问「阅读这边支持py书源吧」）：
+  /// 与 JSON 书源同一入口。类型先按源码标记判（小说/漫画/听书），
+  /// 判不出按小说兜底——用户从书源入口导的，不该落 mixed 进
+  /// 影视区、阅读区又看不见。站名缺省从源码里找 name/title
+  /// 字面量，再缺省「py书源」。
+  Future<SourceEntry> addPyBookImport(
+    String source, {
+    String name = '',
+    String? fileBaseName,
+  }) async {
+    final text = source.trim();
+    if (!looksLikePySpiderSource(text)) {
+      throw StateError('不是 py 书源源码（缺 class Spider 或协议方法）');
+    }
+    var siteName = name.trim();
+    if (siteName.isEmpty) {
+      final match = RegExp(
+        r'''(?:name|title|siteName|bookSourceName)\s*=\s*["']([^"'\n]{1,40})["']''',
+      ).firstMatch(text);
+      siteName = match?.group(1)?.trim() ?? '';
+    }
+    if (siteName.isEmpty) siteName = 'py书源';
+    return addPyImport(
+      siteName,
+      text,
+      contentType: detectPyContentType(text) ?? ContentType.novel,
+      fileBaseName: fileBaseName,
+    );
+  }
+
+  /// 远程 .py 书源：拉源码后走 [addPyBookImport] 同口径登记。
+  Future<SourceEntry> addPyBookRemote(String url) async {
+    final trimmed = url.trim();
+    if (!trimmed.toLowerCase().startsWith('http')) {
+      throw StateError('远程 py 书源地址需要以 http 开头');
+    }
+    final response = await http
+        .get(Uri.parse(trimmed))
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw StateError('HTTP ${response.statusCode}');
+    }
+    final base = Uri.parse(trimmed).pathSegments.isEmpty
+        ? ''
+        : Uri.parse(trimmed).pathSegments.last.replaceAll(
+            RegExp(r'\.py$', caseSensitive: false),
+            '',
+          );
+    return addPyBookImport(
+      utf8.decode(response.bodyBytes, allowMalformed: true),
+      name: base,
+      fileBaseName: base.isEmpty ? null : base,
     );
   }
 
@@ -3169,8 +3281,13 @@ class SourceRegistry {
             address: entry.address,
             detail: entry.detail,
             enabled: entry.enabled,
-            extra: {...entry.extra, 'contentType': type.key}
-              ..remove('typeDetected'),
+            // 手动改类型是显式选型：打当前判据版本戳，存量复检
+            // 不许把用户手动纠正的类型又改回去。
+            extra: {
+              ...entry.extra,
+              'contentType': type.key,
+              'typeDetectVersion': pyTypeDetectVersion,
+            }..remove('typeDetected'),
           )
         else
           entry,

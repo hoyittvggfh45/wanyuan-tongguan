@@ -31,11 +31,7 @@ void main() {
     expect(page.items.length, 1);
     expect(page.items.first.remark, '全10集');
     expect(page.hasMore, true);
-    final last = parseTvboxCatalog({
-      'page': 3,
-      'pagecount': 3,
-      'list': [],
-    });
+    final last = parseTvboxCatalog({'page': 3, 'pagecount': 3, 'list': []});
     expect(last.hasMore, false);
     // pagecount=0（AV研究院 py 源）：总页数未知，有货可翻、空页停。
     final unknown = parseTvboxCatalog({
@@ -58,8 +54,7 @@ void main() {
           'vod_name': '剧一',
           'vod_pic': 'https://x/p.jpg',
           'vod_play_from': '线路A\$\$\$线路B',
-          'vod_play_url':
-              '第1集\$id1#第2集\$id2\$\$\$第1集\$id3',
+          'vod_play_url': '第1集\$id1#第2集\$id2\$\$\$第1集\$id3',
         },
       ],
     });
@@ -100,9 +95,44 @@ void main() {
     expect(detail.extra.containsKey('vod_id'), isFalse);
   });
 
+  test('py 书源详情：正文载荷里的分隔符不拆集不拆线路', () {
+    final payload1 = r'{"title":"第一章","content":"正文#一$$$段 \"引号#\""}';
+    final payload2 = '{"title":"第二章","content":"正文二"}';
+    final detail = parseTvboxDetail({
+      'list': [
+        {
+          'vod_id': 'b1',
+          'vod_name': '书一',
+          'vod_play_from': '阅读',
+          'vod_play_url': '第一章\$novel://$payload1#第二章\$novel://$payload2',
+        },
+      ],
+    });
+    expect(detail.episodes.length, 2);
+    expect(detail.episodes.first.title, '第一章');
+    expect(detail.episodes.first.videoId, contains(payload1));
+    expect(detail.episodes.last.title, '第二章');
+  });
+
+  test('py 书源取流：parse=1 的 novel/pics 载荷不判死', () {
+    expect(
+      parseTvboxPlay({
+        'parse': 1,
+        'url': 'novel://{"title":"第一章","content":"正文"}',
+      }).url,
+      startsWith('novel://'),
+    );
+    expect(
+      parseTvboxPlay({'parse': 1, 'url': 'pics://https://x/1.jpg'}).url,
+      startsWith('pics://'),
+    );
+  });
+
   test('TVBox 取流：直链放行，需壳解析与空地址抛错', () {
-    expect(parseTvboxPlay({'url': 'https://x/play.m3u8'}).url,
-        'https://x/play.m3u8');
+    expect(
+      parseTvboxPlay({'url': 'https://x/play.m3u8'}).url,
+      'https://x/play.m3u8',
+    );
     expect(
       () => parseTvboxPlay({'parse': '1', 'url': 'https://x/sniff'}),
       throwsStateError,

@@ -170,6 +170,61 @@ String _detailExtraText(Object? value) {
   return text == 'null' ? '' : text;
 }
 
+/// 按分隔符拆 vod_play_from / vod_play_url，但不拆 novel://
+/// 正文载荷内部的分隔符：py 书源把整章正文 JSON 直接塞进
+/// 选集地址（`第1章$novel://{"title":…,"content":"…#…$$$…"}`），
+/// 正文里的 # 与 $$$ 是正文不是选集/线路分隔，旧口径一律
+/// split 会把一章截成几段假集、正文解不开。扫描时遇
+/// novel://{ 按 JSON 大括号配平（认字符串与转义）整段跳过。
+List<String> splitPlayFieldOutsideNovelPayload(String value, String separator) {
+  final parts = <String>[];
+  var start = 0;
+  var i = 0;
+  while (i < value.length) {
+    if (value.startsWith('novel://{', i)) {
+      var depth = 0;
+      var inString = false;
+      var escaped = false;
+      var j = i + 'novel://'.length;
+      for (; j < value.length; j++) {
+        final ch = value[j];
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch == r'\') {
+            escaped = true;
+          } else if (ch == '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch == '"') {
+          inString = true;
+        } else if (ch == '{') {
+          depth++;
+        } else if (ch == '}') {
+          depth--;
+          if (depth == 0) {
+            j++;
+            break;
+          }
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (value.startsWith(separator, i)) {
+      parts.add(value.substring(start, i));
+      i += separator.length;
+      start = i;
+      continue;
+    }
+    i++;
+  }
+  parts.add(value.substring(start));
+  return parts;
+}
+
 DramaSiteDetail parseTvboxDetail(Map<String, dynamic> json) {
   final rows = _rows(json['list']);
   if (rows.isEmpty) {
@@ -179,14 +234,20 @@ DramaSiteDetail parseTvboxDetail(Map<String, dynamic> json) {
   final vodId = _text(row['vod_id']);
   final title = _text(row['vod_name']);
   final pic = dramaCoverOf(row);
-  final flags = _text(row['vod_play_from']).split('\$\$\$');
-  final groups = _text(row['vod_play_url']).split('\$\$\$');
+  final flags = splitPlayFieldOutsideNovelPayload(
+    _text(row['vod_play_from']),
+    '\$\$\$',
+  );
+  final groups = splitPlayFieldOutsideNovelPayload(
+    _text(row['vod_play_url']),
+    '\$\$\$',
+  );
   final episodes = <DramaSiteEpisode>[];
   for (var g = 0; g < groups.length; g++) {
     final group = groups[g].trim();
     if (group.isEmpty) continue;
     final flag = g < flags.length ? flags[g].trim() : '';
-    for (final part in group.split('#')) {
+    for (final part in splitPlayFieldOutsideNovelPayload(group, '#')) {
       final trimmed = part.trim();
       if (trimmed.isEmpty) continue;
       final dollar = trimmed.indexOf('\$');
@@ -475,6 +536,10 @@ DramaPlaySource parseTvboxPlay(Map<String, dynamic> json) {
 bool _looksDirectPlayUrl(String url) {
   final lower = url.trim().toLowerCase();
   if (lower.startsWith('proxy://') ||
+      // py 书源/漫画源的阅读载荷本身就是产物，parse 恒写 1
+      // 也不能判死走嗅探（嗅探只会把正文/图集当网页丢掉）。
+      lower.startsWith('novel://') ||
+      lower.startsWith('pics://') ||
       lower.startsWith('magnet:') ||
       lower.startsWith('ed2k://') ||
       lower.startsWith('thunder://') ||
@@ -712,8 +777,7 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   /// dr3 形态按源码再认一遍：补丁前导入的 dr3 源登记表里存的
   /// 是 unknown/classic，不按源码识别就得让用户删了重导。
-  bool get _dr3Form =>
-      form == JsSpiderForm.dr3 || isDr3SpiderScript(script);
+  bool get _dr3Form => form == JsSpiderForm.dr3 || isDr3SpiderScript(script);
 
   Future<Map<String, dynamic>> _dr3(
     String operation, {

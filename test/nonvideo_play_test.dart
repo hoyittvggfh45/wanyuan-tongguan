@@ -3,7 +3,10 @@ import 'package:fqapp/services/nonvideo_play.dart';
 
 void main() {
   test('播放地址分类：小说、图片、音频、视频', () {
-    expect(classifyPlayUrl('novel://{"title":"t","content":"c"}'), PlayUrlKind.novel);
+    expect(
+      classifyPlayUrl('novel://{"title":"t","content":"c"}'),
+      PlayUrlKind.novel,
+    );
     expect(classifyPlayUrl('pics://a.jpg&&b.jpg'), PlayUrlKind.pics);
     expect(classifyPlayUrl('https://x.com/a.mp3'), PlayUrlKind.audio);
     expect(classifyPlayUrl('https://x.com/a.m4a?token=1'), PlayUrlKind.audio);
@@ -16,14 +19,28 @@ void main() {
     expect(payload.title, '第一章');
     expect(payload.content, '正文');
     expect(() => parseNovelPayload('novel://not-json'), throwsA(anything));
+    // py 书源形态：URL 编码 JSON、content 段落数组、纯文本正文。
+    final encoded = parseNovelPayload(
+      'novel://${Uri.encodeComponent('{"title":"第一章","content":"正文"}')}',
+    );
+    expect(encoded.content, '正文');
+    final listed = parseNovelPayload(
+      'novel://{"title":"第一章","content":["第一段","第二段"]}',
+    );
+    expect(listed.content, '第一段\n第二段');
+    final plain = parseNovelPayload('novel://第一章 正文从这里开始，继续往下读。');
+    expect(plain.content, contains('正文从这里开始'));
+    // 章节 id 形态不把 id 当正文，容错入口回空不抛。
+    expect(novelTextOfPlayUrl('novel://book/1'), '');
   });
 
   test('图片地址解析：按 && 拆分并去空', () {
-    expect(
-      parsePicsUrls('pics://a.jpg&&b.jpg&&'),
-      ['a.jpg', 'b.jpg'],
-    );
+    expect(parsePicsUrls('pics://a.jpg&&b.jpg&&'), ['a.jpg', 'b.jpg']);
     expect(parsePicsUrls('pics://'), isEmpty);
+    expect(parsePicsUrls('pics://["https://x/1.jpg","https://x/2.jpg"]'), [
+      'https://x/1.jpg',
+      'https://x/2.jpg',
+    ]);
   });
 
   group('按登记类型兜底分流 adaptPlayKindForEntry', () {
@@ -41,7 +58,10 @@ void main() {
     test('形态已明确：任何登记类型都不许改判', () {
       const novelUrl = 'novel://{"title":"t","content":"c"}';
       expect(
-        adaptPlayKindForEntry(novelUrl, registeredType: RegisteredPlayType.comic),
+        adaptPlayKindForEntry(
+          novelUrl,
+          registeredType: RegisteredPlayType.comic,
+        ),
         (kind: PlayUrlKind.novel, url: novelUrl),
       );
       expect(
@@ -81,8 +101,10 @@ void main() {
         PlayUrlKind.video,
       );
       expect(
-        adaptPlayKindForEntry('', registeredType: RegisteredPlayType.novel)
-            .kind,
+        adaptPlayKindForEntry(
+          '',
+          registeredType: RegisteredPlayType.novel,
+        ).kind,
         PlayUrlKind.video,
       );
     });

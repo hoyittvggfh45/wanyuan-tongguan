@@ -263,12 +263,12 @@ class SettingsPage extends StatelessWidget {
       SettingsCategory(
         icon: LucideIcons.book_open,
         title: '书源',
-        subtitle: '导入阅读书源（JSON 文件）',
+        subtitle: '导入阅读书源（JSON / py 文件）',
         items: [
           SettingsItem(
             icon: LucideIcons.book_plus,
             title: '书源导入',
-            subtitle: '选择 JSON 文件或粘贴远程地址导入，自动识别',
+            subtitle: '选择 JSON / py 文件或粘贴远程地址导入，自动识别',
             onTap: (context, _) => _showBookSourceImportDialog(context),
           ),
           SettingsItem(
@@ -405,10 +405,11 @@ class SettingsPage extends StatelessWidget {
 
   // ── 书源 ──────────────────────────────────────────────────────────────
 
-  /// 书源导入：选 JSON 文件导入，或在输入框粘贴远程书源地址 / JSON 内容。
+  /// 书源导入：选 JSON / py 文件导入，或在输入框粘贴远程书源地址。
   /// 导入时优先用输入框里的内容，按 classifyBookSourceInput 识别：
-  /// http(s) 链接走远程拉取，JSON 对象/数组直接导入。导入走注册表
-  /// 现成的 addLegadoImport / addLegadoRemote，导入后在站源管理里可见。
+  /// http(s) 链接走远程拉取（.py 地址走 py 书源），JSON 对象/数组
+  /// 直接导入，py 源码走 addPyBookImport 归阅读区。导入后在站源
+  /// 管理与对应阅读区可见。
   Future<void> _showBookSourceImportDialog(
     BuildContext context, {
     bool jsonOnly = false,
@@ -432,8 +433,8 @@ class SettingsPage extends StatelessWidget {
                 onPressed: () async {
                   try {
                     final picked = await pickTextFile(
-                      label: 'JSON',
-                      extensions: ['json'],
+                      label: jsonOnly ? 'JSON' : 'JSON / py',
+                      extensions: jsonOnly ? ['json'] : ['json', 'py'],
                     );
                     if (picked == null) return;
                     setDialogState(() {
@@ -446,7 +447,7 @@ class SettingsPage extends StatelessWidget {
                   }
                 },
                 icon: const Icon(Icons.folder_open),
-                label: const Text('选择 JSON 文件'),
+                label: Text(jsonOnly ? '选择 JSON 文件' : '选择 JSON / py 文件'),
               ),
               const SizedBox(height: 8),
               Text(
@@ -470,7 +471,7 @@ class SettingsPage extends StatelessWidget {
                   keyboardType: TextInputType.url,
                   decoration: const InputDecoration(
                     labelText: '远程书源地址',
-                    hintText: '粘贴远程书源地址 http(s)://…',
+                    hintText: '粘贴远程书源地址 http(s)://…（.json / .py）',
                     border: OutlineInputBorder(),
                   ),
                   onChanged: (_) => setDialogState(() {}),
@@ -532,6 +533,36 @@ class SettingsPage extends StatelessWidget {
           ScaffoldMessenger.of(
             context,
           ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+        case BookSourceImportKind.py:
+          final base = pickedName
+              .split('/')
+              .last
+              .split('\\')
+              .last
+              .replaceAll(RegExp(r'\.py$', caseSensitive: false), '');
+          final entry = await registry.addPyBookImport(
+            effective,
+            name: typed.isEmpty ? base : '',
+            fileBaseName: base.isEmpty ? null : base,
+          );
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '已导入 py 书源「${entry.name}」（${entry.contentType.label}区）',
+              ),
+            ),
+          );
+        case BookSourceImportKind.remotePy:
+          final entry = await registry.addPyBookRemote(effective.trim());
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '已导入 py 书源「${entry.name}」（${entry.contentType.label}区）',
+              ),
+            ),
+          );
       }
     } catch (e) {
       if (!context.mounted) return;
@@ -858,7 +889,6 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
-
   /// 音频输出设备（批7 核对）：媒体路由由安卓系统策略决定
   /// （蓝牙/有线接入即自动切、断开回扬声器），应用内没有可靠
   /// 的强制切换口径（多内核播放器各走各的音频链，强切只会
@@ -899,9 +929,7 @@ class SettingsPage extends StatelessWidget {
               final opened = await NativePlayer.openSoundSettings();
               if (!opened && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音'),
-                  ),
+                  const SnackBar(content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音')),
                 );
               }
             },

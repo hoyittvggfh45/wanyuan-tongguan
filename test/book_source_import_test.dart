@@ -46,10 +46,32 @@ void main() {
       classifyBookSourceInput('[{"bookSourceName":"x"}]'),
       BookSourceImportKind.json,
     );
+    expect(classifyBookSourceInput('  [{"a":1}]  '), BookSourceImportKind.json);
+  });
+
+  test('py 书源：源码与 .py 远程地址同走书源导入', () {
+    const py = '''
+class Spider:
+    def homeContent(self, filter):
+        return {"class": [{"type_id": "1", "type_name": "小说"}]}
+    def playerContent(self, flag, id, vipFlags):
+        return {"parse": 0, "url": "novel://{}", "header": {}}
+''';
+    expect(classifyBookSourceInput(py), BookSourceImportKind.py);
     expect(
-      classifyBookSourceInput('  [{"a":1}]  '),
-      BookSourceImportKind.json,
+      classifyBookSourceInput('https://example.com/book.py'),
+      BookSourceImportKind.remotePy,
     );
+    expect(
+      classifyBookSourceInput('https://example.com/book.py?token=x'),
+      BookSourceImportKind.remotePy,
+    );
+    // 没协议方法的普通 py 不硬认。
+    expect(
+      classifyBookSourceInput('class Spider:\n    pass\n'),
+      BookSourceImportKind.invalid,
+    );
+    expect(looksLikePySpiderSource(py), isTrue);
   });
 
   test('既非链接又非 JSON 不认', () {
@@ -79,9 +101,7 @@ void main() {
       isTrue,
     );
     expect(
-      isBookSourceEntry(
-        _entry('legado-video', contentType: 'video'),
-      ),
+      isBookSourceEntry(_entry('legado-video', contentType: 'video')),
       isFalse,
     );
   });

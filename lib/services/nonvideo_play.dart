@@ -23,22 +23,75 @@ bool isAudioUrl(String url) {
   return extensions.any(path.endsWith);
 }
 
+/// novel:// 载荷解析（py 书源形态全认）：
+/// * 标准 `novel://{"title":…,"content":…}`；
+/// * URL 编码过的 JSON（蜘蛛 quote() 后拼的）；
+/// * content 是段落数组（逐段拼行）或字段名 text/body；
+/// * 纯文本正文直接跟在 novel:// 后（无 JSON 包装）。
+/// 只有形态像章节 id/地址（短、无空白无中文标点）才抛错，
+/// 不把 id 当正文铺出来；正文形态一律解得出。
 NovelPayload parseNovelPayload(String url) {
-  final raw = url.trim().substring('novel://'.length);
-  final decoded = jsonDecode(raw);
-  if (decoded is! Map<String, dynamic>) {
-    throw StateError('小说内容不是合法的 JSON 对象');
+  var raw = url.trim().substring('novel://'.length).trim();
+  Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    try {
+      final unquoted = Uri.decodeComponent(raw);
+      if (unquoted != raw) decoded = jsonDecode(unquoted);
+    } catch (_) {}
   }
-  return NovelPayload(
-    title: '${decoded['title'] ?? ''}',
-    content: '${decoded['content'] ?? ''}',
-  );
+  if (decoded is Map) {
+    final map = Map<String, dynamic>.from(decoded);
+    final rawContent = map['content'] ?? map['text'] ?? map['body'] ?? '';
+    final content = rawContent is List
+        ? rawContent.map((part) => '$part').join('\n')
+        : '$rawContent';
+    return NovelPayload(
+      title: '${map['title'] ?? map['name'] ?? ''}',
+      content: content,
+    );
+  }
+  if (decoded is String && decoded.trim().isNotEmpty) {
+    return NovelPayload(title: '', content: decoded);
+  }
+  // 纯文本正文：含换行/空白/中文或够长才认；短 id 串不认。
+  final looksLikeText =
+      raw.contains('\n') ||
+      raw.contains(' ') ||
+      RegExp(r'[一-鿿]').hasMatch(raw) ||
+      raw.length > 40;
+  if (looksLikeText) {
+    try {
+      raw = Uri.decodeComponent(raw);
+    } catch (_) {}
+    return NovelPayload(title: '', content: raw);
+  }
+  throw StateError('小说内容不是合法的 JSON 对象');
 }
 
+/// pics:// 载荷解析：`&&` 拼接为标准形；py 漫画源也有回
+/// JSON 数组串或逗号/换行分隔图址的，一并认。
 List<String> parsePicsUrls(String url) {
-  final raw = url.trim().substring('pics://'.length);
+  var raw = url.trim().substring('pics://'.length).trim();
+  if (raw.startsWith('[')) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [
+          for (final part in decoded)
+            if ('$part'.trim().isNotEmpty) '$part'.trim(),
+        ];
+      }
+    } catch (_) {}
+  }
+  try {
+    final unquoted = Uri.decodeComponent(raw);
+    if (unquoted.contains('://')) raw = unquoted;
+  } catch (_) {}
   return raw
-      .split('&&')
+      .split(RegExp(r'&&|[\r\n]+'))
+      .expand((part) => part.split(RegExp(r',(?=https?://)')))
       .map((part) => part.trim())
       .where((part) => part.isNotEmpty)
       .toList();
@@ -55,7 +108,13 @@ List<String> parsePicsUrls(String url) {
 String novelTextOfPlayUrl(String url) {
   final trimmed = url.trim();
   if (trimmed.isEmpty) return '';
-  if (trimmed.startsWith('novel://')) return parseNovelPayload(trimmed).content;
+  if (trimmed.startsWith('novel://')) {
+    try {
+      return parseNovelPayload(trimmed).content;
+    } catch (_) {
+      return '';
+    }
+  }
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     return '';
   }
