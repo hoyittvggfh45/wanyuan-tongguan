@@ -28,7 +28,7 @@ String get kAppUpdateRepoSlug => kHmysTest
 const String kCoreReleaseTagPrefix = 'core-';
 
 String get appUpdateReleasesApiUrl =>
-    'https://api.github.com/repos/$kAppUpdateRepoSlug/releases?per_page=10';
+    'https://api.github.com/repos/$kAppUpdateRepoSlug/releases?per_page=100';
 
 String get appUpdateReleasesPageUrl =>
     'https://github.com/$kAppUpdateRepoSlug/releases';
@@ -140,6 +140,21 @@ class AppReleaseInfo {
   bool get hasApk => apkUrl != null && apkName != null;
 }
 
+/// 整包下载候选路（2026-12-19 用户令「软件更新也要从 app
+/// 里面更新」）：GitHub 直链在国内常慢/断，app 内下载按
+/// 直链→gh-proxy 两路镜像依次试，.part 断点跨路续传，
+/// 全程不跳浏览器。非 GitHub 链接只试原链。
+List<String> apkDownloadCandidates(AppReleaseInfo release) {
+  final url = release.apkUrl?.trim() ?? '';
+  if (url.isEmpty) return const <String>[];
+  final candidates = <String>[url];
+  if (url.startsWith('https://github.com/')) {
+    candidates.add('https://gh-proxy.com/$url');
+    candidates.add('https://gh-proxy.playdreamer.cn/$url');
+  }
+  return candidates;
+}
+
 /// 选整包最新版：跳过草稿、预发布、`core-` 标签、版本号解析不出
 /// 的，余下取版本号最大的一条（不是列表第一条）。
 AppReleaseInfo? selectAppRelease(List<dynamic> releasesJson) {
@@ -149,6 +164,9 @@ AppReleaseInfo? selectAppRelease(List<dynamic> releasesJson) {
     if (raw['draft'] == true || raw['prerelease'] == true) continue;
     final tag = raw['tag_name']?.toString() ?? '';
     if (tag.startsWith(kCoreReleaseTagPrefix)) continue;
+    // 热补丁 Release 与整包同仓：补丁名里带基线版本号，绝不能
+    // 当整包新版选出来（2026-12-19 app 内更新批）。
+    if (tag.startsWith('hotpatch-')) continue;
     final name = raw['name']?.toString() ?? '';
     final version = AppVersion.tryParse(tag) ?? AppVersion.tryParse(name);
     if (version == null) continue;
@@ -165,18 +183,15 @@ AppReleaseInfo? selectAppRelease(List<dynamic> releasesJson) {
       var chosenScore = -1 << 30;
       for (final asset in assets) {
         if (asset is! Map) continue;
-        final assetName =
-            (asset['name']?.toString() ?? '').toLowerCase();
+        final assetName = (asset['name']?.toString() ?? '').toLowerCase();
         if (!assetName.endsWith('.apk')) continue;
-        if (RegExp(r'unsigned|hmys|yingshi|test|debug')
-            .hasMatch(assetName)) {
+        if (RegExp(r'unsigned|hmys|yingshi|test|debug').hasMatch(assetName)) {
           continue;
         }
         var score = 0;
         if (assetName.startsWith('hmfq-')) score += 10;
         if (assetName.contains('arm64')) score += 5;
-        if (RegExp(r'(^|[-_.])tv([-_.]|$)|leanback')
-            .hasMatch(assetName)) {
+        if (RegExp(r'(^|[-_.])tv([-_.]|$)|leanback').hasMatch(assetName)) {
           score -= 3;
         }
         if (RegExp(r'armeabi|arm[-_]?v7|x86').hasMatch(assetName)) {
@@ -505,38 +520,39 @@ class AppUpdateChecker {
   /// 测试版已转私有，不走公开清单，整包私发。
   Future<AppReleaseInfo?> fetchLatest() async {
     Object? firstError;
+    AppReleaseInfo? fromApi;
     try {
       final decoded = await _getJson(
         _releasesApiUrl ?? appUpdateReleasesApiUrl,
       );
       if (decoded is! List) throw StateError('更新源返回格式不对');
-      final latest = selectAppRelease(decoded);
-      if (latest != null) return await _cacheLatest(latest);
-      // API 通了但没有合格发布：清单里可能有更新的整包，
-      // 继续兜底查一遍，查不到才回 null（已是最新口径）。
+      fromApi = selectAppRelease(decoded);
     } catch (error) {
       firstError = error;
     }
     if ((_flavor ?? kAppUpdateFlavor) == 'test') {
       // 测试版私有：不查公开清单（公开仓已撤 test 条目与 APK）。
+      if (fromApi != null) return _cacheLatest(fromApi);
       if (firstError != null) {
         throw StateError('测试版为私有版，整包走私发，热更新走鉴权版通道');
       }
       return null;
     }
+    // API 与公开清单两路都查、取版本高者（2026-12-19 app 内
+    // 更新批）：整包 Release 与热补丁 Release 同仓，API 列表
+    // 可能被补丁条目挤掉整包；清单也可能陈旧（曾停在 139），
+    // 取高者两头都不误报。清单比当前版还旧时不当最新版。
     final fromManifest = await _fetchLatestFromManifest();
-    if (fromManifest != null) {
-      // 清单可能陈旧（曾停在 139，148 机上把 139 当最新版
-      // 显示）：比当前版还旧的清单条目绝不当最新版，宁可报
-      // 检查失败等 API 恢复，也不显假最新。
+    AppReleaseInfo? best = fromApi;
+    if (fromManifest != null &&
+        (best == null || fromManifest.version > best.version)) {
       final current = await currentVersion();
       if (fromManifest.version > current ||
           (current.major == 0 && current.minor == 0)) {
-        return _cacheLatest(fromManifest);
+        best = fromManifest;
       }
-      if (firstError != null) throw firstError;
-      return null;
     }
+    if (best != null) return _cacheLatest(best);
     if (firstError != null) throw firstError;
     return null;
   }
@@ -608,8 +624,7 @@ class AppUpdateChecker {
 
   /// 启动弹窗用：返回 (当前版本, 最新发布) 或 null（不弹）。
   /// 缓存说有新版时仍实时拉完整信息（弹窗要说明与下载地址）；
-  /// 缓存没有时走 24 小时节流（先记时刻再请求，失败不狂重试）。
-  /// 全程吞异常。
+  /// 每次启动都实时查一遍（不节流），失败静默。全程吞异常。
   Future<({AppVersion current, AppReleaseInfo latest})?>
   pendingUpdatePrompt() async {
     if (_promptAttempted) return null;
@@ -625,13 +640,15 @@ class AppUpdateChecker {
         if (await isDismissed(latest.version)) return null;
         return (current: current, latest: latest);
       }
+      // 不再 24 小时节流（2026-12-19 用户令 app 内更新）：
+      // 发版当天打开软件就要能弹新版；一次启动只弹一次、
+      // 「稍后再说」只跳本版，防骚扰靠这两条。时刻照记，
+      // 供以后排查上次检查时间。
       final prefs = await _prefsFactory();
-      final lastCheck = prefs.getInt(_lastCheckMsKey) ?? 0;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - lastCheck < const Duration(hours: 24).inMilliseconds) {
-        return null;
-      }
-      await prefs.setInt(_lastCheckMsKey, now);
+      await prefs.setInt(
+        _lastCheckMsKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
       final latest = await fetchLatest();
       if (latest == null || latest.version <= current) return null;
       if (await isDismissed(latest.version)) return null;
@@ -653,12 +670,46 @@ class AppUpdateChecker {
         _supportDirFactory?.call() ?? await getApplicationSupportDirectory();
     final dir = Directory('${support.path}/app_update');
     final target = File('${dir.path}/${release.apkName}');
-    final file = await (downloader ?? ResumableDownloader()).download(
-      Uri.parse(release.apkUrl!),
-      target,
-      onProgress: onProgress,
-    );
     final expected = release.apkSha256;
+    // 已下载好的整包直接复用（授权安装未知应用回来重点安装
+    // 不重下 95MB）：大小/校验和对得上才复用，对不上删掉重下。
+    if (await target.exists()) {
+      final sizeOk =
+          release.apkSize == null || await target.length() == release.apkSize;
+      var shaOk = true;
+      if (expected != null && expected.isNotEmpty) {
+        final digest = await sha256.bind(target.openRead()).first;
+        shaOk = digest.toString().toLowerCase() == expected;
+      }
+      if (sizeOk && shaOk && await target.length() > 0) {
+        onProgress?.call(await target.length(), await target.length());
+        return target;
+      }
+      await target.delete();
+    }
+    // 直链→镜像依次试，.part 跨路续传；用户取消立即停不换路。
+    final dl = downloader ?? ResumableDownloader();
+    Object? lastError;
+    File? file;
+    for (final candidate in apkDownloadCandidates(release)) {
+      try {
+        file = await dl.download(
+          Uri.parse(candidate),
+          target,
+          onProgress: (received, total) => onProgress?.call(
+            received,
+            total > 0 ? total : (release.apkSize ?? total),
+          ),
+        );
+        break;
+      } catch (error) {
+        lastError = error;
+        if (appUpdateErrorText(error).contains('已取消')) rethrow;
+      }
+    }
+    if (file == null) {
+      throw StateError('安装包下载失败：${appUpdateErrorText(lastError!)}');
+    }
     if (expected != null && expected.isNotEmpty) {
       final digest = await sha256.bind(file.openRead()).first;
       if (digest.toString().toLowerCase() != expected) {

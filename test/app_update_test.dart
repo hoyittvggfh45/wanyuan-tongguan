@@ -365,8 +365,9 @@ void main() {
       );
       await expectLater(
         checker.fetchLatest(),
-        throwsA(predicate<Object>(
-            (e) => appUpdateErrorText(e).contains('测试版为私有版'))),
+        throwsA(
+          predicate<Object>((e) => appUpdateErrorText(e).contains('测试版为私有版')),
+        ),
       );
       expect(manifestHits, 0);
     });
@@ -382,5 +383,130 @@ void main() {
       kAppUpdateManifestUrls.first,
       contains('fanren-apk-plugins/main/app-update/manifest.json'),
     );
+  });
+
+  group('app 内更新（2026-12-19 用户令）', () {
+    test('选版跳过 hotpatch- 热补丁 Release，不当整包', () {
+      Map<String, dynamic> rel(String tag, String name) => <String, dynamic>{
+        'tag_name': tag,
+        'name': name,
+        'draft': false,
+        'prerelease': false,
+        'body': '',
+        'html_url': 'https://example.com/$tag',
+        'assets': const <dynamic>[],
+      };
+      final picked = selectAppRelease(<dynamic>[
+        rel('hotpatch-auth-202612150-1', '鸿蒙视界 2026.12.151 补丁'),
+        rel('v2026.12.150', 'v2026.12.150'),
+      ]);
+      expect(picked?.tag, 'v2026.12.150');
+    });
+
+    test('下载候选：GitHub 直链后跟两路镜像，非 GitHub 只原链', () {
+      const gh = AppReleaseInfo(
+        version: AppVersion(2026, 12, 151),
+        tag: 'v2026.12.151',
+        name: 'v2026.12.151',
+        notes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl:
+            'https://github.com/hoyittvggfh45/wanyuan-tongguan/releases/download/v2026.12.151/hmfq.apk',
+        apkName: 'hmfq.apk',
+      );
+      final candidates = apkDownloadCandidates(gh);
+      expect(candidates.length, 3);
+      expect(candidates.first, gh.apkUrl);
+      expect(
+        candidates[1],
+        startsWith('https://gh-proxy.com/https://github.com/'),
+      );
+      expect(
+        candidates[2],
+        startsWith('https://gh-proxy.playdreamer.cn/https://github.com/'),
+      );
+      const other = AppReleaseInfo(
+        version: AppVersion(1, 0, 0),
+        tag: 'v1.0.0',
+        name: 'v1.0.0',
+        notes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl: 'https://example.com/a.apk',
+        apkName: 'a.apk',
+      );
+      expect(apkDownloadCandidates(other), ['https://example.com/a.apk']);
+    });
+
+    test('API 与清单取版本高者：清单更新时不被 API 旧版压住', () async {
+      HttpOverrides.global = null;
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/manifest.json') {
+          request.response.write(
+            jsonEncode(<String, dynamic>{
+              'version': 1,
+              'releases': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'flavor': 'auth',
+                  'version': '2026.12.151',
+                  'versionCode': 202612151,
+                  'tag': 'v2026.12.151',
+                  'apkUrl': 'https://example.com/new.apk',
+                  'apkName': 'new.apk',
+                },
+              ],
+            }),
+          );
+        } else {
+          request.response.write(
+            jsonEncode(<Map<String, dynamic>>[
+              <String, dynamic>{
+                'tag_name': 'v2026.12.150',
+                'name': 'v2026.12.150',
+                'draft': false,
+                'prerelease': false,
+                'body': '',
+                'html_url': 'https://example.com/150',
+                'assets': const <dynamic>[],
+              },
+            ]),
+          );
+        }
+        await request.response.close();
+      });
+      final base = 'http://${server.address.host}:${server.port}';
+      final checker = AppUpdateChecker(
+        releasesApiUrl: '$base/releases',
+        manifestUrls: <String>['$base/manifest.json'],
+        flavor: 'auth',
+      );
+      final latest = await checker.fetchLatest();
+      expect(latest?.version, const AppVersion(2026, 12, 151, 202612151));
+      expect(latest?.apkName, 'new.apk');
+    });
+
+    test('已下载整包大小对得上直接复用，不联网重下', () async {
+      final dir = await Directory.systemTemp.createTemp('app_update_reuse');
+      addTearDown(() => dir.delete(recursive: true));
+      final updateDir = Directory('${dir.path}/app_update')
+        ..createSync(recursive: true);
+      File('${updateDir.path}/hmfq.apk').writeAsBytesSync(List.filled(10, 7));
+      final checker = AppUpdateChecker(supportDirFactory: () => dir);
+      const release = AppReleaseInfo(
+        version: AppVersion(2026, 12, 151),
+        tag: 'v2026.12.151',
+        name: 'v2026.12.151',
+        notes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl: 'https://127.0.0.1:1/never.apk',
+        apkName: 'hmfq.apk',
+        apkSize: 10,
+      );
+      final file = await checker.downloadApk(release);
+      expect(await file.length(), 10);
+    });
   });
 }

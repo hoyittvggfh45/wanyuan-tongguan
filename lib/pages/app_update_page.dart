@@ -54,6 +54,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   int _total = -1;
   String? _error;
   ResumableDownloader? _downloader;
+  bool _downloaded = false;
 
   bool get _isAndroid {
     try {
@@ -102,7 +103,8 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
       HotUpdatePhase.restartRequired =>
         '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装'
             '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
-      HotUpdatePhase.failed => hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
+      HotUpdatePhase.failed =>
+        hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
       HotUpdatePhase.upToDate =>
         hot.currentPatch == null
             ? '已是最新（基线原码$latestText）'
@@ -179,6 +181,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
           });
         },
       );
+      if (mounted) setState(() => _downloaded = true);
       final failure = await _bridge.installApk(file.path);
       if (!mounted) return;
       setState(() {
@@ -196,13 +199,6 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
         _error = appUpdateErrorText(e);
       });
     }
-  }
-
-  Future<void> _openReleasePage() async {
-    final url = _latest?.htmlUrl ?? appUpdateReleasesPageUrl;
-    final ok = await _bridge.openUrl(url);
-    if (!mounted) return;
-    if (!ok) setState(() => _error = '打不开浏览器，请手动前往发布页下载');
   }
 
   @override
@@ -294,14 +290,20 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                           onPressed: _downloading ? null : _downloadAndInstall,
                           icon: const Icon(LucideIcons.download, size: 18),
                           label: Text(
-                            _downloading ? '下载中…' : '下载并安装 ${latest.version}',
+                            _downloading
+                                ? '下载中…'
+                                : _downloaded
+                                ? '立即安装 ${latest.version}'
+                                : '下载并安装 ${latest.version}',
                           ),
                         ),
+                      // 不跳外部（2026-12-19 用户令 app 内更新）：
+                      // 本版没带安装包就明示并给重新检查，不开浏览器。
                       if (hasUpdate && (!_isAndroid || !latest.hasApk))
                         FilledButton.icon(
-                          onPressed: _openReleasePage,
-                          icon: const Icon(LucideIcons.globe, size: 18),
-                          label: const Text('打开发布页下载'),
+                          onPressed: _busy ? null : _check,
+                          icon: const Icon(LucideIcons.refresh_cw, size: 18),
+                          label: const Text('安装包未就绪，重新检查'),
                         ),
                     ],
                   ),
@@ -340,8 +342,8 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                     const SizedBox(height: 6),
                     Text(
                       _total > 0
-                          ? '已下载 $_received / $_total 字节'
-                          : '已下载 $_received 字节',
+                          ? '已下载 ${formatApkSize(_received)} / ${formatApkSize(_total)}'
+                          : '已下载 ${formatApkSize(_received)}',
                       style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
                     ),
                   ],

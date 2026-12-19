@@ -61,6 +61,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   int _total = -1;
   String? _error;
   ResumableDownloader? _downloader;
+  bool _downloaded = false;
 
   bool get _isAndroid {
     try {
@@ -90,6 +91,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
           });
         },
       );
+      if (mounted) setState(() => _downloaded = true);
       final failure = await widget.bridge.installApk(file.path);
       if (!mounted) return;
       if (failure == null) {
@@ -108,16 +110,6 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
         _downloading = false;
         _error = appUpdateErrorText(e);
       });
-    }
-  }
-
-  Future<void> _openReleasePage() async {
-    final ok = await widget.bridge.openUrl(widget.latest.htmlUrl);
-    if (!mounted) return;
-    if (ok) {
-      Navigator.of(context).pop();
-    } else {
-      setState(() => _error = '打不开浏览器，请手动前往发布页下载');
     }
   }
 
@@ -169,8 +161,8 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
               const SizedBox(height: 6),
               Text(
                 _total > 0
-                    ? '已下载 $_received / $_total 字节'
-                    : '已下载 $_received 字节',
+                    ? '已下载 ${formatApkSize(_received)} / ${formatApkSize(_total)}'
+                    : '已下载 ${formatApkSize(_received)}',
                 style: const TextStyle(fontSize: 12),
               ),
             ],
@@ -195,18 +187,21 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   },
             child: const Text('稍后再说'),
           ),
-        FilledButton(
-          onPressed: _downloading
-              ? null
-              : (_isAndroid && latest.hasApk
-                    ? _downloadAndInstall
-                    : _openReleasePage),
-          child: Text(
-            _downloading
-                ? '下载中…'
-                : (_isAndroid && latest.hasApk ? '下载并安装' : '打开发布页'),
-          ),
-        ),
+        // 不跳外部（2026-12-19 用户令 app 内更新）：有安装包
+        // 就在弹窗内下载安装；没包明示未就绪，只留稍后再说。
+        if (_isAndroid && latest.hasApk)
+          FilledButton(
+            onPressed: _downloading ? null : _downloadAndInstall,
+            child: Text(
+              _downloading
+                  ? '下载中…'
+                  : _downloaded
+                  ? '立即安装'
+                  : '下载并安装',
+            ),
+          )
+        else
+          const FilledButton(onPressed: null, child: Text('安装包未就绪')),
       ],
     );
   }

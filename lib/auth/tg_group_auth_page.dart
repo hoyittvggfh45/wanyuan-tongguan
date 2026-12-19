@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../pages/app_update_page.dart';
 import 'tg_group_auth.dart';
 
 /// 拉起 Telegram：tg:// 深链优先直达 TG app（装了 TG 不走
@@ -524,23 +525,19 @@ class TgAuthUpdateBanner extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 8),
+              // app 内更新（2026-12-19 用户令）：点开软件更新页
+              // 在 app 内下载整包弹窗安装，不跳面板/浏览器。
               FilledButton(
                 onPressed: () {
                   TgGroupAuth.instance.pauseCountdownForExternalAuth();
-                  launchTelegramUri(tgBotPanelDeepLinkUri(), tgBotPanelUri());
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AppUpdatePage(),
+                    ),
+                  );
                 },
-                child: const Text('打开面板下载最新版'),
+                child: const Text('在 app 内更新'),
               ),
-              if (update.apkUrl != null && update.apkUrl!.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                OutlinedButton(
-                  onPressed: () => launchUrl(
-                    Uri.parse(update.apkUrl!),
-                    mode: LaunchMode.externalApplication,
-                  ),
-                  child: const Text('直接下载安装包'),
-                ),
-              ],
             ],
           ),
         );

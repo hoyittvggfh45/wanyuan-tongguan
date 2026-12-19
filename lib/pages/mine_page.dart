@@ -7,6 +7,7 @@ import '../auth/tg_group_auth_page.dart';
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/book_open_preferences.dart';
+import '../services/app_update.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../widgets/home/home_shelf.dart';
@@ -17,6 +18,7 @@ import '../widgets/mine/rainbow_gear_button.dart';
 import '../widgets/mine/mine_summary.dart';
 import '../widgets/mine/mine_top_books.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
+import 'app_update_page.dart';
 import 'detail_page.dart';
 import 'hongguo_login_page.dart';
 import 'settings_page.dart';
@@ -163,6 +165,11 @@ class _MinePageState extends State<MinePage> {
                   // 上面（2026-12-18 用户截图澄清+「插件市场往下
                   // 移」）：列表内插入，市场自然下移不遮挡。
                   const BotPanelRow(),
+                  // 软件更新行（2026-12-19 用户令「软件更新也要
+                  // 从 app 里面更新」）：机器人面板下面、插件市场
+                  // 上面，点开 app 内检查/下载整包/弹窗安装，
+                  // 不用去面板或浏览器下载。
+                  const SoftwareUpdateRow(),
                   const PluginMarketSection(key: Key('mine-plugin-section')),
                   MineHeatmap(stats: _stats, today: today),
                   MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
@@ -295,6 +302,69 @@ class BotPanelRow extends StatelessWidget {
                         status == null
                             ? '手动签到 · 注册 · 下载 · 反馈'
                             : '$status · 注册 · 下载 · 反馈',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: moyiMutedNow),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 20, color: moyiMutedNow),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 「我的」页软件更新行（2026-12-19 用户令 app 内更新）：
+/// 显当前版本，点开软件更新页在 app 内检查新版、下载整包、
+/// 弹窗调系统安装器，全程不跳外部。
+class SoftwareUpdateRow extends StatelessWidget {
+  const SoftwareUpdateRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: InkWell(
+        key: const Key('mine-software-update-row'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute<void>(builder: (_) => const AppUpdatePage()),
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: moyiPink.withValues(alpha: 0.18),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: moyiPink.withValues(alpha: 0.55)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.system_update_alt, size: 20, color: moyiPink),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '软件更新',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: moyiInkNow,
+                      ),
+                    ),
+                    FutureBuilder<AppVersion>(
+                      future: AppUpdateChecker.instance.currentVersion(),
+                      builder: (_, snap) => Text(
+                        snap.hasData
+                            ? '当前 ${snap.data} · 点开在 app 内检查更新'
+                            : '点开在 app 内检查更新',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11, color: moyiMutedNow),
