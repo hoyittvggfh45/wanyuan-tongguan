@@ -25,7 +25,7 @@ import org.json.JSONObject
  *   清单适用范围内直接吃最新补丁，active.json 记已装基线+
  *   目标版，版本号认目标版；整包升级到不低于目标版后旧
  *   补丁自动失效摘掉，不拿旧代码盖新包。
- * - 补丁包 bundle：zip 解包落 filesDir/hotpatch/bundle-*/，
+ * - 补丁包 bundle：zip 解包落 filesDir/hotpatch/bundle 目录，
  *   内含 libapp.so、native 下 .so（attachBaseContext 阶段
  *   System.load 预加载，含 libflutter/插件/Rust/QuickJS 等，
  *   后续 loadLibrary 同 SONAME 复用已加载的）、assets 下文件
