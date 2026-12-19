@@ -7,11 +7,15 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../actress/actress_db_source.dart';
+import '../services/database_detect.dart';
 import '../services/local_source_scan.dart';
 import '../services/public_folder.dart';
 import '../services/site_detect_batch.dart';
 import '../services/site_recycle_bin.dart';
 import '../services/source_detect.dart';
+import '../services/source_detect_runner.dart';
+import '../widgets/xp/minimized_windows.dart';
 import '../services/source_purge.dart';
 import '../services/source_registry.dart';
 
@@ -36,7 +40,7 @@ class SourceDetectPage extends StatefulWidget {
 }
 
 enum _Tab { detect, tools, settings }
-enum _Scope { all, builtin, market, imported, local }
+enum _Scope { all, builtin, market, imported, book, database, local }
 
 const _red = Color(0xFFC0392B);
 const _ink = Color(0xFF22304A);
@@ -51,17 +55,26 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   _Scope _scope = _Scope.all;
   List<SourceEntry> _entries = const [];
   List<LocalSourceFile> _localFiles = const [];
-  final Map<String, DetectOutcome> _results = {};
   final Set<String> _skipped = {};
-  final List<String> _logs = [];
   bool _loading = true;
-  bool _running = false;
-  bool _cancel = false;
-  bool _ownsResultsRunning = false;
+  bool _purging = false;
+  bool _purgeCancel = false;
+  String _purgeCurrent = '';
+  NavigatorState? _rootNavigator;
+  bool _wasRunning = false;
+
+  /// 检测任务归单例 Runner 持有（2026-12-19 用户令返回后台检测）：
+  /// 页面返回只摘订阅，任务继续跑；回页读同一份进度与结果。
+  final SourceDetectRunner _runner = SourceDetectRunner.instance;
+  Map<String, DetectOutcome> get _results => _runner.results;
+  List<String> get _logs => _runner.logs;
+  bool get _running => _runner.running;
+  int get _doneCount => _runner.done;
+  String get _current => _runner.current;
+  int get _jobTotal => _runner.total > 0 ? _runner.total : _totalTargets;
   final Set<String> _removedIds = {};
   final List<SourceEntry> _sessionImported = [];
-  int _doneCount = 0;
-  String _current = '';
+  final List<LocalSourceFile> _sessionFiles = [];
   String _query = '';
   DetectState? _stateFilter;
   // 参数（设置页可调，落盘）
@@ -77,7 +90,25 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   @override
   void initState() {
     super.initState();
+    _wasRunning = _runner.running;
+    _runner.addListener(_onRunnerChanged);
+    // 回到检测页就收掉后台悬浮条，进度在页内看。
+    minimizedWindows.remove('source-detect');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _rootNavigator = Navigator.of(context, rootNavigator: true);
+    });
     unawaited(_init());
+  }
+
+  void _onRunnerChanged() {
+    if (!mounted) return;
+    final finishedNow = _wasRunning && !_runner.running;
+    _wasRunning = _runner.running;
+    setState(() {});
+    if (finishedNow && _runner.lastSummary != null) {
+      _toast(_runner.lastSummary!);
+      _maybePromptDead();
+    }
   }
 
   Future<void> _init() async {
@@ -91,18 +122,47 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     _scanRoots = prefs.getStringList('srcdetect_roots') ?? _scanRoots;
     _tailRules = prefs.getStringList('srcdetect_tail') ?? _tailRules;
     _skipped.addAll(prefs.getStringList('srcdetect_skipped') ?? const []);
-    await SiteDetectResults.instance.load();
+    try {
+      await SiteDetectResults.instance.load().timeout(const Duration(seconds: 5));
+    } catch (_) {}
     await _loadSources(scanLocal: widget.initialTargets == null);
-    if (widget.autoStart && mounted) unawaited(_start());
+    // 后台跑完回页：有失败直接提示删除卸载，不留标记等用户找。
+    if (!_runner.running) _maybePromptDead();
+    // 后台已有轮次在跑时回页只接进度，不重开一轮。
+    if (widget.autoStart && mounted && !_runner.running) {
+      unawaited(_start());
+    }
   }
 
   @override
   void dispose() {
-    _cancel = true;
-    if (_ownsResultsRunning) {
-      _ownsResultsRunning = false;
-      SiteDetectResults.instance.running.value = false;
-      SiteDetectResults.instance.progress.value = (done: 0, total: 0, name: '');
+    _runner.removeListener(_onRunnerChanged);
+    // 返回不中断检测（2026-12-19 用户令）：任务在 Runner 里继续
+    // 后台跑，挂最小化悬浮条显进度，跑完条上变完成摘要当通知，
+    // 点条回检测页接结果。延后一拍登记，避开路由销毁期通知宿主。
+    if (_runner.running) {
+      final navigator = _rootNavigator;
+      final targets = widget.initialTargets;
+      scheduleMicrotask(() {
+        minimizedWindows.add(
+          MinimizedWindowEntry(
+            id: 'source-detect',
+            title: '源检测',
+            labelListenable: _runner,
+            labelBuilder: () => _runner.running
+                ? '源检测中 ${_runner.done}/${_runner.total}'
+                      '${_runner.current.isEmpty ? '' : ' · ${_runner.current}'}'
+                : (_runner.lastSummary ?? '源检测完成'),
+            onRestore: () {
+              navigator?.push(
+                MaterialPageRoute<void>(
+                  builder: (_) => SourceDetectPage(initialTargets: targets),
+                ),
+              );
+            },
+          ),
+        );
+      });
     }
     super.dispose();
   }
@@ -120,15 +180,19 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     await prefs.setStringList('srcdetect_skipped', _skipped.toList());
   }
 
-  void _log(String line) {
-    _logs.insert(0, '${DateTime.now().toString().substring(11, 19)} $line');
-    if (_logs.length > 200) _logs.removeLast();
-  }
+  void _log(String line) => _runner.log(line);
 
   Future<void> _loadSources({bool scanLocal = false}) async {
+    // 站点列表入口目标集已解析好，不再等登记表全量装载挡首屏。
+    if (widget.initialTargets == null) {
+      try {
+        await SourceRegistry.instance.load().timeout(
+          const Duration(seconds: 5),
+        );
+      } catch (_) {}
+    }
     try {
-      await SourceRegistry.instance.load();
-      await SiteRecycleBin.instance.load();
+      await SiteRecycleBin.instance.load().timeout(const Duration(seconds: 5));
     } catch (_) {}
     final recycled = SiteRecycleBin.instance.ids;
     final initial = widget.initialTargets;
@@ -151,7 +215,34 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       ]..sort((a, b) => a.name.compareTo(b.name));
     }
     var locals = _localFiles;
-    if (scanLocal) locals = await scanLocalSources(_scanRoots);
+    if (scanLocal) {
+      locals = await scanLocalSources(_scanRoots);
+      // 导入的数据库也进检测（2026-12-19 用户令含导入的）：
+      // 导入库槽 + 外置库槽文件并入本地清单，按路径去重。
+      final seenPaths = locals.map((f) => f.path).toSet();
+      List<String> slotPaths = const [];
+      try {
+        slotPaths = await Future.wait([
+          ActressDbSource.instance.importedDbPath(),
+          ActressDbSource.instance.externalDbPath(),
+        ]).timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      for (final path in slotPaths) {
+        if (path.isEmpty || !seenPaths.add(path)) continue;
+        final f = File(path);
+        if (await f.exists()) {
+          locals.add(LocalSourceFile(
+            path: path,
+            name: f.uri.pathSegments.last,
+            ext: '.db',
+            size: await f.length(),
+          ));
+        }
+      }
+      for (final f in _sessionFiles) {
+        if (seenPaths.add(f.path)) locals.add(f);
+      }
+    }
     if (!mounted) return;
     setState(() {
       _entries = list;
@@ -166,143 +257,89 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
         _Scope.builtin => [for (final e in _entries) if (siteZoneOfEntry(e) == 'builtin') e],
         _Scope.market => [for (final e in _entries) if (siteZoneOfEntry(e) == 'plugin') e],
         _Scope.imported => [for (final e in _entries) if (siteZoneOfEntry(e) == 'import') e],
+        // 书源单独成档（2026-12-19 分流）：小说/漫画/听书走阅读链检测。
+        _Scope.book => [for (final e in _entries) if (isBookSourceEntry(e)) e],
+        _Scope.database => const [],
         _Scope.local => const [],
       };
 
-  bool get _includeLocal => _scope == _Scope.local || (_scope == _Scope.all && widget.initialTargets == null);
-  int get _totalTargets => _scopedEntries.length + (_includeLocal ? _localFiles.length : 0);
+  bool get _includeLocal => _scope == _Scope.local || _scope == _Scope.database || (_scope == _Scope.all && widget.initialTargets == null);
+  List<LocalSourceFile> get _scopedLocals => _scope == _Scope.database
+      ? [for (final f in _localFiles) if (isDatabaseLocalFile(f)) f]
+      : _localFiles;
+  int get _totalTargets => _scopedEntries.length + (_includeLocal ? _scopedLocals.length : 0);
   int _countOf(DetectState s) => _results.values.where((r) => r.state == s).length;
   int get _highRisk => _results.values.where((r) => r.risk?.band == DetectLevel.high).length;
 
-  Future<void> _start() async {
-    if (_running || _totalTargets == 0) return;
-    if (SiteDetectResults.instance.running.value) {
-      _toast('已有检测在跑，先等它跑完');
-      return;
-    }
-    setState(() {
-      _running = true;
-      _cancel = false;
-      _doneCount = 0;
-      _results.clear();
+  /// 检测失败不标记、直接提示删除卸载（2026-12-19 用户令）：
+  /// 每轮只提示一次，点删除走失败删除（复核判死才真卸载，
+  /// 盾挡/未判不删），点保留结果留在页里可手动删。
+  void _maybePromptDead() {
+    if (!mounted || _runner.running || _runner.deadPromptShown) return;
+    final dead = _runner.countOf(DetectState.dead);
+    if (dead == 0 || _runner.lastSummary == null) return;
+    _runner.deadPromptShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('检测失败'),
+          content: Text(
+            '$dead 个源检测失败（域名通但播放不通也在内）。\n'
+            '直接删除卸载？复核确认判死的才真删，盾挡/未判不删；'
+            '本地失效源文件一并删除。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('保留'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: _red),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('删除卸载'),
+            ),
+          ],
+        ),
+      );
+      if (go == true && mounted) await _purgeFailed();
     });
-    final entries = _scopedEntries.where((e) => !_skipped.contains(e.id)).toList();
-    final locals = _includeLocal ? _localFiles.where((f) => !_skipped.contains(f.id)).toList() : <LocalSourceFile>[];
-    var index = 0;
-    var completed = 0;
-    final total = entries.length + locals.length;
-    _ownsResultsRunning = true;
-    SiteDetectResults.instance.running.value = true;
-    SiteDetectResults.instance.progress.value = (done: 0, total: total, name: '');
-    Future<void> worker() async {
-      while (!_cancel) {
-        final i = index++;
-        if (i >= total) return;
-        DetectOutcome outcome;
-        String name;
-        if (i < entries.length) {
-          final entry = entries[i];
-          name = entry.name;
-          try {
-            outcome = await SourceDetectService.detect(
-              entry,
-              deep: _fullMode,
-              withRisk: true,
-              verifyPlay: _fullMode && _verifyPlay,
-              keyword: _keyword.trim().isEmpty ? '影' : _keyword.trim(),
-              stepTimeout: Duration(seconds: _stepTimeoutSec),
-            );
-          } catch (error) {
-            outcome = _outcome(entry.id, entry.name, entry.kind.label, DetectState.none, '检测异常：$error');
-          }
-        } else {
-          final file = locals[i - entries.length];
-          name = file.name;
-          outcome = await _detectLocal(file);
-        }
-        if (i < entries.length) {
-          await SiteDetectResults.instance.record(outcome);
-        }
-        completed++;
-        SiteDetectResults.instance.progress.value =
-            (done: completed, total: total, name: name);
-        if (!mounted) return;
-        setState(() {
-          _results[outcome.siteId] = outcome;
-          _doneCount = completed;
-          _current = name;
-        });
-      }
-    }
-
-    final lanes = math.min(_concurrency, math.max(1, total));
-    await Future.wait([for (var i = 0; i < lanes; i++) worker()]);
-    await SiteDetectResults.instance.flush();
-    if (_ownsResultsRunning) {
-      _ownsResultsRunning = false;
-      SiteDetectResults.instance.running.value = false;
-      SiteDetectResults.instance.progress.value = (done: 0, total: 0, name: '');
-    }
-    if (!mounted) return;
-    setState(() {
-      _running = false;
-      _current = '';
-    });
-    _log('检测完成：可用 ${_countOf(DetectState.ok)} 部分 ${_countOf(DetectState.part)} 失效 ${_countOf(DetectState.dead)}');
   }
 
-  DetectOutcome _outcome(String id, String name, String kind, DetectState state, String detail) =>
-      DetectOutcome(siteId: id, name: name, kindLabel: kind, state: state, passed: 0, total: 4, detail: detail, ms: 0, steps: const []);
-
-  /// 本地源文件检测：已登记同路径的走登记源全链；未登记的做
-  /// 结构+域名探测（域名不通判失效可删，通了标部分待导入验播放）。
-  Future<DetectOutcome> _detectLocal(LocalSourceFile file) async {
-    final registered = _entries.where((e) => e.extra['path'] == file.path).firstOrNull;
-    if (registered != null) {
-      try {
-        final r = await SourceDetectService.detect(registered,
-            deep: _fullMode, withRisk: true, verifyPlay: _fullMode && _verifyPlay,
-            keyword: _keyword, stepTimeout: Duration(seconds: _stepTimeoutSec));
-        return DetectOutcome(siteId: file.id, name: file.name, kindLabel: '本地${file.ext}',
-            state: r.state, passed: r.passed, total: r.total, detail: r.detail, ms: r.ms, steps: r.steps, risk: r.risk, failReason: r.failReason);
-      } catch (_) {}
+  Future<void> _start() async {
+    if (_purging || _totalTargets == 0) return;
+    if (_runner.running) {
+      _toast('检测已在后台跑，返回不中断，回本页看进度');
+      return;
     }
-    final watch = Stopwatch()..start();
-    try {
-      final text = await File(file.path).readAsString();
-      if (text.trim().isEmpty) {
-        return _outcome(file.id, file.name, '本地${file.ext}', DetectState.dead, '检测失败：文件为空');
-      }
-      final url = RegExp(r'https?://[A-Za-z0-9.\-]+').firstMatch(text)?.group(0);
-      if (url == null || !_httpProbe || !_fullMode) {
-        return _outcome(file.id, file.name, '本地${file.ext}', DetectState.part, '部分：结构已验，未导入验播放');
-      }
-      final client = HttpClient()..connectionTimeout = Duration(seconds: _stepTimeoutSec);
-      try {
-        final req = await client.getUrl(Uri.parse(url)).timeout(Duration(seconds: _stepTimeoutSec));
-        req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
-        final resp = await req.close().timeout(Duration(seconds: _stepTimeoutSec));
-        await resp.drain<void>();
-        watch.stop();
-        final ok = resp.statusCode < 500;
-        return DetectOutcome(siteId: file.id, name: file.name, kindLabel: '本地${file.ext}',
-            state: ok ? DetectState.part : DetectState.dead, passed: ok ? 3 : 1, total: 4,
-            detail: ok ? '部分：域名通 HTTP ${resp.statusCode}，未导入验播放' : '检测失败：域名 HTTP ${resp.statusCode}',
-            ms: watch.elapsedMilliseconds, steps: const []);
-      } finally {
-        client.close(force: true);
-      }
-    } catch (error) {
-      return _outcome(file.id, file.name, '本地${file.ext}', DetectState.dead, '检测失败：域名不通 $error');
-    }
+    final entries =
+        _scopedEntries.where((e) => !_skipped.contains(e.id)).toList();
+    final locals = _includeLocal
+        ? _scopedLocals.where((f) => !_skipped.contains(f.id)).toList()
+        : <LocalSourceFile>[];
+    final started = _runner.start(
+      entries: entries,
+      locals: locals,
+      registered: _entries,
+      params: SourceDetectParams(
+        fullMode: _fullMode,
+        verifyPlay: _verifyPlay,
+        httpProbe: _httpProbe,
+        keyword: _keyword,
+        concurrency: _concurrency,
+        stepTimeoutSec: _stepTimeoutSec,
+      ),
+    );
+    if (!started) _toast('已有检测在跑，先等它跑完');
   }
 
   /// 失败删除：登记源多轮复核判死卸载（域名通播放不通同样删，
   /// 盾挡/未判不删）；本地源文件失效直接删文件。
   Future<void> _purgeFailed() async {
-    if (_running) return;
+    if (_running || _purging) return;
     final deadEntries = [
-      for (final e in _scopedEntries)
+      for (final e in _entries)
         if (_results[e.id]?.state == DetectState.dead) e,
     ];
     final deadLocals = [
@@ -313,7 +350,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       _toast('没有失效源可删，先跑检测');
       return;
     }
-    setState(() => _running = true);
+    setState(() { _purging = true; _purgeCancel = false; });
     var removedLocal = 0;
     for (final f in deadLocals) {
       if (await deleteLocalSource(f.path, _scanRoots)) {
@@ -324,9 +361,9 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     }
     String summary = '本地源文件删除 $removedLocal 个';
     if (deadEntries.isNotEmpty) {
-      final report = await SourcePurgeService.run(deadEntries, isCancelled: () => _cancel,
+      final report = await SourcePurgeService.run(deadEntries, isCancelled: () => _purgeCancel,
           onProgress: (done, total, name) {
-        if (mounted) setState(() => _current = name);
+        if (mounted) setState(() => _purgeCurrent = name);
       });
       summary += '\n${report.summaryText}';
       for (final site in report.deleted) {
@@ -338,7 +375,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     }
     await _loadSources(scanLocal: true);
     if (!mounted) return;
-    setState(() => _running = false);
+    setState(() { _purging = false; _purgeCurrent = ''; });
     await showDialog<void>(
       context: context,
       builder: (c) => AlertDialog(
@@ -400,7 +437,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   Future<void> _manualImport() async {
     try {
       final files = await openFiles(acceptedTypeGroups: const [
-        XTypeGroup(label: '源文件', extensions: ['py', 'json', 'js', 'php', 'html', 'm3u', 'txt']),
+        XTypeGroup(label: '源文件', extensions: ['py', 'json', 'js', 'php', 'html', 'm3u', 'txt', 'db', 'sql', 'gz', 'exe']),
       ]);
       if (files.isEmpty) return;
       var imported = 0;
@@ -412,10 +449,24 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
               downloadPath: f.path);
           _sessionImported.add(entry);
           imported++;
+        } else {
+          // 数据库等文件手动导入直接进检测清单（不复制不登记）。
+          final lower = f.path.toLowerCase();
+          final ext = ['.db.gz', '.sql.gz', '.db', '.sql', '.exe']
+              .firstWhere(lower.endsWith, orElse: () => '');
+          if (ext.isNotEmpty) {
+            _sessionFiles.add(LocalSourceFile(
+              path: f.path,
+              name: f.name,
+              ext: ext,
+              size: await File(f.path).length(),
+            ));
+            imported++;
+          }
         }
       }
       await _loadSources(scanLocal: true);
-      _toast('手动导入完成：py 源 $imported 个已登记，其余进本地扫描');
+      _toast('手动导入完成：$imported 个已进检测清单（py 已登记，数据库在数据库档）');
       _log('手动导入 ${files.length} 个文件，登记 py $imported');
     } catch (error) {
       _toast('导入失败：$error');
@@ -453,7 +504,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
           const Spacer(),
           Column(children: [
             const Text('源检测', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: _ink)),
-            Text(_running ? '正在检测 $_doneCount/$_totalTargets 个源…' : '共 $_totalTargets 个源 · 登记 ${_entries.length} · 本地 ${_localFiles.length}',
+            Text(_running ? '正在检测 $_doneCount/$_jobTotal 个源…' : '共 $_totalTargets 个源 · 登记 ${_entries.length} · 本地 ${_localFiles.length}',
                 style: const TextStyle(fontSize: 12, color: _muted)),
           ]),
           const Spacer(),
@@ -485,6 +536,8 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
           _chip('内置 ${_entries.where((e) => siteZoneOfEntry(e) == 'builtin').length}', _scope == _Scope.builtin, () => setState(() => _scope = _Scope.builtin)),
           _chip('插件市场 ${_entries.where((e) => siteZoneOfEntry(e) == 'plugin').length}', _scope == _Scope.market, () => setState(() => _scope = _Scope.market)),
           _chip('导入 ${_entries.where((e) => siteZoneOfEntry(e) == 'import').length}', _scope == _Scope.imported, () => setState(() => _scope = _Scope.imported)),
+          _chip('书源 ${_entries.where(isBookSourceEntry).length}', _scope == _Scope.book, () => setState(() => _scope = _Scope.book)),
+          _chip('数据库 ${_localFiles.where(isDatabaseLocalFile).length}', _scope == _Scope.database, () => setState(() => _scope = _Scope.database)),
           _chip('本地目录 ${_localFiles.length}', _scope == _Scope.local, () => setState(() => _scope = _Scope.local)),
         ]),
         const SizedBox(height: 12),
@@ -501,18 +554,30 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
         ]),
         const SizedBox(height: 12),
         Row(children: [
-          Expanded(child: OutlinedButton(onPressed: _running ? null : () => _loadSources(scanLocal: true), child: const Text('扫描'))),
+          Expanded(child: OutlinedButton(onPressed: (_running || _purging) ? null : () => _loadSources(scanLocal: true), child: const Text('扫描'))),
           const SizedBox(width: 10),
           Expanded(flex: 2, child: FilledButton(
             style: FilledButton.styleFrom(backgroundColor: _red, padding: const EdgeInsets.symmetric(vertical: 14)),
-            onPressed: _running ? () => setState(() => _cancel = true) : _start,
-            child: Text(_running ? '停止检测 $_doneCount/$_totalTargets' : '立即检测'),
+            onPressed: _purging
+                ? () => setState(() => _purgeCancel = true)
+                : _running
+                    ? _runner.cancel
+                    : _start,
+            child: Text(_purging
+                ? '停止删除'
+                : _running
+                    ? '停止检测 $_doneCount/$_jobTotal'
+                    : '立即检测'),
           )),
         ]),
-        if (_running) ...[
+        if (_running || _purging) ...[
           const SizedBox(height: 8),
-          LinearProgressIndicator(value: _totalTargets == 0 ? null : _doneCount / _totalTargets, color: _red),
-          Text('正在检测：$_current', style: const TextStyle(fontSize: 12, color: _muted)),
+          LinearProgressIndicator(value: _jobTotal == 0 ? null : _doneCount / _jobTotal, color: _red),
+          Text(_purging ? '正在删除失效源：$_purgeCurrent' : '正在检测：$_current · 返回可后台继续，点悬浮条回来',
+              style: const TextStyle(fontSize: 12, color: _muted)),
+        ] else if (_runner.lastSummary != null) ...[
+          const SizedBox(height: 8),
+          Text(_runner.lastSummary!, style: const TextStyle(fontSize: 12, color: _muted)),
         ],
       ])),
       _statsRow(),
@@ -528,7 +593,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
           const SizedBox(width: 8),
           FilledButton.tonal(
             style: FilledButton.styleFrom(foregroundColor: _red),
-            onPressed: _running ? null : _purgeFailed,
+            onPressed: (_running || _purging) ? null : _purgeFailed,
             child: Text('删除失效 ${_countOf(DetectState.dead)}'),
           ),
         ]),
@@ -543,7 +608,9 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     final rows = <({String id, String name, String kind})>[
       for (final e in _scopedEntries) (id: e.id, name: e.name, kind: e.kind.label),
       if (_includeLocal)
-        for (final f in _localFiles) (id: f.id, name: stripTailRules(f.name, _tailRules), kind: '本地${f.ext}'),
+        for (final f in _scopedLocals)
+          (id: f.id, name: stripTailRules(f.name, _tailRules),
+              kind: isDatabaseLocalFile(f) ? '数据库${f.ext}' : '本地${f.ext}'),
     ];
     return rows.where((r) {
       if (_stateFilter != null && _results[r.id]?.state != _stateFilter) return false;
@@ -758,7 +825,11 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       ]),
       Row(children: [
         tool('手动导入文件', 'py/json/js/php/html/m3u/txt', Icons.add, _red, _manualImport),
-        tool('开始下一批', '清空结果重新检测', Icons.refresh, Colors.orange, () => setState(() { _results.clear(); _doneCount = 0; _tab = _Tab.detect; })),
+        tool('开始下一批', '清空结果重新检测', Icons.refresh, Colors.orange, () {
+          if (_running) { _toast('检测在后台跑，跑完或停止后再开下一批'); return; }
+          _runner.clearResults();
+          setState(() => _tab = _Tab.detect);
+        }),
       ]),
       Row(children: [
         tool('跳过清单', '${_skipped.length} 个已跳过 · 可恢复再扫', Icons.list, Colors.purple, _showSkipped),

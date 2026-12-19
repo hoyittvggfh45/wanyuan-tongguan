@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import '../security/hardening.dart';
+import 'nonvideo_play.dart';
 import 'source_registry.dart';
 
 /// 源检测：把「源检测」那套 101 条风险规则与四步有效性链搬进壳里，
@@ -24,6 +25,12 @@ import 'source_registry.dart';
 ///   列表空 / 详情空 / 取流空 / 流不可播分开记）；慢网超时、盾挡、
 ///   壳侧客户端建不出标「无法判定」不判死、不删站。未验播放的
 ///   快检最高只到「部分」，不算检测成功。
+/// - 书源分流（2026-12-19 用户问「书源怎么检测，要不要分流」）：
+///   要分流。登记为小说/漫画/听书的源不走影视取流口径，改走
+///   阅读链 分类/搜索 → 书单 → 详情目录 → 章节内容验证：小说
+///   正文非空能读、漫画首图能打开、听书音频流能播才算可用；
+///   书源常只有搜索没有分类，书单加搜索兜底。形态对不上
+///   （登记书源却回视频流等）标部分不判死，防误杀误登记站。
 class DetectLevel {
   const DetectLevel._();
 
@@ -312,6 +319,7 @@ class SourceDetectService {
   }) async {
     final watch = Stopwatch()..start();
     final steps = <DetectStep>[];
+    final bookType = registeredBookTypeOf(entry);
 
     Future<DetectOutcome> finish(
       DetectState state,
@@ -323,7 +331,9 @@ class SourceDetectService {
       return DetectOutcome(
         siteId: entry.id,
         name: entry.name,
-        kindLabel: entry.kind.label,
+        kindLabel: bookType == null
+            ? entry.kind.label
+            : '${entry.kind.label}·${entry.contentType.label}',
         state: state,
         passed: counted.where((s) => s.passed).length,
         total: counted.length,
@@ -441,9 +451,17 @@ class SourceDetectService {
       categoryError,
       stepTimeout,
       steps,
+      bookType: bookType,
+      keyword: keyword,
     );
     if (chain.ok) {
-      return finish(DetectState.ok, '', '取流成功 · 能播放 · ${chain.detail}');
+      return finish(
+        DetectState.ok,
+        '',
+        bookType == null
+            ? '取流成功 · 能播放 · ${chain.detail}'
+            : '${bookFinalLabel(bookType)}验证成功 · 能打开 · ${chain.detail}',
+      );
     }
     if (chain.transient) {
       return finish(
@@ -469,9 +487,19 @@ class SourceDetectService {
     List<DramaSiteCategory> categories,
     Object? categoryError,
     Duration stepTimeout,
-    List<DetectStep> steps,
-  ) async {
+    List<DetectStep> steps, {
+    RegisteredPlayType? bookType,
+    String keyword = '影',
+  }) async {
     final watch = Stopwatch()..start();
+    // 书源分流标签/失败原因（影视保持原口径）。
+    final listLabel = bookType == null ? '列表' : '书单';
+    final detailLabel = bookType == null ? '详情' : '目录';
+    final finalLabel = bookType == null ? '取流' : bookFinalLabel(bookType);
+    final listEmpty = '$listLabel空';
+    final detailEmpty = '$detailLabel空';
+    final finalEmpty = bookType == null ? '取流空' : '$finalLabel空';
+    final finalDead = bookType == null ? '流不可播' : '$finalLabel打不开';
     var sawTransient = false;
     var sawPartial = false;
     var deepestStage = -1;
@@ -504,23 +532,35 @@ class SourceDetectService {
     ];
 
     var triedCatalog = false;
-    for (final categoryId in candidates) {
+
+    // 一次书单/列表尝试：categoryId 非空走分类列表，空走搜索
+    // （书源常只有搜索没有分类，2026-12-19 书源分流兜底）。
+    Future<
+      ({bool ok, bool transient, bool partial, String reason, String detail})?
+    >
+    attempt(String? categoryId) async {
       List<DramaSiteItem> items;
       try {
         triedCatalog = true;
-        final page = await client.catalog(categoryId, 1).timeout(stepTimeout);
-        items = page.items;
+        items = categoryId == null
+            ? await client.search(keyword).timeout(stepTimeout)
+            : (await client.catalog(categoryId, 1).timeout(stepTimeout)).items;
       } catch (error) {
         noteFailure(
           0,
           _isTransient(error) ? '超时未判' : '分类空',
           transient: _isTransient(error),
         );
-        continue;
+        return null;
       }
       if (items.isEmpty) {
-        noteFailure(1, '列表空');
-        continue;
+        // 没分类表时 'all' 兜底也空 = 分类空，与有分类列表空分开记。
+        if (categoryId == 'all' && categories.isEmpty) {
+          noteFailure(0, '分类空');
+        } else {
+          noteFailure(1, listEmpty);
+        }
+        return null;
       }
       // 目录卡（女优/标签）下钻一层取作品，非目录卡直接试。
       final playableItems = <DramaSiteItem>[];
@@ -542,14 +582,14 @@ class SourceDetectService {
         } catch (error) {
           noteFailure(
             1,
-            _isTransient(error) ? '超时未判' : '列表空',
+            _isTransient(error) ? '超时未判' : listEmpty,
             transient: _isTransient(error),
           );
         }
       }
       if (playableItems.isEmpty) {
-        noteFailure(1, '列表空');
-        continue;
+        noteFailure(1, listEmpty);
+        return null;
       }
       itemCount = items.length;
 
@@ -560,7 +600,7 @@ class SourceDetectService {
         } catch (error) {
           noteFailure(
             2,
-            _isTransient(error) ? '超时未判' : '详情空',
+            _isTransient(error) ? '超时未判' : detailEmpty,
             transient: _isTransient(error),
           );
           continue;
@@ -573,14 +613,14 @@ class SourceDetectService {
           } catch (error) {
             noteFailure(
               2,
-              _isTransient(error) ? '超时未判' : '详情空',
+              _isTransient(error) ? '超时未判' : detailEmpty,
               transient: _isTransient(error),
             );
             continue;
           }
         }
         if (detail.episodes.isEmpty) {
-          noteFailure(2, '详情空');
+          noteFailure(2, detailEmpty);
           continue;
         }
         episodeCount = detail.episodes.length;
@@ -597,38 +637,44 @@ class SourceDetectService {
           } catch (error) {
             noteFailure(
               3,
-              _isTransient(error) ? '超时未判' : '取流空',
+              _isTransient(error) ? '超时未判' : finalEmpty,
               transient: _isTransient(error),
             );
             continue;
           }
           if (url.isEmpty) {
-            noteFailure(3, '取流空');
+            noteFailure(3, finalEmpty);
             continue;
           }
-          final probe = await probePlayableStream(url, headers, client: client);
+          final probe = bookType == null
+              ? await probePlayableStream(url, headers, client: client)
+              : await probeBookContent(url, headers, bookType, client: client);
           if (probe.ok) {
             steps.addAll([
               DetectStep(
                 label: '分类',
                 passed: true,
-                detail: categoryCount > 0 ? '分类 $categoryCount' : '列表兜底',
+                detail: categoryCount > 0
+                    ? '分类 $categoryCount'
+                    : '$listLabel兜底',
                 ms: watch.elapsedMilliseconds,
               ),
               DetectStep(
-                label: '列表',
+                label: listLabel,
                 passed: true,
-                detail: '列表 $itemCount 条',
+                detail: '$listLabel $itemCount 条',
                 ms: watch.elapsedMilliseconds,
               ),
               DetectStep(
-                label: '详情',
+                label: detailLabel,
                 passed: true,
-                detail: '选集 $episodeCount 集',
+                detail: bookType == null
+                    ? '选集 $episodeCount 集'
+                    : '目录 $episodeCount 章',
                 ms: watch.elapsedMilliseconds,
               ),
               DetectStep(
-                label: '取流',
+                label: finalLabel,
                 passed: true,
                 detail: probe.detail,
                 ms: watch.elapsedMilliseconds,
@@ -644,12 +690,23 @@ class SourceDetectService {
           }
           noteFailure(
             4,
-            probe.partial ? probe.detail : '流不可播',
+            probe.partial ? probe.detail : finalDead,
             transient: probe.transient,
             partial: probe.partial,
           );
         }
       }
+      return null;
+    }
+
+    for (final categoryId in candidates) {
+      final hit = await attempt(categoryId);
+      if (hit != null) return hit;
+    }
+    // 书源搜索兜底：分类/书单没出书时再搜一次，搜到书才继续验。
+    if (bookType != null && itemCount == 0) {
+      final hit = await attempt(null);
+      if (hit != null) return hit;
     }
 
     if (!triedCatalog || (categories.isEmpty && itemCount == 0)) {
@@ -671,19 +728,21 @@ class SourceDetectService {
         ms: watch.elapsedMilliseconds,
       ),
       DetectStep(
-        label: '列表',
+        label: listLabel,
         passed: itemCount > 0,
-        detail: itemCount > 0 ? '列表 $itemCount 条' : '列表空',
+        detail: itemCount > 0 ? '$listLabel $itemCount 条' : listEmpty,
         ms: watch.elapsedMilliseconds,
       ),
       DetectStep(
-        label: '详情',
+        label: detailLabel,
         passed: episodeCount > 0,
-        detail: episodeCount > 0 ? '选集 $episodeCount 集' : '详情空',
+        detail: episodeCount > 0
+            ? (bookType == null ? '选集 $episodeCount 集' : '目录 $episodeCount 章')
+            : detailEmpty,
         ms: watch.elapsedMilliseconds,
       ),
       DetectStep(
-        label: '取流',
+        label: finalLabel,
         passed: false,
         detail: deepestReason,
         ms: watch.elapsedMilliseconds,
@@ -695,7 +754,7 @@ class SourceDetectService {
         ok: false,
         transient: true,
         partial: false,
-        reason: deepestReason == '流不可播' || deepestStage >= 3
+        reason: deepestReason == finalDead || deepestStage >= 3
             ? '超时未判'
             : deepestReason,
         detail: '',
@@ -719,15 +778,143 @@ class SourceDetectService {
     );
   }
 
+  /// 登记内容类型 → 书源分流类型；影视/综合/音乐不分流走取流链。
+  static RegisteredPlayType? registeredBookTypeOf(SourceEntry entry) =>
+      switch (entry.contentType) {
+        ContentType.novel => RegisteredPlayType.novel,
+        ContentType.comic => RegisteredPlayType.comic,
+        ContentType.audio => RegisteredPlayType.audio,
+        _ => null,
+      };
+
+  static String bookFinalLabel(RegisteredPlayType type) => switch (type) {
+    RegisteredPlayType.novel => '正文',
+    RegisteredPlayType.comic => '图片',
+    RegisteredPlayType.audio => '音频',
+  };
+
+  /// 书源章节内容验证（2026-12-19 书源分流）：拿到地址不算能打开，
+  /// 小说正文真非空能读、漫画首图真能打开、听书音频流真能播
+  /// 才算可用。形态对不上登记类型标部分不判死（误登记不误杀）；
+  /// 正文空/图片空/音频打不开是确定性失败；盾挡超时未判。
+  @visibleForTesting
+  static Future<({bool ok, bool transient, bool partial, String detail})>
+  probeBookContent(
+    String url,
+    Map<String, String> headers,
+    RegisteredPlayType type, {
+    DramaSiteContentClient? client,
+  }) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      return (
+        ok: false,
+        transient: false,
+        partial: false,
+        detail: '${bookFinalLabel(type)}空',
+      );
+    }
+    final adapted = adaptPlayKindForEntry(trimmed, registeredType: type);
+    switch (type) {
+      case RegisteredPlayType.novel:
+        if (adapted.kind != PlayUrlKind.novel) {
+          return (
+            ok: false,
+            transient: false,
+            partial: true,
+            detail: looksLikeVideoStreamUrl(trimmed)
+                ? '登记小说却回视频流，未按阅读验'
+                : '只回章节页地址，壳内读不到正文未算成功',
+          );
+        }
+        String text;
+        try {
+          text = novelTextOfPlayUrl(adapted.url).trim();
+        } catch (_) {
+          return (ok: false, transient: false, partial: false, detail: '正文解不开');
+        }
+        if (text.length < 10) {
+          return (ok: false, transient: false, partial: false, detail: '正文空');
+        }
+        return (
+          ok: true,
+          transient: false,
+          partial: false,
+          detail: '正文 ${text.length} 字能读',
+        );
+      case RegisteredPlayType.comic:
+        if (adapted.kind != PlayUrlKind.pics) {
+          return (
+            ok: false,
+            transient: false,
+            partial: true,
+            detail: looksLikeVideoStreamUrl(trimmed)
+                ? '登记漫画却回视频流，未按看图验'
+                : '只回章节页地址，壳内取不到图未算成功',
+          );
+        }
+        final urls = comicImageUrlsOfPlayUrl(adapted.url);
+        if (urls.isEmpty) {
+          return (ok: false, transient: false, partial: false, detail: '图片空');
+        }
+        final first = urls.first;
+        if (first.toLowerCase().startsWith('file://')) {
+          return (
+            ok: true,
+            transient: false,
+            partial: false,
+            detail: '图片 ${urls.length} 张（本地图）',
+          );
+        }
+        if (!first.toLowerCase().startsWith('http')) {
+          return (
+            ok: false,
+            transient: false,
+            partial: true,
+            detail: '图片地址形态未验',
+          );
+        }
+        final probe = await _probeHttpStream(first, headers, 0);
+        return (
+          ok: probe.ok,
+          transient: probe.transient,
+          partial: probe.partial,
+          detail: probe.ok
+              ? '首图能打开（共 ${urls.length} 张）'
+              : '图片打不开（${probe.detail}）',
+        );
+      case RegisteredPlayType.audio:
+        if (adapted.kind == PlayUrlKind.novel ||
+            adapted.kind == PlayUrlKind.pics) {
+          return (
+            ok: false,
+            transient: false,
+            partial: true,
+            detail: '登记听书却回阅读内容，未按音频验',
+          );
+        }
+        final probe = await probePlayableStream(
+          trimmed,
+          headers,
+          client: client,
+        );
+        return (
+          ok: probe.ok,
+          transient: probe.transient,
+          partial: probe.partial,
+          detail: probe.ok ? '音频流能播（${probe.detail}）' : probe.detail,
+        );
+    }
+  }
+
   /// 流验证：拿到地址不算能播，真探一口。
   /// - http(s) 直链：Range 探活，200/206 且不是网页才算能播；
   /// - m3u8：播放列表能读且首分片 200/206 才算能播；
-  /// - novel://、pics://、file:// 等阅读/本地形态：取到即能播；
+  /// - novel:// 验正文非空、pics:// 验首图能打开、file:// 本地放行；
   /// - proxy://：走蜘蛛 localProxy 探，探不到标部分（未验流）；
   /// - 磁力/ED2K/迅雷：需离线，不算能直接播放，标部分；
   /// - 403/429/5xx/超时/网络抖动：临时错误，未判不判死；
   /// - 404/410/回网页：流不可播，确定性失败。
-  @visibleForTesting
   static Future<({bool ok, bool transient, bool partial, String detail})>
   probePlayableStream(
     String url,
@@ -739,16 +926,33 @@ class SourceDetectService {
       return (ok: false, transient: false, partial: false, detail: '取流空');
     }
     final lower = trimmed.toLowerCase();
-    if (lower.startsWith('novel://') ||
-        lower.startsWith('pics://') ||
-        lower.startsWith('audio://') ||
-        lower.startsWith('file://')) {
-      return (
-        ok: true,
-        transient: false,
-        partial: false,
-        detail: '取流成功（阅读/本地形态）',
+    if (lower.startsWith('novel://')) {
+      // 阅读形态也要真有正文，空载荷不算能打开（书源分流同口径）。
+      return probeBookContent(
+        trimmed,
+        headers,
+        RegisteredPlayType.novel,
+        client: client,
       );
+    }
+    if (lower.startsWith('pics://')) {
+      return probeBookContent(
+        trimmed,
+        headers,
+        RegisteredPlayType.comic,
+        client: client,
+      );
+    }
+    if (lower.startsWith('audio://')) {
+      return (
+        ok: false,
+        transient: false,
+        partial: true,
+        detail: '取流成功但音频地址形态未验流',
+      );
+    }
+    if (lower.startsWith('file://')) {
+      return (ok: true, transient: false, partial: false, detail: '取流成功（本地形态）');
     }
     if (lower.startsWith('magnet:') ||
         lower.startsWith('ed2k://') ||

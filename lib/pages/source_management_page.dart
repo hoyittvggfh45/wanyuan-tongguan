@@ -11,6 +11,7 @@ import '../services/local_file_import.dart';
 import '../services/builtin_site_modules.dart';
 import '../services/site_library.dart';
 import '../services/js_interface_install.dart';
+import '../services/source_detect_runner.dart';
 import '../services/source_registry.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/site_import_flow.dart';
@@ -38,8 +39,7 @@ managementTechGroups(List<SourceEntry> custom) {
   // 音乐全删：存量音乐站不在站源管理露脸（登记行另有启动清理）。
   final own = custom
       .where(
-        (e) =>
-            e.extra['builtin'] != true && e.contentType != ContentType.music,
+        (e) => e.extra['builtin'] != true && e.contentType != ContentType.music,
       )
       .toList();
   List<SourceEntry> byKind(SourceKind kind) =>
@@ -786,10 +786,20 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                           '源检测',
                           style: TextStyle(color: moyiBodyOnDark),
                         ),
-                        subtitle: Text(
-                          '对这里已登记的源做有效性四步检测（结构 / 可达 / 取样 / 播放）'
-                          '与 101 条风险扫描，出可用·部分·失效清单',
-                          style: TextStyle(color: moyiMutedOnDark),
+                        subtitle: ListenableBuilder(
+                          listenable: SourceDetectRunner.instance,
+                          builder: (context, _) {
+                            final runner = SourceDetectRunner.instance;
+                            return Text(
+                              runner.running
+                                  ? '后台检测中 ${runner.done}/${runner.total}'
+                                        '${runner.current.isEmpty ? '' : ' · ${runner.current}'}，点开看进度'
+                                  : (runner.lastSummary ??
+                                        '对这里已登记的源做有效性四步检测（结构 / 可达 / 取样 / 播放）'
+                                            '与 101 条风险扫描，出可用·部分·失效清单'),
+                              style: TextStyle(color: moyiMutedOnDark),
+                            );
+                          },
                         ),
                         trailing: Icon(
                           Icons.chevron_right,
@@ -1238,14 +1248,14 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                 // 音乐全删：改类型不再提供音乐选项。
                 for (final type in ContentType.values)
                   if (type != ContentType.music)
-                  PopupMenuItem(
-                    value: type,
-                    child: Text(
-                      type == entry.contentType
-                          ? '${type.label}（当前）'
-                          : type.label,
+                    PopupMenuItem(
+                      value: type,
+                      child: Text(
+                        type == entry.contentType
+                            ? '${type.label}（当前）'
+                            : type.label,
+                      ),
                     ),
-                  ),
               ],
             ),
             if (playable)

@@ -64,6 +64,8 @@ void main() {
   late String base;
 
   setUpAll(() async {
+    // 本地真服务器探活：关掉 flutter_test 的 mock HttpClient（恒 400）。
+    HttpOverrides.global = null;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     base = 'http://127.0.0.1:${server.port}';
     server.listen((request) async {

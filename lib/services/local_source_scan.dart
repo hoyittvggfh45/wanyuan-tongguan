@@ -5,7 +5,12 @@ import 'dart:io';
 /// 支持检测后删除失败文件。只删扫描根目录内的源文件本身，
 /// 路径穿越/目录/非源扩展名一律不删。
 class LocalSourceFile {
-  const LocalSourceFile({required this.path, required this.name, required this.ext, required this.size});
+  const LocalSourceFile({
+    required this.path,
+    required this.name,
+    required this.ext,
+    required this.size,
+  });
   final String path;
   final String name;
   final String ext;
@@ -13,7 +18,11 @@ class LocalSourceFile {
   String get id => 'local:$path';
 }
 
-const localSourceExts = {'.py', '.json', '.js', '.php', '.html', '.m3u', '.txt'};
+const localSourceExts = {
+  '.py', '.json', '.js', '.php', '.html', '.m3u', '.txt',
+  // 数据库（2026-12-19 用户令检测支持 db/sql 含导入的）。
+  '.db', '.sql', '.db.gz', '.sql.gz', '.exe',
+};
 
 String normalizeLocalPath(String path) {
   final parts = <String>[];
@@ -47,26 +56,45 @@ String stripTailRules(String name, List<String> rules) {
   for (final rule in rules) {
     final r = rule.trim();
     if (r.isEmpty) continue;
-    if (result.endsWith(r)) result = result.substring(0, result.length - r.length);
+    if (result.endsWith(r))
+      result = result.substring(0, result.length - r.length);
   }
   return result.replaceAll(RegExp(r'[-_ ]+$'), '').trim();
 }
 
-Future<List<LocalSourceFile>> scanLocalSources(List<String> roots, {int cap = 3000}) async {
+Future<List<LocalSourceFile>> scanLocalSources(
+  List<String> roots, {
+  int cap = 3000,
+}) async {
   final out = <LocalSourceFile>[];
   for (final root in roots) {
     final dir = Directory(root);
     if (!await dir.exists()) continue;
     try {
-      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      await for (final entity in dir.list(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (entity is! File) continue;
         final lower = entity.path.toLowerCase();
-        final ext = localSourceExts.firstWhere(lower.endsWith, orElse: () => '');
+        final ext =
+            (localSourceExts.toList()
+                  ..sort((a, b) => b.length.compareTo(a.length)))
+                .firstWhere(lower.endsWith, orElse: () => '');
         if (ext.isEmpty) continue;
         final name = entity.uri.pathSegments.last;
         int size = 0;
-        try { size = await entity.length(); } catch (_) {}
-        out.add(LocalSourceFile(path: entity.path, name: name.substring(0, name.length - ext.length), ext: ext, size: size));
+        try {
+          size = await entity.length();
+        } catch (_) {}
+        out.add(
+          LocalSourceFile(
+            path: entity.path,
+            name: name.substring(0, name.length - ext.length),
+            ext: ext,
+            size: size,
+          ),
+        );
         if (out.length >= cap) return out;
       }
     } catch (_) {}

@@ -909,7 +909,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     unawaited(SiteHealthPrefs.instance.load());
     unawaited(SiteHealthStore.instance.load());
     // 一键检测结果（2026-12-08 用户令）：进弹窗把上次结果取回来，
-    // 站卡上的「失效」角标与「有效置顶」排序立刻生效；检测过程中
+    // 站卡「有效置顶/失效沉底」排序立刻生效（不打失效标记）；检测过程中
     // 每站落一条就 revision+1，这里跟着重画。
     unawaited(SiteDetectResults.instance.load());
     unawaited(_loadLayoutAndRecycle());
@@ -964,7 +964,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
 
   /// 源检测（2026-12-19 用户令「站点列表那个源检测也要这种界面」）：
   /// 点左上角检测钮直接打开与站源管理同款的源检测界面，只检本站点
-  /// 列表这批站并自动开跑；结果同步回站点卡失效角标与排序。
+  /// 列表这批站并自动开跑；结果同步回站点卡排序，失败提示删除卸载。
   /// 最小化（2026-12-12 用户令）：收起成右下角悬浮条，点条恢复
   /// 站点库（同参数重开）。
   void _minimizeSelf() {
@@ -1010,7 +1010,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   }
 
   Future<void> _runDetectAll() async {
-    if (SiteDetectResults.instance.running.value) return;
+    // 后台已有轮次在跑（2026-12-19 用户令返回后台检测）：点钮回
+    // 源检测页接进度结果，不重开一轮。
+    final attachOnly = SiteDetectResults.instance.running.value;
     final targets = detectTargetsFor(
       _entries.map((entry) => entry.id),
       names: {for (final entry in _entries) entry.id: entry.name},
@@ -1024,7 +1026,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) =>
-            SourceDetectPage(initialTargets: targets, autoStart: true),
+            SourceDetectPage(initialTargets: targets, autoStart: !attachOnly),
       ),
     );
     if (mounted) setState(() {});
@@ -1057,26 +1059,30 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         }
         return ValueListenableBuilder<({int done, int total, String name})>(
           valueListenable: results.progress,
-          builder: (context, progress, _) => SizedBox(
-            height: 30,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: moyiCyan,
+          builder: (context, progress, _) => InkWell(
+            key: const ValueKey('site-grid-detect-attach'),
+            onTap: _runDetectAll,
+            child: SizedBox(
+              height: 30,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: moyiCyan,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  '检测中 ${progress.done}/${progress.total}',
-                  key: const ValueKey('site-grid-detect-progress'),
-                  style: TextStyle(fontSize: 12, color: moyiCyan),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Text(
+                    '检测中 ${progress.done}/${progress.total}',
+                    key: const ValueKey('site-grid-detect-progress'),
+                    style: TextStyle(fontSize: 12, color: moyiCyan),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -2385,33 +2391,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                         ),
                       ),
                     ),
-                  // 一键检测判死的站打个「失效」角标（2026-12-08 用户令），
-                  // 和健康点分两角放，不互相盖。
-                  if (SiteDetectResults.instance.isDead(entry.id))
-                    Positioned(
-                      left: 5,
-                      bottom: 5,
-                      child: Container(
-                        key: ValueKey('site-grid-detect-dead-${entry.id}'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFD64541),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Text(
-                          '失效',
-                          style: TextStyle(
-                            fontSize: 9,
-                            height: 1.3,
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
+                  // 检测失败不打「失效」标记（2026-12-19 用户令）：
+                  // 失败在源检测页直接提示删除卸载，站卡不留角标。
                   if (_editMode && !_batchMode)
                     Positioned(
                       top: 2,
