@@ -2362,10 +2362,25 @@ def handle(path, request_json):
             # init 前再注入一轮：蜘蛛 __init__ 里 self.net=None 等
             # 宿主注入的形态，装载时补的那份可能已被它重置。
             _inject_host_objects(spider, path)
-            try:
-                spider.init(extend_text)
-            except TypeError:
-                spider.init()
+            # init 里联网探域名/登录的站（内置 hsckzy、麒麟影视，
+            # 市场同款 hsckzy）网络不通时能堵几十秒，装载核查
+            # 25 秒超时、真机首开也像打不开。init 放守护线程
+            # 最多等 8 秒：超时先放行后续动作（探域名在后台
+            # 继续，探到后全局基址照常生效），init 抛错不拦站。
+            def _run_init():
+                try:
+                    spider.init(extend_text)
+                except TypeError:
+                    try:
+                        spider.init()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
+            _init_thread = threading.Thread(target=_run_init, daemon=True)
+            _init_thread.start()
+            _init_thread.join(8)
             spider._huoyi_inited = True
             spider._huoyi_extend = extend_text
         data = _dispatch(spider, request)

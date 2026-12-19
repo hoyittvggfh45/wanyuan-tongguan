@@ -411,19 +411,65 @@ fn unwrap(resp: Value) -> Value {
     }
 }
 
+/// 封面字段形态兼容：数组取首个、字符串直取、对象取 url/src。
+/// 新版接口把 authCoverImg 等字段从数组改成字符串时，旧代码只认
+/// 数组整卡没封面只剩占位（2026-12-19 用户截图黄果短剧列表全占位）。
+fn cover_raw_of(v: &Value) -> String {
+    for key in ["authCoverImg", "authVerticalImg", "coverImg", "verticalImg", "cover", "pic"] {
+        match get(v, key) {
+            Some(Value::String(s)) if !s.trim().is_empty() => return s.trim().to_string(),
+            Some(Value::Array(arr)) => {
+                for x in arr {
+                    match x {
+                        Value::String(s) if !s.trim().is_empty() => {
+                            return s.trim().to_string()
+                        }
+                        Value::Object(_) => {
+                            let u = text_of(x, &["url", "src", "path"]);
+                            if !u.is_empty() {
+                                return u;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(Value::Object(_)) => {
+                let u = text_of(get(v, key).unwrap(), &["url", "src", "path"]);
+                if !u.is_empty() {
+                    return u;
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
 fn cover_url(raw: &str, domain: &str) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    let mut full = raw.to_string();
+    let mut full = raw.trim().to_string();
+    if let Some(rest) = full.strip_prefix("//") {
+        full = format!("https://{rest}");
+    }
     if !full.starts_with("http") {
         let mut d = if domain.is_empty() {
-            SESSION.lock().unwrap().img_domain.clone()
+            let sess = SESSION.lock().unwrap();
+            if sess.img_domain.is_empty() {
+                sess.base.clone().unwrap_or_default()
+            } else {
+                sess.img_domain.clone()
+            }
         } else {
             domain.to_string()
         };
         if d.is_empty() {
-            return raw.to_string();
+            return String::new();
+        }
+        if !d.starts_with("http") {
+            d = format!("https://{}", d.trim_start_matches('/'));
         }
         while d.ends_with('/') {
             d.pop();
@@ -445,18 +491,7 @@ fn card(v: &Value, domain: &str) -> Option<Value> {
     if id.is_empty() || title.is_empty() {
         return None;
     }
-    let mut cover_raw = String::new();
-    for key in ["authCoverImg", "authVerticalImg", "coverImg", "verticalImg"] {
-        if let Some(arr) = arr_of(get(v, key).unwrap_or(&Value::Null)) {
-            if let Some(first) = arr.first().and_then(|x| x.as_str()) {
-                if !first.is_empty() {
-                    cover_raw = first.to_string();
-                    break;
-                }
-            }
-        }
-    }
-    let cover = cover_url(&cover_raw, domain);
+    let cover = cover_url(&cover_raw_of(v), domain);
     let remark = if get(v, "shortDrama")
         .and_then(|b| b.as_bool())
         .unwrap_or(false)
@@ -505,9 +540,10 @@ pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
     );
     let mut items: Vec<Value> = Vec::new();
     let total: i64;
+    let domain = text_of(&resp, &["domain", "imgDomain"]);
     if let Some(arr) = arr_of(get(&resp, "data").unwrap_or(&Value::Null)) {
         for v in arr {
-            if let Some(card) = card(v, "") {
+            if let Some(card) = card(v, &domain) {
                 items.push(card);
             }
         }
@@ -536,18 +572,7 @@ pub(crate) async fn detail(id: &str) -> ApiResult<Value> {
         .detail_cache
         .insert(id.to_string(), resp.clone());
     let title = text_of(&resp, &["title"]);
-    let mut cover_raw = String::new();
-    for key in ["authCoverImg", "authVerticalImg", "coverImg", "verticalImg"] {
-        if let Some(arr) = arr_of(get(&resp, key).unwrap_or(&Value::Null)) {
-            if let Some(first) = arr.first().and_then(|x| x.as_str()) {
-                if !first.is_empty() {
-                    cover_raw = first.to_string();
-                    break;
-                }
-            }
-        }
-    }
-    let cover = cover_url(&cover_raw, "");
+    let cover = cover_url(&cover_raw_of(&resp), &text_of(&resp, &["domain"]));
     let tags = arr_of(get(&resp, "tagTitles").unwrap_or(&Value::Null))
         .map(|a| {
             a.iter()
@@ -707,6 +732,24 @@ pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_raw_shapes() {
+        assert_eq!(
+            cover_raw_of(&json!({"authCoverImg": ["https://i/1.jpg"]})),
+            "https://i/1.jpg"
+        );
+        assert_eq!(
+            cover_raw_of(&json!({"authCoverImg": "https://i/2.jpg"})),
+            "https://i/2.jpg"
+        );
+        assert_eq!(
+            cover_raw_of(&json!({"coverImg": [{"url": "/3.jpg"}]})),
+            "/3.jpg"
+        );
+        assert!(cover_url("//cdn.example.com/4.jpg", "").contains("cdn.example.com"));
+        assert!(cover_url("/5.jpg", "img.example.com").contains("img.example.com"));
+    }
 
     #[test]
     fn md5_hex_lowercase() {

@@ -4704,11 +4704,18 @@ class CoreDramaContentClient implements DramaSiteContentClient {
       // 无后缀 HLS 代理地址就靠这个头进代理、由代理探到 HLS 后补
       // .m3u8 后缀，否则播放器会把它当 Progressive 流读 #EXTM3U
       // 而报“视频解析失败”。没回头的站不受影响。
+      // Rust 核心回的是单数 `header`（hgdj/hgdj58/hgdjv 等全核心站
+      // 同口径），旧代码只认复数 `headers` 把头全丢：黄果短剧签名
+      // 取流地址无 .m3u8 后缀、头丢了不进本地代理，播放器直读
+      // playlist 报“视频解析失败”（2026-12-19 用户报 150 封面
+      // 解析了取流不出来定根）。单复数都认，复数优先覆盖。
       final headers = <String, String>{};
-      for (final entry in _asMap(payload['headers']).entries) {
-        final value = _stringOf(entry.value);
-        if (entry.key.isNotEmpty && value.isNotEmpty) {
-          headers[entry.key] = value;
+      for (final key in const ['header', 'headers']) {
+        for (final entry in _asMap(payload[key]).entries) {
+          final value = _stringOf(entry.value);
+          if (entry.key.isNotEmpty && value.isNotEmpty) {
+            headers[entry.key] = value;
+          }
         }
       }
       return DramaPlaySource(url: url, headers: headers);

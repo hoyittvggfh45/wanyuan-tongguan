@@ -73,7 +73,11 @@ class FakeApiClient extends ApiClient {
 
   @override
   Future<Map<String, dynamic>> dramaPlay(String siteId, String videoId) =>
-      _orThrow({'url': 'https://x/1.m3u8'});
+      // Rust 核心回单数 header（黄果签名取流无后缀靠它进本地代理）。
+      _orThrow({
+        'url': 'https://x/api/v2/m3u8/play?path=a',
+        'header': {'User-Agent': 'okhttp/4.9.0'},
+      });
 }
 
 /// 原 Dart 版芽果的兜底 Mock：登录 + 分类。响应体用字节 + UTF-8
@@ -205,7 +209,8 @@ void main() {
     final found = await client.search('核心');
     expect(found.single.id, 'i2');
     final source = await client.playSource(detail.episodes.single);
-    expect(source.url, 'https://x/1.m3u8');
+    expect(source.url, 'https://x/api/v2/m3u8/play?path=a');
+    expect(source.headers, {'User-Agent': 'okhttp/4.9.0'});
   });
 
   test('core failure falls back to the original Dart client', () async {
