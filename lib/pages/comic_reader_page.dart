@@ -6,10 +6,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter_media.dart';
+import '../models/comic_reading_mode.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
+import '../services/app_theme.dart';
 import '../services/backend_transport.dart';
 import '../services/comic_page_layout.dart';
 import '../services/fair_memory.dart';
@@ -23,10 +26,12 @@ import '../services/user_facing_error.dart';
 import '../widgets/comic/comic_chapter_bar.dart';
 import '../widgets/comic/comic_chrome_button.dart';
 import '../widgets/comic/comic_directory_sheet.dart';
+import '../widgets/comic/comic_image_tile.dart';
 import '../widgets/comic/comic_image_viewer.dart';
 import '../widgets/comic/comic_reader_toolbar.dart';
 import '../widgets/comic/comic_reader_viewport.dart';
 import '../widgets/home/home_back_button.dart';
+import '../widgets/reader/eink_image_provider.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -133,6 +138,20 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   bool _restoring = true;
   bool _loading = true;
   bool _pagedMode = false;
+
+  /// 阅读模式偏好是否已读回；读回前用户先手动切换则以手动为准，
+  /// 迟到的偏好不再覆盖（_modeTouched）。
+  bool _readingModesReady = false;
+  bool _modeTouched = false;
+
+  /// 本章已预加载过的邻页下标，换章时清空，避免重复 precache。
+  final Set<int> _precachedPages = {};
+
+  /// 下一章图片列表的预取（近章尾时启动）；null 结果表示预取失败，
+  /// 真正切章时走正常请求兜底，不把失败带进阅读。
+  Future<List<ComicImage>?>? _nextChapterPrefetch;
+  int? _prefetchChapterIndex;
+  BackendRequest? _prefetchRequest;
   bool _progressReady = false;
   bool _appActive = true;
   bool _sessionActive = false;
@@ -176,6 +195,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
       _error = '暂无可阅读章节';
     } else {
       unawaited(_rememberCatalogue());
+      unawaited(_loadReadingModes());
       unawaited(_loadChapter());
     }
   }
@@ -184,6 +204,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   void dispose() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _imageRequest?.cancel();
+    _prefetchRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;

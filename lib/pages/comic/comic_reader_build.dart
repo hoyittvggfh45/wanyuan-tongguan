@@ -111,6 +111,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
       onOpenImage: _showImage,
       providerFactory: widget.imageProviderFactory,
       einkMode: palette.eink,
+      chapterTail: _pagedMode ? null : _buildChapterTail(palette),
     );
   }
 
@@ -124,4 +125,43 @@ extension _ComicReaderBuild on _ComicReaderPageState {
     padding: const EdgeInsets.all(24),
     scrollable: true,
   );
+}
+
+extension _ComicChapterTail on _ComicReaderPageState {
+  /// 条漫滚到章尾的收尾区：明示本章读完，并给下一章直达入口
+  /// （下一章列表多半已在近章尾时预取好，点下去直接进）。
+  /// 最后一章只明示读完，不给假入口。
+  Widget _buildChapterTail(HomePalette palette) {
+    final ink = (palette.eink || palette.dark) ? palette.ink : Colors.white;
+    final muted = (palette.eink || palette.dark)
+        ? palette.muted
+        : moyiMutedOnDark;
+    return Padding(
+      key: const ValueKey('comic-chapter-tail'),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _hasFollowingChapter ? '本章完' : '已是最后一章',
+            style: TextStyle(fontSize: 15, color: muted),
+          ),
+          if (_hasFollowingChapter) ...[
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const ValueKey('comic-chapter-tail-next'),
+              onPressed: () => _changeChapter(_chapterIndex + 1),
+              icon: const Icon(LucideIcons.skip_forward, size: 18),
+              label: Text(
+                '下一章：${widget.chapters[_chapterIndex + 1].title}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              style: FilledButton.styleFrom(foregroundColor: ink),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

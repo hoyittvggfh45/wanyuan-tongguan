@@ -29,6 +29,7 @@ class ComicReaderViewport extends StatelessWidget {
     required this.onOpenImage,
     this.providerFactory,
     this.einkMode = false,
+    this.chapterTail,
   });
 
   final List<ComicImage> images;
@@ -48,6 +49,12 @@ class ComicReaderViewport extends StatelessWidget {
 
   /// 墨水屏：翻页不动卷页动画，退回普通 PageView（与小说的 eink 零动画一致）。
   final bool einkMode;
+
+  /// 条漫章尾（本章完/下一章入口）：拼在最后一页之后随滚动露出；
+  /// 翻页模式不挂，章尾不占页码。为空时列表只有图片页。
+  final Widget? chapterTail;
+
+  static const double chapterTailExtent = 168;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -84,10 +91,17 @@ class ComicReaderViewport extends StatelessWidget {
     controller: scrollController,
     padding: EdgeInsets.zero,
     addAutomaticKeepAlives: false,
-    itemCount: images.length,
+    // 邻页已由 precache 暖进内存缓存；滚动缓存区再放大一屏，
+    // 下滑时图块提前建好，不等滚到才开始加载。
+    scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
+    itemCount: images.length + (chapterTail == null ? 0 : 1),
     itemExtentBuilder: (index, _) =>
-        index < layout.pageCount ? layout.heightAt(index) : null,
-    itemBuilder: (context, index) => _tile(width, index),
+        index < layout.pageCount ? layout.heightAt(index) : chapterTailExtent,
+    itemBuilder: (context, index) => index < images.length
+        ? _tile(width, index)
+        : Center(
+            child: SizedBox(width: width, child: chapterTail),
+          ),
   );
 
   Widget _tile(double width, int index) => Center(

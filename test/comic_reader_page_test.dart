@@ -7,12 +7,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
+import 'package:fqapp/models/comic_reading_mode.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/widgets/comic/comic_image_tile.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +30,7 @@ void main() {
     landscape.dispose();
   });
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -146,8 +149,9 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 200)),
     );
     await tester.pump();
-    expect(requested, hasLength(1));
-    expect(requested.single.path, contains('/_session/cap-launch-1/'));
+    // 近章尾预取下一章可能再暖一张图，这里只断言首图走了能力 URL。
+    expect(requested, isNotEmpty);
+    expect(requested.first.path, contains('/_session/cap-launch-1/'));
     expect(find.text('正在加载第 1 页'), findsNothing);
     expect(find.text('第 1 页加载失败'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -296,12 +300,16 @@ void main() {
     expect(tester.takeException(), isNull);
     await _leave(tester);
 
-    // The page recorded in paged mode is where the reader resumes.
+    // The page recorded in paged mode is where the reader resumes, and
+    // the paged mode itself is remembered for this book on reopen.
     await tester.pumpWidget(
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
-    expect(_scroll(tester).offset, closeTo(4800, 1));
+    expect(
+      find.byKey(const ValueKey('comic-reader-paged-view')),
+      findsOneWidget,
+    );
     expect(find.text('第 4 / 6 页'), findsOneWidget);
     await _leave(tester);
   });
@@ -509,7 +517,7 @@ void main() {
   });
 
   testWidgets(
-    'a short failed image is retryable on a narrow large-text screen',
+    'a short failed image auto-retries on a narrow large-text screen',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(280, 560));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -518,6 +526,7 @@ void main() {
         _app(
           store: _ComicStore(),
           scale: 2.3,
+          chapters: [_chapters.first],
           loader: (_) async => const [
             ComicImage(
               url: 'https://images.test/wide.png',
@@ -532,19 +541,50 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      expect(find.text('第 1 页加载失败'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.ensureVisible(find.text('重试图片'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('重试图片'));
+      // 首次失败后自动退避重试，不用用户点，第二次成功图就出来。
       await tester.pumpAndSettle();
       expect(attempts, 2);
       expect(find.text('第 1 页加载失败'), findsNothing);
+      expect(find.text('重试图片'), findsNothing);
       expect(tester.takeException(), isNull);
       await _leave(tester);
     },
   );
+
+  testWidgets('manual retry appears after auto retries are exhausted', (
+    tester,
+  ) async {
+    var attempts = 0;
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        chapters: [_chapters.first],
+        loader: (_) async => const [
+          ComicImage(
+            url: 'https://images.test/wide.png',
+            width: 400,
+            height: 40,
+          ),
+        ],
+        provider: (_) => _TestImageProvider(() {
+          attempts++;
+          return Future<ui.Image>.error(StateError('image unavailable'));
+        }()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 首试 + 两次自动重试都失败，才露手动重试钮。
+    expect(attempts, 3);
+    expect(find.text('第 1 页加载失败'), findsOneWidget);
+    await tester.ensureVisible(find.text('重试图片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试图片'));
+    await tester.pumpAndSettle();
+    expect(attempts, 6);
+    expect(find.text('第 1 页加载失败'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _leave(tester);
+  });
 
   testWidgets('an image opens a viewer that responds to a pinch gesture', (
     tester,
@@ -630,6 +670,160 @@ void main() {
     expect(find.text('第二章'), findsOneWidget);
     expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await _leave(tester);
+  });
+  test('comic reading mode storage values parse strictly', () {
+    expect(ComicReadingMode.parse('strip'), ComicReadingMode.strip);
+    expect(ComicReadingMode.parse('paged'), ComicReadingMode.paged);
+    expect(ComicReadingMode.parse('scroll'), isNull);
+    expect(ComicReadingMode.parse(null), isNull);
+    expect(ComicReadingMode.keyForBook('b1'), 'comic_reader_mode.b1');
+    expect(ComicReadingMode.defaultKey, 'comic_reader_default_reading_mode');
+  });
+
+  testWidgets('saved per-book mode opens paged, default applies otherwise', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'comic_reader_mode.comic-test': 'paged',
+    });
+    await tester.pumpWidget(
+      _app(store: _ComicStore(), provider: _providerFor(portrait)),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('comic-reader-paged-view')),
+      findsOneWidget,
+    );
+    await _leave(tester);
+
+    SharedPreferences.setMockInitialValues({
+      'comic_reader_default_reading_mode': 'paged',
+    });
+    await tester.pumpWidget(
+      _app(store: _ComicStore(), provider: _providerFor(portrait)),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('comic-reader-paged-view')),
+      findsOneWidget,
+    );
+    await _leave(tester);
+  });
+
+  testWidgets('toggling mode persists per-book and default values', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(store: _ComicStore(), provider: _providerFor(portrait)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换为翻页模式'));
+    await tester.pumpAndSettle();
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString('comic_reader_mode.comic-test'), 'paged');
+    expect(preferences.getString('comic_reader_default_reading_mode'), 'paged');
+    await _leave(tester);
+  });
+
+  testWidgets('neighbor pages are precached around the visible page', (
+    tester,
+  ) async {
+    final requested = <String>{};
+    final providers = <String, ImageProvider<Object>>{};
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        loader: (chapter) async => _images(chapter, count: 30),
+        provider: (image) {
+          requested.add(image.url);
+          return providers.putIfAbsent(
+            image.url,
+            () => _TestImageProvider(Future.value(portrait)),
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 还停在第 1 页，紧邻的第 2、3 页图已被预加载请求过。
+    expect(requested, contains('https://images.test/chapter-1/1.png'));
+    expect(requested, contains('https://images.test/chapter-1/2.png'));
+    expect(requested.length, lessThan(10));
+    await _leave(tester);
+  });
+
+  testWidgets('near the end the next chapter is prefetched and reused', (
+    tester,
+  ) async {
+    final loads = <String, int>{};
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        loader: (chapter) async {
+          loads[chapter.itemId] = (loads[chapter.itemId] ?? 0) + 1;
+          return _images(chapter);
+        },
+        provider: _providerFor(portrait),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(loads['chapter-2'], isNull);
+    _scroll(tester).jumpTo(6400); // 第 5 页，进入近章尾。
+    await tester.pumpAndSettle();
+    expect(loads['chapter-2'], 1);
+    expect(find.text('第一章'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一章'));
+    await tester.pumpAndSettle();
+    expect(find.text('第二章'), findsOneWidget);
+    // 切章复用预取结果，不再重复请求下一章列表。
+    expect(loads['chapter-2'], 1);
+    await _leave(tester);
+  });
+
+  testWidgets('a failed next-chapter prefetch falls back on switch', (
+    tester,
+  ) async {
+    var chapter2Loads = 0;
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        loader: (chapter) async {
+          if (chapter.itemId == 'chapter-2' && ++chapter2Loads == 1) {
+            throw StateError('prefetch unavailable');
+          }
+          return _images(chapter);
+        },
+        provider: _providerFor(portrait),
+      ),
+    );
+    await tester.pumpAndSettle();
+    _scroll(tester).jumpTo(6400);
+    await tester.pumpAndSettle();
+    // 预取失败静默：还停在本章、无错误上屏。
+    expect(chapter2Loads, 1);
+    expect(find.text('第一章'), findsOneWidget);
+    expect(find.text('加载失败，请稍后重试'), findsNothing);
+    await tester.tap(find.byTooltip('下一章'));
+    await tester.pumpAndSettle();
+    // 切章时正常请求兜底重拉并成功进入。
+    expect(chapter2Loads, 2);
+    expect(find.text('第二章'), findsOneWidget);
+    await _leave(tester);
+  });
+
+  testWidgets('strip chapter tail offers the next chapter', (tester) async {
+    await tester.pumpWidget(
+      _app(store: _ComicStore(), provider: _providerFor(portrait)),
+    );
+    await tester.pumpAndSettle();
+    final scroll = _scroll(tester);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('comic-chapter-tail')), findsOneWidget);
+    expect(find.text('本章完'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('comic-chapter-tail-next')));
+    await tester.pumpAndSettle();
+    expect(find.text('第二章'), findsOneWidget);
     await _leave(tester);
   });
 }

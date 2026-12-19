@@ -42,6 +42,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
       _images = const [];
       _ratios = const [];
       _readyImages.clear();
+      _precachedPages.clear();
       _layout = null;
       _restoreAnchor = null;
       _visiblePage = 0;
@@ -51,14 +52,30 @@ extension _ComicReaderSession on _ComicReaderPageState {
     final history = _history.load(widget.bookId).catchError((Object _) => null);
     try {
       _imageRequest?.cancel();
-      final request = _imageRequest = BackendRequest();
-      final images = await _api.withCancellation(request, () async {
-        final loader = widget.chapterLoader;
-        if (loader != null) return loader(chapter);
-        return _api.comicImages(chapter.itemId, bookId: widget.bookId);
-      });
+      // 近章尾预取过下一章就直接用那份结果（可能还在飞，await 同一份）；
+      // 预取失败/为空不报错，落到下面正常请求兜底重拉一次。
+      List<ComicImage>? images;
+      if (_prefetchChapterIndex == _chapterIndex &&
+          _nextChapterPrefetch != null) {
+        final prefetch = _nextChapterPrefetch!;
+        _nextChapterPrefetch = null;
+        _prefetchChapterIndex = null;
+        _prefetchRequest = null;
+        images = await prefetch;
+        if (!mounted || generation != _loadGeneration) return;
+        if (images != null && images.isEmpty) images = null;
+      } else {
+        _cancelPrefetch();
+      }
+      if (images == null) {
+        final request = _imageRequest = BackendRequest();
+        images = await _requestChapterImages(chapter, request);
+      }
       if (!mounted || generation != _loadGeneration) return;
-      if (images.isEmpty) throw const ApiException('本章暂无可阅读图片');
+      final chapterImages = images;
+      if (chapterImages.isEmpty) {
+        throw const ApiException('本章暂无可阅读图片');
+      }
       final saved = await history;
       if (!mounted || generation != _loadGeneration) return;
       var position = 0.0;
@@ -66,24 +83,149 @@ extension _ComicReaderSession on _ComicReaderPageState {
           saved?['positionUnit'] == 'comic-page') {
         final value = saved?['position'];
         if (value is num && value.isFinite) {
-          position = value.toDouble().clamp(0.0, images.length.toDouble());
+          position = value.toDouble().clamp(
+            0.0,
+            chapterImages.length.toDouble(),
+          );
         }
       }
       _setState(() {
-        _images = List.unmodifiable(images);
-        _ratios = images.map(_initialRatio).toList();
+        _images = List.unmodifiable(chapterImages);
+        _ratios = chapterImages.map(_initialRatio).toList();
         _restoreAnchor = position;
         _lastPosition = position;
-        _visiblePage = position.floor().clamp(0, images.length - 1);
+        _visiblePage = position.floor().clamp(0, chapterImages.length - 1);
         ++_layoutRevision;
         _loading = false;
       });
+      _precacheNeighbors(_visiblePage);
+      _maybePrefetchNextChapter();
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       _setState(() {
         _error = userFacingError(error);
         _loading = false;
       });
+    }
+  }
+
+  /// 一章的图片列表请求：正常加载与下一章预取共用同一条路。
+  Future<List<ComicImage>> _requestChapterImages(
+    Chapter chapter,
+    BackendRequest request,
+  ) => _api.withCancellation(request, () async {
+    final loader = widget.chapterLoader;
+    if (loader != null) return loader(chapter);
+    return _api.comicImages(chapter.itemId, bookId: widget.bookId);
+  });
+
+  bool get _hasFollowingChapter => _chapterIndex + 1 < widget.chapters.length;
+
+  /// 是否已读到近章尾（最后 3 页内）：此时预取下一章，
+  /// 切章时不用再等一轮列表请求。
+  bool _isNearEnd(int page) => _images.isNotEmpty && page >= _images.length - 3;
+
+  void _cancelPrefetch() {
+    _prefetchRequest?.cancel();
+    _prefetchRequest = null;
+    _nextChapterPrefetch = null;
+    _prefetchChapterIndex = null;
+  }
+
+  /// 预取下一章图片列表并暖好其前两页图。失败静默吞掉存 null，
+  /// 切章时由 [_loadChapter] 正常请求兜底，预取绝不把错误带上屏。
+  void _maybePrefetchNextChapter() {
+    if (!_hasFollowingChapter || _images.isEmpty) return;
+    if (!_isNearEnd(_visiblePage)) return;
+    final nextIndex = _chapterIndex + 1;
+    if (_prefetchChapterIndex == nextIndex && _nextChapterPrefetch != null) {
+      return;
+    }
+    _cancelPrefetch();
+    final request = _prefetchRequest = BackendRequest();
+    _prefetchChapterIndex = nextIndex;
+    _nextChapterPrefetch = () async {
+      try {
+        final images = await _requestChapterImages(
+          widget.chapters[nextIndex],
+          request,
+        );
+        if (images.isEmpty) return null;
+        if (mounted && _prefetchChapterIndex == nextIndex) {
+          for (final image in images.take(2)) {
+            _precacheImage(image);
+          }
+        }
+        return images;
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  void _precacheImage(ComicImage image) {
+    if (!mounted) return;
+    final base =
+        widget.imageProviderFactory?.call(image) ??
+        defaultComicImageProvider(image);
+    // 与图块同一包装，预加载才命中同一份内存缓存条目。
+    final provider = einkModeNotifier.value ? EinkImageProvider(base) : base;
+    unawaited(
+      precacheImage(provider, context, onError: (_, _) {}).catchError((_) {}),
+    );
+  }
+
+  /// 预加载当前页前后各两页：翻页卷页露出邻页、条漫下滑时图已在
+  /// 内存缓存里，不再白屏等解码。只进内存缓存，不落盘（能力 URL）。
+  void _precacheNeighbors(int center) {
+    if (_images.isEmpty) return;
+    for (var offset = -2; offset <= 2; offset++) {
+      if (offset == 0) continue;
+      final index = center + offset;
+      if (index < 0 || index >= _images.length) continue;
+      if (!_precachedPages.add(index)) continue;
+      _precacheImage(_images[index]);
+    }
+  }
+
+  String get _comicModeKey => ComicReadingMode.keyForBook(widget.bookId);
+
+  ComicReadingMode get _readingMode =>
+      _pagedMode ? ComicReadingMode.paged : ComicReadingMode.strip;
+
+  /// 读回阅读模式：本书存过用本书的，没存过用全局默认，都没有条漫。
+  /// 偏好回来得比首章慢时只在用户还没手动切换过的前提下套用，
+  /// 套用时保持当前页不变。
+  Future<void> _loadReadingModes() async {
+    if (_readingModesReady) return;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final mode =
+          ComicReadingMode.parse(preferences.getString(_comicModeKey)) ??
+          ComicReadingMode.parse(
+            preferences.getString(ComicReadingMode.defaultKey),
+          );
+      _readingModesReady = true;
+      if (!mounted || mode == null || _modeTouched) return;
+      if (mode.isPaged != _pagedMode) {
+        _changeReadingMode(mode, persist: false);
+      }
+    } catch (_) {
+      _readingModesReady = true;
+      // 偏好不可读时保持条漫默认，不影响阅读。
+    }
+  }
+
+  Future<void> _saveReadingMode() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(_comicModeKey, _readingMode.storageValue);
+      await preferences.setString(
+        ComicReadingMode.defaultKey,
+        _readingMode.storageValue,
+      );
+    } catch (_) {
+      // 存不下最多下次仍是默认模式。
     }
   }
 
@@ -198,7 +340,11 @@ extension _ComicReaderSession on _ComicReaderPageState {
     if (!_pagedMode && !_scroll.hasClients) return;
     final position = _logicalPosition();
     final page = position.floor().clamp(0, _images.length - 1);
-    if (_visiblePage != page) _setState(() => _visiblePage = page);
+    if (_visiblePage != page) {
+      _setState(() => _visiblePage = page);
+      _precacheNeighbors(page);
+      _maybePrefetchNextChapter();
+    }
     if (!_readyImages.contains(page)) {
       _settleReadTime();
       _sessionActive = false;
@@ -224,7 +370,11 @@ extension _ComicReaderSession on _ComicReaderPageState {
 
   /// 翻页模式的位置回调：与滚动模式共用同一套记录/保存路径。
   void _onPageChanged(int page) {
-    if (_visiblePage != page) _setState(() => _visiblePage = page);
+    if (_visiblePage != page) {
+      _setState(() => _visiblePage = page);
+      _precacheNeighbors(page);
+      _maybePrefetchNextChapter();
+    }
     if (_restoring) return;
     _recordVisiblePosition();
     if (!_progressReady) return;
@@ -240,11 +390,30 @@ extension _ComicReaderSession on _ComicReaderPageState {
     return _logicalPosition().floor().clamp(0, _images.length - 1).toInt();
   }
 
-  /// 条漫/翻页模式互切，当前页保持不变。
+  /// 条漫/翻页模式互切，当前页保持不变，并记下偏好。
   void _togglePagedMode() {
+    _modeTouched = true;
+    _changeReadingMode(
+      _pagedMode ? ComicReadingMode.strip : ComicReadingMode.paged,
+    );
+  }
+
+  void _changeReadingMode(ComicReadingMode mode, {bool persist = true}) {
+    if (mode.isPaged == _pagedMode) {
+      if (persist) unawaited(_saveReadingMode());
+      return;
+    }
+    final paged = mode.isPaged;
+    if (_loading || _images.isEmpty) {
+      // 章节还没到（多半是偏好读回套用）：只记模式，不建控制器，
+      // 免得 initialPage=0 盖掉随后恢复的阅读页；图到后视口按
+      // _visiblePage 建控制器。
+      _setState(() => _pagedMode = paged);
+      if (persist) unawaited(_saveReadingMode());
+      return;
+    }
     final page = _currentPageIndex();
     final stale = _pageController;
-    final paged = !_pagedMode;
     _setState(() {
       _pagedMode = paged;
       if (paged) {
@@ -263,6 +432,8 @@ extension _ComicReaderSession on _ComicReaderPageState {
       // 布局可能命中缓存，不会自动排队恢复回调，这里显式回到当前页。
       _scheduleRestore();
     }
+    _precacheNeighbors(page);
+    if (persist) unawaited(_saveReadingMode());
   }
 
   void _startReadTime() {

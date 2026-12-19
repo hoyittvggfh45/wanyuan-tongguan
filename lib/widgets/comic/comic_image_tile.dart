@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -17,7 +19,6 @@ import '../reader/eink_image_provider.dart';
 /// decode bound as an aspect-preserving max box (the old
 /// `CachedNetworkImageProvider` maxWidth/maxHeight semantics; the
 /// `exact` default would stretch to 2048×8192).
-@visibleForTesting
 ImageProvider<Object> defaultComicImageProvider(ComicImage image) {
   final ImageProvider<Object> base = NetworkImage(
     image.url,
@@ -65,6 +66,13 @@ class _ComicImageTileState extends State<ComicImageTile> {
   int _attempt = 0;
   bool _retrying = false;
 
+  /// 失败自动重试：瞬时网络抖动不该让用户逐页点重试。退避两次
+  /// （600ms/1200ms）仍失败才露手动重试钮并上报 onFailure。
+  static const int _maxAutoRetries = 2;
+  int _autoRetries = 0;
+  Timer? _autoRetryTimer;
+  bool _autoRetryPending = false;
+
   @override
   void initState() {
     super.initState();
@@ -82,12 +90,14 @@ class _ComicImageTileState extends State<ComicImageTile> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.image.url != widget.image.url ||
         oldWidget.providerFactory != widget.providerFactory) {
+      _autoRetries = 0;
       _resolve();
     }
   }
 
   void _onEinkChanged() {
     if (!mounted) return;
+    _autoRetries = 0;
     setState(() {
       _resolve();
     });
@@ -110,6 +120,9 @@ class _ComicImageTileState extends State<ComicImageTile> {
   void _resolve() {
     final attempt = ++_attempt;
     _retrying = false;
+    _autoRetryPending = false;
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
     _removeListener();
     _provider = _createProvider();
     var reported = false;
@@ -128,7 +141,12 @@ class _ComicImageTileState extends State<ComicImageTile> {
       },
       onError: (Object error, StackTrace? stack) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && attempt == _attempt) widget.onFailure?.call();
+          if (!mounted || attempt != _attempt) return;
+          if (_autoRetries < _maxAutoRetries) {
+            _scheduleAutoRetry(attempt);
+          } else {
+            widget.onFailure?.call();
+          }
         });
       },
     );
@@ -144,8 +162,20 @@ class _ComicImageTileState extends State<ComicImageTile> {
     _listener = null;
   }
 
-  Future<void> _retry() async {
+  void _scheduleAutoRetry(int attempt) {
+    final delay = Duration(milliseconds: 600 << _autoRetries);
+    _autoRetries++;
+    setState(() => _autoRetryPending = true);
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = Timer(delay, () {
+      if (!mounted || attempt != _attempt) return;
+      unawaited(_retry(auto: true));
+    });
+  }
+
+  Future<void> _retry({bool auto = false}) async {
     if (_retrying) return;
+    if (!auto) _autoRetries = 0;
     final attempt = _attempt;
     final provider = _provider;
     final configuration = _imageConfiguration();
@@ -166,6 +196,7 @@ class _ComicImageTileState extends State<ComicImageTile> {
 
   @override
   void dispose() {
+    _autoRetryTimer?.cancel();
     einkModeNotifier.removeListener(_onEinkChanged);
     _removeListener();
     super.dispose();
@@ -179,17 +210,20 @@ class _ComicImageTileState extends State<ComicImageTile> {
       button: widget.onTap != null,
       child: GestureDetector(
         onTap: widget.onTap,
-        child: Image(
-          key: ValueKey(_attempt),
-          image: _provider!,
-          fit: BoxFit.contain,
-          width: double.infinity,
-          height: double.infinity,
-          gaplessPlayback: false,
-          frameBuilder: (context, child, frame, synchronous) =>
-              frame != null ? child : _loadingPlaceholder(palette),
-          errorBuilder: (context, error, stack) => _errorPlaceholder(palette),
-        ),
+        child: _autoRetryPending
+            ? _loadingPlaceholder(palette)
+            : Image(
+                key: ValueKey(_attempt),
+                image: _provider!,
+                fit: BoxFit.contain,
+                width: double.infinity,
+                height: double.infinity,
+                gaplessPlayback: false,
+                frameBuilder: (context, child, frame, synchronous) =>
+                    frame != null ? child : _loadingPlaceholder(palette),
+                errorBuilder: (context, error, stack) =>
+                    _errorPlaceholder(palette),
+              ),
       ),
     );
   }
