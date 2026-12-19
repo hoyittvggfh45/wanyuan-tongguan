@@ -86,7 +86,11 @@ void _beginAdvanceCountdown(
     c._advanceCountdown.value = null;
     if (c._closed) return;
     if (c._index + 1 < c._chapters.length) {
-      unawaited(c._openChapter(c._index + 1));
+      // 标记自动连播：打开失败走 autonext 重试（丢预取缓存退避重开），
+      // 不与手动切章失败一样直接上屏停播。
+      c._autoNextIndex = c._index + 1;
+      c._autoNextAttempts = 0;
+      unawaited(c._openChapter(c._index + 1, autoNext: true));
     }
   });
 }

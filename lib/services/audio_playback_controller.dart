@@ -53,6 +53,13 @@ class _AudioPlaybackController extends ChangeNotifier
   Timer? _saveTimer;
   Timer? _backgroundRetryTimer;
   int _backgroundRetryCount = 0;
+
+  /// 自动连播目标章与已重试次数（上游 autonext_retry / _discardNextAudio
+  /// 行为）：连播打开下一章失败时先丢弃预取的过期取流缓存再退避重开，
+  /// 不直接判死停播；手动切章接管即清掉。
+  int? _autoNextIndex;
+  int _autoNextAttempts = 0;
+  Timer? _autoNextRetryTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _appActive = true;
@@ -594,10 +601,17 @@ class _AudioPlaybackController extends ChangeNotifier
     bool autoplay = true,
     bool? completed,
     bool persistCurrent = true,
+    bool autoNext = false,
   }) async {
     if (_closed || index < 0 || index >= _chapters.length) return;
     // 任何换章动作都意味着用户自己接管了，倒计时窗口必须作废。
     _cancelAdvanceCountdown(this);
+    if (!autoNext) {
+      _autoNextRetryTimer?.cancel();
+      _autoNextRetryTimer = null;
+      _autoNextIndex = null;
+      _autoNextAttempts = 0;
+    }
     final generation = ++_generation;
     ++_seekGeneration;
     _saveTimer?.cancel();
@@ -792,6 +806,10 @@ class _AudioPlaybackController extends ChangeNotifier
       }
       if (_wantPlay) await _play(player, generation);
       if (!_current(generation, player)) return;
+      if (_autoNextIndex == index) {
+        _autoNextIndex = null;
+        _autoNextAttempts = 0;
+      }
       _syncForeground();
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         if (_closed || !identical(player, _player)) return;
@@ -1267,6 +1285,37 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    // 自动连播失败自愈（上游 autonext_retry）：下一章多半命中预取时
+    // 缓存的签名链，停顿久了链已过期，或取流瞬时失败。丢弃本章及
+    // 其后预取缓存（同一批预取、一起过期），退避重开本章，最多 2 次；
+    // 前后台都走——连播是用户没在看的操作，失败上屏等于自动停播。
+    if (_autoNextIndex == _index &&
+        _autoNextAttempts < 2 &&
+        _wantPlay &&
+        !_completed &&
+        _index >= 0 &&
+        _index < _chapters.length) {
+      _autoNextAttempts++;
+      final retryIndex = _index;
+      for (var i = retryIndex; i < _chapters.length && i <= retryIndex + 2; i++) {
+        _audioSourceCache.remove('${_chapters[i].itemId}|$_toneId');
+      }
+      _update(() {
+        _loading = true;
+        _error = null;
+      });
+      _syncForeground();
+      _autoNextRetryTimer?.cancel();
+      _autoNextRetryTimer = Timer(Duration(seconds: _autoNextAttempts), () {
+        if (_closed || !_wantPlay || _autoNextIndex != retryIndex) return;
+        unawaited(
+          _openChapter(retryIndex, persistCurrent: false, autoNext: true),
+        );
+      });
+      return;
+    }
+    _autoNextIndex = null;
+    _autoNextAttempts = 0;
     // 后台瞬时断流自愈：息屏后网络/CPU 休眠常让播放器报一次 IO 错误，
     // 旧逻辑直接判死、停前台服务、释放播放器，用户回来只见自动停播。
     // 后台且用户还想听时保留保活服务，按退避重开本章续播（清掉可能已
@@ -1686,6 +1735,7 @@ class _AudioPlaybackController extends ChangeNotifier
     ++_settingsGeneration;
     _saveTimer?.cancel();
     _backgroundRetryTimer?.cancel();
+    _autoNextRetryTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
     _listenTime.stop();
