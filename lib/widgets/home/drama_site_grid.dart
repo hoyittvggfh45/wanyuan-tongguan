@@ -1286,7 +1286,7 @@ class _MixedTextRow extends StatelessWidget {
 
 /// 混排段的封面:有地址就加载,没有/加载失败退成名字首字占位
 /// （照演员库头像口径）,卡片形状不塌、不留空白块。
-class _MixedCover extends StatelessWidget {
+class _MixedCover extends StatefulWidget {
   const _MixedCover({
     required this.cover,
     this.headers = const {},
@@ -1301,6 +1301,18 @@ class _MixedCover extends StatelessWidget {
   /// 显示宽（dp）：按格宽解码，旧实现裸 Image.network 全尺寸
   /// 解码（banner/横条/文字行封面原图几千像素），滚动解码卡顿。
   final double? decodeWidth;
+
+  @override
+  State<_MixedCover> createState() => _MixedCoverState();
+}
+
+class _MixedCoverState extends State<_MixedCover> {
+  bool _plain = false;
+
+  String get cover => widget.cover;
+  Map<String, String> get headers => widget.headers;
+  String get title => widget.title;
+  double? get decodeWidth => widget.decodeWidth;
 
   Widget _placeholder() {
     final name = title.trim();
@@ -1334,6 +1346,20 @@ class _MixedCover extends StatelessWidget {
           );
     if (resolved.url.isEmpty) return _placeholder();
     final width = decodeWidth;
+    // 缓存路失败改裸图直取（全站没封面兜底，同 StoryCover）。
+    if (_plain) {
+      return Image.network(
+        resolved.url,
+        headers: resolved.headers,
+        fit: BoxFit.cover,
+        cacheWidth: width == null
+            ? 720
+            : (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        frameBuilder: (context, child, frame, _) =>
+            frame == null ? _placeholder() : child,
+        errorBuilder: (context, error, stack) => _placeholder(),
+      );
+    }
     return CachedNetworkImage(
       cacheManager: PosterCache.instance,
       imageUrl: resolved.url,
@@ -1346,6 +1372,13 @@ class _MixedCover extends StatelessWidget {
       fadeOutDuration: Duration.zero,
       placeholder: (_, _) => _placeholder(),
       errorWidget: (context, error, stack) => _placeholder(),
+      errorListener: (_) {
+        if (mounted && !_plain) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _plain = true);
+          });
+        }
+      },
     );
   }
 }

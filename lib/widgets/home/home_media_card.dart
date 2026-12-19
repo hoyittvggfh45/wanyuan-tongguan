@@ -177,6 +177,26 @@ class _StoryCoverState extends State<StoryCover> {
       proxyBase: LocalMediaProxy.instance.baseUrl,
       extraHeaders: widget.item.coverHeaders,
     );
+    // 重试改裸图直取（2026-12-19 全站没封面兜底）：缓存管理器
+    // （sqflite/文件服务）一坏，旧重试同路重拉必再失败定格占位；
+    // 第二次起绕开 PosterCache 用 Image.network 直取，缓存坏
+    // 不连累封面。失败仍按退避排下一次。
+    if (_attempt > 0) {
+      return Image.network(
+        resolved.url,
+        key: ValueKey('story-cover-plain-$_attempt'),
+        headers: resolved.headers,
+        fit: widget.fit,
+        alignment: widget.alignment,
+        cacheWidth: widget.cacheWidth.clamp(1, 1200),
+        frameBuilder: (context, child, frame, _) =>
+            frame == null ? fallback() : child,
+        errorBuilder: (context, error, stack) {
+          _onLoadError(error);
+          return avatarFallback();
+        },
+      );
+    }
     return CachedNetworkImage(
       // 换 key 强制重建：同一地址失败后不换 key，图片组件不会重新发请求。
       key: ValueKey('story-cover-attempt-$_attempt'),

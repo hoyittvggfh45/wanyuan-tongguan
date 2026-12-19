@@ -174,12 +174,28 @@ class DramaSiteDetail {
     'img',
     'album_cover',
     'audio_cover',
+    'posterUrl',
+    'imageUrl',
+    'thumbUrl',
+    'coverImage',
+    'coverImageUrl',
+    'verticalImg',
+    'authCoverImg',
+    'authVerticalImg',
   ];
   var raw = '';
   for (final key in keys) {
     final value = row[key];
     if (value is Map) {
       raw = '${value['url'] ?? value['src'] ?? ''}'.trim();
+    } else if (value is List) {
+      for (final entry in value) {
+        raw = entry is Map
+            ? '${entry['url'] ?? entry['src'] ?? ''}'.trim()
+            : '$entry'.trim();
+        if (raw.isNotEmpty && raw != 'null') break;
+        raw = '';
+      }
     } else if (value != null) {
       raw = '$value'.trim();
     }
@@ -220,6 +236,18 @@ class DramaSiteDetail {
     }
   }
   if (url.startsWith('data:')) url = '';
+  // 黄果封面死中继拆包（2026-12-19 用户报 151 没有封面定根）：
+  // 核心 hgdjv 与剧果回退把封面全包 hgimg.ystv.top/?u=<原址>，
+  // 该中继源站已死（实测 Cloudflare 522），包着必全占位，字段
+  // 形态修得再全也出不来。拆回原址直连图床；存量缓存/书架里
+  // 的旧中继地址经这里同样拆开，Dart 热补丁即可生效不用等整包。
+  final relay = Uri.tryParse(url);
+  if (relay != null && relay.host == 'hgimg.ystv.top') {
+    final inner = relay.queryParameters['u'] ?? '';
+    if (inner.startsWith('http://') || inner.startsWith('https://')) {
+      url = inner;
+    }
+  }
   return (url: url, headers: headers);
 }
 

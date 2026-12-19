@@ -28,8 +28,9 @@
 //! 分类 GET `/api/video/classifyList`（动态分类，须先登录+发现基址）。
 //! 列表 GET `/api/video/getVideoList?pageSize=30&page=<页>&classifyId=<编码>&sortType=1`，
 //! 封面取 `authCoverImg[0]` → `authVerticalImg[0]` → `coverImg[0]` →
-//! `verticalImg[0]`，相对路径拼 `domain`（或登录返回的 `imgDomain`），
-//! 再包一层 `https://hgimg.ystv.top/?u=<编码>`；备注为 `短剧`
+//! `verticalImg[0]`，相对路径拼 `domain`（或登录返回的 `imgDomain`）
+//! 直连图床（旧 hgimg.ystv.top 中继源站已死 522，包着全占位）；
+//! 备注为 `短剧`
 //! （`shortDrama` 真）或 `tagTitles[0]`。详情 GET
 //! `/api/video/getVideoById?videoId=<id>`；有 `serialVideos[]` 时分集
 //! 为 `标题$<videoId>`（标题空则 `第N集`），否则 `正片$<id>`。
@@ -70,7 +71,6 @@ const LINE_DOMAINS: &[&str] = &[
     "lv6gj9b1.work",
     "qg74b2wp.work",
 ];
-const IMG_RELAY: &str = "https://hgimg.ystv.top/?u=";
 
 struct Session {
     base: Option<String>,
@@ -484,10 +484,7 @@ fn cover_url(raw: &str, domain: &str) -> String {
         }
         full = format!("{d}/{full}");
     }
-    format!(
-        "{IMG_RELAY}{}",
-        url::form_urlencoded::byte_serialize(full.as_bytes()).collect::<String>()
-    )
+    full
 }
 
 fn card(v: &Value, domain: &str) -> Option<Value> {
@@ -754,6 +751,11 @@ mod tests {
         );
         assert!(cover_url("//cdn.example.com/4.jpg", "").contains("cdn.example.com"));
         assert!(cover_url("/5.jpg", "img.example.com").contains("img.example.com"));
+        // 死中继不再包：封面直连原址（2026-12-19 hgimg 522 全占位）。
+        assert_eq!(
+            cover_url("https://img.example.com/6.jpg", ""),
+            "https://img.example.com/6.jpg"
+        );
     }
 
     #[test]

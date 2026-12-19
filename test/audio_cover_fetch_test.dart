@@ -65,6 +65,14 @@ void main() {
         'proxy://do=py&siteKey=x&u=y',
       );
       expect(dramaCoverOf({'cover': 'data:image/png;base64,xx'}).url, '');
+      // 黄果死中继拆包：hgimg.ystv.top 522，旧地址拆回原址直连。
+      expect(
+        dramaCoverOf({
+          'cover':
+              'https://hgimg.ystv.top/?u=https%3A%2F%2Fimg.example.com%2Fa.jpg',
+        }).url,
+        'https://img.example.com/a.jpg',
+      );
     });
   });
 

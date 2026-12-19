@@ -287,6 +287,19 @@ String? proxySchemeQuery(String raw) {
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return (url: trimmed, headers: null);
+  // 黄果死中继拆包（2026-12-19 用户报 151 黄果/51 没封面）：
+  // hgimg.ystv.top 源站已死（实测 522），存量缓存/书架/核心回的
+  // 中继地址在这里统一拆回原址直连，所有封面面一处生效。
+  if (uri.host == 'hgimg.ystv.top') {
+    final inner = uri.queryParameters['u'] ?? '';
+    if (inner.startsWith('http://') || inner.startsWith('https://')) {
+      return resolveCoverUrl(
+        inner,
+        proxyBase: proxyBase,
+        extraHeaders: suffixHeaders,
+      );
+    }
+  }
   if (_isLoopbackHost(uri.host) && uri.path.contains('proxy')) {
     final packed = uri.queryParameters['p'];
     if (packed != null && packed.isNotEmpty) {

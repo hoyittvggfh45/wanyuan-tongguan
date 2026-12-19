@@ -165,6 +165,16 @@ void main() {
       expect(resolveCoverUrl('', proxyBase: proxyBase).url, isEmpty);
     });
 
+    test('黄果死中继拆回原址直连', () {
+      expect(
+        resolveCoverUrl(
+          'https://hgimg.ystv.top/?u=https%3A%2F%2Fpic.example.com%2Fa.jpg',
+          proxyBase: proxyBase,
+        ).url,
+        'https://pic.example.com/a.jpg',
+      );
+    });
+
     test('本地代理没起时退化为老行为：只解包不改写', () {
       final resolved = resolveCoverUrl(
         'http://img.example.com/cover.jpg',
