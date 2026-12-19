@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../hiker/haikuo_store.dart';
 import 'file_text_picker.dart';
 import 'hope_plugin.dart';
+import 'js_spider_package.dart';
 import 'source_registry.dart';
 
 /// 本地文件批量导入：统一入口的服务层（站源管理页“批量导入本地文件”
@@ -574,7 +575,15 @@ class LocalFileImportService {
       case LocalImportKind.py:
         return [await registry.addPyImport(base, text, fileBaseName: base)];
       case LocalImportKind.js:
-        return [await registry.addJsImport(base, text)];
+        // dr3 源用自报站名，不拿上传文件名（常是乱码串，且短剧
+        // 分区判定靠站名含「短剧」）。
+        final analyzed = analyzeJsSpider(text);
+        return [
+          await registry.addJsImport(
+            analyzed.title.isNotEmpty ? analyzed.title : base,
+            text,
+          ),
+        ];
       case LocalImportKind.jsonLegado:
         return await registry.addLegadoImport(text);
       case LocalImportKind.jsonTvbox:

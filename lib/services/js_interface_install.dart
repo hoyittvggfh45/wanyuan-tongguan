@@ -185,7 +185,9 @@ Future<JsInterfaceInstallResult> installJsInterfaceSource({
   } else {
     final name = sites.isNotEmpty
         ? sites.first.name
-        : (fallbackName.trim().isEmpty ? 'js 接口' : fallbackName.trim());
+        : (analyzed.title.isNotEmpty
+              ? analyzed.title
+              : (fallbackName.trim().isEmpty ? 'js 接口' : fallbackName.trim()));
     final entry = await registry.addJsImport(
       name,
       source,

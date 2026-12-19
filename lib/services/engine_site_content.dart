@@ -9,9 +9,11 @@ import 'drama_sites.dart';
 import 'jar_bridge.dart';
 import 'js_bridge.dart';
 import 'js_catvod_runtime.dart';
+import 'js_dr3_runtime.dart';
 import 'js_spider_package.dart';
 import 'js_xptv_runtime.dart';
 import 'py_bridge.dart';
+import 'shell_proxy_url.dart';
 import 'web_sniff.dart';
 
 String _text(Object? value) => '${value ?? ''}'.trim();
@@ -684,6 +686,8 @@ class JsSiteContentClient extends DramaSiteContentClient
     this.script, {
     this.siteKey = '',
     this.form = JsSpiderForm.classic,
+    this.registryId = '',
+    this.ext = '',
   });
 
   final String script;
@@ -693,9 +697,51 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   final JsSpiderForm form;
 
+  /// 登记表条目 id：dr3 源的 `ctx.getProxyUrl()` 靠它生成
+  /// `proxy://do=js&siteKey=<登记 id>`，封面/播放列表请求
+  /// 才能按站分发回本站 proxy 钩子。不传则封面代理回不了站
+  /// （播放会话仍可走，因为客户端在手边）。
+  final String registryId;
+
+  /// 蜘蛛 ext（TVBox 配置里给的扩展参数），dr3 `init(ctx, ext)` 用。
+  final String ext;
+
   bool get _serverForm => form == JsSpiderForm.catvodServer;
 
   bool get _xptvForm => form == JsSpiderForm.xptv;
+
+  /// dr3 形态按源码再认一遍：补丁前导入的 dr3 源登记表里存的
+  /// 是 unknown/classic，不按源码识别就得让用户删了重导。
+  bool get _dr3Form =>
+      form == JsSpiderForm.dr3 || isDr3SpiderScript(script);
+
+  Future<Map<String, dynamic>> _dr3(
+    String operation, {
+    String tid = '',
+    int page = 1,
+    String query = '',
+    String vodId = '',
+    String flag = '',
+    String playId = '',
+    Map<String, String> params = const {},
+  }) {
+    final proxyKey = registryId.isNotEmpty ? registryId : siteKey;
+    return callDr3Spider(
+      script: script,
+      operation: operation,
+      tid: tid,
+      page: page,
+      query: query,
+      vodId: vodId,
+      flag: flag,
+      playId: playId,
+      params: params,
+      proxyBase: proxyKey.isEmpty
+          ? 'proxy://do=js'
+          : 'proxy://do=js&siteKey=${Uri.encodeQueryComponent(proxyKey)}',
+      ext: ext,
+    );
+  }
 
   // ---- XPTV 单站蜘蛛映射 ----
   // getConfig.tabs 即分类，tab.ext 须原样回传 getCards：ext 编进
@@ -790,6 +836,9 @@ class JsSiteContentClient extends DramaSiteContentClient
       await _ensureInit();
       return parseTvboxCategories(await _route('/home', const {}));
     }
+    if (_dr3Form) {
+      return parseTvboxCategories(await _dr3('home'));
+    }
     final home = await JsBridge.run(script: _plainScript, operation: 'home');
     return parseTvboxCategories(home);
   }
@@ -811,6 +860,16 @@ class JsSiteContentClient extends DramaSiteContentClient
           'page': '$page',
           'filters': const <String, String>{},
         }),
+      );
+    }
+    if (_dr3Form) {
+      // 「全部」没有对应分类 id：走 homeVod 首页推荐列表。
+      if (categoryId == 'all' || categoryId.isEmpty) {
+        final items = parseTvboxItems(await _dr3('homeVod'));
+        return DramaSiteCatalogPage(items: items, hasMore: false);
+      }
+      return parseTvboxCatalog(
+        await _dr3('category', tid: categoryId, page: page),
       );
     }
     final json = await JsBridge.run(
@@ -876,6 +935,9 @@ class JsSiteContentClient extends DramaSiteContentClient
         return parseTvboxDetail(await _route('/detail', {'id': seriesId}));
       }
     }
+    if (_dr3Form) {
+      return parseTvboxDetail(await _dr3('detail', vodId: seriesId));
+    }
     final json = await JsBridge.run(
       script: _plainScript,
       operation: 'detail',
@@ -895,6 +957,9 @@ class JsSiteContentClient extends DramaSiteContentClient
       return parseTvboxItems(
         await _route('/search', {'wd': query, 'page': '1'}),
       );
+    }
+    if (_dr3Form) {
+      return parseTvboxItems(await _dr3('search', query: query, page: 1));
     }
     final json = await JsBridge.run(
       script: _plainScript,
@@ -939,6 +1004,12 @@ class JsSiteContentClient extends DramaSiteContentClient
         pageUrl: playId,
       );
     }
+    if (_dr3Form) {
+      return parseTvboxPlayResolved(
+        await _dr3('play', flag: parts[0], playId: playId),
+        pageUrl: playId,
+      );
+    }
     final json = await JsBridge.run(
       script: _plainScript,
       operation: 'player',
@@ -953,12 +1024,27 @@ class JsSiteContentClient extends DramaSiteContentClient
     // 路由型接口的本地代理是 `app.get('/proxy/:a/:b/…')` 那种路径参数
     // 形态，壳这边还没有对应的转接口径：如实回「未实现」，不拿空包糊弄。
     if (_serverForm || _xptvForm) return null;
+    // 源检测探流会把 proxy:// 地址原样传进来：整串即查询，
+    // Uri.queryParameters 解析不到，先抽查询串再拆参数。
+    var params = uri.queryParameters;
+    if (params.isEmpty) {
+      final query = proxySchemeQuery(uri.toString());
+      if (query != null && query.isNotEmpty) {
+        params = Uri.splitQueryString(query);
+      }
+    }
+    if (_dr3Form) {
+      // dr3 proxy 元组已在驱动层归一成 {status,mime,bodyBase64,headers}。
+      // 查询串原样透传（含 do/siteKey 分发参数，源只认 do2/url）。
+      final json = await _dr3('proxy', params: params);
+      return parseLocalProxyResponse(json);
+    }
     Map<String, dynamic> json;
     try {
       json = await JsBridge.run(
         script: _plainScript,
         operation: 'proxy',
-        params: uri.queryParameters,
+        params: params,
       );
     } on StateError catch (error) {
       // 脚本根本没定义 localProxy：按“未实现”回空，让调用方

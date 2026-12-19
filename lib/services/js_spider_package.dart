@@ -18,10 +18,13 @@ import 'package:crypto/crypto.dart';
 /// - [xptv]：XPTV App 单站蜘蛛（fangkuia/XPTV js/*.js 格式），
 ///   `getConfig/getCards/getTracks/getPlayinfo/search` 五函数 +
 ///   `createCheerio()`，由 js_xptv_runtime 的运行时垫 cheerio/CryptoJS。
+/// - [dr3]：dr3 / drpy3 单站源，`export default {meta, init, home,
+///   category, detail, play, search, proxy}` + 方法首参 `ctx`
+///   注入（ctx.req / ctx.getProxyUrl），由 js_dr3_runtime 适配。
 /// - [websiteBundle]：`globalThis.websiteBundle` 里包着整段网页应用源码，
 ///   是整站前端而不是接口，只能当网页开，不能当蜘蛛调。
 /// - [unknown]：都认不出，按 classic 试着调，失败如实报。
-enum JsSpiderForm { classic, catvodServer, xptv, websiteBundle, unknown }
+enum JsSpiderForm { classic, catvodServer, xptv, dr3, websiteBundle, unknown }
 
 /// 路由型接口里的一个站（对应一段 `meta:{key,name,type}`）。
 class JsSpiderSite {
@@ -58,6 +61,7 @@ class JsSpiderPackage {
   const JsSpiderPackage({
     required this.form,
     required this.sites,
+    this.title = '',
     this.needsNodeCrypto = false,
     this.needsCheerio = false,
     this.needsBuffer = false,
@@ -66,6 +70,11 @@ class JsSpiderPackage {
 
   final JsSpiderForm form;
   final List<JsSpiderSite> sites;
+
+  /// dr3 源自报站名（`@header title` / `meta.title`），其余形态为空。
+  /// 导入时优先用它当站名，不拿上传文件名糊弄（文件名常是乱码串，
+  /// 且短剧分区判定靠站名含「短剧」）。
+  final String title;
 
   /// 「跑起来会缺什么」的静态判定。壳里的 QuickJS 桥没有 Node 运行时，
   /// 也没有 cheerio：命中就说明这个包在当前引擎上跑不全，导入时先讲
@@ -81,15 +90,19 @@ class JsSpiderPackage {
     JsSpiderForm.classic => '经典 JS 蜘蛛',
     JsSpiderForm.catvodServer => '路由型 js 接口',
     JsSpiderForm.xptv => 'XPTV 单站蜘蛛',
+    JsSpiderForm.dr3 => 'dr3 JS 源',
     JsSpiderForm.websiteBundle => '网页应用包',
     JsSpiderForm.unknown => 'JS 源码',
   };
 
   /// 跑不全时的一句话结论（写进条目 detail，给用户看）。
   String get runtimeNote {
-    // 路由型接口有 Node 核心垫片、XPTV 蜘蛛有 cheerio/CryptoJS 垫片，
-    // 这两形态不再报依赖缺口；经典/未知形态命中才提示跑不全。
-    if (form == JsSpiderForm.catvodServer || form == JsSpiderForm.xptv) {
+    // 路由型接口有 Node 核心垫片、XPTV 蜘蛛有 cheerio/CryptoJS 垫片、
+    // dr3 源有 ctx 适配层，这三形态不再报依赖缺口；
+    // 经典/未知形态命中才提示跑不全。
+    if (form == JsSpiderForm.catvodServer ||
+        form == JsSpiderForm.xptv ||
+        form == JsSpiderForm.dr3) {
       return '';
     }
     if (needsNodeCrypto && needsCheerio) {
@@ -130,6 +143,7 @@ JsSpiderPackage analyzeJsSpider(String source) {
   final hasWebBundle = code.contains('websiteBundle');
 
   final form = switch (true) {
+    _ when looksLikeDr3SpiderSource(code) => JsSpiderForm.dr3,
     _ when hasMeta && (hasRoutes || code.contains('api:')) =>
       JsSpiderForm.catvodServer,
     _ when looksLikeXptvSpiderSource(code) => JsSpiderForm.xptv,
@@ -141,6 +155,7 @@ JsSpiderPackage analyzeJsSpider(String source) {
   return JsSpiderPackage(
     form: form,
     sites: extractJsSpiderSites(code),
+    title: form == JsSpiderForm.dr3 ? extractDr3SpiderTitle(code) : '',
     needsNodeCrypto:
         code.contains("require('node:crypto')") ||
         code.contains('require("node:crypto")') ||
@@ -420,4 +435,43 @@ bool looksLikeXptvSpiderSource(String script) {
           script.contains('getTracks') &&
           script.contains('getPlayinfo') &&
           script.contains('appConfig'));
+}
+
+/// dr3 / drpy3 单站源识别（与 js_dr3_runtime.isDr3SpiderScript
+/// 同口径，此处独立实现避免静态分析层依赖运行层）：`@header`
+/// 声明 `lang:'dr3'`，或 `export default` + `ctx.req` /
+/// `ctx.getProxyUrl`，或 export default + 方法首参 ctx +
+/// `meta.title` 三件套。idj 插件同为 export default 但走
+/// host.* 不碰 ctx，不会被误认。
+bool looksLikeDr3SpiderSource(String script) {
+  final code = script;
+  if (RegExp(r"""lang\s*:\s*['"]dr3['"]""").hasMatch(code)) return true;
+  if (!RegExp(r'\bexport\s+default\b').hasMatch(code)) return false;
+  if (code.contains('ctx.req') && code.contains('ctx.getProxyUrl')) {
+    return true;
+  }
+  final hasCtxMethod = RegExp(
+    r'\b(?:home|homeVod|category|detail|play|search|proxy)\s*\(\s*ctx\b',
+  ).hasMatch(code);
+  final hasMetaTitle = RegExp(
+    r'''meta\s*:\s*\{[^}]*?title\s*:\s*['"]''',
+    dotAll: true,
+  ).hasMatch(code);
+  return hasCtxMethod && hasMetaTitle;
+}
+
+/// dr3 源自报站名：先取 `@header({title:'…'})`，再取
+/// `meta:{title:'…'}`；都取不到回空串。
+String extractDr3SpiderTitle(String code) {
+  final header = RegExp(
+    r'''@header\s*\(\s*\{[^}]*?title\s*:\s*['"]([^'"]+)['"]''',
+    dotAll: true,
+  ).firstMatch(code);
+  final headerTitle = decodeJsStringLiteral(header?.group(1)?.trim() ?? '');
+  if (headerTitle.isNotEmpty) return headerTitle;
+  final meta = RegExp(
+    r'''meta\s*:\s*\{[^}]*?title\s*:\s*['"]([^'"]+)['"]''',
+    dotAll: true,
+  ).firstMatch(code);
+  return decodeJsStringLiteral(meta?.group(1)?.trim() ?? '');
 }

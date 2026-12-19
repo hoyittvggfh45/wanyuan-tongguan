@@ -1724,6 +1724,7 @@ class SourceRegistry {
     final label = switch (effectiveForm) {
       JsSpiderForm.catvodServer => '路由型 js 接口',
       JsSpiderForm.xptv => 'XPTV 单站蜘蛛',
+      JsSpiderForm.dr3 => 'dr3 JS 源',
       JsSpiderForm.classic => 'JS 蜘蛛',
       JsSpiderForm.websiteBundle => '网页应用包',
       JsSpiderForm.unknown => 'JS 源码',
@@ -1737,9 +1738,20 @@ class SourceRegistry {
     if (!status.available) {
       detail = '$detail（当前安装包无 JS 桥，暂不可播放）';
     }
+    // dr3 源自报站名优先于空名/文件名：上传文件名常是乱码串，
+    // 且短剧分区判定靠站名含「短剧」，拿文件名登记就进错区。
+    final dr3Title = effectiveForm == JsSpiderForm.dr3
+        ? (analyzed?.title ?? extractDr3SpiderTitle(text))
+        : '';
+    final trimmedName = name.trim();
+    final entryName =
+        (trimmedName.isEmpty || trimmedName.toLowerCase().endsWith('.js')) &&
+            dr3Title.isNotEmpty
+        ? dr3Title
+        : (trimmedName.isEmpty ? '$id.js' : trimmedName);
     final entry = SourceEntry(
       id: id,
-      name: name.trim().isEmpty ? '$id.js' : name.trim(),
+      name: entryName,
       kind: SourceKind.jsImport,
       address: '$id.js',
       detail: detail,
@@ -3291,6 +3303,10 @@ class SourceRegistry {
             (value) => value.name == rawForm,
             orElse: () => JsSpiderForm.classic,
           ),
+          // dr3 封面/播放列表代理靠登记 id 分发回本站；
+          // ext 给 dr3 init(ctx, ext)。
+          registryId: custom.id,
+          ext: custom.extra['ext'] as String? ?? '',
         );
       }
       if (custom.kind == SourceKind.legadoImport) {
