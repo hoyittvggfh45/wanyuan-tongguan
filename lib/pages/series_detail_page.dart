@@ -418,6 +418,16 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 有站详情加载器 = 影视区入口；短剧入口 loader 为空。
   bool get _isFilmSite => widget.siteDetailLoader != null;
 
+  /// 统一内嵌播放器（2026-12-19 用户令短剧也统一按照点播
+  /// 那边来）：影视站与短剧详情都钉顶 FilmInlinePlayer、选
+  /// 集内嵌起播；宿主播放页打开的详情（onPlayEpisode/
+  /// onPlaySelection 在）不重复挂播放器，阅读区
+  /// （inlineVideoPlayback 关）不挂。
+  bool get _unifiedInlinePlayer =>
+      widget.inlineVideoPlayback &&
+      widget.onPlayEpisode == null &&
+      widget.onPlaySelection == null;
+
   final ScrollController _scroll = ScrollController();
 
   /// 影视区内联播放器的键：选集切集与全屏都经它调播放器。
@@ -1432,7 +1442,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 播放器（内核门面）。全灭时两边都不动，停在详情页看既有
   /// 错误态/空态，不关页不跳走。
   void _maybeEntryAutoPlay() {
-    if (_entryAutoPlayDone || !_isFilmSite) return;
+    if (_entryAutoPlayDone || !_unifiedInlinePlayer) return;
     // 阅读区（小说 / 漫画 / 听书）不自动起播：进详情先看简介与目录，
     // 点章节才进阅读器 / 看图 / 听书（与影视区「进页自动播」同一门，
     // 但阅读区不该一点开就被顶进正文）。
@@ -1444,6 +1454,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     _entryAutoPlayDone = true;
     final hasPlayable = _episodes.any((episode) => !episode.disabled);
     if (!hasPlayable) {
+      if (!_isFilmSite) return;
       if (!_entryAutoPlayOnline) {
         setState(() => _entryAutoPlayOnline = true);
       }
@@ -1688,7 +1699,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         backgroundColor: Colors.transparent,
         // 影视区改内联播放器后不再要底部大播放钮（播放器就在顶部）；
         // 短剧保留。
-        bottomNavigationBar: _isFilmSite ? null : _bottomPlayBar(palette),
+        bottomNavigationBar: _unifiedInlinePlayer
+            ? null
+            : _bottomPlayBar(palette),
         body: Stack(
           children: [
             Positioned.fill(child: _backdrop(palette)),
@@ -1697,15 +1710,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 children: [
                   // 影视区：返回箭头在播放器顶栏里，这里不再另画顶栏；
                   // 短剧保留原顶栏。
-                  if (!_isFilmSite)
+                  if (!_unifiedInlinePlayer)
                     SeriesDetailTopBar(
                       onBack: () => Navigator.of(context).maybePop(),
                     ),
                   // 影视区：内联播放器固定在顶部，不进滚动区（2026-11-24
                   // 用户令：详情页上下滑时播放器跟着走，要固定住）。只有
                   // 下面的详情内容（魔蚁详情 / 剧照 / 推荐）可以上下滑。
-                  if (_isFilmSite && widget.inlineVideoPlayback)
-                    _pinnedFilmPlayer(),
+                  if (_unifiedInlinePlayer) _pinnedFilmPlayer(),
                   Expanded(
                     child: CustomScrollView(
                       key: const ValueKey('series-detail-content'),
@@ -1799,7 +1811,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 中性黑底+中性渐变罩，不带主题红。非影视区（短剧等）
   /// 保持中性黑底。
   Widget _backdrop(HomePalette palette) {
-    if (!_isFilmSite) return const ColoredBox(color: Colors.black);
+    if (!_unifiedInlinePlayer) return const ColoredBox(color: Colors.black);
     return MoyiDetailBackground(
       imageUrl: _filmBackgroundUrl(),
       child: const SizedBox.expand(),
@@ -1842,7 +1854,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     failed: _episodesFailed,
     onRetry: () => unawaited(_loadEpisodes()),
     // 影视区点选集格进内联播放器起播该集；短剧仍走整页播放器。
-    onSelect: _isFilmSite ? _playInline : _play,
+    onSelect: _unifiedInlinePlayer ? _playInline : _play,
     stillResolver: _episodeStillResolver,
     episodeMeta: _tmdbEpisodeMeta,
     onNeedStill: _requestFrameStill,

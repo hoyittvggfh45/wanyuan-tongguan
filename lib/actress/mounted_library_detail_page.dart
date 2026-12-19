@@ -65,6 +65,8 @@ import 'jav_code_meta.dart';
 import 'javdb_api.dart';
 import 'javdb_image.dart';
 import 'mounted_library.dart';
+import '../services/player_enhance.dart' show theaterStageHeight;
+import '../widgets/series_detail/moyi_detail_theme.dart';
 
 typedef MountedCodeMetaLoader =
     Future<CodeMeta?> Function({
@@ -243,11 +245,16 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   /// 本身不取消）。
   bool _serviceWatched = false;
 
+  /// 剧场模式（点播同款）：舞台放大，详情压到下方。
+  bool _theater = false;
+  final ScrollController _scroll = ScrollController();
+
   MountedLineRefillService get _refillService =>
       widget.refillService ?? MountedLineRefillService.instance;
 
   @override
   void dispose() {
+    _scroll.dispose();
     if (_serviceWatched) {
       _refillService.unwatch(widget.mountPath, widget.item.rowKey);
     }
@@ -1132,63 +1139,132 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   /// 地换成内嵌播放器，播放就在本页里发生、不跳页。
   Widget _stage() {
     final playingUrl = _playingUrl;
-    return AspectRatio(
-      key: const ValueKey('mounted-stage'),
-      aspectRatio: 16 / 10,
-      child: playingUrl != null
-          ? ActressInlinePlayer(
-              key: ValueKey('mounted-inline-$_playingEpisodeId-$playingUrl'),
-              url: playingUrl,
-              poster: _cover,
-              title: _code ?? _title,
-              playerFactory: widget.playerFactory,
-              onPlaybackError: _onInlinePlaybackError,
-              onFullscreen: (position) =>
-                  unawaited(_openFullscreenPlayer(position)),
-              onProgressReport: _saveInlineProgress,
-              startPosition: _resumePosition,
-            )
-          : Stack(
-              fit: StackFit.expand,
-              children: [
-                ColoredBox(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                ),
-                Center(
-                  child: AspectRatio(
-                    aspectRatio: 2 / 3,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: MountedCoverImage(
-                        url: _cover,
-                        onLoadError: _onCoverLoadError,
-                        iconSize: 44,
-                      ),
-                    ),
-                  ),
-                ),
-                if (_firstUrlEpisodeIndex >= 0)
-                  Center(
-                    child: Material(
-                      color: Colors.black45,
-                      shape: const CircleBorder(),
-                      child: IconButton(
-                        key: const ValueKey('mounted-stage-play'),
-                        icon: const Icon(
-                          Icons.play_arrow,
-                          color: Colors.white,
-                          size: 34,
+    final screen = MediaQuery.sizeOf(context);
+    final stageHeight = theaterStageHeight(
+      screenWidth: screen.width,
+      screenHeight: screen.height,
+      theater: _theater,
+    );
+    return SizedBox(
+      height: _theater ? stageHeight : null,
+      child: AspectRatio(
+        key: const ValueKey('mounted-stage'),
+        aspectRatio: _theater ? screen.width / stageHeight : 16 / 9,
+        child: playingUrl != null
+            ? ActressInlinePlayer(
+                key: ValueKey('mounted-inline-$_playingEpisodeId-$playingUrl'),
+                url: playingUrl,
+                poster: _cover,
+                title: _code ?? _title,
+                playerFactory: widget.playerFactory,
+                onPlaybackError: _onInlinePlaybackError,
+                onFullscreen: (position) =>
+                    unawaited(_openFullscreenPlayer(position)),
+                onProgressReport: _saveInlineProgress,
+                onBack: () => Navigator.of(context).maybePop(),
+                onOpenEpisodes: () {
+                  if (_scroll.hasClients) {
+                    _scroll.animateTo(
+                      0,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOut,
+                    );
+                  }
+                },
+                onTheaterChanged: (theater) {
+                  if (mounted && theater != _theater) {
+                    setState(() => _theater = theater);
+                  }
+                },
+                startPosition: _resumePosition,
+              )
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  const ColoredBox(color: Colors.black),
+                  // 封面完整显示不裁不拉伸（点播同口径）。
+                  Positioned.fill(
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      child: SizedBox(
+                        width: 300,
+                        height: 450,
+                        child: MountedCoverImage(
+                          url: _cover,
+                          onLoadError: _onCoverLoadError,
+                          iconSize: 44,
                         ),
-                        onPressed: _playBusy
-                            ? null
-                            : () => unawaited(
-                                _playEpisode(_firstUrlEpisodeIndex),
-                              ),
                       ),
                     ),
                   ),
-              ],
-            ),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.black54, Colors.transparent],
+                        ),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(2, 0, 12, 10),
+                      child: Row(
+                        children: [
+                          SizedBox.square(
+                            dimension: 36,
+                            child: IconButton(
+                              key: const ValueKey('mounted-stage-back'),
+                              tooltip: '返回',
+                              onPressed: () => Navigator.of(context).maybePop(),
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                color: Colors.white,
+                                size: 19,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              '挂载库 · ${widget.mountName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_firstUrlEpisodeIndex >= 0)
+                    Center(
+                      child: Material(
+                        color: Colors.black45,
+                        shape: const CircleBorder(),
+                        child: IconButton(
+                          key: const ValueKey('mounted-stage-play'),
+                          icon: const Icon(
+                            Icons.play_arrow,
+                            color: Colors.white,
+                            size: 34,
+                          ),
+                          onPressed: _playBusy
+                              ? null
+                              : () => unawaited(
+                                  _playEpisode(_firstUrlEpisodeIndex),
+                                ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+      ),
     );
   }
 
@@ -1197,296 +1273,429 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
     final overlay = _overlay ?? const MountedRowOverlay();
     final episodes = _episodes;
     final code = _code;
-    return Scaffold(
-      appBar: AppBar(title: Text('挂载库 · ${widget.mountName}')),
-      body: ListView(
-        padding: const EdgeInsets.only(top: 12, bottom: 32),
-        children: [
-          // 舞台整宽（与作品详情页同式：内嵌播放器控制栏在
-          // 窄舞台里会溢出，舞台不吃正文的 16 边距）。
-          _stage(),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _title,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                  ),
+    // 与点播详情统一（2026-12-19 用户令按照点播那边来）：
+    // 深色魔蚁版式——整页背景图+渐变罩、钉顶播放器（顶栏
+    // 返回在播放器里）、海报+标题头区、站源卡、选集。不再
+    // 是浅色 AppBar+列表的另一套样子。
+    return Theme(
+      data: Theme.of(context).copyWith(brightness: Brightness.dark),
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          children: [
+            // 整页背景（点播 MoyiDetailBackground 同式：黑底+
+            // 背景图 cover 顶对齐+中性渐变罩；这里用普通网络
+            // 图不用缓存图组件，免缓存管理器定时器挂测试/首帧）。
+            const Positioned.fill(child: ColoredBox(color: Colors.black)),
+            if (_cover.isNotEmpty)
+              Positioned.fill(
+                child: Image.network(
+                  _cover,
+                  fit: BoxFit.cover,
+                  alignment: Alignment.topCenter,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    if (widget.item.category.isNotEmpty)
-                      _chip(widget.item.category),
-                    if (code != null && code.isNotEmpty) _chip(code),
-                    const _MountedBadge(),
-                  ],
-                ),
-                if (overlay.scoreText.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(overlay.scoreText),
-                ],
-                if (overlay.dateText.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text('上市时间：${overlay.dateText}'),
-                ],
-                const SizedBox(height: 20),
-                const Text(
-                  '播放',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
-                if (_lineStatus.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    key: const ValueKey('mounted-line-status'),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (_refillBusy)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 2, right: 8),
-                          child: SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      Expanded(
-                        child: Text(
-                          _lineStatus,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                      ),
+              ),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Color(0x59000000),
+                      Color(0xCC000000),
                     ],
+                    stops: [0, 0.45, 1],
                   ),
-                ],
-                const SizedBox(height: 6),
-                if (episodes.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text('这个作品没有播放链接'),
-                  )
-                else
-                  for (var i = 0; i < episodes.length; i++)
-                    ListTile(
-                      key: ValueKey('mounted-episode-$i'),
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        episodes[i].isMagnet
-                            ? Icons.link
-                            : Icons.play_circle_outline,
-                      ),
-                      title: Text(episodes[i].displayName),
-                      subtitle: episodes[i].isMagnet
-                          ? const Text('磁力播放（引擎直播 / 115 离线）')
-                          : (episodes[i].sourceLabel.isNotEmpty
-                                ? Text(episodes[i].sourceLabel)
-                                : null),
-                      trailing: (_playBusy || _magnetBusy)
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : null,
-                      onTap: () => unawaited(_playEpisode(i)),
-                    ),
-                if (_magnetStatus.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(_magnetStatus),
-                  ),
-                if (_refillCandidates.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  const Text(
-                    '在线补线（按番号找到）',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  for (var i = 0; i < _refillCandidates.length; i++)
-                    ListTile(
-                      key: ValueKey('mounted-refill-$i'),
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.play_circle_outline),
-                      title: Text(_refillRowTitle(_refillCandidates[i])),
-                      subtitle: Text(
-                        '来源：${_refillCandidates[i].detail.drama.source}',
-                      ),
-                      onTap: () => _playCandidate(_refillCandidates[i]),
-                    ),
-                ],
-                if (_hasOldWhosDomain) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    key: const ValueKey('mounted-dead-domain-hint'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Column(
+                children: [
+                  _stage(),
+                  Expanded(
+                    child: ListView(
+                      controller: _scroll,
+                      padding: const EdgeInsets.only(bottom: 32),
                       children: [
-                        const Text(
-                          '这部作品的线路用的是 who\'s 老域名'
-                          '（v-proxy.imgcaches.cc），这个域名已经停了，'
-                          '原线路多半播不了。去数据库管理用「更换播放'
-                          '源码链接」，能把这份库里的老域名一键换成现'
-                          '行域名续命（只换这一个域名，别家线路不动）。',
-                          style: TextStyle(fontSize: 13, height: 1.45),
-                        ),
-                        const SizedBox(height: 6),
-                        TextButton(
-                          key: const ValueKey('mounted-dead-domain-action'),
-                          onPressed: _openDbManage,
-                          child: const Text('去更换播放源码链接'),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: SizedBox(
+                                      width: 92,
+                                      height: 138,
+                                      child: MountedCoverImage(
+                                        url: _cover,
+                                        onLoadError: _onCoverLoadError,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(_title, style: moyiTitleStyle),
+                                        if (episodes.isNotEmpty) ...[
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            '共 ${episodes.length} 集',
+                                            style: moyiGoldLineStyle,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  if (widget.item.category.isNotEmpty)
+                                    _chip(widget.item.category),
+                                  if (code != null && code.isNotEmpty)
+                                    _chip(code),
+                                  const _MountedBadge(),
+                                ],
+                              ),
+                              if (overlay.scoreText.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text(overlay.scoreText),
+                              ],
+                              if (overlay.dateText.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text('上市时间：${overlay.dateText}'),
+                              ],
+                              const SizedBox(height: 12),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: moyiCardDecoration(radius: 12),
+                                child: Text(
+                                  '站源：  挂载库 · ${widget.mountName}（本地库）',
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              const Text(
+                                '选集',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (_lineStatus.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  key: const ValueKey('mounted-line-status'),
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (_refillBusy)
+                                      const Padding(
+                                        padding: EdgeInsets.only(
+                                          top: 2,
+                                          right: 8,
+                                        ),
+                                        child: SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        _lineStatus,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                              const SizedBox(height: 6),
+                              if (episodes.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: Text('这个作品没有播放链接'),
+                                )
+                              else
+                                for (var i = 0; i < episodes.length; i++)
+                                  ListTile(
+                                    key: ValueKey('mounted-episode-$i'),
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(
+                                      episodes[i].isMagnet
+                                          ? Icons.link
+                                          : Icons.play_circle_outline,
+                                    ),
+                                    title: Text(episodes[i].displayName),
+                                    subtitle: episodes[i].isMagnet
+                                        ? const Text('磁力播放（引擎直播 / 115 离线）')
+                                        : (episodes[i].sourceLabel.isNotEmpty
+                                              ? Text(episodes[i].sourceLabel)
+                                              : null),
+                                    trailing: (_playBusy || _magnetBusy)
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : null,
+                                    onTap: () => unawaited(_playEpisode(i)),
+                                  ),
+                              if (_magnetStatus.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(_magnetStatus),
+                                ),
+                              if (_refillCandidates.isNotEmpty) ...[
+                                const SizedBox(height: 14),
+                                const Text(
+                                  '在线补线（按番号找到）',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                for (
+                                  var i = 0;
+                                  i < _refillCandidates.length;
+                                  i++
+                                )
+                                  ListTile(
+                                    key: ValueKey('mounted-refill-$i'),
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(
+                                      Icons.play_circle_outline,
+                                    ),
+                                    title: Text(
+                                      _refillRowTitle(_refillCandidates[i]),
+                                    ),
+                                    subtitle: Text(
+                                      '来源：${_refillCandidates[i].detail.drama.source}',
+                                    ),
+                                    onTap: () =>
+                                        _playCandidate(_refillCandidates[i]),
+                                  ),
+                              ],
+                              if (_hasOldWhosDomain) ...[
+                                const SizedBox(height: 14),
+                                Container(
+                                  key: const ValueKey(
+                                    'mounted-dead-domain-hint',
+                                  ),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        '这部作品的线路用的是 who\'s 老域名'
+                                        '（v-proxy.imgcaches.cc），这个域名已经停了，'
+                                        '原线路多半播不了。去数据库管理用「更换播放'
+                                        '源码链接」，能把这份库里的老域名一键换成现'
+                                        '行域名续命（只换这一个域名，别家线路不动）。',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.45,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      TextButton(
+                                        key: const ValueKey(
+                                          'mounted-dead-domain-action',
+                                        ),
+                                        onPressed: _openDbManage,
+                                        child: const Text('去更换播放源码链接'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              if (overlay.extraInfo.isNotEmpty) ...[
+                                const SizedBox(height: 16),
+                                for (final row in overlay.extraInfo)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 4),
+                                    child: Text('${row.$1}：${row.$2}'),
+                                  ),
+                              ],
+                              if (overlay.tags.isNotEmpty) ...[
+                                const SizedBox(height: 16),
+                                const Text(
+                                  '标签',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final tag in overlay.tags) _chip(tag),
+                                  ],
+                                ),
+                              ],
+                              if (overlay.cast.isNotEmpty) ...[
+                                const SizedBox(height: 20),
+                                const Text(
+                                  '演员',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  height: 92,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: overlay.cast.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: 12),
+                                    itemBuilder: (context, index) {
+                                      final person = overlay.cast[index];
+                                      return SizedBox(
+                                        width: 64,
+                                        child: Column(
+                                          children: [
+                                            ClipOval(
+                                              child: SizedBox(
+                                                width: 56,
+                                                height: 56,
+                                                child: ActressAvatarImage(
+                                                  name: person.name,
+                                                  candidates: [person.avatar],
+                                                  // 头像是站点链刚取回的现行地址，不再
+                                                  // 按名查册（查册会碰女优库/名册那套，
+                                                  // 挂载库与之分开）。
+                                                  lookup: false,
+                                                  placeholder: Container(
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .surfaceContainerHighest,
+                                                    alignment: Alignment.center,
+                                                    child: const Icon(
+                                                      Icons.person_outline,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              person.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                              if (overlay.stills.isNotEmpty) ...[
+                                const SizedBox(height: 20),
+                                const Text(
+                                  '剧照',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 3,
+                                        mainAxisSpacing: 6,
+                                        crossAxisSpacing: 6,
+                                        childAspectRatio: 4 / 3,
+                                      ),
+                                  itemCount: overlay.stills.length,
+                                  itemBuilder: (context, index) =>
+                                      JavdbImage(url: overlay.stills[index]),
+                                ),
+                              ],
+                              if (overlay.synopsis.isNotEmpty) ...[
+                                const SizedBox(height: 20),
+                                const Text(
+                                  '简介',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(overlay.synopsis),
+                              ],
+                              const SizedBox(height: 24),
+                              Text(
+                                '挂载库：分类、标题、封面、播放链接取自这个数据库，'
+                                '其余信息打开时从站点补；哪样坏了才换哪样，好的不动。'
+                                '播放就在本页里播，点全屏才进整页播放器。',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Theme.of(context).colorScheme.outline,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ],
-                if (overlay.extraInfo.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  for (final row in overlay.extraInfo)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('${row.$1}：${row.$2}'),
-                    ),
-                ],
-                if (overlay.tags.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  const Text(
-                    '标签',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [for (final tag in overlay.tags) _chip(tag)],
-                  ),
-                ],
-                if (overlay.cast.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  const Text(
-                    '演员',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 92,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: overlay.cast.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (context, index) {
-                        final person = overlay.cast[index];
-                        return SizedBox(
-                          width: 64,
-                          child: Column(
-                            children: [
-                              ClipOval(
-                                child: SizedBox(
-                                  width: 56,
-                                  height: 56,
-                                  child: ActressAvatarImage(
-                                    name: person.name,
-                                    candidates: [person.avatar],
-                                    // 头像是站点链刚取回的现行地址，不再
-                                    // 按名查册（查册会碰女优库/名册那套，
-                                    // 挂载库与之分开）。
-                                    lookup: false,
-                                    placeholder: Container(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.surfaceContainerHighest,
-                                      alignment: Alignment.center,
-                                      child: const Icon(Icons.person_outline),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                person.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-                if (overlay.stills.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  const Text(
-                    '剧照',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 10),
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 3,
-                          mainAxisSpacing: 6,
-                          crossAxisSpacing: 6,
-                          childAspectRatio: 4 / 3,
-                        ),
-                    itemCount: overlay.stills.length,
-                    itemBuilder: (context, index) =>
-                        JavdbImage(url: overlay.stills[index]),
-                  ),
-                ],
-                if (overlay.synopsis.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  const Text(
-                    '简介',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(overlay.synopsis),
-                ],
-                const SizedBox(height: 24),
-                Text(
-                  '挂载库：分类、标题、封面、播放链接取自这个数据库，'
-                  '其余信息打开时从站点补；哪样坏了才换哪样，好的不动。'
-                  '播放就在本页里播，点全屏才进整页播放器。',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   Widget _chip(String text) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(999),
-    ),
+    decoration: moyiCardDecoration(radius: 999),
     child: Text(text, style: const TextStyle(fontSize: 12)),
   );
 }
@@ -1498,7 +1707,7 @@ class _MountedBadge extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
     decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.primaryContainer,
+      color: moyiPurpleDeep,
       borderRadius: BorderRadius.circular(999),
     ),
     child: const Text('挂载库', style: TextStyle(fontSize: 12)),

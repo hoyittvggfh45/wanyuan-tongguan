@@ -20,11 +20,13 @@ import '../pages/hongguo_login_page.dart';
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../pages/shuaju_page.dart' show ShuajuPage;
 import '../services/drama_playback.dart' show DramaPlaySource;
+import '../services/player_enhance.dart' show theaterStageHeight;
 import '../services/episode_source_cache.dart' show EpisodeSource;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
 import '../services/fixad_m3u8.dart' show FixAdService;
-import '../services/local_media_proxy.dart' show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
+import '../services/local_media_proxy.dart'
+    show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/play_route_save.dart';
 import '../services/player_history.dart' show PlayerHistory;
@@ -2539,8 +2541,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 从头播——全屏存下的进度也接不上。
     Duration? resume;
     try {
-      final saved = await PlayerHistory(LibraryStore.instance)
-          .load(_historyBookId);
+      final saved = await PlayerHistory(
+        LibraryStore.instance,
+      ).load(_historyBookId);
       resume = PlaybackResume.resumePositionFromEntry(saved);
     } catch (_) {
       // 历史读不到不挡起播：从头播。
@@ -2967,8 +2970,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   if (!sheetContext.mounted) return;
                   Navigator.of(sheetContext).pop();
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(const SnackBar(content: Text('番号已复制')));
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('番号已复制')));
                 },
               ),
             ListTile(
@@ -2979,8 +2983,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                 if (!sheetContext.mounted) return;
                 Navigator.of(sheetContext).pop();
                 if (!mounted) return;
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(const SnackBar(content: Text('标题已复制')));
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('标题已复制')));
               },
             ),
             const SizedBox(height: 8),
@@ -3055,126 +3060,143 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 海报/播放器区（钉顶）：未起播是页面底色 + 海报按自身
   /// 比例完整显示 + 正中央圆形播放键；起播后原地换成内嵌
   /// 播放器。
+  bool _theater = false;
+
   Widget _posterArea() {
     final playingUrl = _playingUrl;
-    return AspectRatio(
-      key: const ValueKey('work-detail-stage'),
-      aspectRatio: 16 / 10,
-      child: playingUrl != null
-          ? ActressInlinePlayer(
-              key: ValueKey('inline-$_playingLineId-$_playingUrl'),
-              url: playingUrl,
-              poster: _poster,
-              title: _code.isNotEmpty ? _code : _title,
-              playerFactory: widget.playerFactory,
-              onPlaybackError: _onInlinePlaybackError,
-              onPlaybackStarted: _handlePlaybackStarted,
-              onFullscreen: (position) =>
-                  unawaited(_openFullscreenPlayer(position)),
-              onProgressReport: _saveInlineProgress,
-              startPosition: _resumePosition,
-            )
-          : _magnetPlayProgress != null
-          ? _magnetWaitStage()
-          : Stack(
-              fit: StackFit.expand,
-              children: [
-                // 舞台透明：整页背景图透出（2026-12-13 全页
-                // 背景令），不另铺黑底、不模糊补边。
-                // 海报按自身比例完整显示：框随图比例走——宽图
-                // 宽度占满舞台、高度按比例；舞台本身是最大高
-                // 度上限（16/10 钉顶区兼内嵌播放器框），高图超
-                // 限时在上限内 contain 整图、两侧留白为底色。
-                // 全程不裁、不拉变形、不模糊填充。
-                if (_poster.isNotEmpty)
-                  ActressNetImage(
-                    url: _poster,
-                    fit: BoxFit.contain,
-                    onRetry: () => setState(() {}),
-                  )
-                else
+    final screen = MediaQuery.sizeOf(context);
+    final stageHeight = theaterStageHeight(
+      screenWidth: screen.width,
+      screenHeight: screen.height,
+      theater: _theater,
+    );
+    return SizedBox(
+      height: _theater ? stageHeight : null,
+      child: AspectRatio(
+        key: const ValueKey('work-detail-stage'),
+        aspectRatio: _theater ? screen.width / stageHeight : 16 / 9,
+        child: playingUrl != null
+            ? ActressInlinePlayer(
+                key: ValueKey('inline-$_playingLineId-$_playingUrl'),
+                url: playingUrl,
+                poster: _poster,
+                title: _code.isNotEmpty ? _code : _title,
+                playerFactory: widget.playerFactory,
+                onPlaybackError: _onInlinePlaybackError,
+                onPlaybackStarted: _handlePlaybackStarted,
+                onFullscreen: (position) =>
+                    unawaited(_openFullscreenPlayer(position)),
+                onProgressReport: _saveInlineProgress,
+                onBack: () => Navigator.of(context).maybePop(),
+                onTheaterChanged: (theater) {
+                  if (mounted && theater != _theater) {
+                    setState(() => _theater = theater);
+                  }
+                },
+                startPosition: _resumePosition,
+              )
+            : _magnetPlayProgress != null
+            ? _magnetWaitStage()
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  // 舞台透明：整页背景图透出（2026-12-13 全页
+                  // 背景令），不另铺黑底、不模糊补边。
+                  // 海报按自身比例完整显示：框随图比例走——宽图
+                  // 宽度占满舞台、高度按比例；舞台本身是最大高
+                  // 度上限（16/10 钉顶区兼内嵌播放器框），高图超
+                  // 限时在上限内 contain 整图、两侧留白为底色。
+                  // 全程不裁、不拉变形、不模糊填充。
+                  if (_poster.isNotEmpty)
+                    ActressNetImage(
+                      url: _poster,
+                      fit: BoxFit.contain,
+                      onRetry: () => setState(() {}),
+                    )
+                  else
+                    Center(
+                      child: Text(
+                        _code.isEmpty ? '暂无海报' : _code,
+                        style: TextStyle(color: Neon.textDim),
+                      ),
+                    ),
+                  Positioned.fill(
+                    child: GestureDetector(
+                      key: const ValueKey('work-detail-poster-play'),
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () => unawaited(_playBest()),
+                    ),
+                  ),
+                  // 播放键在海报正中央（2026-11-27 用户令，由右下改居中）。
+                  // IgnorePointer：键只是视觉提示，点击穿透到海报
+                  // 手势层（整张海报可点起播），别让键挡住点按。
                   Center(
-                    child: Text(
-                      _code.isEmpty ? '暂无海报' : _code,
-                      style: TextStyle(color: Neon.textDim),
-                    ),
-                  ),
-                Positioned.fill(
-                  child: GestureDetector(
-                    key: const ValueKey('work-detail-poster-play'),
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => unawaited(_playBest()),
-                  ),
-                ),
-                // 播放键在海报正中央（2026-11-27 用户令，由右下改居中）。
-                // IgnorePointer：键只是视觉提示，点击穿透到海报
-                // 手势层（整张海报可点起播），别让键挡住点按。
-                Center(
-                  child: IgnorePointer(
-                    child: Container(
-                      key: const ValueKey('work-detail-play-button'),
-                      width: 54,
-                      height: 54,
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: .45),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white24),
-                      ),
-                      child: _playBusy
-                          ? const Padding(
-                              padding: EdgeInsets.all(15),
-                              child: CircularProgressIndicator(
+                    child: IgnorePointer(
+                      child: Container(
+                        key: const ValueKey('work-detail-play-button'),
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: .45),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: _playBusy
+                            ? const Padding(
+                                padding: EdgeInsets.all(15),
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 2.5,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.play_arrow_rounded,
                                 color: Colors.white,
-                                strokeWidth: 2.5,
+                                size: 32,
                               ),
-                            )
-                          : const Icon(
-                              Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 32,
-                            ),
-                    ),
-                  ),
-                ),
-                // 状态文案只是视觉提示、IgnorePointer 穿透到海报
-                // 手势层（同播放键）：此前文案压在手势层上且可
-                // 命中，点「暂无可播线路，点播放键重试」文案本
-                // 身被 Text 吃掉、重试永不触发，与整张海报可点
-                // 起播口径相悖（A8 回归定根）。
-                if (_playBusy)
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 16,
-                    child: IgnorePointer(
-                      child: Text(
-                        '正在搜索可播线路…',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white, fontSize: 12),
                       ),
                     ),
                   ),
-                if (_playError != null && !_playBusy)
-                  Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: 14,
-                    child: IgnorePointer(
-                      child: Text(
-                        _playError!,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFFFF9E9E),
-                          fontSize: 12,
-                          height: 1.35,
+                  // 状态文案只是视觉提示、IgnorePointer 穿透到海报
+                  // 手势层（同播放键）：此前文案压在手势层上且可
+                  // 命中，点「暂无可播线路，点播放键重试」文案本
+                  // 身被 Text 吃掉、重试永不触发，与整张海报可点
+                  // 起播口径相悖（A8 回归定根）。
+                  if (_playBusy)
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 16,
+                      child: IgnorePointer(
+                        child: Text(
+                          '正在搜索可播线路…',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white, fontSize: 12),
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
+                  if (_playError != null && !_playBusy)
+                    Positioned(
+                      left: 14,
+                      right: 14,
+                      bottom: 14,
+                      child: IgnorePointer(
+                        child: Text(
+                          _playError!,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFFF9E9E),
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+      ),
     );
   }
 
@@ -3907,8 +3929,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _toggleShelf() async {

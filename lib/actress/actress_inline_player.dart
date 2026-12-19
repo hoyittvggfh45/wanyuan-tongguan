@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/long_press_seek.dart';
 import '../services/native_player.dart' show NativePlayer;
@@ -10,6 +11,7 @@ import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/subtitle_online.dart';
 import '../widgets/player/long_press_seek_indicator.dart';
+import '../widgets/player/player_track_picker.dart';
 import '../widgets/player/seek_scrub_mapping.dart';
 
 /// 作品详情页内嵌播放器（2026-11-27 用户令：详情页点海报在
@@ -38,6 +40,9 @@ class ActressInlinePlayer extends StatefulWidget {
     this.onPlaybackStarted,
     this.onFullscreen,
     this.onProgressReport,
+    this.onBack,
+    this.onOpenEpisodes,
+    this.onTheaterChanged,
     this.startPosition,
     this.loadTimeout = const Duration(seconds: 30),
   });
@@ -72,6 +77,16 @@ class ActressInlinePlayer extends StatefulWidget {
   /// 续播。此前内嵌面从不落进度，退页即丢、只有绕全屏一圈才
   /// 有记忆——本回调就是补这个缺口的线。
   final void Function(Duration position, Duration duration)? onProgressReport;
+
+  /// 顶栏返回（与点播 FilmInlinePlayer 同版式）：外层处理
+  /// 返回上一级；不传则本控件自己 maybePop。
+  final VoidCallback? onBack;
+
+  /// 选集钮：外层把选集区滚到可见处（点播同款）。
+  final VoidCallback? onOpenEpisodes;
+
+  /// 剧场模式开关：外层放开/收回舞台限高（点播同款）。
+  final ValueChanged<bool>? onTheaterChanged;
 
   /// 起播位置（从整页播放器退回时续播用）：经原生 create
   /// 的 startMs 下发，零/空则从头播。
@@ -127,6 +142,16 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   /// 画中画（悬浮窗）所有者 id：接通后非空；回前台、换线路、进
   /// 全屏、控件销毁时收掉（与片库内嵌同一套悬浮窗服务与口径）。
   int? _pipOwner;
+
+  /// 视频真实尺寸与旋转（点播同口径）：Texture 按真实宽高
+  /// 比完整显示、不拉伸不变形，多余处留黑边。此前 Texture
+  /// 直接撑满 16/10 舞台，画面被拉变形（用户 2026-12-19
+  /// 报「都没有比例」）。
+  Size _videoSize = Size.zero;
+  int _rotationTurns = 0;
+
+  /// 剧场模式（点播同款）：舞台放大沉浸，外层放开限高。
+  bool _theater = false;
 
   @override
   void initState() {
@@ -271,8 +296,9 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
 
   void _pipSnack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _loadRate() async {
@@ -342,6 +368,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       _playing = false;
       _completed = false;
       _buffering = true;
+      _videoSize = Size.zero;
+      _rotationTurns = 0;
       _position = startAt;
       _duration = Duration.zero;
       _error = null;
@@ -352,6 +380,15 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     _subs.add(
       player.textureIdStream.listen((id) {
         if (mounted && stamp == _stamp) setState(() => _textureId = id);
+      }),
+    );
+    _subs.add(
+      player.videoSizeStream.listen((size) {
+        if (!mounted || stamp != _stamp) return;
+        setState(() {
+          _videoSize = size;
+          _rotationTurns = (player.videoRotationCorrection ~/ 90) % 4;
+        });
       }),
     );
     _subs.add(
@@ -671,6 +708,306 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 
+  // —— 与点播 FilmInlinePlayer 同版式控件（2026-12-19 用户令
+  // 演员库/挂载库播放器统一按照点播那边来）：顶栏返回/MPV/
+  // 方向/全屏，底栏倍速/画质/字幕/选集/剧场/画中画/全屏
+  // + 进度行。原单行底栏（暂停+进度+倍速+画中画+全屏）与
+  // 点播两套样子，用户实报不一样，收成同一套。
+  Widget _barButton({
+    required Key key,
+    required String tooltip,
+    required VoidCallback? onPressed,
+    required IconData icon,
+    double iconSize = 20,
+  }) => SizedBox.square(
+    dimension: 36,
+    child: IconButton(
+      key: key,
+      tooltip: tooltip,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      iconSize: iconSize,
+      icon: Icon(icon, color: Colors.white),
+    ),
+  );
+
+  Widget _pillButton({
+    required Key key,
+    required String label,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) => Material(
+    color: Colors.transparent,
+    child: InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(10),
+      onTap: onPressed,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            shadows: [Shadow(color: Color(0x99000000), blurRadius: 4)],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _topBar() => Positioned(
+    top: 0,
+    left: 0,
+    right: 0,
+    child: Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.black54, Colors.transparent],
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(2, 0, 4, 10),
+      child: Row(
+        children: [
+          _barButton(
+            key: const ValueKey('inline-player-back'),
+            tooltip: '返回',
+            onPressed: widget.onBack ?? () => Navigator.of(context).maybePop(),
+            icon: Icons.arrow_back_ios_new_rounded,
+            iconSize: 19,
+          ),
+          const Spacer(),
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const ValueKey('inline-player-core'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('当前播放器：原生 ExoPlayer')),
+              ),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Text(
+                  'MPV',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    shadows: [Shadow(color: Color(0x99000000), blurRadius: 4)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          _barButton(
+            key: const ValueKey('inline-player-orientation'),
+            tooltip: '方向控制',
+            onPressed: _openOrientationMenu,
+            icon: Icons.screen_rotation_alt_rounded,
+          ),
+          if (widget.onFullscreen != null)
+            _barButton(
+              key: const ValueKey('inline-player-fullscreen-top'),
+              tooltip: '全屏',
+              onPressed: _openFullscreen,
+              icon: Icons.fullscreen_rounded,
+              iconSize: 21,
+            ),
+        ],
+      ),
+    ),
+  );
+
+  void _openOrientationMenu() {
+    showMenu<String>(
+      context: context,
+      position: const RelativeRect.fromLTRB(1000, 80, 16, 1000),
+      items: const [
+        PopupMenuItem(value: 'portrait', child: Text('竖屏播放')),
+        PopupMenuItem(value: 'landscape', child: Text('横屏全屏')),
+        PopupMenuItem(value: 'auto', child: Text('跟随系统')),
+      ],
+    ).then((mode) {
+      if (mode == null || !mounted) return;
+      switch (mode) {
+        case 'portrait':
+          unawaited(
+            SystemChrome.setPreferredOrientations([
+              DeviceOrientation.portraitUp,
+            ]),
+          );
+        case 'landscape':
+          _openFullscreen();
+        case 'auto':
+          unawaited(SystemChrome.setPreferredOrientations([]));
+      }
+    });
+  }
+
+  Future<void> _pickSubtitle() async {
+    final player = _player;
+    if (player == null || !player.isCreated || _error != null) {
+      _pipSnack('先开始播放，再选字幕');
+      return;
+    }
+    await showPlayerTrackPicker(
+      context: context,
+      player: player,
+      section: PlayerTrackSection.subtitles,
+      seriesTitle: widget.title,
+    );
+    if (mounted) _showControls();
+  }
+
+  void _toggleTheater() {
+    setState(() => _theater = !_theater);
+    widget.onTheaterChanged?.call(_theater);
+    _showControls();
+  }
+
+  Widget _bottomControls() => Positioned(
+    left: 0,
+    right: 0,
+    bottom: 0,
+    child: Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black87],
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              _pillButton(
+                key: const ValueKey('inline-player-rate'),
+                label:
+                    '${_rate == _rate.roundToDouble() ? _rate.toInt() : _rate}x',
+                tooltip: '倍速',
+                onPressed: () => unawaited(_cycleRate()),
+              ),
+              const SizedBox(width: 4),
+              _pillButton(
+                key: const ValueKey('inline-player-quality'),
+                label: '自动',
+                tooltip: '清晰度',
+                onPressed: () => ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('已是自动画质'))),
+              ),
+              const SizedBox(width: 4),
+              _pillButton(
+                key: const ValueKey('inline-player-subtitle'),
+                label: '字幕',
+                tooltip: '字幕',
+                onPressed: () => unawaited(_pickSubtitle()),
+              ),
+              const Spacer(),
+              if (widget.onOpenEpisodes != null)
+                _barButton(
+                  key: const ValueKey('inline-player-episodes'),
+                  tooltip: '选集',
+                  onPressed: widget.onOpenEpisodes,
+                  icon: Icons.grid_view_rounded,
+                ),
+              _barButton(
+                key: const ValueKey('inline-player-theater'),
+                tooltip: _theater ? '退出剧场模式' : '剧场模式',
+                onPressed: _toggleTheater,
+                icon: _theater
+                    ? Icons.theaters_rounded
+                    : Icons.theaters_outlined,
+                iconSize: 19,
+              ),
+              _barButton(
+                key: const ValueKey('inline-player-pip'),
+                tooltip: '画中画',
+                onPressed: () => unawaited(_enterPip()),
+                icon: Icons.picture_in_picture_alt_rounded,
+                iconSize: 19,
+              ),
+              _barButton(
+                key: const ValueKey('inline-player-system-pip'),
+                tooltip: '系统画中画',
+                onPressed: () => unawaited(_enterSystemPip()),
+                icon: Icons.picture_in_picture_rounded,
+                iconSize: 19,
+              ),
+              if (widget.onFullscreen != null)
+                _barButton(
+                  key: const ValueKey('inline-player-fullscreen'),
+                  tooltip: '全屏',
+                  onPressed: _openFullscreen,
+                  icon: Icons.fullscreen_rounded,
+                  iconSize: 21,
+                ),
+            ],
+          ),
+          Row(
+            children: [
+              _barButton(
+                key: const ValueKey('inline-player-toggle'),
+                tooltip: _playing ? '暂停' : '播放',
+                onPressed: () => unawaited(_togglePlay()),
+                icon: _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                iconSize: 22,
+              ),
+              Text(
+                _clock(_displayPosition),
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 6,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 12,
+                    ),
+                    activeTrackColor: Colors.white,
+                    inactiveTrackColor: Colors.white38,
+                    thumbColor: Colors.white,
+                  ),
+                  child: Slider(
+                    key: const ValueKey('inline-player-seek'),
+                    value: _displayFraction,
+                    onChangeStart: _duration.inMilliseconds == 0
+                        ? null
+                        : (value) {
+                            _hideTimer?.cancel();
+                            setState(() => _scrubFraction = value);
+                          },
+                    onChanged: _duration.inMilliseconds == 0
+                        ? null
+                        : (value) => setState(() => _scrubFraction = value),
+                    onChangeEnd: _duration.inMilliseconds == 0
+                        ? null
+                        : (_) => _commitScrub(),
+                  ),
+                ),
+              ),
+              Text(
+                _clock(_duration),
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final textureId = _textureId;
@@ -680,7 +1017,21 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
         fit: StackFit.expand,
         children: [
           if (textureId != null)
-            Texture(textureId: textureId)
+            Center(
+              child: AspectRatio(
+                aspectRatio: _videoSize.width > 0 && _videoSize.height > 0
+                    ? _videoSize.width / _videoSize.height
+                    : 16 / 9,
+                child: RotatedBox(
+                  quarterTurns: _rotationTurns,
+                  child: Texture(
+                    key: const ValueKey('inline-player-texture'),
+                    textureId: textureId,
+                    filterQuality: FilterQuality.medium,
+                  ),
+                ),
+              ),
+            )
           else if (widget.poster.isNotEmpty)
             Image.network(
               widget.poster,
@@ -784,6 +1135,24 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
                 ],
               ),
             ),
+          if (_error == null &&
+              _firstFrame &&
+              !_playing &&
+              !_completed &&
+              _controlsVisible)
+            Center(
+              child: IconButton.filled(
+                key: const ValueKey('inline-player-center-play'),
+                tooltip: '播放',
+                onPressed: () => unawaited(_togglePlay()),
+                icon: const Icon(Icons.play_arrow_rounded, size: 40),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(64, 64),
+                  backgroundColor: Colors.white.withValues(alpha: 0.92),
+                  foregroundColor: Colors.black87,
+                ),
+              ),
+            ),
           if (_error != null)
             Center(
               child: Padding(
@@ -813,129 +1182,9 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
                 ),
               ),
             ),
-          if (_error == null && _controlsVisible)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xB3000000)],
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(6, 14, 6, 2),
-                child: Row(
-                  children: [
-                    IconButton(
-                      key: const ValueKey('inline-player-toggle'),
-                      onPressed: () => unawaited(_togglePlay()),
-                      icon: Icon(
-                        _playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 26,
-                      ),
-                    ),
-                    Text(
-                      _clock(_displayPosition),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                    Expanded(
-                      child: Slider(
-                        key: const ValueKey('inline-player-seek'),
-                        value: _displayFraction,
-                        onChangeStart: _duration.inMilliseconds == 0
-                            ? null
-                            : (value) {
-                                _hideTimer?.cancel();
-                                setState(() => _scrubFraction = value);
-                              },
-                        onChanged: _duration.inMilliseconds == 0
-                            ? null
-                            : (value) {
-                                // 拖动中只更新预览，不发 seek：每动一下
-                                // 就 seek 一次会把原生侧塞满过期目标，
-                                // 位置回声还会把拇指拽回旧位置。
-                                setState(() => _scrubFraction = value);
-                              },
-                        onChangeEnd: _duration.inMilliseconds == 0
-                            ? null
-                            : (_) => _commitScrub(),
-                        activeColor: Colors.white,
-                        inactiveColor: Colors.white24,
-                      ),
-                    ),
-                    Text(
-                      _clock(_duration),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                    TextButton(
-                      key: const ValueKey('inline-player-rate'),
-                      onPressed: () => unawaited(_cycleRate()),
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        minimumSize: const Size(0, 36),
-                      ),
-                      child: Text(
-                        '${_rate == _rate.roundToDouble() ? _rate.toInt() : _rate}x',
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                    ),
-                    SizedBox.square(
-                      dimension: 36,
-                      child: IconButton(
-                        key: const ValueKey('inline-player-pip'),
-                        tooltip: '画中画',
-                        onPressed: () => unawaited(_enterPip()),
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(
-                          Icons.picture_in_picture_alt_rounded,
-                          color: Colors.white,
-                          size: 19,
-                        ),
-                      ),
-                    ),
-                    SizedBox.square(
-                      dimension: 36,
-                      child: IconButton(
-                        key: const ValueKey('inline-player-system-pip'),
-                        tooltip: '系统画中画',
-                        onPressed: () => unawaited(_enterSystemPip()),
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(
-                          Icons.picture_in_picture_rounded,
-                          color: Colors.white,
-                          size: 19,
-                        ),
-                      ),
-                    ),
-                    if (widget.onFullscreen != null)
-                      IconButton(
-                        key: const ValueKey('inline-player-fullscreen'),
-                        tooltip: '全屏',
-                        onPressed: _openFullscreen,
-                        icon: const Icon(
-                          Icons.fullscreen_rounded,
-                          color: Colors.white,
-                          size: 26,
-                        ),
-                      ),
-                    const SizedBox(width: 6),
-                  ],
-                ),
-              ),
-            ),
+          if (_error == null && _controlsVisible) _topBar(),
+          if (_error == null && _controlsVisible && _firstFrame)
+            _bottomControls(),
         ],
       ),
     );

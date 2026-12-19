@@ -152,8 +152,12 @@ void main() {
       detail: seriesDetailFixture(),
       episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
     );
-    // 头部钮与底部大播放钮同文案，故两处。
-    expect(find.text('立即播放'), findsNWidgets(2));
+    // 统一点播款：底部大播放钮已删，只剩头部钮一处。
+    expect(find.text('立即播放'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('series-detail-bottom-play-button')),
+      findsNothing,
+    );
   });
 
   testWidgets('底部大播放钮与头部钮同文案，点击播当前集', (tester) async {
@@ -177,21 +181,21 @@ void main() {
     expect(played, [4]);
   });
 
-  testWidgets('底部大播放钮随当前集禁用', (tester) async {
+  testWidgets('统一内嵌后无底部大播放钮，头部钮随当前集禁用', (tester) async {
     await pumpSeriesDetail(
       tester,
       detail: seriesDetailFixture(),
       episodes: [chapterAt(0, disabled: true)],
     );
-    final bottom = find.byKey(
-      const ValueKey('series-detail-bottom-play-button'),
-    );
-    final button = tester.widget<FilledButton>(bottom);
-    expect(button.onPressed, isNull);
     expect(
-      find.descendant(of: bottom, matching: find.text('暂不可播放')),
-      findsOneWidget,
+      find.byKey(const ValueKey('series-detail-bottom-play-button')),
+      findsNothing,
     );
+    final button = tester.widget<FilledButton>(
+      find.byKey(const ValueKey('series-detail-play-button')),
+    );
+    expect(button.onPressed, isNull);
+    expect(find.text('暂不可播放'), findsOneWidget);
   });
 
   testWidgets('头部收藏钮写入本机书架并可取消', (tester) async {
@@ -396,7 +400,7 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('series-detail-page')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('series-detail-back')));
+    await tester.tap(find.byKey(const ValueKey('film-inline-back')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('series-detail-page')), findsNothing);
   });
@@ -473,8 +477,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.text('继续播放 · 第${explicitIndex == null ? 1 : 3}集'),
-        // 头部钮与底部大播放钮同文案，故两处。
-        findsNWidgets(2),
+        // 统一点播款无底部大播放钮，只剩头部钮一处。
+        findsOneWidget,
       );
     }
   });
@@ -526,8 +530,7 @@ void main() {
     // 重试只在选集区出现一次；播放钮保持不可播文案。
     expect(find.text('重试加载'), findsOneWidget);
     expect(find.byKey(const ValueKey('series-episodes-retry')), findsOneWidget);
-    // 头部钮与底部大播放钮同文案，故两处。
-    expect(find.text('暂不可播放'), findsNWidgets(2));
+    expect(find.text('暂不可播放'), findsOneWidget);
     await scrollToWidget(
       tester,
       find.byKey(const ValueKey('series-episodes-retry')),
@@ -536,8 +539,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, 2);
     expect(find.text('重试加载'), findsNothing);
-    // 头部钮与底部大播放钮同文案，故两处。
-    expect(find.text('立即播放'), findsNWidgets(2));
+    // 统一钉顶播放器后详情区更长，头部钮滚出屏外先滚回顶部。
+    await tester.drag(
+      find.byKey(const ValueKey('series-detail-content')),
+      const Offset(0, 600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('立即播放'), findsOneWidget);
   });
 
   testWidgets('详情与剧评分别重试，不重复加载成功的目录', (tester) async {
@@ -568,9 +576,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // 统一钉顶播放器后详情区在首屏之下，先上滚露出来。
+    await tester.drag(
+      find.byKey(const ValueKey('series-detail-content')),
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('详情加载失败'), findsOneWidget);
-    await scrollToWidget(tester, find.text('详情加载失败'));
-    await tester.tap(find.text('重试').first);
+    final retry = find.descendant(
+      of: find.byKey(const ValueKey('series-detail-content')),
+      matching: find.text('重试'),
+    ).first;
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(detailCalls, 2);
     expect(find.text('详情加载失败'), findsNothing);

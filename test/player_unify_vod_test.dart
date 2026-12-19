@@ -1,0 +1,102 @@
+// 播放器统一批（2026-12-19 用户令）：演员库/挂载库播放器
+// 统一按照点播 FilmInlinePlayer 来——顶栏返回/MPV/方向/全
+// 屏、底栏倍速/画质/字幕/选集/剧场/画中画/全屏+进度行；
+// 画面按视频真实比例完整显示不拉伸（此前 Texture 撑满
+// 16/10 舞台变形，用户报「都没有比例」）。短剧详情统一钉
+// 顶内嵌播放器，网盘多媒体已走点播详情链。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/actress/actress_inline_player.dart';
+import 'dart:io';
+
+import 'package:hive_ce/hive.dart';
+
+import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/widgets/series_detail/film_inline_player.dart';
+
+import 'support/controlled_player.dart';
+import 'support/series_detail_fixtures.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory directory;
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp('player-unify-test-');
+    Hive.init(directory.path);
+    await ShelfStore.instance.init();
+  });
+  tearDownAll(() async {
+    await Hive.close();
+    await directory.delete(recursive: true);
+  });
+
+  testWidgets('演员库播放器控件与点播同款、画面按真实比例', (tester) async {
+    final players = <ControlledNativePlayer>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ActressInlinePlayer(
+              url: 'https://example.invalid/a.mp4',
+              title: 'TEST-001',
+              playerFactory: () {
+                final player = ControlledNativePlayer();
+                players.add(player);
+                return player;
+              },
+              onFullscreen: (_) {},
+              onOpenEpisodes: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    players.single.emitVideoSize(720, 1280);
+    players.single.emitFirstFrame();
+    await tester.pump();
+
+    // 点播同款顶栏/底栏。
+    expect(find.byKey(const ValueKey('inline-player-back')), findsOneWidget);
+    expect(find.text('MPV'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('inline-player-orientation')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('inline-player-quality')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('inline-player-subtitle')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('inline-player-episodes')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('inline-player-theater')), findsOneWidget);
+    expect(find.byKey(const ValueKey('inline-player-seek')), findsOneWidget);
+
+    // 竖屏视频在 16/9 舞台里按 9/16 完整显示，不撑满拉伸。
+    final texture = find.byKey(const ValueKey('inline-player-texture'));
+    expect(texture, findsOneWidget);
+    final size = tester.getSize(texture);
+    expect(size.width / size.height, closeTo(720 / 1280, 0.01));
+    final stage = tester.getSize(find.byType(ActressInlinePlayer));
+    expect(size.width, lessThan(stage.width));
+  });
+
+  testWidgets('短剧详情统一钉顶内嵌播放器、无底部大播放钮', (tester) async {
+    await pumpSeriesDetail(
+      tester,
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 3; i++) chapterAt(i)],
+    );
+    expect(find.byType(FilmInlinePlayer), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('series-detail-bottom-play-button')),
+      findsNothing,
+    );
+  });
+}
