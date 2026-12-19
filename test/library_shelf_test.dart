@@ -511,7 +511,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('页头只剩今日已读与版式分段：排序/筛选/编辑入口已移除', (tester) async {
+    testWidgets('页头今日已读与版式分段，排序/筛选/分组/编辑在更多菜单', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('shelf-book'));
       });
@@ -526,21 +526,29 @@ void main() {
         lessThan(1),
       );
 
-      // 三个入口一个都不该在：排序胶囊、筛选按钮、编辑按钮。
+      // 页头不设排序/筛选/编辑胶囊，入口收在「更多」菜单里。
       for (final key in const [
         'shelf-sort-button',
         'shelf-filter-button',
         'shelf-edit-button',
         'history-edit-button',
       ]) {
-        expect(find.byKey(Key(key)), findsNothing, reason: '$key 应已移除');
+        expect(find.byKey(Key(key)), findsNothing, reason: '$key 不在页头');
       }
-      // 「更多」菜单也不再承载排序项。
       await tester.tap(find.byKey(const Key('library-more-button')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('shelf-sort-added')), findsNothing);
-      expect(find.byKey(const Key('shelf-sort-title')), findsNothing);
-      expect(find.byKey(const Key('library-menu-switchList')), findsOneWidget);
+      for (final key in const [
+        'library-menu-importBook',
+        'library-menu-importFolder',
+        'library-menu-sortShelf',
+        'library-menu-filterShelf',
+        'library-menu-groupShelf',
+        'library-menu-editShelf',
+        'library-menu-clearSection',
+        'library-menu-switchList',
+      ]) {
+        expect(find.byKey(Key(key)), findsOneWidget, reason: '$key 应在菜单');
+      }
       // 点遮罩关掉菜单（菜单打开时 library-more-button 被 barrier 盖住）。
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();

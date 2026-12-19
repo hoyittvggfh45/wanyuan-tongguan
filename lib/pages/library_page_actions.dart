@@ -4,6 +4,13 @@ part of 'library_page.dart';
 /// 移出书架 / 删除历史。原来都写在 `library_page.dart` 的状态类里，把那个
 /// 文件推过了行数预算，按职责挪到这里。
 mixin _LibraryPageActions on _LibraryPageStateBase {
+  // 整理弹层在 library_shelf_organize.dart 实现，菜单在这里分发。
+  Future<void> _openSortSheet();
+  Future<void> _openFilterSheet();
+  Future<void> _openGroupSheet();
+  Future<void> _confirmClearSection();
+  bool _matchesOrganize(_ShelfEntry entry);
+
   void _selectTab(int tab) {
     if (tab == _tab) return;
     setState(() {
@@ -12,6 +19,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       _editing = false;
       _selected.clear();
       _entered.clear();
+      _pager.reset();
+      _invalidateVisibleEntries();
     });
     if (tab == 0) unawaited(_refreshUpdates());
   }
@@ -23,6 +32,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       _filmSource = source;
       _selected.clear();
       _entered.clear();
+      _pager.reset();
+      _invalidateVisibleEntries();
     });
   }
 
@@ -55,11 +66,31 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       return;
     }
     if (action == _MenuAction.importBook) {
-      _importLocalBook();
+      unawaited(_importLocalBooks(folder: false));
+      return;
+    }
+    if (action == _MenuAction.importFolder) {
+      unawaited(_importLocalBooks(folder: true));
+      return;
+    }
+    if (action == _MenuAction.sortShelf) {
+      unawaited(_openSortSheet());
+      return;
+    }
+    if (action == _MenuAction.filterShelf) {
+      unawaited(_openFilterSheet());
+      return;
+    }
+    if (action == _MenuAction.groupShelf) {
+      unawaited(_openGroupSheet());
+      return;
+    }
+    if (action == _MenuAction.editShelf) {
+      _enterEdit();
       return;
     }
     if (action == _MenuAction.clearSection) {
-      unawaited(_clearSection());
+      unawaited(_confirmClearSection());
       return;
     }
     Navigator.push(
@@ -68,28 +99,30 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
   }
 
-  /// 清空当前分区全部条目（自动条目记墓碑不被历史同步复活）。
-  Future<void> _clearSection() async {
-    final entries = _visibleEntries;
-    if (entries.isEmpty) return;
-    await ShelfStore.instance.removeKeys([
-      for (final e in entries) ShelfStore.keyOf(e.item),
-    ]);
-    if (mounted) _load();
-  }
-
-  Future<void> _importLocalBook() async {
+  /// 导入本地图书：多选文件或扫描文件夹批量导入（上游
+  /// pickBookFiles/_runBatchImport），逐本入架、失败逐本记账，
+  /// 一本坏不拖垮整批；同名已导入的跳过不双卡。
+  Future<void> _importLocalBooks({required bool folder}) async {
     if (_importingBook) return;
     setState(() => _importingBook = true);
     try {
-      final book = await ImportedBookStore.instance.pickAndImport();
-      if (book == null || !mounted) return;
-      await ShelfStore.instance.add(book.toMediaItem());
+      final outcome = await ImportedBookStore.instance.pickAndImportMany(
+        folder: folder,
+      );
+      if (outcome == null || !mounted) return;
+      for (final book in outcome.imported) {
+        await ShelfStore.instance.add(book.toMediaItem());
+      }
       if (!mounted) return;
       _load();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已导入《${book.title}》')));
+      final parts = <String>[
+        if (outcome.imported.isNotEmpty) '已导入 ${outcome.imported.length} 本',
+        if (outcome.skipped.isNotEmpty) '跳过 ${outcome.skipped.length} 本',
+        if (outcome.failures.isNotEmpty) '失败 ${outcome.failures.length} 本',
+      ];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(parts.isEmpty ? '没有可导入的图书' : parts.join('，'))),
+      );
     } catch (e) {
       if (mounted) {
         final message = e is FormatException ? e.message : '请重试';
@@ -395,17 +428,33 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     return out;
   }
 
-  List<_ShelfEntry> get _visibleEntries => switch (_tab) {
-    1 => _sortShelf(_comics),
-    2 => _sortShelf(_audios),
-    3 => _sortShelf(_dramas),
-    4 => _sortShelf([
-      for (final entry in _films)
-        if (_filmSource.isEmpty || shelfFilmSourceOf(entry.item) == _filmSource)
-          entry,
-    ]),
-    _ => _sortShelf(_novels),
-  };
+  /// 当前 tab 可见条目（全量，非翻页窗口）：排序+筛选+同键去重
+  /// 后缓存，数据代次/tab/来源不变时多处调用共用同一份，
+  /// 不再每帧全量重排。全选/清空作用于全量，不只已放行窗口。
+  List<_ShelfEntry> get _visibleEntries {
+    final key = '$_dataGeneration|$_tab|$_filmSource';
+    final cached = _visibleCache;
+    if (cached != null && _visibleCacheKey == key) return cached;
+    final sorted = switch (_tab) {
+      1 => _sortShelf(_comics),
+      2 => _sortShelf(_audios),
+      3 => _sortShelf(_dramas),
+      4 => _sortShelf([
+        for (final entry in _films)
+          if (_filmSource.isEmpty ||
+              shelfFilmSourceOf(entry.item) == _filmSource)
+            entry,
+      ]),
+      _ => _sortShelf(_novels),
+    };
+    final entries = [
+      for (final entry in dedupeShelfEntries(sorted, (e) => e.selectionKey))
+        if (_matchesOrganize(entry)) entry,
+    ];
+    _visibleCacheKey = key;
+    _visibleCache = entries;
+    return entries;
+  }
 
   bool get _allSelected {
     final entries = _visibleEntries;
@@ -490,6 +539,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     // screen until the disk round trip finishes reads as a dead button.
     _exitEdit();
     setState(() {
+      _dataGeneration++;
+      _invalidateVisibleEntries();
       final kept = [
         for (final entry in current)
           if (!removed.contains(entry.selectionKey)) entry,

@@ -10,6 +10,7 @@ import '../services/desktop_platform.dart';
 // 全局搜索已覆盖，详见 system_design.md §2）。被砍掉的官方能力与版式偏好
 // key 的语义迁移见
 // .agents/notes/implemented/feature/2026-09-20-official-bookshelf.md
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,7 +30,9 @@ import '../services/library_store.dart';
 import '../services/history_shelf_sync.dart';
 import '../services/media_history_store.dart';
 import '../services/nonvideo_play.dart';
+import '../services/poster_cache.dart';
 import '../services/reader_history.dart';
+import '../services/shelf_organize_store.dart';
 import '../services/shelf_store.dart';
 import '../services/favorite_enrich.dart';
 import '../services/film_detail_fill.dart' show resolveFilmCode;
@@ -40,6 +43,7 @@ import '../widgets/home/home_design.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/shelf/shelf_design.dart';
 import '../widgets/shelf/shelf_empty.dart';
+import '../widgets/shelf/shelf_pagination.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
 import 'cached_books_page.dart';
@@ -47,8 +51,7 @@ import 'detail_page.dart';
 import 'reader_page.dart';
 import 'search_page.dart';
 
-import '../actress/actress_adapter_repository.dart'
-    show XiuxianAppRepository;
+import '../actress/actress_adapter_repository.dart' show XiuxianAppRepository;
 import '../actress/actress_library_db.dart' show ActressLibraryDbFallback;
 import '../actress/actress_work_detail_page.dart' show ActressWorkDetailPage;
 import '../services/play_route_save.dart';
@@ -56,6 +59,7 @@ import '../services/play_route_save.dart';
 part 'library_page_actions.dart';
 part 'library_shelf_chrome.dart';
 part 'library_shelf_entry.dart';
+part 'library_shelf_organize.dart';
 part 'library_shelf_views.dart';
 part 'library_shelf_widgets.dart';
 
@@ -80,7 +84,12 @@ bool _isMusicItem(MediaItem item) {
 }
 
 enum _MenuAction {
-  importBook('导入图书', null, LucideIcons.plus),
+  importBook('导入本地图书（多选）', null, LucideIcons.plus),
+  importFolder('扫描文件夹导入', null, LucideIcons.folder_open),
+  sortShelf('排序', null, LucideIcons.arrow_up_down),
+  filterShelf('筛选', null, LucideIcons.list_filter),
+  groupShelf('分组', null, LucideIcons.folder),
+  editShelf('编辑书架', null, LucideIcons.pencil),
   switchGrid('切换为宫格', BookshelfLayout.grid, LucideIcons.layout_grid),
   switchDouble('切换为双列', BookshelfLayout.doubleColumn, LucideIcons.columns_2),
   switchList('切换为列表', BookshelfLayout.list, LucideIcons.list),
@@ -184,6 +193,31 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// 滚动回看不重放（HomeEntrance 的 animate 开关约定）。
   final Set<int> _entered = {};
 
+  /// 增量翻页窗口：上千条书架先露一页、滚近尾部逐页放行
+  /// （见 shelf_pagination.dart）。切 tab/筛选回第一页，数据
+  /// 重载只钳制不重置，正在看的位置不被后台刷新打回去。
+  final ShelfPager _pager = ShelfPager();
+  bool _growScheduled = false;
+  bool _precacheScheduled = false;
+
+  /// 下一页封面已预取的地址：同址不重复发请求。
+  final Set<String> _precachedCovers = {};
+
+  /// 可见条目缓存（排序+筛选+去重的结果）：getter 每帧被内容区、
+  /// 全选判定、页头多处调用，无缓存时每处都全量重排一遍。
+  /// 数据代次/tab/来源任一变即失效重算。
+  int _dataGeneration = 0;
+  String? _visibleCacheKey;
+  List<_ShelfEntry>? _visibleCache;
+
+  /// 排序/筛选/分组/置顶整理态（菜单整理入口，偏好落盘）。
+  ShelfOrganizeState _organize = ShelfOrganizeState();
+
+  void _invalidateVisibleEntries() {
+    _visibleCacheKey = null;
+    _visibleCache = null;
+  }
+
   /// 收藏补全本会话已试条目键：补不到不反复发请求（空结果
   /// 不钉死数据，但同会话不轰炸四源）。
   final Set<String> _favoriteEnrichTried = {};
@@ -202,6 +236,16 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       ..addListener(_storeChanged);
     _shelfChanges = ShelfStore.instance.listenable..addListener(_storeChanged);
     _loadLayoutPreference();
+    unawaited(
+      ShelfOrganizeStore.load().then((state) {
+        if (!mounted) return;
+        setState(() {
+          _organize = state;
+          _dataGeneration++;
+          _invalidateVisibleEntries();
+        });
+      }),
+    );
   }
 
   @override
@@ -345,6 +389,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     unawaited(HistoryShelfSync.sync());
     final history = LibraryStore.instance.historySnapshot();
     setState(() {
+      _dataGeneration++;
+      _invalidateVisibleEntries();
       final records = ShelfStore.instance.records();
       // 一次算出每条记录的真实分区，五个 tab 共用这一份结果（以前每个
       // tab 各按 kind 过滤一遍，旧条目 kind 记错就会同时漏进错的分区）。
@@ -370,10 +416,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         bySection[ShelfSection.drama] ?? const [],
         history,
       );
-      _films = _shelfEntries(
-        bySection[ShelfSection.film] ?? const [],
-        history,
-      );
+      _films = _shelfEntries(bySection[ShelfSection.film] ?? const [], history);
       // 影视来源筛选跟着条目走：那一类被删空了就退回「全部」，不然会停在
       // 一个空列表上，看着像书架坏了。
       if (_filmSource.isNotEmpty &&
@@ -418,15 +461,42 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     ];
   }
 
-  /// 书架固定按「最近阅读优先」排：有阅读记录的按时间倒序，没有的按加入
-  /// 时间倒序（2026-10-13 删掉排序入口后退回的唯一排序，即重设计前的行为）。
+  /// 书架排序：置顶恒最前，其余按菜单选的排序方式（默认最近
+  /// 阅读优先：有阅读记录按时间倒序、没有按加入时间倒序）。
   List<_ShelfEntry> _sortShelf(List<_ShelfEntry> entries) {
     final sorted = [...entries];
     sorted.sort((a, b) {
-      final left = a.readTime ?? 0;
-      final right = b.readTime ?? 0;
-      if (left != right) return right.compareTo(left);
-      return b.addedAt.compareTo(a.addedAt);
+      final pinA = _organize.pinned.contains(a.selectionKey) ? 0 : 1;
+      final pinB = _organize.pinned.contains(b.selectionKey) ? 0 : 1;
+      if (pinA != pinB) return pinA.compareTo(pinB);
+      switch (_organize.sort) {
+        case ShelfSortMode.recentAdded:
+          return b.addedAt.compareTo(a.addedAt);
+        case ShelfSortMode.title:
+          final byTitle = a.item.title.toLowerCase().compareTo(
+            b.item.title.toLowerCase(),
+          );
+          return byTitle != 0 ? byTitle : b.addedAt.compareTo(a.addedAt);
+        case ShelfSortMode.author:
+          final authorA = a.item.author.trim();
+          final authorB = b.item.author.trim();
+          if (authorA.isEmpty != authorB.isEmpty) {
+            return authorA.isEmpty ? 1 : -1;
+          }
+          final byAuthor = authorA.toLowerCase().compareTo(
+            authorB.toLowerCase(),
+          );
+          return byAuthor != 0
+              ? byAuthor
+              : a.item.title.toLowerCase().compareTo(
+                  b.item.title.toLowerCase(),
+                );
+        case ShelfSortMode.recentRead:
+          final left = a.readTime ?? 0;
+          final right = b.readTime ?? 0;
+          if (left != right) return right.compareTo(left);
+          return b.addedAt.compareTo(a.addedAt);
+      }
     });
     return sorted;
   }
@@ -485,6 +555,7 @@ class _LibraryPageState extends State<LibraryPage>
         WidgetsBindingObserver,
         _LibraryPageStateBase,
         _LibraryPageActions,
+        _LibraryShelfOrganize,
         _LibraryShelfChrome,
         _LibraryShelfViews {
   // -------------------------------------------------------------------------
@@ -526,6 +597,8 @@ class _LibraryPageState extends State<LibraryPage>
                 if (!_editing && _openingTitle != null) _openingIndicator(),
                 if (!_editing && _tab == 4 && _filmSources.length > 1)
                   _filmSourceBar(palette),
+                if (!_editing && _organize.groups.isNotEmpty)
+                  _groupStrip(palette),
                 Expanded(
                   child: TabSwipeArea(
                     index: _tab,

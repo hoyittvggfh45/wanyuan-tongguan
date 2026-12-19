@@ -188,7 +188,7 @@ class DesktopPlatform with WindowListener {
           return null;
         }
         if (method == 'stopListenForeground') {
-              return null;
+          return null;
         }
         final id = (args['id'] as num?)?.toInt();
         final host = _players[id];
@@ -206,6 +206,8 @@ class DesktopPlatform with WindowListener {
         return _backup(method, args);
       case 'fqapp/local_books':
         if (method == 'pickBookFile') return _pickBook();
+        if (method == 'pickBookFiles') return _pickBooks(folder: false);
+        if (method == 'pickBookFolder') return _pickBooks(folder: true);
       case 'fqapp/downloads':
         if (method == 'saveText') {
           final path = await _save(
@@ -394,9 +396,11 @@ class DesktopPlatform with WindowListener {
       case 'openBackup':
         // 调用方按用途传 maxBytes（采集 zip 160 MB、普通备份缺省
         // 128 MB 桌面旧口径），钳在 256 MB 内防误传爆内存。
-        final maxBytes = ((args['maxBytes'] as num?)?.toInt() ??
-                128 * 1024 * 1024)
-            .clamp(1, 256 * 1024 * 1024);
+        final maxBytes =
+            ((args['maxBytes'] as num?)?.toInt() ?? 128 * 1024 * 1024).clamp(
+              1,
+              256 * 1024 * 1024,
+            );
         final selected = await openFile(
           acceptedTypeGroups: [
             const XTypeGroup(label: '备份文件', extensions: ['json', 'zip']),
@@ -456,6 +460,56 @@ class DesktopPlatform with WindowListener {
             null;
     }
     throw MissingPluginException(method);
+  }
+
+  /// 多选 / 文件夹扫描批量选书：返回与安卓原生同形状的列表，
+  /// 超限/读失败逐本记 error，不整批失败。
+  Future<List<Map<String, dynamic>>?> _pickBooks({required bool folder}) async {
+    final paths = <String>[];
+    if (folder) {
+      final directory = await getDirectoryPath();
+      if (directory == null) return null;
+      await for (final entity in Directory(
+        directory,
+      ).list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final lower = entity.path.toLowerCase();
+        if (!lower.endsWith('.txt') && !lower.endsWith('.epub')) continue;
+        paths.add(entity.path);
+        if (paths.length >= 200) break;
+      }
+      paths.sort();
+    } else {
+      final files = await openFiles(
+        acceptedTypeGroups: [
+          const XTypeGroup(label: '本地书籍', extensions: ['txt', 'epub']),
+        ],
+      );
+      if (files.isEmpty) return null;
+      paths.addAll([for (final file in files) file.path]);
+    }
+    final out = <Map<String, dynamic>>[];
+    for (final path in paths) {
+      final name = path.split(Platform.pathSeparator).last;
+      try {
+        final file = File(path);
+        if (await file.length() > 32 * 1024 * 1024) {
+          out.add({'name': name, 'error': '书籍不能超过 32 MB'});
+          continue;
+        }
+        final bytes = await file.readAsBytes();
+        out.add({
+          'name': name,
+          'bytes': bytes,
+          'byteLength': bytes.length,
+          if (name.toLowerCase().endsWith('.txt'))
+            'text': decodeDesktopText(bytes),
+        });
+      } catch (_) {
+        out.add({'name': name, 'error': '无法读取所选文件'});
+      }
+    }
+    return out;
   }
 
   Future<Map<String, dynamic>?> _pickBook() async {

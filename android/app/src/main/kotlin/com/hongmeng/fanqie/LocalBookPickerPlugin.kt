@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
@@ -26,6 +27,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private lateinit var channel: MethodChannel
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingMode: String = "pickBookFile"
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -61,7 +63,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method != "pickBookFile") {
+        if (call.method !in setOf("pickBookFile", "pickBookFiles", "pickBookFolder")) {
             result.notImplemented()
             return
         }
@@ -75,14 +77,24 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             return
         }
         pendingResult = result
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
-                arrayOf("text/plain", "application/epub+zip", "application/zip", "application/octet-stream"),
-            )
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        pendingMode = call.method
+        val intent = if (call.method == "pickBookFolder") {
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("text/plain", "application/epub+zip", "application/zip", "application/octet-stream"),
+                )
+                if (call.method == "pickBookFiles") {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         try {
             activity.startActivityForResult(intent, REQUEST_CODE)
@@ -95,14 +107,32 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_CODE) return false
         val result = pendingResult ?: return true
-        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+        val mode = pendingMode
+        if (resultCode != Activity.RESULT_OK || data == null) {
             pendingResult = null
             result.success(null)
             return true
         }
-        val uri = data.data!!
         ioExecutor.execute {
-            val loaded = runCatching { readDocument(uri) }
+            val loaded = runCatching {
+                when (mode) {
+                    "pickBookFolder" -> {
+                        val treeUri = data.data ?: error("无法读取所选文件夹")
+                        readDocuments(scanTree(treeUri))
+                    }
+                    "pickBookFiles" -> {
+                        val uris = mutableListOf<Uri>()
+                        data.clipData?.let { clip ->
+                            for (index in 0 until clip.itemCount) {
+                                clip.getItemAt(index).uri?.let { uris.add(it) }
+                            }
+                        }
+                        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                        readDocuments(uris)
+                    }
+                    else -> readDocument(data.data ?: error("无法读取所选文件"))
+                }
+            }
             mainHandler.post {
                 if (pendingResult !== result) return@post
                 pendingResult = null
@@ -115,6 +145,62 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             }
         }
         return true
+    }
+
+    /** 批量读取：单本超限/读失败记 error 条目，不整批失败。 */
+    private fun readDocuments(uris: List<Uri>): List<Map<String, Any?>> =
+        uris.take(MAX_BATCH_FILES).map { uri ->
+            runCatching { readDocument(uri) }.getOrElse { error ->
+                mapOf(
+                    "name" to displayName(uri),
+                    "error" to (error.message ?: "无法读取所选文件"),
+                )
+            }
+        }
+
+    private fun displayName(uri: Uri): String =
+        appContext.contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.take(240) else null
+        } ?: "book"
+
+    /** 扫描所选文件夹（递归、限深限量），只收 TXT/EPUB。 */
+    private fun scanTree(treeUri: Uri): List<Uri> {
+        val resolver = appContext.contentResolver
+        val found = mutableListOf<Uri>()
+        val stack = ArrayDeque<Pair<String, Int>>()
+        stack.addLast(DocumentsContract.getTreeDocumentId(treeUri) to 0)
+        while (stack.isNotEmpty() && found.size < MAX_BATCH_FILES) {
+            val (documentId, depth) = stack.removeLast()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext() && found.size < MAX_BATCH_FILES) {
+                    val childId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: ""
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth < MAX_SCAN_DEPTH) stack.addLast(childId to depth + 1)
+                    } else {
+                        val lower = name.lowercase()
+                        if (lower.endsWith(".txt") || lower.endsWith(".epub")) {
+                            found.add(
+                                DocumentsContract.buildDocumentUriUsingTree(treeUri, childId),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return found
     }
 
     private fun readDocument(uri: Uri): Map<String, Any?> {
@@ -178,5 +264,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     companion object {
         private const val REQUEST_CODE = 53271
         private const val MAX_FILE_BYTES = 32 * 1024 * 1024
+        private const val MAX_BATCH_FILES = 200
+        private const val MAX_SCAN_DEPTH = 8
     }
 }

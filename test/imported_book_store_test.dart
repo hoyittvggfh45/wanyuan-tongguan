@@ -58,6 +58,39 @@ void main() {
       expect(parsed.chapters.single.text, contains('第二段'));
     });
 
+    test('TXT 目录规则：装饰前缀/英文章/目录页点线页码/前言保留', () {
+      final parsed = parseImportedBookBytes(
+        fileName: '故事.txt',
+        bytes: Uint8List.fromList(
+          utf8.encode(
+            '这是一段足够长的简介文字，用来验证首章之前的前言不会被整段丢弃掉。\n'
+            '目录\n第一章 开始 .... 12\nChapter 2 Departure .... 30\n'
+            '【第一章 开始】\n清晨醒来。\n'
+            'Chapter 2 Departure\n走向远方。',
+          ),
+        ),
+      );
+      expect(parsed.chapters.map((chapter) => chapter.title), [
+        '前言',
+        '第一章 开始',
+        'Chapter 2 Departure',
+      ]);
+      expect(parsed.chapters[1].text, contains('清晨醒来'));
+      expect(parsed.chapters.last.text, contains('走向远方'));
+    });
+
+    test('TXT 无章节标题长文按段落分段，短文单章', () {
+      final paragraph = '这是一段没有章节标题的正文内容，用来凑够分段长度。' * 40;
+      final parsed = parseImportedBookBytes(
+        fileName: '长文.txt',
+        bytes: Uint8List.fromList(
+          utf8.encode(List.filled(30, paragraph).join('\n\n')),
+        ),
+      );
+      expect(parsed.chapters.length, greaterThan(1));
+      expect(parsed.chapters.first.title, '第1部分');
+    });
+
     test('按 EPUB spine 顺序提取章节标题、作者与正文', () {
       final archive = Archive()
         ..addFile(ArchiveFile.string('mimetype', 'application/epub+zip'))

@@ -143,6 +143,20 @@ class ParsedImportedBook {
   }) : chapters = List.unmodifiable(chapters);
 }
 
+/// 批量导入结果（上游 BatchImportResult/Failure 的本地等价）：
+/// 成功入架、跳过（同名已导入）、失败（逐本记名与原因）分开记账。
+class BatchImportOutcome {
+  const BatchImportOutcome({
+    required this.imported,
+    required this.skipped,
+    required this.failures,
+  });
+
+  final List<ImportedBook> imported;
+  final List<String> skipped;
+  final List<(String, String)> failures;
+}
+
 /// Local imported-book persistence. Book text is stored as private chapter
 /// files; EPUB sources are retained privately for parser upgrades, never uploaded.
 class ImportedBookStore {
@@ -170,6 +184,55 @@ class ImportedBookStore {
       'pickBookFile',
     );
     if (selected == null) return null;
+    return _importSelected(selected);
+  }
+
+  /// 多选文件 / 扫描文件夹批量导入：取消选择返回 null；逐本导入、
+  /// 一本失败不拖垮整批，同名（书名归一后）已导入的跳过不双卡。
+  Future<BatchImportOutcome?> pickAndImportMany({required bool folder}) async {
+    final selected = await _picker.invokeMethod<List<dynamic>>(
+      folder ? 'pickBookFolder' : 'pickBookFiles',
+    );
+    if (selected == null) return null;
+    final existingTitles = <String>{
+      for (final book in await books()) book.title.trim().toLowerCase(),
+    };
+    final imported = <ImportedBook>[];
+    final skipped = <String>[];
+    final failures = <(String, String)>[];
+    for (final entry in selected) {
+      if (entry is! Map) continue;
+      final name = entry['name']?.toString() ?? '';
+      final error = entry['error']?.toString();
+      if (error != null && error.isNotEmpty) {
+        failures.add((name.isEmpty ? '未知文件' : name, error));
+        continue;
+      }
+      final (title, _) = splitTitleAndAuthor(_fileTitle(name), '');
+      if (title.isNotEmpty &&
+          existingTitles.contains(title.trim().toLowerCase())) {
+        skipped.add(name);
+        continue;
+      }
+      try {
+        final book = await _importSelected(entry);
+        imported.add(book);
+        existingTitles.add(book.title.trim().toLowerCase());
+      } catch (e) {
+        failures.add((
+          name.isEmpty ? '未知文件' : name,
+          e is FormatException ? e.message : '导入失败',
+        ));
+      }
+    }
+    return BatchImportOutcome(
+      imported: imported,
+      skipped: skipped,
+      failures: failures,
+    );
+  }
+
+  Future<ImportedBook> _importSelected(Map<Object?, Object?> selected) async {
     final fileName = selected['name']?.toString() ?? '';
     final decodedText = selected['text'] is String
         ? selected['text'] as String
@@ -486,17 +549,30 @@ ParsedImportedBook _parseTxt(String fileTitle, String source) {
       .trim();
   if (normalized.isEmpty) throw const FormatException('TXT 正文为空');
   final lines = normalized.split('\n');
+  // 目录规则（对照上游 txt-toc 行为自研）：中文章节/卷/话/节/幕、
+  // 数字与中文序号、Chapter/Part/Volume、序章番外等特殊章，
+  // 容忍【】/★等装饰前缀与目录页的点线+页码尾巴。
   final headingPattern = RegExp(
-    r'^\s*(?:第[0-9０-９零〇一二三四五六七八九十百千万两]+[章节回卷部集篇].*|'
-    r'[0-9]{1,5}[.、 ]+\S.*|'
+    r'^[【\[（(★☆◆■●※\s]*(?:'
+    r'第[0-9０-９零〇一二三四五六七八九十百千万两]+[章节回卷部集篇话节幕].*|'
+    r'[0-9０-９]{1,5}[.、．:： ]+\S.*|'
+    r'[零〇一二三四五六七八九十百]+[、.．]\S.*|'
     r'卷[0-9０-９零〇一二三四五六七八九十百千万两]+.*|'
-    r'序章|序言|楔子|前言|后记|尾声|番外(?:第.*)?|正文)\s*$',
+    r'(?:chapter|part|volume|book)\s*[0-9０-９]+\b.*|'
+    r'序章|序言|楔子|引子|前言|后记|尾声|终章|大结局|番外(?:第.*)?|正文(?:卷.*)?|作品相关.*'
+    r')[】\]）)]?\s*(?:[.·…—-]{2,}\s*[0-9０-９]*)?\s*$',
+    caseSensitive: false,
   );
+  String cleanHeading(String line) => line
+      .trim()
+      .replaceAll(RegExp(r'^[【\[（(★☆◆■●※\s]+'), '')
+      .replaceAll(RegExp(r'[】\]）)]?\s*(?:[.·…—-]{2,}\s*[0-9０-９]*)?\s*$'), '')
+      .trim();
   final headings = <int>[];
   for (var index = 0; index < lines.length; index++) {
     final line = lines[index].trim();
     if (line.isNotEmpty &&
-        line.length <= 100 &&
+        line.length <= 120 &&
         headingPattern.hasMatch(line)) {
       headings.add(index);
     }
@@ -507,24 +583,38 @@ ParsedImportedBook _parseTxt(String fileTitle, String source) {
 
   final chapters = <ParsedBookChapter>[];
   if (headings.length > 1) {
+    // 首章之前的前言/简介保留成一章，不再整段丢弃（纯书名/作者行除外）。
+    final preface = lines.sublist(0, headings.first).join('\n').trim();
+    if (preface.isNotEmpty &&
+        preface.length >= 20 &&
+        !preface.startsWith('目录')) {
+      chapters.add(ParsedBookChapter(title: '前言', text: preface));
+    }
     for (var index = 0; index < headings.length; index++) {
       final start = headings[index];
       final end = index + 1 < headings.length
           ? headings[index + 1]
           : lines.length;
-      final content = lines.sublist(start, end).join('\n').trim();
-      if (content.isEmpty) continue;
-      final title = lines[start].trim();
+      final body = lines.sublist(start + 1, end).join('\n').trim();
+      final title = cleanHeading(lines[start]);
       // 只有标题、没有正文的章节（如文件开头的目录页条目）会让阅读器
       // 报“正文为空”，直接丢弃，保留后面带正文的同名真章节。
-      if (content == title) continue;
-      chapters.add(ParsedBookChapter(title: title, text: content));
+      if (body.isEmpty) continue;
+      // 目录页最后一行常把简介/首章前文字吞进来形成同名假章：
+      // 后面出现同名真章且本章正文很短时，丢弃假章。
+      final repeatedLater = headings
+          .skip(index + 1)
+          .any((later) => cleanHeading(lines[later]) == title);
+      if (repeatedLater && body.length < 200) continue;
+      chapters.add(ParsedBookChapter(title: title, text: '$title\n$body'));
     }
   } else {
-    final chapterTitle = headings.isEmpty ? '正文' : lines[headings.first].trim();
+    final chapterTitle = headings.isEmpty
+        ? '正文'
+        : cleanHeading(lines[headings.first]);
     // 整本只有标题一行时，没有可读正文，交给下面的空检查报错。
-    if (normalized != chapterTitle) {
-      chapters.add(ParsedBookChapter(title: chapterTitle, text: normalized));
+    if (normalized != chapterTitle && normalized != lines.first.trim()) {
+      chapters.addAll(_splitLongTxtChapter(chapterTitle, normalized));
     }
   }
   if (chapters.isEmpty) throw const FormatException('TXT 中没有可导入的正文');
@@ -535,6 +625,37 @@ ParsedImportedBook _parseTxt(String fileTitle, String source) {
     format: 'txt',
     chapters: chapters,
   );
+}
+
+/// 无章节标题的长文按段落切成约 8000 字一段，避免整本一章
+/// 目录没法跳、进度没法记；短文保持单章。
+List<ParsedBookChapter> _splitLongTxtChapter(String title, String text) {
+  if (text.length <= 20000) {
+    return [ParsedBookChapter(title: title, text: text)];
+  }
+  final paragraphs = text.split(RegExp(r'\n\s*\n'));
+  final chapters = <ParsedBookChapter>[];
+  final buffer = StringBuffer();
+  void flush() {
+    final chunk = buffer.toString().trim();
+    if (chunk.isEmpty) return;
+    chapters.add(
+      ParsedBookChapter(title: '第${chapters.length + 1}部分', text: chunk),
+    );
+    buffer.clear();
+  }
+
+  for (final paragraph in paragraphs) {
+    if (buffer.length > 0 && buffer.length + paragraph.length > 8000) {
+      flush();
+    }
+    if (buffer.isNotEmpty) buffer.write('\n\n');
+    buffer.write(paragraph.trim());
+  }
+  flush();
+  return chapters.isEmpty
+      ? [ParsedBookChapter(title: title, text: text)]
+      : chapters;
 }
 
 /// 从原始书名与作者中智能拆分出干净的书名和作者名。

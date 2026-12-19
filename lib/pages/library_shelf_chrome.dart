@@ -3,7 +3,7 @@ part of 'library_page.dart';
 /// 书架页的页头部分：一级 tab 栏、L2 工具栏 / 收藏筛选行，以及编辑态的
 /// 顶栏与底栏。原来都写在 `library_page.dart` 的状态类里，把那个文件推过
 /// 了行数预算，按职责挪到这里。
-mixin _LibraryShelfChrome on _LibraryPageActions {
+mixin _LibraryShelfChrome on _LibraryShelfOrganize {
   /// 顶部一级 tab（选中 18sp w600，指示条宽度动画）+ 右侧搜索 / 更多。
   Widget _tabRow(HomePalette palette) {
     return Padding(
@@ -223,6 +223,62 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
     );
   }
 
+  /// 分组条：有自定义分组时显示，全部 / 未分组 / 各组横滑切换。
+  Widget _groupStrip(HomePalette palette) {
+    final chips = <(String, String)>[
+      ('', '全部'),
+      (shelfUnfiledGroup, '未分组'),
+      for (final group in _organize.groups) (group, group),
+    ];
+    return SizedBox(
+      height: 38,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: ShelfTokens.screenPadding,
+        ),
+        itemCount: chips.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final (value, label) = chips[index];
+          final selected = _organize.group == value;
+          return GestureDetector(
+            key: Key('shelf-group-chip-${value.isEmpty ? 'all' : value}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (selected) return;
+              _organize.group = value;
+              _organizeChanged();
+            },
+            child: Container(
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: selected
+                    ? (palette.eink ? palette.ink : moyiGold)
+                    : (palette.eink ? palette.soft : moyiDarkCardFill),
+                borderRadius: BorderRadius.circular(ShelfTokens.radiusChip),
+                border: palette.eink && !selected
+                    ? Border.all(color: palette.line)
+                    : null,
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: ShelfTokens.subtitle,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected
+                      ? (palette.eink ? palette.canvas : Colors.black)
+                      : (palette.eink ? palette.ink : moyiBodyOnDark),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   /// 编辑态顶部操作栏（by1.xml）：全选 / 已选择 N 本 / 完成。
   Widget _editBar(HomePalette palette) {
     return Container(
@@ -328,6 +384,21 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                     onTap: _selected.isEmpty ? null : _removeFromShelf,
                   ),
                   const Spacer(),
+                  _BottomAction(
+                    key: const Key('shelf-pin-action'),
+                    icon: LucideIcons.pin,
+                    label: _allSelectedPinned ? '取消置顶' : '置顶',
+                    color: palette.eink ? palette.ink : Colors.white,
+                    onTap: _selected.isEmpty ? null : _togglePinSelected,
+                  ),
+                  const SizedBox(width: 24),
+                  _BottomAction(
+                    key: const Key('shelf-move-group-action'),
+                    icon: LucideIcons.folder,
+                    label: '移动至分组',
+                    color: palette.eink ? palette.ink : Colors.white,
+                    onTap: _selected.isEmpty ? null : _moveSelectedToGroup,
+                  ),
                 ],
               ),
             ),
