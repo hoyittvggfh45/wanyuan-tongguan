@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'episode_source_cache.dart';
 import 'fixad_algorithm.dart';
 import 'local_media_proxy.dart';
+import 'system_proxy.dart';
 
 /// 智能去广告开关（FIXAD）：全局单布尔，键名与 DS 侧 Pref 键
 /// 逐字一致（`m3u8FixAd`），**默认开**（2026-12-17 用户报每个视频都有广告字幕：本地库 m3u8 贴片广告段烧在画面里，默认关等于没去广告；用户显式关过才关）。规则全内置于
@@ -83,6 +84,7 @@ class FixAdService {
     required bool followRedirects,
   }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    SystemProxyService.applyToHttpClient(client);
     try {
       final request = await client
           .getUrl(Uri.parse(url))

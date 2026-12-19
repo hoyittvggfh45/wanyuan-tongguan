@@ -241,4 +241,16 @@ class PyBridge {
       await _channel.invokeMethod<String>('disposeAll');
     } catch (_) {}
   }
+
+  /// 壳出口代理交给 py 宿主（2026-12-19 用户令自定义代理）：
+  /// 与 Rust 核心/jar 同一份系统代理，py 取页默认走它，蜘蛛
+  /// 自己传 proxies 时以蜘蛛的为准；空串清掉回直连。
+  static Future<bool> setProxy(String url) async {
+    try {
+      await _channel.invokeMethod<String>('setProxy', {'url': url});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 }

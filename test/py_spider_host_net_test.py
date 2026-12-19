@@ -41,7 +41,7 @@ class FakeHttp:
         self.calls = []
 
     def __call__(self, method, url, headers=None, cookies=None, data=None,
-                 payload=None, timeout=None, redirect=True):
+                 payload=None, timeout=None, redirect=True, proxies=None):
         self.calls.append(
             {
                 "method": method,
@@ -50,6 +50,8 @@ class FakeHttp:
                 "data": data,
                 "timeout": timeout,
                 "redirect": redirect,
+                "cookies": cookies,
+                "proxies": proxies,
             }
         )
         if "fail" in url:
@@ -317,7 +319,7 @@ class CfDisguiseTest(unittest.TestCase):
                 {"cf-ray": "abc", "server": "cloudflare"}, url, b"",
             )
 
-        def fake_disguised(method, url, hdrs, data, timeout):
+        def fake_disguised(method, url, hdrs, data, timeout, proxies=None):
             seen["hdrs"] = hdrs
             seen["timeout"] = timeout
             return host._FetchResult("cards", 200, {}, url, b"cards")
@@ -370,8 +372,9 @@ class CfDisguiseTest(unittest.TestCase):
 
         class FakeSession:
             def request(self, method, url, headers=None, data=None,
-                        timeout=None, allow_redirects=True):
-                calls.append({"headers": headers, "timeout": timeout})
+                        timeout=None, allow_redirects=True, proxies=None):
+                calls.append({"headers": headers, "timeout": timeout,
+                              "proxies": proxies})
                 if len(calls) == 1:
                     return FakeResp(
                         403, "Just a moment",
@@ -393,6 +396,81 @@ class CfDisguiseTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertGreaterEqual(calls[0]["timeout"], 25.0)
         self.assertIn("Chrome", calls[0]["headers"]["User-Agent"])
+
+
+class ProxyCookieTest(unittest.TestCase):
+    """UA/Cookie/自定义代理（2026-12-19 用户令）：proxies 与
+    cookies 在 requests/fetch/net 三口都不丢，壳代理兜底。"""
+
+    def setUp(self):
+        self.fake = FakeHttp()
+        self.orig = host._do_http
+        host._do_http = self.fake
+        host.set_shell_proxy("")
+
+    def tearDown(self):
+        host._do_http = self.orig
+        host.set_shell_proxy("")
+
+    def test_normalize_proxies(self):
+        self.assertEqual(
+            host._normalize_proxies({"https": "127.0.0.1:7890"}),
+            {"https": "http://127.0.0.1:7890"},
+        )
+        self.assertEqual(
+            host._normalize_proxies("socks5://127.0.0.1:1080"),
+            {"http": "socks5://127.0.0.1:1080",
+             "https": "socks5://127.0.0.1:1080"},
+        )
+        self.assertEqual(host._normalize_proxies({}), {})
+        host.set_shell_proxy("http://127.0.0.1:7890")
+        self.assertEqual(
+            host._normalize_proxies(None),
+            {"http": "http://127.0.0.1:7890",
+             "https": "http://127.0.0.1:7890"},
+        )
+        # 显式空 dict 是直连，不被壳代理覆盖。
+        self.assertEqual(host._normalize_proxies({}), {})
+
+    def test_merge_cookie_header(self):
+        hdrs = {"Cookie": "a=1; b=old", "User-Agent": "UA-X"}
+        merged = host._merge_cookie_header(hdrs, {"b": "new", "c": "3"})
+        self.assertEqual(merged["Cookie"], "a=1; b=new; c=3")
+        self.assertEqual(merged["User-Agent"], "UA-X")
+
+    def test_net_req_cookies_and_proxies(self):
+        net = host._NetBridge()
+        net.req(
+            "https://x.test/a",
+            {"headers": {"Cookie": "a=1", "User-Agent": "UA-X"},
+             "cookies": {"b": "2"},
+             "proxies": {"https": "http://127.0.0.1:7890"}},
+        )
+        call = self.fake.calls[-1]
+        self.assertEqual(call["headers"]["Cookie"], "a=1; b=2")
+        self.assertEqual(call["headers"]["User-Agent"], "UA-X")
+        self.assertEqual(call["proxies"], {"https": "http://127.0.0.1:7890"})
+
+    def test_requests_stub_cookies_proxies_params(self):
+        module = host._make_requests_module()
+        module.get(
+            "https://x.test/list",
+            params={"pg": 2},
+            headers={"User-Agent": "UA-Y"},
+            cookies={"sid": "s1"},
+            proxies={"http": "http://127.0.0.1:7890"},
+        )
+        call = self.fake.calls[-1]
+        self.assertIn("pg=2", call["url"])
+        self.assertEqual(call["cookies"], {"sid": "s1"})
+        self.assertEqual(call["proxies"], {"http": "http://127.0.0.1:7890"})
+        session = module.Session()
+        session.cookies = {"sid": "s2"}
+        session.proxies = {"https": "socks5://127.0.0.1:1080"}
+        session.get("https://x.test/b")
+        call = self.fake.calls[-1]
+        self.assertEqual(call["cookies"], {"sid": "s2"})
+        self.assertEqual(call["proxies"], {"https": "socks5://127.0.0.1:1080"})
 
 
 if __name__ == "__main__":

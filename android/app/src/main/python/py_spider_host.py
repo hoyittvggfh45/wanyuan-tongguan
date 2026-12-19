@@ -49,6 +49,93 @@ REQUIRED_METHODS = CORE_METHODS + DEFAULTED_METHODS
 
 _instances = {}
 
+# 壳出口代理（系统/自定义代理，2026-12-19 用户令「有的还要
+# ua，cookie，甚至是走自定义代理」）：Dart 侧 SystemProxyService
+# 经 PyBridge.setProxy 注入，py 取页默认走它；蜘蛛自己传
+# proxies 时以蜘蛛的为准，显式 proxies={} 表示直连不走壳代理。
+_shell_proxy_url = ""
+
+
+def set_shell_proxy(url):
+    global _shell_proxy_url
+    _shell_proxy_url = str(url or "").strip()
+    return _shell_proxy_url
+
+
+def _normalize_proxies(proxies, url=""):
+    """proxies 归一成 {scheme: proxy_url}（requests 口径）。
+
+    认 dict（http/https/all 键、值可带 scheme）、单串（全 scheme
+    共用）、None（用壳代理）；空 dict/空串是显式直连。值没写
+    scheme 时按 http 代理补（蜘蛛常写裸 host:port）。
+    """
+    if proxies is None:
+        if not _shell_proxy_url:
+            return {}
+        proxies = _shell_proxy_url
+    if isinstance(proxies, str):
+        proxies = {"all": proxies} if proxies.strip() else {}
+    if not isinstance(proxies, dict):
+        return {}
+    out = {}
+    for key, value in proxies.items():
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if "://" not in text:
+            text = "http://" + text
+        scheme = str(key or "").strip().lower()
+        if scheme in ("http", "https"):
+            out[scheme] = text
+        elif scheme in ("all", "socks", "socks5", "socks5h", ""):
+            out.setdefault("http", text)
+            out.setdefault("https", text)
+    return out
+
+
+def _proxy_for_url(proxies, url):
+    normalized = _normalize_proxies(proxies, url)
+    if not normalized:
+        return ""
+    scheme = "https" if str(url or "").lower().startswith("https:") else "http"
+    return normalized.get(scheme) or normalized.get("http") or ""
+
+
+def _merge_cookie_header(hdrs, cookies):
+    """cookies 参数与已有 Cookie 头合并（cookies 参数同名优先），
+    不再 setdefault 把一方整批丢掉。"""
+    if not cookies:
+        return hdrs
+    pairs = {}
+    order = []
+    existing_key = None
+    for key in list(hdrs.keys()):
+        if str(key).lower() == "cookie":
+            existing_key = key
+            for part in str(hdrs[key]).split(";"):
+                name, sep, value = part.strip().partition("=")
+                if sep and name.strip():
+                    pairs[name.strip()] = value.strip()
+                    order.append(name.strip())
+            break
+    if isinstance(cookies, dict):
+        items = [(str(k), str(v)) for k, v in cookies.items()]
+    else:
+        items = []
+        for part in str(cookies).split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name.strip():
+                items.append((name.strip(), value.strip()))
+    for name, value in items:
+        if name not in pairs:
+            order.append(name)
+        pairs[name] = value
+    if pairs:
+        hdrs[existing_key or "Cookie"] = "; ".join(
+            "%s=%s" % (name, pairs[name]) for name in order
+        )
+    return hdrs
+
 
 def validate_source(text):
     if text.startswith("\ufeff"):
@@ -381,18 +468,28 @@ def _disguise_headers(hdrs):
     return out
 
 
-def _do_http_urllib(method, url, hdrs, data, timeout, redirect=True):
+def _do_http_urllib(method, url, hdrs, data, timeout, redirect=True, proxies=None):
     import urllib.error
     import urllib.request
 
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method.upper())
-    opener = None
+    handlers = []
+    proxy = _proxy_for_url(proxies, url)
+    if proxy:
+        if proxy.lower().startswith(("socks5://", "socks5h://", "socks4://")):
+            # urllib 不认 socks：交给伪装通道（requests 系）或明示失败，
+            # 不许静默直连把代理参数吞掉。
+            raise RuntimeError("socks 代理需走 requests 通道: %s" % proxy)
+        handlers.append(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
     if not redirect:
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs):
                 return None
 
-        opener = urllib.request.build_opener(_NoRedirect)
+        handlers.append(_NoRedirect)
+    opener = urllib.request.build_opener(*handlers) if handlers else None
     open_fn = opener.open if opener is not None else urllib.request.urlopen
     try:
         with open_fn(req, timeout=_norm_timeout(timeout)) as resp:
@@ -454,7 +551,7 @@ def _cs_session(ua):
         return session
 
 
-def _do_http_cloudscraper(method, url, hdrs, data, timeout):
+def _do_http_cloudscraper(method, url, hdrs, data, timeout, proxies=None):
     if not _cf_disguise_enabled:
         return None
     # UA 与 cloudscraper 档案对齐（见 _disguise_headers）；会话也按
@@ -482,6 +579,7 @@ def _do_http_cloudscraper(method, url, hdrs, data, timeout):
                 data=data,
                 timeout=effective,
                 allow_redirects=True,
+                proxies=_normalize_proxies(proxies, url) or None,
             )
         except Exception:
             return result
@@ -496,7 +594,7 @@ def _do_http_cloudscraper(method, url, hdrs, data, timeout):
     return result
 
 
-def _do_http_curl(method, url, hdrs, data, timeout):
+def _do_http_curl(method, url, hdrs, data, timeout, proxies=None):
     if not _cf_disguise_enabled:
         return None
     try:
@@ -512,6 +610,7 @@ def _do_http_curl(method, url, hdrs, data, timeout):
                 headers=hdrs,
                 data=data,
                 timeout=_norm_timeout(timeout),
+                proxies=_normalize_proxies(proxies, url) or None,
             )
             body = resp.text
             headers = dict(resp.headers) if resp.headers is not None else {}
@@ -527,17 +626,17 @@ def _do_http_curl(method, url, hdrs, data, timeout):
         return None
 
 
-def _do_http_disguised(method, url, hdrs, data, timeout):
+def _do_http_disguised(method, url, hdrs, data, timeout, proxies=None):
     """被盾后的降级取页：cloudscraper（能解托管挑战）→ curl_cffi（有则用）。
 
     顺序不能反：curl_cffi 只改 TLS 指纹、不跑挑战脚本，对 managed
     challenge 一定拿回挑战页；cloudscraper 才真过。curl_cffi 留在后面
     是给纯 TLS 指纹站（不跑 JS）当第二选择，Android 上它通常不存在。
     """
-    disguised = _do_http_cloudscraper(method, url, hdrs, data, timeout)
+    disguised = _do_http_cloudscraper(method, url, hdrs, data, timeout, proxies)
     if disguised is not None and not _is_cf_challenge(disguised):
         return disguised
-    fallback = _do_http_curl(method, url, hdrs, data, timeout)
+    fallback = _do_http_curl(method, url, hdrs, data, timeout, proxies)
     if fallback is not None:
         return fallback
     return disguised
@@ -578,6 +677,7 @@ def _do_http(
     payload=None,
     timeout=None,
     redirect=True,
+    proxies=None,
 ):
     hdrs = dict(headers or {})
     if payload is not None:
@@ -585,19 +685,14 @@ def _do_http(
         hdrs.setdefault("Content-Type", "application/json")
     if isinstance(data, str):
         data = data.encode("utf-8")
-    if cookies:
-        if isinstance(cookies, dict):
-            cookie = "; ".join("%s=%s" % (k, v) for k, v in cookies.items())
-        else:
-            cookie = str(cookies)
-        hdrs.setdefault("Cookie", cookie)
+    hdrs = _merge_cookie_header(hdrs, cookies)
     hdrs = _fill_default_headers(hdrs, url)
     # 连接被远端断开（Remote end closed / Connection reset）多是
     # 指纹或瞬时抖动：换新连接重试一轮，再走伪装通道，最后才抛。
     last_error = None
     for attempt in range(2):
         try:
-            result = _do_http_urllib(method, url, hdrs, data, timeout, redirect)
+            result = _do_http_urllib(method, url, hdrs, data, timeout, redirect, proxies)
             break
         except Exception as error:
             last_error = error
@@ -609,13 +704,13 @@ def _do_http(
         # 不跟随重定向时伪装通道（requests 系默认跟随）不能顶上，
         # 否则蜘蛛要的 302 本体被换成落地页。
         disguised = (
-            _do_http_disguised(method, url, hdrs, data, timeout) if redirect else None
+            _do_http_disguised(method, url, hdrs, data, timeout, proxies) if redirect else None
         )
         if disguised is not None:
             return disguised
         raise last_error
     if redirect and _should_disguise(result):
-        disguised = _do_http_disguised(method, url, hdrs, data, timeout)
+        disguised = _do_http_disguised(method, url, hdrs, data, timeout, proxies)
         if disguised is not None:
             return disguised
     return result
@@ -1078,6 +1173,10 @@ class _NetBridge:
                 except Exception:
                     pass
             timeout = _norm_timeout(float(timeout_ms) / 1000.0)
+            # cookies 选项（dict/串）与 headers 里的 Cookie 合并，
+            # 不丢；cookie 布尔是 Cookie 罐开关，两者可同用。
+            if opts.get("cookies"):
+                headers = _merge_cookie_header(headers, opts.get("cookies"))
             use_cookie = bool(opts.get("cookie"))
             if use_cookie:
                 cookie = self._cookie_header(full_url)
@@ -1092,6 +1191,7 @@ class _NetBridge:
                 data=data,
                 timeout=timeout,
                 redirect=opts.get("redirect") != 0,
+                proxies=opts.get("proxies", opts.get("proxy")),
             )
         except Exception as error:
             return _NetResponse(
@@ -1783,7 +1883,11 @@ def _ensure_base_spider_stub():
 
         def fetch(self, url, headers=None, cookies=None, timeout=None, **kw):
             timeout = kw.get("timeout", timeout)
-            return _do_http("GET", url, headers, cookies, timeout=timeout)
+            url = _NetBridge._with_params(str(url or ""), kw.get("params"))
+            return _do_http(
+                "GET", url, headers, cookies or kw.get("cookies"),
+                timeout=timeout, proxies=kw.get("proxies", kw.get("proxy")),
+            )
 
         def get(self, url, headers=None, cookies=None, timeout=None, **kw):
             return self.fetch(url, headers, cookies, timeout, **kw)
@@ -1791,10 +1895,19 @@ def _ensure_base_spider_stub():
         def post(self, url, headers=None, cookies=None, data=None, payload=None, timeout=None, **kw):
             if "json" in kw:
                 payload = kw.pop("json")
-            return _do_http("POST", url, headers, cookies, data, payload, timeout=timeout)
+            url = _NetBridge._with_params(str(url or ""), kw.get("params"))
+            return _do_http(
+                "POST", url, headers, cookies or kw.get("cookies"), data,
+                payload, timeout=timeout,
+                proxies=kw.get("proxies", kw.get("proxy")),
+            )
 
         def request(self, method, url, headers=None, cookies=None, data=None, timeout=None, **kw):
-            return _do_http(method, url, headers, cookies, data, timeout=timeout)
+            url = _NetBridge._with_params(str(url or ""), kw.get("params"))
+            return _do_http(
+                method, url, headers, cookies or kw.get("cookies"), data,
+                timeout=timeout, proxies=kw.get("proxies", kw.get("proxy")),
+            )
 
     for alias in (
         "BaseSpider",
@@ -1986,13 +2099,30 @@ def _make_requests_module():
         headers = dict(kwargs.get("headers") or {})
         body = kwargs.get("data")
         payload = kwargs.get("json")
+        # cookies/proxies/params/auth 不丢（2026-12-19 用户令
+        # UA/Cookie/自定义代理）：params 拼查询串，auth 转
+        # Basic 头，cookies 与 headers 合并，proxies 进 _do_http。
+        url = _NetBridge._with_params(str(url or ""), kwargs.get("params"))
+        auth = kwargs.get("auth")
+        if auth and not any(k.lower() == "authorization" for k in headers):
+            try:
+                user, password = auth
+                token = base64.b64encode(
+                    ("%s:%s" % (user, password)).encode("utf-8")
+                ).decode("ascii")
+                headers["Authorization"] = "Basic " + token
+            except Exception:
+                pass
         result = _do_http(
             method,
             url,
             headers=headers,
+            cookies=kwargs.get("cookies"),
             data=body,
             payload=payload,
             timeout=kwargs.get("timeout"),
+            redirect=kwargs.get("allow_redirects", True),
+            proxies=kwargs.get("proxies", kwargs.get("proxy")),
         )
         return _RequestsResponse(
             result.status_code, result.headers, result.content, result.url
@@ -2001,11 +2131,17 @@ def _make_requests_module():
     class _Session:
         def __init__(self):
             self.headers = {}
+            self.cookies = {}
+            self.proxies = {}
 
         def request(self, method, url, **kwargs):
             merged = dict(self.headers)
             merged.update(kwargs.get("headers") or {})
             kwargs["headers"] = merged
+            if self.cookies and not kwargs.get("cookies"):
+                kwargs["cookies"] = dict(self.cookies)
+            if self.proxies and "proxies" not in kwargs:
+                kwargs["proxies"] = dict(self.proxies)
             return _request(method, url, **kwargs)
 
         def get(self, url, **kwargs):
@@ -2072,6 +2208,15 @@ def _patch_real_requests(requests):
                 url = str(kwargs.get("url") or url)
                 headers = dict(kwargs.get("headers") or {})
                 kwargs["headers"] = _fill_default_headers(headers, url)
+                # 壳出口代理注入真 requests：蜘蛛没给 proxies、
+                # Session 也没设时才补，蜘蛛显式 proxies={} 直连不覆盖。
+                if _shell_proxy_url and "proxies" not in kwargs:
+                    session_proxies = getattr(self_or_method, "proxies", None)
+                    if not session_proxies:
+                        kwargs["proxies"] = {
+                            "http": _shell_proxy_url,
+                            "https": _shell_proxy_url,
+                        }
                 last = None
                 for attempt in range(3):
                     try:

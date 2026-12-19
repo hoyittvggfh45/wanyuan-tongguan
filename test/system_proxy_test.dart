@@ -91,4 +91,17 @@ void main() {
     expect(await SystemProxyService.applyEgressProxy(), isFalse);
     expect(await SystemProxyService.clearEgressProxy(), isFalse);
   });
+
+  test('findProxyFor: http 代理走 PROXY，socks/空回 DIRECT', () {
+    final uri = Uri.parse('https://example.com/a.m3u8');
+    expect(
+      SystemProxyService.findProxyFor('http://127.0.0.1:7890', uri),
+      'PROXY 127.0.0.1:7890',
+    );
+    expect(
+      SystemProxyService.findProxyFor('socks5://127.0.0.1:1080', uri),
+      'DIRECT',
+    );
+    expect(SystemProxyService.findProxyFor('', uri), 'DIRECT');
+  });
 }

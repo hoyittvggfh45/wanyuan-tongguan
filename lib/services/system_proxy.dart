@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import '../src/rust/api.dart' as rust;
 import 'app_log.dart';
 import 'jar_bridge.dart';
 import 'platform_channel.dart';
+import 'py_bridge.dart';
 
 /// 系统代理自动检测：读手机的系统代理（用户 VPN / 梯子设的代理），
 /// 交给 Rust 核心当出口代理用。
@@ -34,6 +36,27 @@ class SystemProxyService {
   /// 读系统代理的超时：原生侧只是读个系统服务，3 秒足够；超时按无代理
   /// 处理，不拖启动。
   static const _readTimeout = Duration(seconds: 3);
+
+  /// 当前已应用的出口代理（空串=直连）：Dart HttpClient 取流/
+  /// 清单链据此配 findProxy，与核心/jar/py 同一份。
+  static String currentProxyUrl = '';
+
+  /// 给 Dart HttpClient 配出口代理：http 代理走 PROXY，
+  /// socks Dart 不支持回 DIRECT（py/Rust/jar 侧仍走 socks，
+  /// 不静默假装）。纯函数 [findProxyFor] 可单测。
+  static void applyToHttpClient(HttpClient client) {
+    client.findProxy = (uri) => findProxyFor(currentProxyUrl, uri);
+  }
+
+  static String findProxyFor(String proxyUrl, Uri uri) {
+    final parsed = Uri.tryParse(proxyUrl.trim());
+    if (parsed == null || parsed.host.isEmpty) return 'DIRECT';
+    if (parsed.scheme != 'http' && parsed.scheme != 'https') {
+      return 'DIRECT';
+    }
+    final port = parsed.hasPort ? parsed.port : 80;
+    return 'PROXY ${parsed.host}:$port';
+  }
 
   /// 读系统代理，拼成核心能用的 URL：
   /// - http 代理返回 `http://host:port`；
@@ -75,8 +98,10 @@ class SystemProxyService {
   /// 同一份代理也会交给 jar 侧（见 [_setJarProxy]），返回值只反映核心那一路。
   static Future<bool> applyEgressProxy() async {
     final proxyUrl = await getProxyUrl();
+    currentProxyUrl = proxyUrl ?? '';
     final coreOk = await _setEgressProxy(proxyUrl ?? '');
     await _setJarProxy(proxyUrl ?? '');
+    await _setPyProxy(proxyUrl ?? '');
     return coreOk;
   }
 
@@ -84,9 +109,20 @@ class SystemProxyService {
   /// 不要只删本地存储。成功返回 true；失败返回 false，不抛错。
   /// jar 侧也一起清除。
   static Future<bool> clearEgressProxy() async {
+    currentProxyUrl = '';
     final coreOk = await _setEgressProxy('');
     await _setJarProxy('');
+    await _setPyProxy('');
     return coreOk;
+  }
+
+  /// 同一份代理交给 py 宿主（2026-12-19 用户令自定义代理）：
+  /// py 站取页此前永远直连，系统代理只给了核心与 jar。
+  static Future<void> _setPyProxy(String proxyUrl) async {
+    final ok = await PyBridge.setProxy(proxyUrl);
+    if (!ok) {
+      AppLog.w('proxy', 'py 侧代理设置失败，py 站仍走直连');
+    }
   }
 
   /// 把同一份代理交给 jar 侧：Java 侧的 ZakaHttp 同样读不到系统代理，

@@ -64,6 +64,10 @@ class PyBridge(context: Context) {
                     }
                 }
                 "disposeAll" -> runAsync(result) { disposeAll() }
+                "setProxy" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    runAsync(result) { setProxy(url) }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -124,6 +128,9 @@ class PyBridge(context: Context) {
 
     private fun disposeAll(): String =
         host().callAttr("dispose_all").toString()
+
+    private fun setProxy(url: String): String =
+        host().callAttr("set_shell_proxy", url).toString()
 
     private fun jsonString(value: String): String {
         val escaped = value
