@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'cf_fetch_bridge.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import '../security/hardening.dart';
@@ -444,6 +445,26 @@ class SourceDetectService {
       );
     }
 
+    // py 自带过盾：明示检测走其过盾链，空结果不直接判死。
+    var selfShield = false;
+    if (entry.kind == SourceKind.pyImport) {
+      final pyPath = entry.extra['path']?.toString() ?? '';
+      if (pyPath.isNotEmpty) {
+        selfShield = pyHasShieldLogic(await _readSmallText(File(pyPath)));
+      }
+      if (selfShield) {
+        steps.add(
+          const DetectStep(
+            label: '过盾',
+            passed: true,
+            detail: 'py 自带过盾逻辑，检测走其过盾链（不绕过不替换 UA/Cookie/代理）',
+            ms: 0,
+            counted: false,
+          ),
+        );
+      }
+    }
+
     // ⑤ 取流全链：分类 → 列表 → 详情选集 → 取流 → 流验证。
     final chain = await _verifyPlayChain(
       client,
@@ -472,6 +493,19 @@ class SourceDetectService {
     }
     if (chain.partial) {
       return finish(DetectState.part, chain.reason, '未算成功：${chain.reason}');
+    }
+    // 自带过盾的 py 跑完仍空（分类/列表/详情零条）：挑战页
+    // 被解析成空与站点真死分不开，标盾挡未判，不判死不删除；
+    // 取流空/流不可播是确定性失败，照常判死。
+    if (selfShield &&
+        (chain.reason == '分类空' ||
+            chain.reason == '列表空' ||
+            chain.reason == '详情空')) {
+      return finish(
+        DetectState.none,
+        '盾挡未判',
+        '无法判定：py 自带过盾跑完仍${chain.reason}，疑盾挡（未判，不卸载不删除）',
+      );
     }
     return finish(DetectState.dead, chain.reason, '检测失败：${chain.reason}');
   }
@@ -1033,11 +1067,19 @@ class SourceDetectService {
           const Duration(seconds: 3),
           onTimeout: () {},
         );
+        // 过盾测（2026-12-19 用户令「要过盾测」）：盾挡先走
+        // cloudscraper 过盾链复测（cf_clearance/指纹伪装/UA
+        // Cookie 全带），过盾能播算成功；仍挡标盾挡未判，
+        // 不判死、不自动删除。5xx 网关只对 503 试过盾。
+        if (status == 403 || status == 429 || status == 503) {
+          final bypass = await _probeViaShieldBypass(url, headers, depth);
+          if (bypass != null) return bypass;
+        }
         return (
           ok: false,
           transient: true,
           partial: false,
-          detail: '流探活 HTTP $status（盾挡/网关未判）',
+          detail: '流探活 HTTP $status（盾挡未判，已走过盾复测仍挡，不判死不删除）',
         );
       }
       if (status != 200 && status != 206) {
@@ -1061,6 +1103,19 @@ class SourceDetectService {
         if (bytes.length >= 65536) break;
       }
       if (contentType.contains('text/html')) {
+        // 200 回挑战页（Just a moment 等）是盾挡不是流坏：
+        // 先过盾复测，仍挡标未判不判死。
+        final bodyText = utf8.decode(bytes, allowMalformed: true);
+        if (looksShieldBody(bodyText)) {
+          final bypass = await _probeViaShieldBypass(url, headers, depth);
+          if (bypass != null) return bypass;
+          return (
+            ok: false,
+            transient: true,
+            partial: false,
+            detail: '流探活回人机校验页（盾挡未判，已走过盾复测仍挡，不判死不删除）',
+          );
+        }
         return (
           ok: false,
           transient: false,
@@ -1155,6 +1210,103 @@ class SourceDetectService {
     } finally {
       httpClient.close(force: true);
     }
+  }
+
+  /// py 自带过盾逻辑识别（2026-12-19 用户令「看py文件有过盾
+  /// 就过盾」）：源码带 cloudscraper/curl_cffi/cf_clearance 等
+  /// 过盾手段时，检测走蜘蛛自己的过盾链（分类/取流真跑其
+  /// fetch/net/requests），壳不绕过不替换其 UA/Cookie/代理；
+  /// 跑完仍空结果多半是挑战页被解析成零条，标盾挡未判不判死。
+  @visibleForTesting
+  static bool pyHasShieldLogic(String source) {
+    final text = source.toLowerCase();
+    const markers = [
+      'cloudscraper',
+      'curl_cffi',
+      'cf_clearance',
+      'cf-challenge',
+      'challenge-platform',
+      'just a moment',
+      'flaresolverr',
+      'cf_fetch',
+      '过盾',
+      '人机验证',
+    ];
+    return markers.any(text.contains);
+  }
+
+  /// 挑战页正文标记（纯函数）：CF/人机校验页 200 回包识别。
+  @visibleForTesting
+  static bool looksShieldBody(String body) {
+    final text = body.toLowerCase();
+    const markers = [
+      'just a moment',
+      'attention required',
+      'checking your browser',
+      'enable javascript and cookies',
+      'challenge-platform',
+      'cf-challenge',
+      'verify you are human',
+      'cloudflare',
+      '人机验证',
+      '验证码',
+    ];
+    return markers.any(text.contains);
+  }
+
+  /// 过盾复测一条流：走 cloudscraper 通道（cf_clearance 会话、
+  /// 指纹伪装、playerContent 的 UA/Cookie/Referer 全带）真取
+  /// 一口。取到播放列表再探首分片（分片同样可过盾）；取到
+  /// 非网页字节算能播。过盾通道不可用/仍挡回 null，调用方
+  /// 标盾挡未判（不判死不删除）。
+  static Future<({bool ok, bool transient, bool partial, String detail})?>
+  _probeViaShieldBypass(
+    String url,
+    Map<String, String> headers,
+    int depth,
+  ) async {
+    final merged = <String, String>{'User-Agent': _ua, ...headers};
+    final result = await CfFetchBridge.fetchBytes(url, merged)
+        .timeout(const Duration(seconds: 40), onTimeout: () => null);
+    if (result == null || result.body.isEmpty) return null;
+    final text = utf8.decode(result.body, allowMalformed: true);
+    if (looksShieldBody(text)) return null;
+    if (text.contains('#EXTM3U')) {
+      String? firstUri;
+      for (final line in text.split('\n')) {
+        final trimmedLine = line.trim();
+        if (trimmedLine.isEmpty || trimmedLine.startsWith('#')) continue;
+        firstUri = trimmedLine;
+        break;
+      }
+      if (firstUri == null) return null;
+      final segmentUrl = Uri.parse(url).resolve(firstUri).toString();
+      if (depth >= 2) {
+        return (
+          ok: true,
+          transient: false,
+          partial: false,
+          detail: '过盾取流成功（m3u8 播放列表能读）',
+        );
+      }
+      final segment = await _probeHttpStream(segmentUrl, headers, depth + 1);
+      if (segment.ok) {
+        return (
+          ok: true,
+          transient: false,
+          partial: false,
+          detail: '过盾取流成功（m3u8 首分片能播）',
+        );
+      }
+      return segment.transient ? segment : null;
+    }
+    if (result.contentType.toLowerCase().contains('text/html')) return null;
+    return (
+      ok: true,
+      transient: false,
+      partial: false,
+      detail: '过盾取流成功（直链 ${result.status} 能播）',
+    );
   }
 
   /// 临时错误判定：超时/网络抖动/盾挡/网关，这类不判死不卸载，

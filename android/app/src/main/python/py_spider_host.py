@@ -432,7 +432,9 @@ def _should_disguise(result):
         return False
     if _is_cf_challenge(result):
         return True
-    return result.status_code == 403
+    # 403 指纹拦截、429 限流盾、503 挑战页都先过盾复测再判
+    # （2026-12-19 用户令「要过盾测」），不直接把挑战页还蜘蛛。
+    return result.status_code in (403, 429, 503)
 
 
 _CHROME_ANDROID_UA = (
@@ -463,6 +465,12 @@ def _disguise_headers(hdrs):
             break
     if ua_key is None or "Chrome" in ua or "Chromium" in ua:
         return out
+    # 蜘蛛自带 cf_clearance 时 UA 与 clearance 绑死，换 UA
+    # 等于把蜘蛛自己的过盾成果作废（2026-12-19 用户令看 py
+    # 有过盾就过盾、不替换）：原样保留蜘蛛 UA/Cookie。
+    for key, value in out.items():
+        if str(key).lower() == "cookie" and "cf_clearance" in str(value):
+            return out
     mobile = any(mark in ua for mark in ("Mobile", "Android", "iPhone", "iPad"))
     out[ua_key] = _CHROME_ANDROID_UA if mobile else _CHROME_WINDOWS_UA
     return out

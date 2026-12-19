@@ -61,13 +61,21 @@ bool _looksShielded(DetectOutcome outcome) {
     for (final step in outcome.steps) step.detail,
   ].join(' ').toLowerCase();
   return text.contains('403') ||
+      text.contains('429') ||
       text.contains('cloudflare') ||
       text.contains('captcha') ||
       text.contains('验证码') ||
       text.contains('人机') ||
       text.contains('盾') ||
+      text.contains('过盾') ||
       text.contains('challenge') ||
-      text.contains('just a moment');
+      text.contains('just a moment') ||
+      text.contains('attention required') ||
+      text.contains('checking your browser') ||
+      text.contains('verify you are human') ||
+      text.contains('cf-challenge') ||
+      text.contains('challenge-platform') ||
+      text.contains('enable javascript');
 }
 
 /// 连接类失败（断网/抖动特征）：整批占比过高时不删。

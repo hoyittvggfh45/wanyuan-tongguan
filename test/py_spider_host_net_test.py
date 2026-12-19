@@ -473,5 +473,27 @@ class ProxyCookieTest(unittest.TestCase):
         self.assertEqual(call["proxies"], {"https": "socks5://127.0.0.1:1080"})
 
 
+    def test_disguise_keeps_spider_ua_with_cf_clearance(self):
+        # 蜘蛛自带 cf_clearance 时不替换其 UA（过盾成果绑 UA）。
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (iPhone) Mobile Safari/604.1",
+            "Cookie": "cf_clearance=abc; sid=1",
+        }
+        out = host._disguise_headers(hdrs)
+        self.assertEqual(out["User-Agent"], hdrs["User-Agent"])
+        # 无 clearance 时仍对齐 Chrome 档案。
+        out2 = host._disguise_headers(
+            {"User-Agent": "Mozilla/5.0 (iPhone) Mobile Safari/604.1"}
+        )
+        self.assertIn("Chrome", out2["User-Agent"])
+
+    def test_should_disguise_429_503(self):
+        for status in (403, 429, 503):
+            result = host._FetchResult("x", status, {}, "https://x.test/", b"x")
+            self.assertTrue(host._should_disguise(result))
+        ok = host._FetchResult("x", 200, {}, "https://x.test/", b"x")
+        self.assertFalse(host._should_disguise(ok))
+
+
 if __name__ == "__main__":
     unittest.main()

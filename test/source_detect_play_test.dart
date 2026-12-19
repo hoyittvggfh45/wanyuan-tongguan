@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/cf_fetch_bridge.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/drama_playback.dart';
 import 'package:fqapp/services/drama_sites.dart';
@@ -83,6 +85,10 @@ void main() {
         response.statusCode = 206;
         response.headers.contentType = ContentType('video', 'mp4');
         response.add(List<int>.filled(1024, 7));
+      } else if (path == '/shield.m3u8') {
+        response.statusCode = 403;
+        response.headers.contentType = ContentType.html;
+        response.write('<html>Just a moment... cloudflare</html>');
       } else if (path == '/page.html') {
         response.headers.contentType = ContentType.html;
         response.write('<html>verify</html>');
@@ -176,6 +182,62 @@ void main() {
     );
     expect(outcome.state, DetectState.none);
     expect(outcome.failReason, contains('未判'));
+  });
+
+  test('盾挡先过盾复测：过盾能播算成功，仍挡标未判不判死', () async {
+    // 过盾通道取到播放列表 + 首分片能播 → 成功。
+    CfFetchBridge.debugInvoke = (url, headersJson) async {
+      expect(headersJson, contains('Cookie'));
+      return jsonEncode({
+        'ok': true,
+        'status': 200,
+        'ct': 'application/vnd.apple.mpegurl',
+        'b64': base64Encode(
+          utf8.encode('#EXTM3U\n#EXTINF:6,\nseg.ts\n'),
+        ),
+        'url': url,
+      });
+    };
+    addTearDown(() => CfFetchBridge.debugInvoke = null);
+    final ok = await SourceDetectService.probePlayableStream(
+      '$base/shield.m3u8',
+      const {'Cookie': 'cf_clearance=x', 'Referer': 'https://x.test/'},
+    );
+    expect(ok.ok, isTrue);
+    expect(ok.detail, contains('过盾取流成功'));
+
+    // 过盾仍挡 → transient 未判，绝不判死（不自动删除）。
+    CfFetchBridge.debugInvoke = (url, headersJson) async => null;
+    final blocked = await SourceDetectService.probePlayableStream(
+      '$base/shield.m3u8',
+      const {},
+    );
+    expect(blocked.ok, isFalse);
+    expect(blocked.transient, isTrue);
+    expect(blocked.detail, contains('盾挡未判'));
+  });
+
+  test('py 自带过盾逻辑识别', () {
+    expect(
+      SourceDetectService.pyHasShieldLogic('import cloudscraper\nclass Spider: pass'),
+      isTrue,
+    );
+    expect(
+      SourceDetectService.pyHasShieldLogic("headers={'Cookie':'cf_clearance=x'}"),
+      isTrue,
+    );
+    expect(
+      SourceDetectService.pyHasShieldLogic('class Spider:\n    pass'),
+      isFalse,
+    );
+  });
+
+  test('挑战页正文识别', () {
+    expect(
+      SourceDetectService.looksShieldBody('<title>Just a moment...</title>'),
+      isTrue,
+    );
+    expect(SourceDetectService.looksShieldBody('#EXTM3U\nseg.ts'), isFalse);
   });
 
   test('磁力需离线不算能直接播放', () async {
