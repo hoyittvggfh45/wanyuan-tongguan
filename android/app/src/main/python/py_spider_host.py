@@ -797,6 +797,90 @@ def _unpad(data, block_size=None):
     if n < 1 or n > len(data): raise ValueError("bad padding")
     return data[:-n]
 
+class _RSAKey:
+    """纯 Python RSA 钥（2026-12-19 py 包适配：3 个站 import
+    Crypto.Cipher.PKCS1_v1_5 + Crypto.PublicKey.RSA，垫片此前
+    没有，装载即 ImportError）。只做 PKCS#1 v1.5 加解密常用路：
+    PEM/DER 公私钥解析（PKCS1/PKCS8/SPKI）+ pow 模幂。"""
+    def __init__(self, n, e, d=None):
+        self.n = n; self.e = e; self.d = d
+    def size_in_bytes(self):
+        return (self.n.bit_length() + 7) // 8
+    def publickey(self):
+        return _RSAKey(self.n, self.e)
+    def has_private(self):
+        return self.d is not None
+
+def _der_read(data, pos):
+    tag = data[pos]; pos += 1
+    length = data[pos]; pos += 1
+    if length & 0x80:
+        count = length & 0x7F
+        length = int.from_bytes(data[pos:pos+count], "big"); pos += count
+    return tag, data[pos:pos+length], pos + length
+
+def _der_ints(data):
+    ints = []
+    pos = 0
+    while pos < len(data):
+        tag, body, pos = _der_read(data, pos)
+        if tag == 0x02:
+            ints.append(int.from_bytes(body, "big"))
+        elif tag in (0x30, 0x03):
+            inner = body[1:] if tag == 0x03 and body[:1] == b"\x00" else body
+            ints.extend(_der_ints(inner))
+        elif tag == 0x04:
+            ints.extend(_der_ints(body))
+    return ints
+
+def _rsa_import_key(key):
+    if isinstance(key, _RSAKey):
+        return key
+    if isinstance(key, str):
+        key = key.encode()
+    if b"-----BEGIN" in key:
+        body = b"".join(line.strip() for line in key.splitlines()
+                        if line.strip() and not line.startswith(b"-----"))
+        der = base64.b64decode(body)
+    else:
+        der = key
+    ints = _der_ints(der)
+    # SPKI: [n, e]；PKCS1 公钥 [n, e]；PKCS1 私钥 [ver, n, e, d, ...]；
+    # PKCS8 私钥 [ver, alg..., ver, n, e, d] 取最大的 n 后两位。
+    if len(ints) >= 4:
+        n = max(ints)
+        i = ints.index(n)
+        return _RSAKey(n, ints[i+1], ints[i+2] if i + 2 < len(ints) else None)
+    if len(ints) == 2:
+        return _RSAKey(ints[0], ints[1])
+    raise ValueError("无法解析 RSA 密钥")
+
+class _PKCS1v15:
+    def __init__(self, key):
+        self.key = _rsa_import_key(key)
+    @staticmethod
+    def new(key):
+        return _PKCS1v15(key)
+    def encrypt(self, data):
+        k = self.key.size_in_bytes()
+        if len(data) > k - 11:
+            raise ValueError("明文太长")
+        ps_len = k - len(data) - 3
+        ps = bytes(b if b else 1 for b in os.urandom(ps_len))
+        em = b"\x00\x02" + ps + b"\x00" + data
+        return pow(int.from_bytes(em, "big"), self.key.e, self.key.n).to_bytes(k, "big")
+    def decrypt(self, data, sentinel=None):
+        k = self.key.size_in_bytes()
+        if self.key.d is None:
+            raise ValueError("无私钥不能解密")
+        em = pow(int.from_bytes(data, "big"), self.key.d, self.key.n).to_bytes(k, "big")
+        if em[:2] != b"\x00\x02":
+            if sentinel is not None:
+                return sentinel
+            raise ValueError("填充校验失败")
+        sep = em.find(b"\x00", 2)
+        return em[sep+1:]
+
 def _ensure_crypto_shim():
     try:
         import Crypto  # noqa: F401
@@ -808,6 +892,12 @@ def _ensure_crypto_shim():
     cipher_mod = types.ModuleType("Crypto.Cipher")
     cipher_mod.AES = _AESCipher
     cipher_mod.ARC4 = _ARC4Cipher
+    cipher_mod.PKCS1_v1_5 = _PKCS1v15
+    pubkey_mod = types.ModuleType("Crypto.PublicKey")
+    rsa_mod = types.ModuleType("Crypto.PublicKey.RSA")
+    rsa_mod.import_key = _rsa_import_key
+    rsa_mod.RsaKey = _RSAKey
+    pubkey_mod.RSA = rsa_mod
     cipher_mod.MODE_ECB = 1; cipher_mod.MODE_CBC = 2; cipher_mod.MODE_CTR = 6
     util_mod = types.ModuleType("Crypto.Util")
     pad_mod = types.ModuleType("Crypto.Util.Padding")
@@ -819,11 +909,15 @@ def _ensure_crypto_shim():
     sys.modules["Crypto.Util"] = util_mod
     sys.modules["Crypto.Util.Padding"] = pad_mod
     sys.modules["Crypto.Hash"] = hash_mod
+    sys.modules["Crypto.PublicKey"] = pubkey_mod
+    sys.modules["Crypto.PublicKey.RSA"] = rsa_mod
     sys.modules["Cryptodome"] = crypto
     sys.modules["Cryptodome.Cipher"] = cipher_mod
     sys.modules["Cryptodome.Util"] = util_mod
     sys.modules["Cryptodome.Util.Padding"] = pad_mod
     sys.modules["Cryptodome.Hash"] = hash_mod
+    sys.modules["Cryptodome.PublicKey"] = pubkey_mod
+    sys.modules["Cryptodome.PublicKey.RSA"] = rsa_mod
     return True
 
 _cache_file_lock = threading.Lock()
@@ -2031,6 +2125,10 @@ def _load_spider(path):
         raise ImportError("无法加载蜘蛛文件：%s" % path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    # class Spider(Spider) 写法（基类名靠 except 回退定义、但
+    # from base.spider import Spidaer 拼写别名导入成功时回退不
+    # 触发，Spider 名未绑定）：预注入基类名，文件自带定义会覆盖。
+    module.__dict__["Spider"] = sys.modules["base.spider"].BaseSpider
     last_error = None
     for _ in range(9):
         try:
