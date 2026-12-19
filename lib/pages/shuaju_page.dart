@@ -9,6 +9,7 @@ import '../services/inline_video_playback.dart';
 import '../services/library_store.dart' show ReaderStore;
 import '../services/native_player.dart';
 import '../services/shuaju_mode.dart';
+import '../widgets/player/display_mode_surface.dart';
 
 /// 刷剧模式页（移植自鸿蒙 DS 刷剧模式：`binge_mode.dart` +
 /// `binge_chrome_layer.dart` + `kernel_fullscreen_page.dart` 的刷剧 chrome）。
@@ -398,6 +399,7 @@ class ShuajuPageState extends State<ShuajuPage> {
                 }
               },
               onDoubleTap: _togglePlay,
+              onScaleUpdate: handlePinchStretch,
               onVerticalDragStart: (_) => _dragDy = 0,
               onVerticalDragUpdate: (details) => _dragDy += details.delta.dy,
               onVerticalDragEnd: _onVerticalDragEnd,
@@ -449,17 +451,13 @@ class ShuajuPageState extends State<ShuajuPage> {
     final aspect = size.width > 0 && size.height > 0
         ? (swapped ? size.height / size.width : size.width / size.height)
         : 16 / 9;
-    return Center(
-      child: AspectRatio(
-        aspectRatio: aspect,
-        child: RotatedBox(
-          quarterTurns: turns,
-          child: Texture(
-            key: const ValueKey('shuaju-texture'),
-            textureId: textureId,
-            filterQuality: FilterQuality.medium,
-          ),
-        ),
+    return DisplayModeVideoSurface(
+      aspectRatio: aspect,
+      quarterTurns: turns,
+      child: Texture(
+        key: const ValueKey('shuaju-texture'),
+        textureId: textureId,
+        filterQuality: FilterQuality.medium,
       ),
     );
   }
@@ -773,6 +771,10 @@ class ShuajuPageState extends State<ShuajuPage> {
             Row(
               children: [
                 Expanded(child: _episodesCapsule()),
+                const SizedBox(width: 12),
+                const DisplayModeCycleButton(
+                  buttonKey: ValueKey('shuaju-display-mode'),
+                ),
                 const SizedBox(width: 12),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,

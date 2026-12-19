@@ -18,6 +18,7 @@ import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/playback_gesture_levels.dart';
 import '../services/player_extras.dart';
+import '../services/player_display_preferences.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
@@ -189,6 +190,9 @@ class VideoPlayerChrome extends StatefulWidget {
   /// 画面撑满 / 默认静音。为 null 时该行不出现。
   final bool fillScreen;
   final ValueChanged<bool>? onFillScreenChanged;
+
+  /// 全局画面档（完整/等比铺满/拉伸铺满）：拉伸档画面恒拉满视口。
+  final PlayerDisplayMode displayMode;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
 
@@ -335,6 +339,7 @@ class VideoPlayerChrome extends StatefulWidget {
     this.onOpenRelateBook,
     this.fillScreen = false,
     this.onFillScreenChanged,
+    this.displayMode = PlayerDisplayMode.fit,
     this.defaultMute = true,
     this.onDefaultMuteChanged,
     this.danmaku = const [],
@@ -2945,7 +2950,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       videoSize: _videoSize,
       // 覆盖层几何与真实视频矩形同源：竖屏短剧浏览态用 fillFrame，
       // 其余形态保持 contain（与 _positionVideo 的回落口径一致）。
-      fit: _forcePortraitFill(compact: compact)
+      fit: widget.displayMode == PlayerDisplayMode.fill
+          ? VideoFit.fill
+          : _forcePortraitFill(compact: compact)
           ? VideoFit.fillFrame
           : VideoFit.contain,
       panelFraction: compact ? 0 : _panelFraction,
@@ -3235,8 +3242,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 // 弹幕不受官方字号档影响（弹幕有自己的字号配置）：
                 // 还原外层 textScaler。
                 child: MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(textScaler: outerScaler),
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: outerScaler),
                   child: PlayletDanmakuLayer(
                     key: const ValueKey('player-danmaku-layer'),
                     entries: widget.danmaku,
@@ -3311,14 +3319,13 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                                 builder: (context, style, _) =>
                                     _SubtitleCuesOverlay(
                                       cues: merged,
-                                      style:
-                                          external.isEmpty || mounted == null
-                                              ? style
-                                              : style.copyWith(
-                                                  fontScale:
-                                                      style.fontScale *
-                                                      mounted.fontScale,
-                                                ),
+                                      style: external.isEmpty || mounted == null
+                                          ? style
+                                          : style.copyWith(
+                                              fontScale:
+                                                  style.fontScale *
+                                                  mounted.fontScale,
+                                            ),
                                     ),
                               );
                             },
@@ -4387,7 +4394,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 竖屏的裁切和信息区留白。这里只改变几何，不改变返回/转屏状态。
         // 分屏视频盒同理：盒子里只求完整显示，撑满会裁掉字幕。
         // 竖屏短剧浏览态（面板未展开）恒铺满：见 _forcePortraitFill。
-        fit: _forcePortraitFill(compact: compact)
+        fit: widget.displayMode == PlayerDisplayMode.fill
+            ? VideoFit.fill
+            : _forcePortraitFill(compact: compact)
             ? VideoFit.fillFrame
             : compact
             ? VideoFit.contain
@@ -5349,10 +5358,12 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       window: window,
       insets: insets,
       videoSize: _videoSize,
-      fit: PlayerVideoLayout.fitFor(
-        fillScreen: widget.fillScreen,
-        fullScreen: _fullScreen,
-      ),
+      fit: widget.displayMode == PlayerDisplayMode.fill
+          ? VideoFit.fill
+          : PlayerVideoLayout.fitFor(
+              fillScreen: widget.fillScreen,
+              fullScreen: _fullScreen,
+            ),
       // 与主舞台同口径：撑满开时卡片定位用的画面矩形也按铺满算，
       // 否则卡片会贴着降级后的小画面排、与实际画面错位。
       forceFill: widget.fillScreen,

@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 
 import '../models/media_item.dart';
 import '../services/episode_source_cache.dart';
+import '../services/player_display_preferences.dart';
 import '../watch_together/watch_room_session.dart';
 
 /// 「一起看」房间页。
@@ -928,7 +929,10 @@ class _WatchRoomPageState extends State<WatchRoomPage> {
               icon: Icons.aspect_ratio_rounded,
               label: '比例',
               active: _fillScreen,
-              onTap: () => setState(() => _fillScreen = !_fillScreen),
+              onTap: () {
+                final mode = PlayerDisplayPreferences.cycleMode();
+                setState(() => _fillScreen = mode != PlayerDisplayMode.fit);
+              },
             ),
             _RoomActionButton(
               key: const ValueKey('watch-room-auto'),
@@ -1084,7 +1088,11 @@ class _WatchRoomPageState extends State<WatchRoomPage> {
             Positioned.fill(
               // 默认 cover：铺满整块画面区，横屏片在竖屏手机上左右略裁，
               // 但换来画面大一倍；想看不裁的原画面点右上角切换。
-              child: _fillScreen && hasSize
+              child:
+                  PlayerDisplayPreferences.modeNotifier.value ==
+                      PlayerDisplayMode.fill
+                  ? SizedBox.expand(child: VideoPlayer(controller))
+                  : _fillScreen && hasSize
                   ? FittedBox(
                       fit: BoxFit.cover,
                       clipBehavior: Clip.hardEdge,
@@ -1155,10 +1163,7 @@ class _WatchRoomPageState extends State<WatchRoomPage> {
                       key: const ValueKey('watch-room-host-retry'),
                       onPressed: () => unawaited(_retryHostStart()),
                       icon: const Icon(Icons.refresh, size: 16),
-                      label: const Text(
-                        '重新开播',
-                        style: TextStyle(fontSize: 12),
-                      ),
+                      label: const Text('重新开播', style: TextStyle(fontSize: 12)),
                     ),
                   ] else ...<Widget>[
                     const SizedBox(height: 8),
@@ -1181,7 +1186,10 @@ class _WatchRoomPageState extends State<WatchRoomPage> {
               right: 6,
               child: GestureDetector(
                 key: const ValueKey('watch-room-fit-toggle'),
-                onTap: () => setState(() => _fillScreen = !_fillScreen),
+                onTap: () {
+                  final mode = PlayerDisplayPreferences.cycleMode();
+                  setState(() => _fillScreen = mode != PlayerDisplayMode.fit);
+                },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -1192,7 +1200,7 @@ class _WatchRoomPageState extends State<WatchRoomPage> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    _fillScreen ? '完整画面' : '铺满',
+                    PlayerDisplayPreferences.modeNotifier.value.shortLabel,
                     style: const TextStyle(fontSize: 11, color: Colors.white),
                   ),
                 ),

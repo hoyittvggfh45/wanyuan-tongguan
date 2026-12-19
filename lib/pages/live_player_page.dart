@@ -12,6 +12,7 @@ import '../services/live_sources.dart';
 import '../services/live_speed_tracker.dart';
 import '../services/native_player.dart';
 import '../services/player_preferences.dart';
+import '../services/player_display_preferences.dart';
 import '../services/player_system_ui.dart';
 import '../widgets/live_video_surface.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -391,7 +392,9 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   }
 
   void _toggleFill() {
-    setState(() => _fillScreen = !_fillScreen);
+    // 触控循环三档：完整 → 等比铺满 → 拉伸铺满（全局档）。
+    final mode = PlayerDisplayPreferences.cycleMode();
+    setState(() => _fillScreen = mode != PlayerDisplayMode.fit);
     _showControls();
   }
 

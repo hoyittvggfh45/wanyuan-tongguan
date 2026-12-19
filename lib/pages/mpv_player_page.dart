@@ -41,8 +41,11 @@ import 'package:fqapp/widgets/xp/xp_dialog.dart';
 /// （zoom）放大裁边 cover、完整画面（fit）contain，与 EXO 面
 /// 同一档位语义；默认档位由 [PlayerPanelPreferences.loadFillScreen]
 /// 与存过的画面模式共同决定（未存恒铺满，见偏好文件头）。
-BoxFit mpvVideoFitForMode(PlayerDisplayMode mode) =>
-    mode == PlayerDisplayMode.zoom ? BoxFit.cover : BoxFit.contain;
+BoxFit mpvVideoFitForMode(PlayerDisplayMode mode) => switch (mode) {
+  PlayerDisplayMode.zoom => BoxFit.cover,
+  PlayerDisplayMode.fill => BoxFit.fill,
+  PlayerDisplayMode.fit => BoxFit.contain,
+};
 
 /// MPV 内核的全屏播放页（多内核批）：经 [KernelPlayerPage] 在
 /// 用户选了 MPV 内核时构建，与 EXO 的 PlayerPage 并列。
@@ -160,9 +163,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   /// EXO 页同一套实现与同一份落盘偏好，两核表现一致。取数器
   /// 为空 = 本次入口不是红果内容，整套不启用。
   final DanmakuTimeline _danmaku = DanmakuTimeline();
-  final ValueNotifier<Duration> _danmakuPosition = ValueNotifier(
-    Duration.zero,
-  );
+  final ValueNotifier<Duration> _danmakuPosition = ValueNotifier(Duration.zero);
   DanmakuLoader? _danmakuLoader;
   bool _danmakuEnabled = DanmakuPreference.defaultEnabled;
   DanmakuSettings _danmakuSettings = const DanmakuSettings();
@@ -806,12 +807,11 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       await player.setSubtitleTrack(track);
       if (!_disposed) {
         setState(
-          () => _subtitleLabel =
-              (track.title?.isNotEmpty ?? false)
-                  ? track.title!
-                  : (track.language?.isNotEmpty ?? false)
-                      ? track.language!
-                      : '内嵌字幕',
+          () => _subtitleLabel = (track.title?.isNotEmpty ?? false)
+              ? track.title!
+              : (track.language?.isNotEmpty ?? false)
+              ? track.language!
+              : '内嵌字幕',
         );
       }
     } catch (_) {
@@ -901,9 +901,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
 
   Future<void> _persistProgress() async {
     if (!_started || _index < 0 || _index >= widget.eps.length) return;
-    final durationMs = _duration > Duration.zero
-        ? _duration.inMilliseconds
-        : 0;
+    final durationMs = _duration > Duration.zero ? _duration.inMilliseconds : 0;
     final rawPositionMs = _position.inMilliseconds;
     final positionMs = durationMs > 0
         ? rawPositionMs.clamp(0, durationMs)
@@ -1079,8 +1077,8 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                   (track.title?.isNotEmpty ?? false)
                       ? track.title!
                       : (track.language?.isNotEmpty ?? false)
-                          ? track.language!
-                          : '内嵌字幕 ${track.id}',
+                      ? track.language!
+                      : '内嵌字幕 ${track.id}',
                 ),
                 onTap: () async {
                   Navigator.of(context).pop();
@@ -1113,7 +1111,9 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
             final ep = widget.eps[i];
             return ListTile(
               leading: Icon(
-                i == _index ? Icons.play_circle_fill : Icons.play_circle_outline,
+                i == _index
+                    ? Icons.play_circle_fill
+                    : Icons.play_circle_outline,
               ),
               title: Text(
                 ep.title.isNotEmpty ? ep.title : '第 ${i + 1} 集',
@@ -1132,14 +1132,12 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   }
 
   /// 画面模式切换（铺满批）：与 EXO 面 PlayerPage._setDisplayMode
-  /// 同两支落盘（saveMode＋saveFillScreen），两面互通；拉伸铺满
-  /// 未接布局、不进循环（与 EXO 面 _cycleDisplayMode 同口径）。
+  /// 同两支落盘（saveMode＋saveFillScreen），两面互通；三档含拉伸。
   void _setDisplayMode(PlayerDisplayMode mode) {
-    if (!mode.appliableNow) return;
     setState(() => _displayMode = mode);
     unawaited(PlayerDisplayPreferences.saveMode(mode));
     unawaited(
-      PlayerPanelPreferences.saveFillScreen(mode == PlayerDisplayMode.zoom),
+      PlayerPanelPreferences.saveFillScreen(mode != PlayerDisplayMode.fit),
     );
     _pokeControls();
   }
@@ -1254,11 +1252,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.error_outline,
-              color: Colors.white70,
-              size: 44,
-            ),
+            const Icon(Icons.error_outline, color: Colors.white70, size: 44),
             const SizedBox(height: 14),
             Text(
               _errorText!,
@@ -1340,10 +1334,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: Colors.white24,
                   borderRadius: BorderRadius.circular(10),
@@ -1417,8 +1408,7 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
                         ),
                         trackHeight: UnifiedChromeSpec.seekTrackHeight,
                         thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius:
-                              UnifiedChromeSpec.seekThumbRadius,
+                          enabledThumbRadius: UnifiedChromeSpec.seekThumbRadius,
                           disabledThumbRadius:
                               UnifiedChromeSpec.seekThumbRadius,
                         ),

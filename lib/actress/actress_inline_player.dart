@@ -10,6 +10,7 @@ import '../services/pip_window.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/subtitle_online.dart';
+import '../widgets/player/display_mode_surface.dart';
 import '../widgets/player/long_press_seek_indicator.dart';
 import '../widgets/player/player_track_picker.dart';
 import '../widgets/player/seek_scrub_mapping.dart';
@@ -905,6 +906,10 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
                 ).showSnackBar(const SnackBar(content: Text('已是自动画质'))),
               ),
               const SizedBox(width: 4),
+              const DisplayModeCycleButton(
+                buttonKey: ValueKey('inline-player-display-mode'),
+              ),
+              const SizedBox(width: 4),
               _pillButton(
                 key: const ValueKey('inline-player-subtitle'),
                 label: '字幕',
@@ -1017,22 +1022,18 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
         fit: StackFit.expand,
         children: [
           if (textureId != null)
-            Center(
-              child: AspectRatio(
-                // 显示比例:90/270 旋转宽高互换,否则 RotatedBox 拉伸变形。
-                aspectRatio: _videoSize.width > 0 && _videoSize.height > 0
-                    ? (_rotationTurns % 2 == 1
-                          ? _videoSize.height / _videoSize.width
-                          : _videoSize.width / _videoSize.height)
-                    : 16 / 9,
-                child: RotatedBox(
-                  quarterTurns: _rotationTurns,
-                  child: Texture(
-                    key: const ValueKey('inline-player-texture'),
-                    textureId: textureId,
-                    filterQuality: FilterQuality.medium,
-                  ),
-                ),
+            DisplayModeVideoSurface(
+              // 显示比例:90/270 旋转宽高互换,否则 RotatedBox 拉伸变形。
+              aspectRatio: _videoSize.width > 0 && _videoSize.height > 0
+                  ? (_rotationTurns % 2 == 1
+                        ? _videoSize.height / _videoSize.width
+                        : _videoSize.width / _videoSize.height)
+                  : 16 / 9,
+              quarterTurns: _rotationTurns,
+              child: Texture(
+                key: const ValueKey('inline-player-texture'),
+                textureId: textureId,
+                filterQuality: FilterQuality.medium,
               ),
             )
           else if (widget.poster.isNotEmpty)
@@ -1054,6 +1055,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
                 ),
                 onLongPressEnd: (_) => _endBoost(),
                 onLongPressCancel: _endBoost,
+                onScaleUpdate: handlePinchStretch,
                 onHorizontalDragStart: _startSwipeSeek,
                 onHorizontalDragUpdate: _updateSwipeSeek,
                 onHorizontalDragEnd: (_) => _commitScrub(),

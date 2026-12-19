@@ -32,6 +32,7 @@ import '../services/library_store.dart';
 import '../services/long_press_seek.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
+import '../services/player_display_preferences.dart';
 import '../services/player_history.dart';
 import '../services/player_style_config.dart';
 import '../services/screen_awake.dart';
@@ -1496,7 +1497,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
           (
             id: site.id,
             name: site.name,
-            zone: SourceRegistry.instance.customById(site.id) != null &&
+            zone:
+                SourceRegistry.instance.customById(site.id) != null &&
                     siteDisplayZoneOfEntry(
                           SourceRegistry.instance.customById(site.id)!,
                         ) ==
@@ -4936,6 +4938,7 @@ class _InlineVideoLayer extends StatelessWidget {
             playback.firstFrame,
             playback.rotation,
             playback.videoSize,
+            PlayerDisplayPreferences.modeNotifier,
           ]),
           builder: (context, _) {
             final cover = _cover(cacheWidth, wide: wide);
@@ -4964,7 +4967,14 @@ class _InlineVideoLayer extends StatelessWidget {
               // overflow is clipped by the ClipRRect above this layer.
               // 手机卡恒铺满：横屏片源也不降级成按宽适配（否则在高卡片里
               // 只剩中间一条、上下大黑边）；桌面 wide 形态仍走 contain。
-              fit: wide ? VideoFit.contain : VideoFit.fillFrame,
+              // 全局拉伸档优先：所有区域可拉伸播放（用户令）。
+              fit:
+                  PlayerDisplayPreferences.modeNotifier.value ==
+                      PlayerDisplayMode.fill
+                  ? VideoFit.fill
+                  : wide
+                  ? VideoFit.contain
+                  : VideoFit.fillFrame,
               forceFill: !wide,
             );
             return Stack(

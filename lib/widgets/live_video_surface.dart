@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../services/native_player.dart';
+import '../services/player_display_preferences.dart';
 
 /// 直播画面层（内嵌页与全屏页共用）：完整显示保比例留黑边，
 /// 铺满显示按 cover 裁剪填满舞台（竖屏流在横向舞台里不再
@@ -25,6 +26,13 @@ class LiveVideoSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<PlayerDisplayMode>(
+      valueListenable: PlayerDisplayPreferences.modeNotifier,
+      builder: (context, _, _) => _buildSurface(context),
+    );
+  }
+
+  Widget _buildSurface(BuildContext context) {
     final texture = player.textureId;
     if (texture == null) return const SizedBox.expand();
     final aspect = player.displayAspectRatio;
@@ -32,6 +40,10 @@ class LiveVideoSurface extends StatelessWidget {
       quarterTurns: player.videoRotationCorrection ~/ 90,
       child: Texture(key: textureKey, textureId: texture),
     );
+    // 全局拉伸档：直播也拉满舞台（用户令所有区域可拉伸）。
+    if (PlayerDisplayPreferences.modeNotifier.value == PlayerDisplayMode.fill) {
+      return SizedBox.expand(child: video);
+    }
     if (!fill || aspect <= 0) {
       return Center(
         child: AspectRatio(aspectRatio: aspect, child: video),

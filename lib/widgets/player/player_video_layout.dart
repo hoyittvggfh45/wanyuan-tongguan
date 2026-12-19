@@ -22,6 +22,10 @@ enum VideoFit {
   /// its panel shrinks the viewport, so filling would crop the picture under
   /// the sheet.
   contain,
+
+  /// 拉伸铺满（用户 2026-12-19 令所有区域可拉伸播放）：不按比例，
+  /// 画面矩形恒等于视口，横竖都拉满。
+  fill,
 }
 
 /// All rectangles use the player's root Stack coordinates. Vertical insets are
@@ -216,6 +220,10 @@ class PlayerVideoLayout {
       window.width,
       math.max(0.0, window.height - top - bottom),
     );
+    // 拉伸铺满：画面矩形恒等于视口，不看源比例。
+    if (fit == VideoFit.fill) {
+      return PlayerVideoLayout._(viewport, viewport, availableHeight);
+    }
     // 尺寸未知时画面直接铺满视口：盒子的形状改由屏幕决定，封面按 cover
     // 铺进去就是整块，而不是一条 9:16 的竖图。首帧到达后再按解码尺寸。
     if (videoSize.width <= 0 || videoSize.height <= 0) {

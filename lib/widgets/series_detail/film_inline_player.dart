@@ -17,6 +17,7 @@ import '../../services/playback_resume.dart';
 import '../../services/player_enhance.dart';
 import '../../services/player_history.dart';
 import '../../services/shell_proxy_url.dart';
+import '../player/display_mode_surface.dart';
 import '../player/long_press_seek_indicator.dart';
 import '../player/player_track_picker.dart';
 import '../player/seek_scrub_mapping.dart';
@@ -286,8 +287,9 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
 
   void _pipSnack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _onPlayingChanged() {
@@ -377,8 +379,9 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     _armHideTimer();
     Duration? resume;
     try {
-      final saved = await PlayerHistory(LibraryStore.instance)
-          .load(widget.seriesId);
+      final saved = await PlayerHistory(
+        LibraryStore.instance,
+      ).load(widget.seriesId);
       if (!mounted || generation != _generation) return;
       // 续播衔接（批7 核对补齐）：走统一判定——集对上才套位置、
       // 开头几秒等于没看、剩不到 5 秒等于看完从头播。此前这里
@@ -486,8 +489,9 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     final variants = _session.variants;
     if (variants.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('已是自动画质')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已是自动画质')));
       }
       return;
     }
@@ -499,33 +503,35 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     final sorted = sortedVariantsByQuality(variants);
     final picked =
         await showModalBottomSheet<({bool auto, EpisodeVariant? variant})>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const ListTile(title: Text('画质'), dense: true),
-            for (final variant in sorted)
-              ListTile(
-                title: Text(variant.name),
-                trailing: current?.url == variant.url
-                    ? const Icon(Icons.check_rounded)
-                    : null,
-                onTap: () => Navigator.pop(
-                    sheetContext, (auto: false, variant: variant)),
-              ),
-            ListTile(
-              title: const Text('自动（最高画质）'),
-              trailing: current == null
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () =>
-                  Navigator.pop(sheetContext, (auto: true, variant: null)),
+          context: context,
+          builder: (sheetContext) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(title: Text('画质'), dense: true),
+                for (final variant in sorted)
+                  ListTile(
+                    title: Text(variant.name),
+                    trailing: current?.url == variant.url
+                        ? const Icon(Icons.check_rounded)
+                        : null,
+                    onTap: () => Navigator.pop(sheetContext, (
+                      auto: false,
+                      variant: variant,
+                    )),
+                  ),
+                ListTile(
+                  title: const Text('自动（最高画质）'),
+                  trailing: current == null
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () =>
+                      Navigator.pop(sheetContext, (auto: true, variant: null)),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        );
     if (!mounted || picked == null) return;
     if (picked.variant != null) {
       await _session.switchVariant(picked.variant!);
@@ -686,23 +692,23 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
       child: AspectRatio(
         aspectRatio: _theater ? screen.width / stageHeight : 16 / 9,
         child: Container(
-        key: const ValueKey('film-inline-player'),
-        color: Colors.black,
-        child: AnimatedBuilder(
-          animation: Listenable.merge([
-            _session.textureId,
-            _session.firstFrame,
-            _session.error,
-            _session.playing,
-            _session.completed,
-            _session.position,
-            _session.duration,
-            _session.rate,
-            _session.longPressSeek,
-            _session.videoSize,
-          ]),
-          builder: (context, _) => _buildBody(),
-        ),
+          key: const ValueKey('film-inline-player'),
+          color: Colors.black,
+          child: AnimatedBuilder(
+            animation: Listenable.merge([
+              _session.textureId,
+              _session.firstFrame,
+              _session.error,
+              _session.playing,
+              _session.completed,
+              _session.position,
+              _session.duration,
+              _session.rate,
+              _session.longPressSeek,
+              _session.videoSize,
+            ]),
+            builder: (context, _) => _buildBody(),
+          ),
         ),
       ),
     );
@@ -762,6 +768,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
               },
               onLongPressEnd: (_) => unawaited(_session.endLongPressSeek()),
               onLongPressCancel: () => unawaited(_session.endLongPressSeek()),
+              onScaleUpdate: handlePinchStretch,
               onHorizontalDragStart: _startSwipeSeek,
               onHorizontalDragUpdate: _updateSwipeSeek,
               onHorizontalDragEnd: (_) => _commitScrub(),
@@ -790,8 +797,10 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
             child: Center(
               child: Container(
                 key: const ValueKey('film-inline-speed-hud'),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: Colors.black54,
                   borderRadius: BorderRadius.circular(999),
@@ -823,17 +832,13 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     final aspect = size.width > 0 && size.height > 0
         ? (swapped ? size.height / size.width : size.width / size.height)
         : 16 / 9;
-    return Center(
-      child: AspectRatio(
-        aspectRatio: aspect,
-        child: RotatedBox(
-          quarterTurns: turns,
-          child: Texture(
-            key: const ValueKey('film-inline-texture'),
-            textureId: textureId,
-            filterQuality: FilterQuality.medium,
-          ),
-        ),
+    return DisplayModeVideoSurface(
+      aspectRatio: aspect,
+      quarterTurns: turns,
+      child: Texture(
+        key: const ValueKey('film-inline-texture'),
+        textureId: textureId,
+        filterQuality: FilterQuality.medium,
       ),
     );
   }
@@ -1125,6 +1130,10 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
                   label: qualityLabel,
                   tooltip: '清晰度',
                   onPressed: _pickQuality,
+                ),
+                const SizedBox(width: 4),
+                const DisplayModeCycleButton(
+                  buttonKey: ValueKey('film-inline-display-mode'),
                 ),
                 const SizedBox(width: 4),
                 _pillButton(

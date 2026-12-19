@@ -23,6 +23,7 @@ import '../services/playback_resume.dart';
 import '../services/player_history.dart';
 import '../services/player_kernel.dart';
 import '../services/player_menu_preferences.dart';
+import '../services/player_display_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_online.dart';
@@ -550,11 +551,13 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     final overlay = _overlayCues.isEmpty
         ? ''
         : (subtitleCueAt(_overlayCues, value.position)?.text ?? '');
-    final completedNow = value.isInitialized &&
+    final completedNow =
+        value.isInitialized &&
         value.duration > Duration.zero &&
         value.position >= value.duration &&
         !value.isPlaying;
-    final changed = value.isPlaying != _playing ||
+    final changed =
+        value.isPlaying != _playing ||
         value.isBuffering != _buffering ||
         value.duration != _duration ||
         value.position.inSeconds != _position.inSeconds ||
@@ -577,9 +580,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   }
 
   void _applyDefaultSubtitleOnce() {
-    if (_defaultSubApplied ||
-        _onlineSubApplied ||
-        _externalSubs.isEmpty) {
+    if (_defaultSubApplied || _onlineSubApplied || _externalSubs.isEmpty) {
       return;
     }
     // 字幕显示总开关关着时不自动挂任何字幕（已关过的用户不强改）。
@@ -667,8 +668,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     setState(() {
       _overlayCues = cues;
       _subtitleLabel = sub.label;
-      _overlayText =
-          subtitleCueAt(cues, _position)?.text ?? '';
+      _overlayText = subtitleCueAt(cues, _position)?.text ?? '';
     });
   }
 
@@ -685,9 +685,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
 
   Future<void> _persistProgress() async {
     if (!_started || _index < 0 || _index >= widget.eps.length) return;
-    final durationMs = _duration > Duration.zero
-        ? _duration.inMilliseconds
-        : 0;
+    final durationMs = _duration > Duration.zero ? _duration.inMilliseconds : 0;
     final rawPositionMs = _position.inMilliseconds;
     final positionMs = durationMs > 0
         ? rawPositionMs.clamp(0, durationMs)
@@ -888,7 +886,9 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
             final ep = widget.eps[i];
             return ListTile(
               leading: Icon(
-                i == _index ? Icons.play_circle_fill : Icons.play_circle_outline,
+                i == _index
+                    ? Icons.play_circle_fill
+                    : Icons.play_circle_outline,
               ),
               title: Text(
                 ep.title.isNotEmpty ? ep.title : '第 ${i + 1} 集',
@@ -932,8 +932,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   Widget build(BuildContext context) {
     final episodeLabel = widget.eps.length > 1 ? '第 ${_index + 1} 集' : '';
     final controller = _controller;
-    final initialized =
-        controller != null && controller.value.isInitialized;
+    final initialized = controller != null && controller.value.isInitialized;
     return Scaffold(
       backgroundColor: Colors.black,
       body: GestureDetector(
@@ -944,7 +943,13 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
             if (initialized)
               Positioned.fill(
                 child: FittedBox(
-                  fit: _fillFrame ? BoxFit.cover : BoxFit.contain,
+                  fit:
+                      PlayerDisplayPreferences.modeNotifier.value ==
+                          PlayerDisplayMode.fill
+                      ? BoxFit.fill
+                      : _fillFrame
+                      ? BoxFit.cover
+                      : BoxFit.contain,
                   clipBehavior: Clip.hardEdge,
                   child: SizedBox(
                     width: controller.value.size.width,
@@ -1022,11 +1027,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.error_outline,
-              color: Colors.white70,
-              size: 44,
-            ),
+            const Icon(Icons.error_outline, color: Colors.white70, size: 44),
             const SizedBox(height: 14),
             Text(
               _errorText!,
@@ -1107,10 +1108,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: Colors.white24,
                   borderRadius: BorderRadius.circular(10),
@@ -1237,7 +1235,10 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
                       } else if (value == 'episodes') {
                         unawaited(_showEpisodeSheet());
                       } else if (value == 'fit') {
-                        setState(() => _fillFrame = !_fillFrame);
+                        final mode = PlayerDisplayPreferences.cycleMode();
+                        setState(
+                          () => _fillFrame = mode != PlayerDisplayMode.fit,
+                        );
                         _pokeControls();
                       } else if (value == 'skip') {
                         unawaited(_showSkipSettings());
@@ -1257,7 +1258,9 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
                       ),
                       PopupMenuItem(
                         value: 'fit',
-                        child: Text(_fillFrame ? '画面完整显示' : '画面铺满'),
+                        child: Text(
+                          '画面模式 · ${PlayerDisplayPreferences.modeNotifier.value.label}',
+                        ),
                       ),
                       const PopupMenuItem(
                         value: 'kernel',

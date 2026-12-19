@@ -14,14 +14,14 @@ void main() {
     expect(PlayerDisplayMode.fromStored(null), isNull);
   });
 
-  test('画面模式三档落盘后能读回；只有拉伸不可立即生效', () async {
+  test('画面模式三档落盘后能读回；三档都可立即生效含拉伸', () async {
     for (final mode in PlayerDisplayMode.values) {
       await PlayerDisplayPreferences.saveMode(mode);
       expect(await PlayerDisplayPreferences.loadMode(), mode);
     }
     expect(PlayerDisplayMode.fit.appliableNow, isTrue);
     expect(PlayerDisplayMode.zoom.appliableNow, isTrue);
-    expect(PlayerDisplayMode.fill.appliableNow, isFalse);
+    expect(PlayerDisplayMode.fill.appliableNow, isTrue);
   });
 
   test('旋转角只认 0/90/180/270，其余归 0；只有 0°/180° 可立即生效', () async {

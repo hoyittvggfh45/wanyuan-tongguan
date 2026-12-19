@@ -16,6 +16,7 @@ import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
 import '../services/player_preferences.dart';
+import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
 import '../source_picker_sheet.dart';
 import '../widgets/live_video_surface.dart';
@@ -928,8 +929,9 @@ class _LivePageState extends State<LivePage> {
     // 目录兜底保证表恒 29 源，抽取只为把占位端点换成落盘
     // 文件：最多等 3 秒就开弹窗，抽取转后台继续，不再让
     // 用户等满 30 秒还只看到原生两源（2026-12-17 147 定根）。
-    await LiveSources.ensureBuiltinLoaded(force: true)
-        .timeout(const Duration(seconds: 3), onTimeout: () {});
+    await LiveSources.ensureBuiltinLoaded(
+      force: true,
+    ).timeout(const Duration(seconds: 3), onTimeout: () {});
     if (!mounted) return;
     final adultOn = MidnightGate.activated.value;
     final visibleSubs = [
@@ -1416,7 +1418,9 @@ class _LivePageState extends State<LivePage> {
   }
 
   void _toggleFill() {
-    setState(() => _fillScreen = !_fillScreen);
+    // 触控循环三档：完整 → 等比铺满 → 拉伸铺满（全局档）。
+    final mode = PlayerDisplayPreferences.cycleMode();
+    setState(() => _fillScreen = mode != PlayerDisplayMode.fit);
     _showControls();
   }
 
