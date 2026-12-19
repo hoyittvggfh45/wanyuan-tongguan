@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/local_source_scan.dart';
 import '../services/public_folder.dart';
+import '../services/site_detect_batch.dart';
 import '../services/site_recycle_bin.dart';
 import '../services/source_detect.dart';
 import '../services/source_purge.dart';
@@ -22,7 +23,14 @@ import '../services/source_registry.dart';
 /// 导入源与手机目录本地源文件；失败删除：判死多轮复核后卸载
 /// （域名通播放不通同样判死删除），本地源文件可直接删。
 class SourceDetectPage extends StatefulWidget {
-  const SourceDetectPage({super.key});
+  const SourceDetectPage({super.key, this.initialTargets, this.autoStart = false});
+
+  /// 站点列表入口传入的本站点目标集；非空时同款界面只检这批站，
+  /// 本地目录仍可从范围里单选，不混进「全部」。
+  final List<SourceEntry>? initialTargets;
+
+  /// 站点列表一键检测点开即跑；站源管理入口保持手动点「立即检测」。
+  final bool autoStart;
   @override
   State<SourceDetectPage> createState() => _SourceDetectPageState();
 }
@@ -49,6 +57,9 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
   bool _loading = true;
   bool _running = false;
   bool _cancel = false;
+  bool _ownsResultsRunning = false;
+  final Set<String> _removedIds = {};
+  final List<SourceEntry> _sessionImported = [];
   int _doneCount = 0;
   String _current = '';
   String _query = '';
@@ -80,7 +91,20 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     _scanRoots = prefs.getStringList('srcdetect_roots') ?? _scanRoots;
     _tailRules = prefs.getStringList('srcdetect_tail') ?? _tailRules;
     _skipped.addAll(prefs.getStringList('srcdetect_skipped') ?? const []);
-    await _loadSources(scanLocal: true);
+    await SiteDetectResults.instance.load();
+    await _loadSources(scanLocal: widget.initialTargets == null);
+    if (widget.autoStart && mounted) unawaited(_start());
+  }
+
+  @override
+  void dispose() {
+    _cancel = true;
+    if (_ownsResultsRunning) {
+      _ownsResultsRunning = false;
+      SiteDetectResults.instance.running.value = false;
+      SiteDetectResults.instance.progress.value = (done: 0, total: 0, name: '');
+    }
+    super.dispose();
   }
 
   Future<void> _savePrefs() async {
@@ -107,10 +131,25 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       await SiteRecycleBin.instance.load();
     } catch (_) {}
     final recycled = SiteRecycleBin.instance.ids;
-    final list = <SourceEntry>[
-      for (final e in SourceRegistry.instance.custom)
-        if (!recycled.contains(e.id)) e,
-    ]..sort((a, b) => a.name.compareTo(b.name));
+    final initial = widget.initialTargets;
+    final List<SourceEntry> list;
+    if (initial != null) {
+      // 站点列表入口只检传入这批站，刷新/删除后不扩成全部登记源；
+      // 本页手动导入的新源追加进来，其余登记源不混入。
+      final seen = <String>{};
+      list = [
+        for (final e in [...initial, ..._sessionImported])
+          if (seen.add(e.id) &&
+              !recycled.contains(e.id) &&
+              !_removedIds.contains(e.id))
+            e,
+      ];
+    } else {
+      list = <SourceEntry>[
+        for (final e in SourceRegistry.instance.custom)
+          if (!recycled.contains(e.id) && !_removedIds.contains(e.id)) e,
+      ]..sort((a, b) => a.name.compareTo(b.name));
+    }
     var locals = _localFiles;
     if (scanLocal) locals = await scanLocalSources(_scanRoots);
     if (!mounted) return;
@@ -130,13 +169,17 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
         _Scope.local => const [],
       };
 
-  bool get _includeLocal => _scope == _Scope.all || _scope == _Scope.local;
+  bool get _includeLocal => _scope == _Scope.local || (_scope == _Scope.all && widget.initialTargets == null);
   int get _totalTargets => _scopedEntries.length + (_includeLocal ? _localFiles.length : 0);
   int _countOf(DetectState s) => _results.values.where((r) => r.state == s).length;
   int get _highRisk => _results.values.where((r) => r.risk?.band == DetectLevel.high).length;
 
   Future<void> _start() async {
     if (_running || _totalTargets == 0) return;
+    if (SiteDetectResults.instance.running.value) {
+      _toast('已有检测在跑，先等它跑完');
+      return;
+    }
     setState(() {
       _running = true;
       _cancel = false;
@@ -146,7 +189,11 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
     final entries = _scopedEntries.where((e) => !_skipped.contains(e.id)).toList();
     final locals = _includeLocal ? _localFiles.where((f) => !_skipped.contains(f.id)).toList() : <LocalSourceFile>[];
     var index = 0;
+    var completed = 0;
     final total = entries.length + locals.length;
+    _ownsResultsRunning = true;
+    SiteDetectResults.instance.running.value = true;
+    SiteDetectResults.instance.progress.value = (done: 0, total: total, name: '');
     Future<void> worker() async {
       while (!_cancel) {
         final i = index++;
@@ -173,10 +220,16 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
           name = file.name;
           outcome = await _detectLocal(file);
         }
+        if (i < entries.length) {
+          await SiteDetectResults.instance.record(outcome);
+        }
+        completed++;
+        SiteDetectResults.instance.progress.value =
+            (done: completed, total: total, name: name);
         if (!mounted) return;
         setState(() {
           _results[outcome.siteId] = outcome;
-          _doneCount++;
+          _doneCount = completed;
           _current = name;
         });
       }
@@ -184,6 +237,12 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
 
     final lanes = math.min(_concurrency, math.max(1, total));
     await Future.wait([for (var i = 0; i < lanes; i++) worker()]);
+    await SiteDetectResults.instance.flush();
+    if (_ownsResultsRunning) {
+      _ownsResultsRunning = false;
+      SiteDetectResults.instance.running.value = false;
+      SiteDetectResults.instance.progress.value = (done: 0, total: 0, name: '');
+    }
     if (!mounted) return;
     setState(() {
       _running = false;
@@ -272,7 +331,10 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       summary += '\n${report.summaryText}';
       for (final site in report.deleted) {
         _results.remove(site.entry.id);
+        _removedIds.add(site.entry.id);
       }
+      await SiteDetectResults.instance
+          .removeRecords(report.deleted.map((site) => site.entry.id));
     }
     await _loadSources(scanLocal: true);
     if (!mounted) return;
@@ -301,6 +363,8 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       return;
     }
     await SourceRegistry.instance.uninstallSiteEntry(id);
+    _removedIds.add(id);
+    await SiteDetectResults.instance.removeRecords([id]);
     _results.remove(id);
     await _loadSources();
     _toast('已卸载该源');
@@ -342,10 +406,11 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
       var imported = 0;
       for (final f in files) {
         if (f.path.toLowerCase().endsWith('.py')) {
-          await SourceRegistry.instance.addPyImport(
+          final entry = await SourceRegistry.instance.addPyImport(
               stripTailRules(f.name.replaceAll(RegExp(r'\.py$'), ''), _tailRules),
               await File(f.path).readAsString(),
               downloadPath: f.path);
+          _sessionImported.add(entry);
           imported++;
         }
       }

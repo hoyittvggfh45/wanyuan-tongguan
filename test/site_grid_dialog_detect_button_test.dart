@@ -4,11 +4,14 @@
 //
 // 这里把三件事钉住：标题 = 选择站点 + 共 N 站；检测钮是 30×30 小图标
 // （18px 诊断图标）；检测中标题位显示「检测中 3/12」而不是光秃秃的数字。
+// 2026-12-19 用户令：点检测钮打开与站源管理同款源检测界面，只检本站点列表。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/pages/source_detect_page.dart';
 import 'package:fqapp/services/site_detect_batch.dart';
+import 'package:fqapp/services/source_registry.dart';
 import 'package:fqapp/widgets/site_grid_dialog.dart';
 
 const _entries = <SiteGridEntry>[
@@ -111,7 +114,7 @@ void main() {
     final button = tester.widget<IconButton>(finder);
     expect(button.iconSize, 18);
     expect((button.icon as Icon).icon, Icons.troubleshoot);
-    expect(button.tooltip, contains('一键检测'));
+    expect(button.tooltip, contains('源检测'));
   });
 
   testWidgets('检测中显示「检测中 3/12」，按钮位换成进度', (tester) async {
@@ -139,5 +142,30 @@ void main() {
       find.byKey(const ValueKey('site-grid-detect-all')),
       findsOneWidget,
     );
+  });
+  testWidgets('站点列表源检测点开同款源检测界面', (tester) async {
+    SourceRegistry.instance.debugSetCustomForTest(const [
+      SourceEntry(
+        id: 'b-video-1',
+        name: '壹号影视',
+        kind: SourceKind.pyImport,
+        extra: {'contentType': 'video'},
+      ),
+    ]);
+    addTearDown(() => SourceRegistry.instance.debugResetForTest());
+    await _openDialog(tester);
+
+    await tester.tap(find.byKey(const ValueKey('site-grid-detect-all')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final page = tester.widget<SourceDetectPage>(
+      find.byType(SourceDetectPage),
+    );
+    expect(page.autoStart, isTrue);
+    expect(page.initialTargets?.map((e) => e.id), ['b-video-1']);
+    expect(find.text('源检测'), findsWidgets);
+    expect(find.text('工具'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
   });
 }

@@ -18,7 +18,7 @@ import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import 'plugin_zone_view.dart';
 import 'series_detail/moyi_detail_theme.dart';
-import 'site_detect_report.dart';
+import '../pages/source_detect_page.dart';
 import 'site_thumb_image.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 import 'xp/minimized_windows.dart';
@@ -962,11 +962,11 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     if (mounted) setState(() {});
   }
 
-  /// 一键检测（2026-12-08 用户令）：点了就后台静默扫，不弹确认框、
-  /// 不挡操作；每站出结果立刻落盘（角标一个个亮起来），全部跑完
-  /// 从根导航弹一份报告——用户中途关掉本弹窗也照样弹得到。
-  /// 最小化（2026-12-12 用户令）：收起成右下角悬浮条，检测后台
-  /// 继续，浮条显进度，点条恢复站点库（同参数重开）。
+  /// 源检测（2026-12-19 用户令「站点列表那个源检测也要这种界面」）：
+  /// 点左上角检测钮直接打开与站源管理同款的源检测界面，只检本站点
+  /// 列表这批站并自动开跑；结果同步回站点卡失效角标与排序。
+  /// 最小化（2026-12-12 用户令）：收起成右下角悬浮条，点条恢复
+  /// 站点库（同参数重开）。
   void _minimizeSelf() {
     final sites = List<SiteGridEntry>.of(_entries);
     minimizeCurrentDialog(
@@ -1021,24 +1021,16 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       )?.showSnackBar(const SnackBar(content: Text('这里没有可检测的站')));
       return;
     }
-    // 2026-12-08 用户令第二版：用户点了不知道这是检测、也不知道在后台跑，
-    // 这里先明确一句（不弹确认框、不挡操作）。
-    _snackHere(
-      '后台检测 ${targets.length} 个站（分类→列表→详情→取流验播，取流成功才算成功），确认失败自动卸载，超时未判不动，跑完出报告',
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            SourceDetectPage(initialTargets: targets, autoStart: true),
+      ),
     );
-    unawaited(_runDetectBatch(targets));
+    if (mounted) setState(() {});
   }
 
-  Future<void> _runDetectBatch(List<SourceEntry> targets) async {
-    final outcomes = await SiteDetectBatch.run(targets);
-    if (outcomes.isEmpty) return;
-    await SiteDetectReportPresenter.instance.show(
-      outcomes,
-      fallbackContext: mounted ? context : null,
-    );
-  }
-
-  /// 左上角「一键检测」钮（2026-12-08 用户令第二版）：
+  /// 左上角「源检测」钮（2026-12-19 用户令统一界面）：
   /// 用户反馈原来那个钮看着像刷新、跑起来只剩个「3/12」猜不出在干嘛。
   /// 现在缩小成 30×30 的小图标（18px，诊断图标），跑起来写成
   /// 「检测中 3/12」，一眼能认这是检测进度，不是加载转圈。
@@ -1053,7 +1045,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             height: 30,
             child: IconButton(
               key: const ValueKey('site-grid-detect-all'),
-              tooltip: '一键检测：后台跑，跑完出报告',
+              tooltip: '源检测：打开源检测界面检测本站点列表',
               iconSize: 18,
               padding: EdgeInsets.zero,
               visualDensity: VisualDensity.compact,
