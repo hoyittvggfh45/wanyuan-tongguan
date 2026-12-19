@@ -26,14 +26,14 @@ import org.json.JSONObject
  *   目标版，版本号认目标版；整包升级到不低于目标版后旧
  *   补丁自动失效摘掉，不拿旧代码盖新包。
  * - 补丁包 bundle：zip 解包落 filesDir/hotpatch/bundle-*/，
- *   内含 libapp.so、native/*.so（attachBaseContext 阶段
+ *   内含 libapp.so、native 下 .so（attachBaseContext 阶段
  *   System.load 预加载，含 libflutter/插件/Rust/QuickJS 等，
- *   后续 loadLibrary 同 SONAME 复用已加载的）、assets/**
- *   （Dart 资产覆盖层优先于包内）、python/**（Chaquopy
+ *   后续 loadLibrary 同 SONAME 复用已加载的）、assets 下文件
+ *   （Dart 资产覆盖层优先于包内）、python 下文件（Chaquopy
  *   sys.path 优先，py_spider_host 与纯 Python 包可热更）、
- *   dex/*.dex（入口类 com.hongmeng.hotpatch.Entry 实现
+ *   dex 下 .dex（入口类 com.hongmeng.hotpatch.Entry 实现
  *   FlutterPlugin，configureFlutterEngine 时动态加载注册，
- *   Kotlin/Java 新通道代码可热更）、exec/*（可执行工具）。
+ *   Kotlin/Java 新通道代码可热更）、exec 下工具（可执行工具）。
  * - 唯一系统硬边界：AndroidManifest 新权限/新组件/启动器
  *   图标是安装期声明，热更新改不了已装包清单；补丁声明的
  *   permissions 原生核对已声明与否，缺的经 status 明示
