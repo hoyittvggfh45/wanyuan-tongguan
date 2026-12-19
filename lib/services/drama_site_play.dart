@@ -1752,6 +1752,11 @@ Future<void> _openDramaSiteItem(
     return;
   }
 
+  // 详情内嵌取流次数（按集）：第1次命中预览缓存、第2次是
+  // 失败自动重取（同链免 fixad 包裹，与预览等价）、第3次起
+  // 是手动重试——逐出解析缓存重新 playSource 拿新链，防
+  // 预览地址过期后手动重试还命中同一条死链。
+  final inlineResolveAttempts = <String, int>{};
   final initialDetail = SeriesDetail(
     seriesId: item.id,
     title: item.title,
@@ -1823,12 +1828,45 @@ Future<void> _openDramaSiteItem(
         // （client.playSource + 本地代理转接），内联会话的取流缓存
         // 按集去重，不重复请求。
         contentLoader: (itemId, tab) async {
+          // 与列表预览/全屏播放同一条取流链（2026-12-19 用户报
+          // 很多站点列表预览能播、点卡进详情无法播放）：此前详情
+          // 内嵌绕过 DramaPlaySourceCache 每次重新 playSource，
+          // 且集标题传空——预览刚验活的地址不用、二次取流撞
+          // 一次性签名/限流/靠标题取流的站就判死。现按站+剧+集
+          // 命中预览缓存，标题从同一份缓存详情里取真集名。
+          var episodeTitle = '';
+          try {
+            final loaded = await loadSiteDetail();
+            for (final candidate in loaded.episodes) {
+              if (candidate.videoId == itemId) {
+                episodeTitle = candidate.title;
+                break;
+              }
+            }
+          } catch (_) {
+            // 详情取不到不挡取流：标题留空照旧试。
+          }
           final episode = DramaSiteEpisode(
             videoId: itemId,
-            title: '',
+            title: episodeTitle,
             seriesId: item.id,
           );
-          final raw = await client.playSource(episode);
+          final attempt = (inlineResolveAttempts[itemId] ?? 0) + 1;
+          inlineResolveAttempts[itemId] = attempt;
+          if (attempt >= 3) {
+            DramaPlaySourceCache.instance.invalidate(
+              siteId: siteId,
+              seriesId: item.id,
+              videoId: itemId,
+            );
+          }
+          final raw = await DramaPlaySourceCache.instance.resolve(
+            siteId: siteId,
+            seriesId: item.id,
+            videoId: itemId,
+            loader: () => client.playSource(episode),
+          );
+          if (raw.url.isEmpty) throw StateError('取流回空址');
           final source = await _proxyIfNeeded(client, raw);
           return source.toResponse();
         },

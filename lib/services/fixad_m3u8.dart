@@ -390,6 +390,15 @@ class FixAdService {
       if (uri.host == '127.0.0.1' || uri.host == 'localhost') return source;
       if (!isM3u8Url(url)) return source;
       if (isMissavShieldCdnUrl(url)) return source;
+      // 带防盗链头（Referer/Cookie）的线不包 fixad（此前收口
+      // 漏了这道闸）：清洗清单分片裸 URL 无头，CDN 分片 403，
+      // 详情播不了而预览（不过 fixad）能播。纯 UA 不拦。
+      if (source.headers.keys.any(
+        (key) =>
+            key.toLowerCase() == 'referer' || key.toLowerCase() == 'cookie',
+      )) {
+        return source;
+      }
       // 一次性免包裹（终端兜底已触发）：放行原样并销标记。
       if (_bypassOnce.remove(url)) {
         debugPrint('[fixad] terminal fallback, play raw once: $url');

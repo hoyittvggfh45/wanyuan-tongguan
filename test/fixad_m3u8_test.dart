@@ -342,6 +342,22 @@ live102.ts
       );
     });
 
+    test('带 Referer 防盗链头：不包 fixad（预览能播详情必须能播）', () async {
+      await FixAdPreference.setEnabled(true);
+      final source = EpisodeSource(
+        'https://cdn.example.com/v/1.m3u8',
+        '',
+        const [],
+        false,
+        const [],
+        const {'Referer': 'https://site.example.com/'},
+        '',
+        false,
+      );
+      final out = await FixAdService.instance.applyToSource(source);
+      expect(identical(out, source), isTrue);
+    });
+
     test('终端兜底：被包裹源失败回告后，下一次取源一次性直连原地址', () async {
       await FixAdPreference.setEnabled(true);
       await LocalMediaProxy.instance.start();

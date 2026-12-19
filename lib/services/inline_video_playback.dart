@@ -1406,12 +1406,18 @@ class InlineVideoPlayback {
         ? null
         : '${series.seriesId ?? series.id}|$episodeId';
     final issue = PlaybackIssue.fromError(failure);
+    // 自动重取放宽到除缺源/空目录外全分类（2026-12-19 用户报
+    // 列表预览能播、详情无法播放）：详情比预览多过一层 fixad
+    // 清洗包裹，清洗清单播坏时原生多报解码/未知错误，旧口径
+    // 只对 unavailable/service 重取，免包裹原链兜底（invalidate
+    // 已置标记）永远轮不到，直接显无法播放。每集只重取一次、
+    // 出首帧清额度，不会死循环。
     if (series != null &&
         index != null &&
         retryKey != null &&
         !_freshRetried.contains(retryKey) &&
-        (issue == PlaybackIssue.unavailable ||
-            issue == PlaybackIssue.service)) {
+        issue != PlaybackIssue.missing &&
+        issue != PlaybackIssue.empty) {
       _freshRetried.add(retryKey);
       await _teardown();
       if (_disposed) return;
