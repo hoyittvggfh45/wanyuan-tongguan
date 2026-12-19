@@ -2271,7 +2271,7 @@ test('面板下载弹窗 150 覆盖提示：149直接覆盖/旧版卸载/手动�
   assert.equal(data.tag, 'v2026.12.150');
   assert.equal(data.resign, false);
   const notice = data.notice.join('\n');
-  assert.match(notice, /已装 149 的直接覆盖安装/);
+  assert.match(notice, /已装 149\/150 的直接覆盖安装/);
   assert.match(notice, /不用卸载/);
   assert.match(notice, /148 及以前/);
   assert.match(notice, /鉴权全手动/);
