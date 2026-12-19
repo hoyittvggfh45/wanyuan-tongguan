@@ -235,4 +235,152 @@ void main() {
   test('DramaSiteEpisode 占位引用防未用导入', () {
     expect(const DramaSiteEpisode(videoId: 'x', title: 'y').title, 'y');
   });
+
+  test('JSON 字符串节点：bookList 返回 JSON.stringify 数组时字段按 JSON 取', () async {
+    // 书旗 APP 接口形：列表节点是 JSON 字符串，$.name 须先解析
+    // 再取，旧实现把整串 JSON 当标题/封面上屏（2026-12-20 截图）。
+    final client = MockClient((request) async {
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'data': [
+              jsonEncode({
+                'name': '村野乱事',
+                'author': '作者甲',
+                'coverUrl': 'https://img.test/1.jpg',
+                'bookUrl': 'https://demo.test/book/1',
+              }),
+              jsonEncode({
+                'name': '全球死考',
+                'author': '作者乙',
+                'coverUrl': 'https://img.test/2.jpg',
+                'bookUrl': 'https://demo.test/book/2',
+              }),
+            ],
+          }),
+        ),
+        200,
+      );
+    });
+    final legado = LegadoContentClient(
+      'json-string-demo',
+      LegadoSource({
+        'bookSourceName': 'APP接口源',
+        'bookSourceUrl': 'https://demo.test',
+        'exploreUrl': '榜单::https://demo.test/rank?page={{page}}',
+        'ruleExplore': {
+          'bookList': r'$.data[*]',
+          'name': r'$.name',
+          'author': r'$.author',
+          'coverUrl': r'$.coverUrl',
+          'bookUrl': r'$.bookUrl',
+        },
+      }),
+      client: client,
+    );
+    final page = await legado.catalog('榜单', 1);
+    expect(page.items.length, 2);
+    expect(page.items.first.title, '村野乱事');
+    expect(page.items.first.cover, 'https://img.test/1.jpg');
+    expect(page.items.first.id, 'https://demo.test/book/1');
+  });
+
+  test('模板字段与 init：{{@@规则}}/{{\$.字段}} 与 ruleBookInfo.init', () async {
+    final client = MockClient((request) async {
+      final url = request.url.toString();
+      if (url.contains('/detail')) {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'data': {
+                'name': '详情书名',
+                'coverUrl': 'https://img.test/d.jpg',
+                'tocUrl': 'https://demo.test/toc',
+              },
+            }),
+          ),
+          200,
+        );
+      }
+      if (url.contains('/toc')) {
+        return http.Response.bytes(
+          utf8.encode(
+            '<ul class="chapters"><li><a href="/c/1">第1章</a></li></ul>',
+          ),
+          200,
+        );
+      }
+      return http.Response.bytes(
+        utf8.encode(
+          '<div class="bookbox"><a href="/detail/1">列表书名</a>'
+          '<span class="au">作者甲</span></div>',
+        ),
+        200,
+      );
+    });
+    final legado = LegadoContentClient(
+      'template-init-demo',
+      LegadoSource({
+        'bookSourceName': '模板源',
+        'bookSourceUrl': 'https://demo.test',
+        'exploreUrl': '全部::https://demo.test/list',
+        'ruleExplore': {
+          'bookList': 'class.bookbox',
+          'name': '{{@@class.bookbox@tag.a@text}}',
+          'author': '{{@@class.au@text}}',
+          'bookUrl': 'tag.a@href',
+        },
+        'ruleBookInfo': {
+          'init': r'$.data',
+          'name': r'$.name',
+          'coverUrl': r'$.coverUrl',
+          'tocUrl': r'$.tocUrl',
+        },
+        'ruleToc': {
+          'chapterList': 'class.chapters@tag.li',
+          'chapterName': 'tag.a@text',
+          'chapterUrl': 'tag.a@href',
+        },
+      }),
+      client: client,
+    );
+    final page = await legado.catalog('全部', 1);
+    expect(page.items.single.title, '列表书名');
+    expect(page.items.single.remark, '作者甲');
+    final detail = await legado.detail(page.items.single.id);
+    expect(detail.title, '详情书名');
+    expect(detail.cover, 'https://img.test/d.jpg');
+    expect(detail.episodes.single.title, '第1章');
+  });
+
+  test('规则链段拆分：普通段后接 @js:/<js> 段', () {
+    final segments = legadoSplitRuleSegments(
+      'class.card-author@tag.a@text\n@js:\njava.t2s(result)',
+    );
+    expect(segments.length, 2);
+    expect(segments.first.isJs, isFalse);
+    expect(segments.last.isJs, isTrue);
+    expect(segments.last.text, contains('java.t2s'));
+    final tagged = legadoSplitRuleSegments(
+      '.content > p@text<js>result.replace(/x/g, "y")</js>',
+    );
+    expect(tagged.length, 2);
+    expect(tagged.last.isJs, isTrue);
+    // 纯 JS 规则只有一段，段内 || 不拆。
+    final pure = legadoSplitRuleSegments('@js:var a = x || y; a');
+    expect(pure.length, 1);
+    expect(pure.single.isJs, isTrue);
+  });
+
+  test('JSONPath 负下标与 @json: 前缀字段', () {
+    final data = {
+      'data': [
+        {'name': '甲'},
+        {'name': '乙'},
+      ],
+    };
+    expect(legadoEvalJson(data, r'$.data[-1].name'), '乙');
+    expect(legadoJsonSubValue(data, r'@json:$.data[0].name'), '甲');
+    expect(legadoJsonSubValue(data['data']![0], 'name'), '甲');
+  });
 }

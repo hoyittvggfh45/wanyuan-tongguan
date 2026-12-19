@@ -346,6 +346,473 @@ bool _isJsRule(String rule) {
   return trimmed.startsWith('@js:') || trimmed.startsWith('<js>');
 }
 
+/// JS 规则求值垫片（阅读 JsExtensions 口径）：java/source/cookie/
+/// cache/src/result/baseUrl/key/page/book/chapter 全给齐。
+/// 旧垫片只有 ajax/put/get/base64/假 md5，source.get/put、
+/// java.toast/log/sleep/t2s/getString/ajaxAll、cache.* 全缺，
+/// 这类源 JS 一碰就抛错整站打不开（书旗 APP 接口即 source.get
+/// + java.ajax(url+","+选项JSON)）。变量仓按源持久化跨求值
+/// 保留（source.put 后下一次求值 source.get 要拿得到），经
+/// 结果信封回传 Dart 存仓，不落盘。
+const String _legadoJsPrelude = r'''
+var __store = __STORE_JSON__;
+function __sget(k) { var v = __store[k]; return v === undefined ? '' : v; }
+function __sput(k, v) {
+  __store[k] = (v === null || v === undefined) ? '' :
+    (typeof v === 'string' ? v : JSON.stringify(v));
+  return v;
+}
+function __b64enc(s) {
+  try { return btoa(unescape(encodeURIComponent(String(s)))); }
+  catch (e) { return ''; }
+}
+function __b64dec(s) {
+  try { return decodeURIComponent(escape(atob(String(s)))); }
+  catch (e) {
+    try { return atob(String(s)); } catch (e2) { return ''; }
+  }
+}
+function __md5(input) {
+  var str = unescape(encodeURIComponent(String(input)));
+  function rl(n, c) { return (n << c) | (n >>> (32 - c)); }
+  function add(x, y) {
+    var l = (x & 0xffff) + (y & 0xffff);
+    var m = (x >> 16) + (y >> 16) + (l >> 16);
+    return (m << 16) | (l & 0xffff);
+  }
+  var K = [], S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  for (var i = 0; i < 64; i++) {
+    K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+  }
+  var bytes = [];
+  for (i = 0; i < str.length; i++) bytes.push(str.charCodeAt(i) & 255);
+  var bitLen = bytes.length * 8;
+  bytes.push(128);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (i = 0; i < 8; i++) {
+    bytes.push(i < 4 ? (bitLen >>> (8 * i)) & 255 : 0);
+  }
+  var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (var off = 0; off < bytes.length; off += 64) {
+    var M = [];
+    for (i = 0; i < 16; i++) {
+      M[i] = bytes[off + i * 4] | (bytes[off + i * 4 + 1] << 8) |
+        (bytes[off + i * 4 + 2] << 16) | (bytes[off + i * 4 + 3] << 24);
+    }
+    var A = a0, B = b0, C = c0, D = d0;
+    for (i = 0; i < 64; i++) {
+      var F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = add(add(add(F, A), K[i]), M[g]);
+      A = D; D = C; C = B;
+      B = add(B, rl(F, S[i]));
+    }
+    a0 = add(a0, A); b0 = add(b0, B); c0 = add(c0, C); d0 = add(d0, D);
+  }
+  function hex(n) {
+    var out = '';
+    for (var i = 0; i < 4; i++) {
+      var b = (n >>> (8 * i)) & 255;
+      out += (b < 16 ? '0' : '') + b.toString(16);
+    }
+    return out;
+  }
+  return hex(a0) + hex(b0) + hex(c0) + hex(d0);
+}
+function __request(url, method, headers, body) {
+  try {
+    if (typeof request === 'function') {
+      var out = request({
+        url: String(url), method: method || 'GET',
+        headers: headers || {}, body: body || ''
+      });
+      return out === null || out === undefined ? '' : String(out);
+    }
+  } catch (e) {}
+  try {
+    var r = fetch(String(url));
+    return r === null || r === undefined ? '' : String(r);
+  } catch (e) { return ''; }
+}
+function __ajax(arg) {
+  var u = String(arg === null || arg === undefined ? '' : arg);
+  var cut = u.indexOf(',{');
+  if (cut > 0) {
+    try {
+      var opt = JSON.parse(u.substring(cut + 1));
+      return __request(u.substring(0, cut),
+        String(opt.method || 'GET').toUpperCase(),
+        opt.headers || {}, opt.body || '');
+    } catch (e) {}
+  }
+  return __request(u, 'GET', {}, '');
+}
+function __resp(text) {
+  return {
+    bodyText: text,
+    body: function () { return text; },
+    code: function () { return 200; },
+    headers: function () { return {}; },
+    header: function () { return ''; },
+    url: function () { return baseUrl; },
+    toString: function () { return text; }
+  };
+}
+function __jsonPath(content, path) {
+  var data = content;
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch (e) { return ''; }
+  }
+  if (path === '$') return data;
+  if (path.indexOf('$..') === 0) {
+    var want = path.substring(3).split('.')[0];
+    var found = [];
+    (function walk(node) {
+      if (node && typeof node === 'object') {
+        if (!Array.isArray(node) &&
+            Object.prototype.hasOwnProperty.call(node, want)) {
+          found.push(node[want]);
+        }
+        for (var k in node) walk(node[k]);
+      }
+    })(data);
+    return found.length === 1 ? found[0] : found;
+  }
+  var norm = path.replace(/\['([^']+)'\]|\["([^"]+)"\]/g, '.$1$2')
+    .replace(/^\$\.?/, '');
+  if (!norm) return data;
+  var cur = [data];
+  var segs = norm.split('.');
+  for (var i = 0; i < segs.length; i++) {
+    var seg = segs[i];
+    if (!seg) continue;
+    var m = seg.match(/^([^\[]*)((?:\[[^\]]*\])*)$/);
+    var key = m ? m[1] : seg;
+    var brackets = m && m[2] ? m[2].match(/\[[^\]]*\]/g) : [];
+    var next = [];
+    for (var j = 0; j < cur.length; j++) {
+      var v = cur[j];
+      if (key) {
+        if (v && typeof v === 'object' &&
+            Object.prototype.hasOwnProperty.call(v, key)) v = v[key];
+        else continue;
+      }
+      var vals = [v];
+      for (var b = 0; b < brackets.length; b++) {
+        var inner = brackets[b].substring(1, brackets[b].length - 1);
+        var nv = [];
+        for (var t = 0; t < vals.length; t++) {
+          var item = vals[t];
+          if (inner === '*') {
+            if (Array.isArray(item)) nv = nv.concat(item);
+            else if (item && typeof item === 'object') {
+              for (var kk in item) nv.push(item[kk]);
+            }
+          } else {
+            var idx = parseInt(inner, 10);
+            if (Array.isArray(item)) {
+              if (idx < 0) idx += item.length;
+              if (idx >= 0 && idx < item.length) nv.push(item[idx]);
+            }
+          }
+        }
+        vals = nv;
+      }
+      next = next.concat(vals);
+    }
+    cur = next;
+    if (!cur.length) break;
+  }
+  return cur.length === 1 ? cur[0] : cur;
+}
+function __legacyToCss(seg) {
+  var m = seg.match(/^(class|tag|id)\.(.+)$/);
+  if (!m) return seg;
+  var name = m[2], index = '';
+  var im = name.match(/^(.+?)[.\[](-?\d+)\]?$/);
+  if (im && m[1] !== 'id') { name = im[1]; index = '=' + im[2]; }
+  if (m[1] === 'class') return '.' + name.replace(/\s+/g, '.') + index;
+  if (m[1] === 'id') return '#' + name;
+  return name + index;
+}
+function __cssText(html, rule) {
+  if (typeof pdfh !== 'function') return '';
+  var segs = rule.split('@').map(function (s) { return s.trim(); })
+    .filter(function (s) { return s; });
+  if (!segs.length) return '';
+  var attr = 'text';
+  var last = segs[segs.length - 1];
+  if (/^(text|ownText|textNodes|html|outerHtml|href|src|content|title|alt|value|data-[\w-]+)$/.test(last)) {
+    attr = last === 'ownText' || last === 'textNodes' ? 'text' : last;
+    segs.pop();
+  }
+  if (!segs.length) return '';
+  try {
+    var out = pdfh(String(html),
+      segs.map(__legacyToCss).join('&&') + '&&' + attr);
+    return out === null || out === undefined ? '' : String(out);
+  } catch (e) { return ''; }
+}
+function __getString(rule, content) {
+  var c = (content === undefined || content === null) ? result : content;
+  var parts = String(rule || '').split('##');
+  var r = parts[0].trim();
+  var v = '';
+  if (r.indexOf('$.') === 0 || r.indexOf('$[') === 0 || r === '$' ||
+      r.indexOf('$..') === 0) {
+    v = __jsonPath(c, r);
+  } else if (r.toLowerCase().indexOf('@json:') === 0) {
+    v = __jsonPath(c, r.substring(6).trim());
+  } else if (r.indexOf('@css:') === 0) {
+    v = __cssText(c, r.substring(5).trim());
+  } else {
+    v = __cssText(c, r);
+  }
+  if (Array.isArray(v)) {
+    v = v.map(function (x) {
+      return x === null || x === undefined ? '' :
+        (typeof x === 'object' ? JSON.stringify(x) : String(x));
+    }).filter(function (x) { return x; }).join('\n');
+  } else if (v && typeof v === 'object') {
+    v = JSON.stringify(v);
+  } else {
+    v = v === null || v === undefined ? '' : String(v);
+  }
+  for (var i = 1; i + 1 < parts.length; i += 2) {
+    try {
+      var re = new RegExp(parts[i]);
+      var mm = v.match(re);
+      if (mm) {
+        var rep = parts[i + 1];
+        for (var g = 1; g < mm.length; g++) {
+          rep = rep.split('$' + g).join(mm[g] || '');
+        }
+        v = rep;
+      }
+    } catch (e) {}
+  }
+  return v;
+}
+var cookie = {
+  setCookie: function (u, c) { __sput('cookie:' + u, c); },
+  getCookie: function (u) { return __sget('cookie:' + u); },
+  getKey: function (u, k) {
+    var c = __sget('cookie:' + u);
+    var m = c.match(new RegExp(k + '=([^;]*)'));
+    return m ? m[1] : '';
+  },
+  deleteCookie: function (u) { delete __store['cookie:' + u]; },
+  removeCookie: function (u) { delete __store['cookie:' + u]; }
+};
+var cache = {
+  put: function (k, v) { __sput('cache:' + k, v); return v; },
+  get: function (k) { return __sget('cache:' + k); },
+  delete: function (k) { delete __store['cache:' + k]; },
+  putMemory: function (k, v) { __sput('cache:' + k, v); return v; },
+  getMemory: function (k) { return __sget('cache:' + k); },
+  deleteMemory: function (k) { delete __store['cache:' + k]; }
+};
+var java = {
+  ajax: __ajax,
+  ajaxAll: function (urls) {
+    var list = Array.isArray(urls) ? urls : [urls];
+    return list.map(function (u) { return __resp(__ajax(u)); });
+  },
+  post: function (url, body, headers) {
+    var h = {};
+    if (headers && typeof headers === 'object') h = headers;
+    else if (typeof headers === 'string') {
+      try { h = JSON.parse(headers); } catch (e) {}
+    }
+    return __request(url, 'POST', h, body || '');
+  },
+  connect: function (url, headers) {
+    var h = {};
+    if (headers && typeof headers === 'object') h = headers;
+    else if (typeof headers === 'string') {
+      try { h = JSON.parse(headers); } catch (e) {}
+    }
+    return __resp(__request(url, 'GET', h, ''));
+  },
+  getString: __getString,
+  getStringList: function (rule, content) {
+    var c = (content === undefined || content === null) ? result : content;
+    var r = String(rule || '').trim();
+    if (r.indexOf('$.') === 0 || r.indexOf('$[') === 0) {
+      var v = __jsonPath(c, r);
+      if (Array.isArray(v)) {
+        return v.map(function (x) {
+          return typeof x === 'object' ? JSON.stringify(x) : String(x);
+        });
+      }
+      return v === '' || v === null || v === undefined ? [] : [String(v)];
+    }
+    var one = __getString(rule, content);
+    return one ? one.split('\n') : [];
+  },
+  getElements: function (rule, content) {
+    var c = (content === undefined || content === null) ? result : content;
+    var r = String(rule || '').trim();
+    if (r.indexOf('$.') === 0 || r.indexOf('$[') === 0) {
+      var v = __jsonPath(c, r);
+      if (Array.isArray(v)) {
+        return v.map(function (x) {
+          return typeof x === 'object' ? JSON.stringify(x) : String(x);
+        });
+      }
+      return v === '' || v === null || v === undefined ? [] : [v];
+    }
+    if (typeof pdfa !== 'function') return [];
+    var segs = r.split('@').map(function (s) { return s.trim(); })
+      .filter(function (s) { return s; });
+    try {
+      var out = pdfa(String(c), segs.map(__legacyToCss).join('&&'));
+      var parsed = typeof out === 'string' ? JSON.parse(out) : out;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  },
+  getElement: function (rule, content) {
+    var list = java.getElements(rule, content);
+    return list.length ? list[0] : '';
+  },
+  setContent: function (content, url) {
+    result = content === null || content === undefined ? '' : content;
+    src = result;
+    if (url) baseUrl = String(url);
+    return java;
+  },
+  put: function (k, v) { __sput('java:' + k, v); return v; },
+  get: function (k) { return __sget('java:' + k); },
+  base64Encode: __b64enc,
+  base64EncodeToString: __b64enc,
+  base64Decode: __b64dec,
+  base64DecodeToString: __b64dec,
+  base64DecodeToByteArray: function (s) {
+    var bin = '';
+    try { bin = atob(String(s)); } catch (e) { return []; }
+    var out = [];
+    for (var i = 0; i < bin.length; i++) out.push(bin.charCodeAt(i));
+    return out;
+  },
+  md5Encode: __md5,
+  md5Encode16: function (s) { return __md5(s).substring(8, 24); },
+  hexEncodeToString: function (s) {
+    var str = unescape(encodeURIComponent(String(s)));
+    var out = '';
+    for (var i = 0; i < str.length; i++) {
+      var b = str.charCodeAt(i) & 255;
+      out += (b < 16 ? '0' : '') + b.toString(16);
+    }
+    return out;
+  },
+  hexDecodeToString: function (s) {
+    var hex = String(s).replace(/[^0-9a-fA-F]/g, '');
+    var bytes = '';
+    for (var i = 0; i + 1 < hex.length; i += 2) {
+      bytes += String.fromCharCode(parseInt(hex.substring(i, i + 2), 16));
+    }
+    try { return decodeURIComponent(escape(bytes)); }
+    catch (e) { return bytes; }
+  },
+  encodeURI: function (s) {
+    try { return encodeURIComponent(String(s)); } catch (e) { return String(s); }
+  },
+  decodeURI: function (s) {
+    try { return decodeURIComponent(String(s)); } catch (e) { return String(s); }
+  },
+  timeFormat: function (t, fmt) {
+    var d = new Date(Number(t) || t);
+    if (isNaN(d.getTime())) return '';
+    if (!fmt) return d.toISOString();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return String(fmt)
+      .replace(/yyyy/g, d.getFullYear())
+      .replace(/MM/g, p(d.getMonth() + 1))
+      .replace(/dd/g, p(d.getDate()))
+      .replace(/HH/g, p(d.getHours()))
+      .replace(/mm/g, p(d.getMinutes()))
+      .replace(/ss/g, p(d.getSeconds()));
+  },
+  timeFormatUTC: function (t, fmt) { return java.timeFormat(t, fmt); },
+  randomUUID: function () {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,
+      function (c) {
+        var r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+      });
+  },
+  toast: function () { return ''; },
+  longToast: function () { return ''; },
+  log: function () { return ''; },
+  sleep: function () { return ''; },
+  t2s: function (s) { return s; },
+  s2t: function (s) { return s; },
+  getWebViewUA: function () {
+    return 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 ' +
+      'Chrome/120.0 Mobile Safari/537.36';
+  },
+  androidId: function () { return 'hongmengshijie0001'; },
+  deviceID: function () { return 'hongmengshijie0001'; },
+  getCookie: function (tag) { return cookie.getCookie(tag); },
+  startBrowser: function () { return ''; },
+  startBrowserAwait: function () { return ''; },
+  showBrowser: function () { return ''; },
+  showReadingBrowser: function () { return ''; },
+  getVerificationCode: function () { return ''; },
+  refreshExplore: function () { return ''; },
+  upLoginData: function () { return ''; },
+  reLoginView: function () { return ''; },
+  reUiView: function () { return ''; }
+};
+var source = {
+  bookSourceUrl: __SOURCE_URL__,
+  bookSourceName: __SOURCE_NAME__,
+  key: __SOURCE_URL__,
+  get: function (k) { return __sget('source:' + k); },
+  put: function (k, v) { __sput('source:' + k, v); return v; },
+  getVariable: function () { return __sget('__sourceVariable'); },
+  setVariable: function (v) { __sput('__sourceVariable', v); },
+  getKey: function () { return __SOURCE_URL__; },
+  getBookSourceUrl: function () { return __SOURCE_URL__; },
+  getLoginInfo: function () { return __sget('loginInfo'); },
+  putLoginInfo: function (v) { __sput('loginInfo', v); },
+  getLoginInfoMap: function () {
+    try { return JSON.parse(__sget('loginInfo') || '{}'); }
+    catch (e) { return {}; }
+  },
+  putLoginHeader: function (v) { __sput('loginHeader', v); },
+  getLoginHeader: function () { return __sget('loginHeader'); },
+  getLoginHeaderMap: function () {
+    try { return JSON.parse(__sget('loginHeader') || '{}'); }
+    catch (e) { return {}; }
+  },
+  removeLoginHeader: function () { delete __store['loginHeader']; },
+  removeLoginInfo: function () { delete __store['loginInfo']; }
+};
+var book = {
+  name: '', author: '', bookUrl: baseUrl,
+  getVariable: function (k) { return __sget('book:' + k); },
+  putVariable: function (k, v) { __sput('book:' + k, v); }
+};
+var chapter = {
+  title: '', url: baseUrl,
+  getVariable: function (k) { return __sget('chapter:' + k); },
+  putVariable: function (k, v) { __sput('chapter:' + k, v); }
+};
+var src = result;
+var title = '';
+''';
+
+/// 按源隔离的 JS 变量仓（source.put/java.put/cache.put 跨求值
+/// 保留，会话级不落盘）。
+final Map<String, Map<String, String>> _legadoJsStores = {};
+
 Future<String> legadoEvalJs(
   String rule, {
   required String result,
@@ -353,49 +820,121 @@ Future<String> legadoEvalJs(
   String key = '',
   int page = 1,
   String jsLib = '',
+  String sourceKey = '',
+  String sourceName = '',
 }) async {
   final code = _stripJsPrefix(rule);
+  final storeKey = sourceKey.isEmpty ? baseUrl : sourceKey;
+  final store = _legadoJsStores.putIfAbsent(storeKey, () => {});
+  final prelude = _legadoJsPrelude
+      .replaceAll('__STORE_JSON__', jsonEncode(store))
+      .replaceAll('__SOURCE_URL__', jsonEncode(baseUrl))
+      .replaceAll('__SOURCE_NAME__', jsonEncode(sourceName));
   final script = StringBuffer()
     ..writeln('var result = ${jsonEncode(result)};')
     ..writeln('var baseUrl = ${jsonEncode(baseUrl)};')
     ..writeln('var key = ${jsonEncode(key)};')
     ..writeln('var page = $page;')
-    ..writeln(
-      'var __vars = {};'
-      'var java = {'
-      'ajax: function(u){ try { return fetch(u); } catch(e) { return ""; } },'
-      'put: function(k, v){ __vars[k] = v; return v; },'
-      'get: function(k){ return __vars[k] === undefined ? "" : __vars[k]; },'
-      'base64Encode: function(s){ try { return btoa(unescape(encodeURIComponent(s))); } catch(e) { return ""; } },'
-      'base64Decode: function(s){ try { return decodeURIComponent(escape(atob(s))); } catch(e) { return ""; } },'
-      'md5Encode: function(s){ return s; },'
-      'timeFormat: function(t){ return new Date(t).toISOString(); }'
-      '};',
-    )
-    ..writeln(
-      'var source = {bookSourceUrl: ${jsonEncode(baseUrl)}, '
-      'getVariable: function(){ return __vars.__sourceVariable || ""; }, '
-      'setVariable: function(v){ __vars.__sourceVariable = v; }};'
-      'var book = {}; var chapter = {};',
-    )
-    ..writeln(
-      'var __cookies = {};'
-      'var cookie = {'
-      'setCookie: function(u, c){ __cookies[u] = c; },'
-      'getCookie: function(u){ return __cookies[u] || ""; },'
-      'getKey: function(u, k){ var c = __cookies[u] || ""; '
-      'var m = c.match(new RegExp(k + "=([^;]*)")); return m ? m[1] : ""; },'
-      'deleteCookie: function(u){ delete __cookies[u]; }};',
-    );
+    ..writeln(prelude);
   if (jsLib.trim().isNotEmpty) script.writeln(jsLib);
-  script.writeln(code);
+  script.writeln(
+    'var __r = null; var __err = null;'
+    'try { __r = eval(${jsonEncode(code)}); }'
+    ' catch (e) { __err = String((e && e.message) || e); }'
+    'var __out;'
+    'try { __out = JSON.stringify({'
+    'r: __r === undefined ? null : __r, s: __store, e: __err}); }'
+    ' catch (e2) { __out = JSON.stringify({'
+    'r: String(__r), s: __store, e: __err}); }'
+    '__out;',
+  );
   final value = await JsBridge.evalRaw(script.toString());
+  if (value is String) {
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is Map && decoded.containsKey('s')) {
+        final saved = decoded['s'];
+        if (saved is Map) {
+          store
+            ..clear()
+            ..addAll({
+              for (final entry in saved.entries)
+                '${entry.key}': '${entry.value}',
+            });
+        }
+        final error = decoded['e'];
+        if (error != null && '$error'.isNotEmpty) {
+          throw StateError('JS 执行失败：$error');
+        }
+        return _jsString(decoded['r']);
+      }
+    } on StateError {
+      rethrow;
+    } catch (_) {}
+  }
   return _jsString(value);
 }
 
 List<String> _splitAlternatives(String rule) {
-  if (_isJsRule(rule)) return [rule];
+  // 含 @js:/<js> 链段的规则里 || 是 JS 逻辑或，不是备选分隔，
+  // 拆了 JS 代码就碎了（class.x@text\n@js:a||b 形整类）。
+  if (_isJsRule(rule) ||
+      rule.toLowerCase().contains('@js:') ||
+      rule.contains('<js>')) {
+    return [rule];
+  }
   return rule.split('||');
+}
+
+/// 规则链段（阅读 SourceRule 口径）：一条字段规则可由普通段与
+/// JS 段串联，`class.x@text\n@js:java.t2s(result)`、
+/// `.content@text<js>...</js>` 前段结果喂后段 result。
+/// 旧引擎整条当 CSS 链，链尾 JS 段成垃圾选择器整字段取空。
+List<({bool isJs, String text})> legadoSplitRuleSegments(String rule) {
+  final segments = <({bool isJs, String text})>[];
+  var rest = rule;
+  while (rest.isNotEmpty) {
+    final lower = rest.toLowerCase();
+    final jsAt = lower.indexOf('@js:');
+    final tagAt = lower.indexOf('<js>');
+    int cut;
+    bool isTag;
+    if (jsAt < 0 && tagAt < 0) {
+      final text = rest.trim();
+      if (text.isNotEmpty) segments.add((isJs: false, text: text));
+      break;
+    } else if (tagAt >= 0 && (jsAt < 0 || tagAt < jsAt)) {
+      cut = tagAt;
+      isTag = true;
+    } else {
+      cut = jsAt;
+      isTag = false;
+    }
+    final before = rest.substring(0, cut).trim();
+    if (before.isNotEmpty) segments.add((isJs: false, text: before));
+    if (isTag) {
+      final end = lower.indexOf('</js>', cut);
+      if (end < 0) {
+        segments.add((isJs: true, text: rest.substring(cut + 4).trim()));
+        break;
+      }
+      segments.add(
+        (isJs: true, text: rest.substring(cut + 4, end).trim()),
+      );
+      rest = rest.substring(end + 5);
+    } else {
+      // @js: 段吃到下一个 <js> 或结尾（段内再出现 @js: 是下一段）。
+      final after = rest.substring(cut + 4);
+      final nextTag = after.toLowerCase().indexOf('<js>');
+      final nextJs = after.toLowerCase().indexOf('@js:');
+      var end = after.length;
+      if (nextTag >= 0 && nextTag < end) end = nextTag;
+      if (nextJs >= 0 && nextJs < end) end = nextJs;
+      segments.add((isJs: true, text: after.substring(0, end).trim()));
+      rest = after.substring(end);
+    }
+  }
+  return segments.where((s) => s.text.isNotEmpty).toList();
 }
 
 String _applyRegexParts(String value, List<String> parts) {
@@ -879,7 +1418,7 @@ dynamic _jsonPathWalk(dynamic data, List<String> segments) {
   var current = <dynamic>[data];
   for (final segment in segments) {
     final next = <dynamic>[];
-    final bracket = RegExp(r'^([^\[]*)\[(\d+|\*)\]$').firstMatch(segment);
+    final bracket = RegExp(r'^([^\[]*)\[(-?\d+|\*)\]$').firstMatch(segment);
     String key = segment;
     String? indexPart;
     if (bracket != null) {
@@ -900,7 +1439,8 @@ dynamic _jsonPathWalk(dynamic data, List<String> segments) {
           if (indexPart == '*') {
             next.addAll(value);
           } else {
-            final index = int.tryParse(indexPart) ?? -1;
+            var index = int.tryParse(indexPart) ?? -1;
+            if (index < 0) index += value.length;
             if (index >= 0 && index < value.length) next.add(value[index]);
           }
         }
@@ -963,6 +1503,13 @@ String _jsonValueToString(dynamic value) {
 
 dynamic legadoJsonSubValue(dynamic item, String rule) {
   var path = rule.trim();
+  if (path.toLowerCase().startsWith('@json:')) {
+    path = path.substring(6).trim();
+  }
+  if (path == r'$') return item;
+  if (path.startsWith(r'$..') || path.contains('[')) {
+    return legadoEvalJson(item, path.startsWith(r'$') ? path : '\$.$path');
+  }
   if (path.startsWith(r'$.')) path = path.substring(2);
   if (path.isEmpty) return item;
   dynamic current = item;
@@ -970,7 +1517,8 @@ dynamic legadoJsonSubValue(dynamic item, String rule) {
     if (current is Map && current.containsKey(segment)) {
       current = current[segment];
     } else if (current is List) {
-      final index = int.tryParse(segment) ?? -1;
+      var index = int.tryParse(segment) ?? -1;
+      if (index < 0) index += current.length;
       if (index >= 0 && index < current.length) {
         current = current[index];
       } else {
@@ -1066,6 +1614,8 @@ class LegadoContentClient
           result: '',
           baseUrl: source.url,
           jsLib: source.jsLib,
+          sourceKey: _sourceKey,
+          sourceName: source.name,
         );
         final decoded = jsonDecode(value);
         if (decoded is Map) {
@@ -1256,33 +1806,172 @@ class LegadoContentClient
     }
   }
 
-  /// 字段规则里的 {{js}} 模板：整条或嵌在文本里都按 JS 表达式
-  /// 求值（result/key/page/baseUrl 在作用域内）。
-  Future<String> _evalTemplate(
-    String candidate,
+  String get _sourceKey => '$siteId|${source.url}';
+
+  Future<String> _evalJsRule(
+    String code,
     String result,
     String pageUrl, {
     String key = '',
     int page = 1,
+  }) {
+    return legadoEvalJs(
+      '@js:$code',
+      result: result,
+      baseUrl: pageUrl,
+      key: key,
+      page: page,
+      jsLib: source.jsLib,
+      sourceKey: _sourceKey,
+      sourceName: source.name,
+    );
+  }
+
+  /// 模板替换（阅读口径）：`{{@@规则}}` 按规则取当前内容、
+  /// `{{$.字段}}` 按 JSONPath 取、`{{key}}`/`{{page}}` 填参、
+  /// 其余按 JS 表达式求值。JS 段代码里只替换 @@ 与 $. 形
+  /// （`var s="{{$.status}}"` 常见），{{page}} 留给地址填充，
+  /// 不能在发现 JS 里烘焙成第一页。
+  Future<String> _substituteTemplates(
+    String text,
+    _LegadoDoc doc,
+    String pageUrl, {
+    String key = '',
+    int page = 1,
+    bool jsCode = false,
   }) async {
-    var text = candidate;
-    for (final match in RegExp(r'\{\{([^{}]+)\}\}').allMatches(candidate)) {
+    var out = text;
+    for (final match in RegExp(r'\{\{([^{}]+)\}\}').allMatches(text)) {
       final expr = match.group(1)!.trim();
-      if (expr == 'key' || expr == 'page' || expr == 'page-1') continue;
-      final value = await legadoEvalJs(
-        '@js:$expr',
-        result: result,
-        baseUrl: pageUrl,
+      String? value;
+      if (expr.startsWith('@@')) {
+        value = await _evalFieldSegment(
+          expr.substring(2).trim(),
+          doc,
+          pageUrl,
+          key: key,
+          page: page,
+        );
+      } else if (expr.startsWith(r'$.') ||
+          expr.startsWith(r'$[') ||
+          expr.startsWith(r'$..')) {
+        value = doc.isJson
+            ? _jsonValueToString(legadoEvalJson(doc.json, expr))
+            : '';
+      } else if (!jsCode && expr == 'key') {
+        value = key;
+      } else if (!jsCode && expr == 'page') {
+        value = '$page';
+      } else if (!jsCode && expr == 'page-1') {
+        value = '${page - 1}';
+      } else if (!jsCode) {
+        value = await _evalJsRule(
+          expr,
+          doc.raw,
+          pageUrl,
+          key: key,
+          page: page,
+        );
+      }
+      if (value != null) out = out.replaceFirst(match.group(0)!, value);
+    }
+    return out;
+  }
+
+  /// 单段普通规则求值（CSS/XPath/JSONPath/正则/模板文本）。
+  Future<String> _evalFieldSegment(
+    String candidate,
+    _LegadoDoc doc,
+    String pageUrl, {
+    String key = '',
+    int page = 1,
+  }) async {
+    final rule = candidate.trim();
+    if (rule.isEmpty) return '';
+    if (_isRegexRule(rule)) {
+      final nodes = _regexNodes(doc.raw, rule);
+      if (nodes.isNotEmpty) return nodes.first['1'] ?? nodes.first['0'] ?? '';
+      return '';
+    }
+    // 模板文本段：{{@@..}}/{{$. ..}}/嵌在地址里的 {{..}}，
+    // 整段不是选择器，先替换模板（旧实现只在 CSS 取空后兜底，
+    // {{@@class.x@text}} 这类段被当选择器链取空）。
+    if (rule.contains('{{') &&
+        !rule.startsWith(r'$.') &&
+        !_isXPathRule(rule)) {
+      final value = await _substituteTemplates(
+        rule,
+        doc,
+        pageUrl,
         key: key,
         page: page,
-        jsLib: source.jsLib,
       );
-      text = text.replaceFirst(match.group(0)!, value);
+      return value == rule ? '' : value;
     }
-    return text
-        .replaceAll('{{key}}', key)
-        .replaceAll('{{page}}', '$page')
-        .replaceAll('{{page-1}}', '${page - 1}');
+    if (_isXPathRule(rule) && !doc.isJson) {
+      final value = legadoEvalXPathText(doc.document!, rule);
+      return _applyRegexParts(value, _splitRegexParts(rule));
+    }
+    if (doc.isJson) {
+      final values = [
+        for (final segment in _splitJoinSegments(rule))
+          _applyRegexParts(
+            _jsonValueToString(
+              segment.trim().startsWith(r'$') ||
+                      segment.trim().toLowerCase().startsWith('@json:')
+                  ? legadoEvalJson(doc.json, segment)
+                  : legadoJsonSubValue(doc.json, segment),
+            ),
+            _splitRegexParts(segment),
+          ),
+      ].where((v) => v.isNotEmpty).toList();
+      return values.join('\n');
+    }
+    return legadoEvalCssText(doc.document!, rule);
+  }
+
+  /// 规则链流水线：普通段与 JS 段串联，前段结果作后段内容
+  /// （阅读 SourceRule 列表口径）。
+  Future<String> _evalRulePipeline(
+    String candidate,
+    _LegadoDoc doc,
+    String pageUrl, {
+    String key = '',
+    int page = 1,
+  }) async {
+    final segments = legadoSplitRuleSegments(candidate);
+    if (segments.isEmpty) return '';
+    var currentDoc = doc;
+    var currentText = doc.raw;
+    for (final segment in segments) {
+      if (segment.isJs) {
+        final code = await _substituteTemplates(
+          segment.text,
+          currentDoc,
+          pageUrl,
+          key: key,
+          page: page,
+          jsCode: true,
+        );
+        currentText = await _evalJsRule(
+          code,
+          currentText,
+          pageUrl,
+          key: key,
+          page: page,
+        );
+      } else {
+        currentText = await _evalFieldSegment(
+          segment.text,
+          currentDoc,
+          pageUrl,
+          key: key,
+          page: page,
+        );
+      }
+      currentDoc = _docOf(currentText);
+    }
+    return currentText;
   }
 
   Future<String> _evalField(
@@ -1296,49 +1985,13 @@ class LegadoContentClient
     for (final alternative in _splitAlternatives(rule)) {
       final candidate = alternative.trim();
       if (candidate.isEmpty) continue;
-      String value = '';
-      if (_isJsRule(candidate)) {
-        value = await legadoEvalJs(
-          candidate,
-          result: doc.raw,
-          baseUrl: pageUrl,
-          key: key,
-          page: page,
-          jsLib: source.jsLib,
-        );
-        if (value.isNotEmpty) return value;
-        continue;
-      }
-      if (_isRegexRule(candidate)) {
-        final nodes = _regexNodes(doc.raw, candidate);
-        if (nodes.isNotEmpty) {
-          value = nodes.first['1'] ?? nodes.first['0'] ?? '';
-        }
-      } else if (_isXPathRule(candidate) && !doc.isJson) {
-        value = legadoEvalXPathText(doc.document!, candidate);
-        value = _applyRegexParts(value, _splitRegexParts(candidate));
-      } else if (doc.isJson) {
-        final values = [
-          for (final segment in _splitJoinSegments(candidate))
-            _applyRegexParts(
-              _jsonValueToString(legadoEvalJson(doc.json, segment)),
-              _splitRegexParts(segment),
-            ),
-        ].where((v) => v.isNotEmpty).toList();
-        value = values.join('\n');
-      } else {
-        value = legadoEvalCssText(doc.document!, candidate);
-      }
-      if (value.isEmpty && candidate.contains('{{')) {
-        value = await _evalTemplate(
-          candidate,
-          doc.raw,
-          pageUrl,
-          key: key,
-          page: page,
-        );
-        if (value == candidate) value = '';
-      }
+      final value = await _evalRulePipeline(
+        candidate,
+        doc,
+        pageUrl,
+        key: key,
+        page: page,
+      );
       if (value.isNotEmpty) return value;
     }
     return '';
@@ -1355,14 +2008,56 @@ class LegadoContentClient
     for (final alternative in _splitAlternatives(rule)) {
       final candidate = alternative.trim();
       if (candidate.isEmpty) continue;
-      if (_isJsRule(candidate)) {
-        final value = await legadoEvalJs(
-          candidate,
-          result: doc.raw,
-          baseUrl: pageUrl,
+      final segments = legadoSplitRuleSegments(candidate);
+      // 多段链：前段先流水线成文本，末段在文本上取列表
+      // （如 class.x@html<js>解析出数组</js>）。
+      var currentDoc = doc;
+      if (segments.length > 1) {
+        final head = segments.sublist(0, segments.length - 1);
+        var text = doc.raw;
+        for (final segment in head) {
+          text = segment.isJs
+              ? await _evalJsRule(
+                  await _substituteTemplates(
+                    segment.text,
+                    currentDoc,
+                    pageUrl,
+                    key: key,
+                    page: page,
+                    jsCode: true,
+                  ),
+                  text,
+                  pageUrl,
+                  key: key,
+                  page: page,
+                )
+              : await _evalFieldSegment(
+                  segment.text,
+                  currentDoc,
+                  pageUrl,
+                  key: key,
+                  page: page,
+                );
+          currentDoc = _docOf(text);
+        }
+      }
+      final last = segments.isEmpty
+          ? (isJs: false, text: candidate)
+          : segments.last;
+      if (last.isJs) {
+        final value = await _evalJsRule(
+          await _substituteTemplates(
+            last.text,
+            currentDoc,
+            pageUrl,
+            key: key,
+            page: page,
+            jsCode: true,
+          ),
+          currentDoc.raw,
+          pageUrl,
           key: key,
           page: page,
-          jsLib: source.jsLib,
         );
         if (value.isEmpty) continue;
         try {
@@ -1372,23 +2067,28 @@ class LegadoContentClient
         } catch (_) {}
         return [value];
       }
-      if (_isRegexRule(candidate)) {
-        final nodes = _regexNodes(doc.raw, candidate);
+      final ruleText = last.text;
+      if (_isRegexRule(ruleText)) {
+        final nodes = _regexNodes(currentDoc.raw, ruleText);
         if (nodes.isNotEmpty) return nodes;
         continue;
       }
-      if (_isXPathRule(candidate) && !doc.isJson) {
-        final nodes = legadoEvalXPathList(doc.document!, candidate);
+      if (_isXPathRule(ruleText) && !currentDoc.isJson) {
+        final nodes = legadoEvalXPathList(currentDoc.document!, ruleText);
         if (nodes.isNotEmpty) return nodes;
         continue;
       }
-      if (doc.isJson) {
-        final found = legadoEvalJson(doc.json, candidate);
+      if (currentDoc.isJson) {
+        final found =
+            ruleText.trim().startsWith(r'$') ||
+                ruleText.trim().toLowerCase().startsWith('@json:')
+            ? legadoEvalJson(currentDoc.json, ruleText)
+            : legadoJsonSubValue(currentDoc.json, ruleText);
         if (found is List && found.isNotEmpty) return found;
         if (found != null) return [found];
         continue;
       }
-      final nodes = legadoEvalCssList(doc.document!, candidate);
+      final nodes = legadoEvalCssList(currentDoc.document!, ruleText);
       if (nodes.isNotEmpty) return nodes;
     }
     return const [];
@@ -1404,52 +2104,155 @@ class LegadoContentClient
     return _LegadoDoc.html(body);
   }
 
+  /// 列表节点上的字段规则。节点形态照阅读 AnalyzeRule：
+  /// 内容是 JSON 字符串时 isJSON 为真，`$.name` 先解析再取
+  /// （书旗等 APP 接口源 bookList JS 返回 JSON.stringify
+  /// 字符串数组，旧实现把整串 JSON 当标题/封面，截图即此）。
   Future<String> _fieldOnNode(String rule, dynamic node, String pageUrl) async {
     if (rule.trim().isEmpty) return '';
+    // JSON 字符串节点先解析成对象节点。
+    var effective = node;
+    if (effective is String) {
+      final trimmed = effective.trimLeft();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          effective = jsonDecode(effective);
+        } catch (_) {}
+      }
+    }
     for (final alternative in _splitAlternatives(rule)) {
       final candidate = alternative.trim();
       if (candidate.isEmpty) continue;
-      if (_isJsRule(candidate)) {
-        final result = node is dom.Element
-            ? node.outerHtml
-            : (node is Map ? jsonEncode(node) : '$node');
-        final value = await legadoEvalJs(
-          candidate,
-          result: result,
-          baseUrl: pageUrl,
-          jsLib: source.jsLib,
+      final segments = legadoSplitRuleSegments(candidate);
+      if (segments.isEmpty) continue;
+      // 首段在节点上求值，其余段流水线。
+      String value;
+      final first = segments.first;
+      if (first.isJs) {
+        final result = effective is dom.Element
+            ? effective.outerHtml
+            : (effective is Map || effective is List
+                  ? jsonEncode(effective)
+                  : '$effective');
+        value = await _evalJsRule(first.text, result, pageUrl);
+      } else if (effective is dom.Element) {
+        value = await _evalFieldSegment(
+          first.text,
+          _LegadoDoc.html(effective.outerHtml),
+          pageUrl,
         );
-        if (value.isNotEmpty) return value;
-        continue;
-      }
-      String value = '';
-      if (node is dom.Element) {
-        value = _isXPathRule(candidate)
-            ? legadoEvalXPathText(node, candidate)
-            : legadoEvalCssText(node, candidate);
-      } else if (node is Map) {
-        // 正则模式列表节点的字段规则是 $1/$2 引用形。
-        if (candidate.contains(RegExp(r'\$\d'))) {
-          value = candidate.replaceAllMapped(
-            RegExp(r'\$(\d+)'),
-            (match) => '${node[match.group(1)] ?? ''}',
-          );
-          value = _applyRegexParts(value, _splitRegexParts(candidate));
-        } else {
-          value = _jsonValueToString(legadoJsonSubValue(node, candidate));
-          value = _applyRegexParts(value, _splitRegexParts(candidate));
+        // 元素节点上 CSS 链以元素本身为根（旧口径），整页解析
+        // 会把同名兄弟也选进来；上面整页口径只作模板段兜底，
+        // 普通段改回元素根求值。
+        if (!first.text.contains('{{')) {
+          value = _isXPathRule(first.text)
+              ? _applyRegexParts(
+                  legadoEvalXPathText(effective, first.text),
+                  _splitRegexParts(first.text),
+                )
+              : legadoEvalCssText(effective, first.text);
         }
+      } else if (effective is Map || effective is List) {
+        final segment = first.text;
+        if (segment.contains('{{')) {
+          value = await _substituteTemplates(
+            segment,
+            _LegadoDoc.json(effective),
+            pageUrl,
+          );
+        } else if (effective is Map &&
+            segment.contains(RegExp(r'\$\d')) &&
+            !segment.trim().startsWith(r'$.')) {
+          // 正则模式列表节点的字段规则是 $1/$2 引用形。
+          value = segment.replaceAllMapped(
+            RegExp(r'\$(\d+)'),
+            (match) => '${effective[match.group(1)] ?? ''}',
+          );
+          value = _applyRegexParts(value, _splitRegexParts(segment));
+        } else {
+          value = _jsonValueToString(
+            legadoJsonSubValue(effective, segment),
+          );
+          value = _applyRegexParts(value, _splitRegexParts(segment));
+        }
+      } else if (effective is String && effective.contains('<')) {
+        // HTML 片段字符串节点：按元素根求值。
+        final fragment = html_parser.parseFragment(effective);
+        value = first.text.contains('{{')
+            ? await _substituteTemplates(
+                first.text,
+                _LegadoDoc.html(effective),
+                pageUrl,
+              )
+            : legadoEvalCssText(fragment, first.text);
       } else {
-        value = '$node';
+        // 纯文本/数字节点：只有 $（整节点）与模板能取，
+        // 其余规则取空，不再把整串当字段值上屏。
+        final segment = first.text.trim();
+        if (segment == r'$' || segment.toLowerCase() == r'@json:$') {
+          value = '$effective';
+        } else if (segment.contains('{{')) {
+          value = await _substituteTemplates(
+            segment,
+            _docOf('$effective'),
+            pageUrl,
+          );
+        } else {
+          value = '';
+        }
+      }
+      for (final segment in segments.skip(1)) {
+        final doc = _docOf(value);
+        value = segment.isJs
+            ? await _evalJsRule(
+                await _substituteTemplates(
+                  segment.text,
+                  doc,
+                  pageUrl,
+                  jsCode: true,
+                ),
+                value,
+                pageUrl,
+              )
+            : await _evalFieldSegment(segment.text, doc, pageUrl);
       }
       if (value.isNotEmpty) return value;
     }
     return '';
   }
 
+  /// 发现条目解析：exploreUrl 是 @js: 时先求值拿分类表
+  /// （阅读发现页同口径，42/102 内置源是此形；旧实现只画
+  /// 一个「全部」，点进去恒第一分类，其余分类永远选不到）。
+  /// 求值结果缓存，失败回退静态条目不整站打不开。
+  Future<List<({String id, String title, String url})>>?
+  _resolvedEntriesFuture;
+
+  Future<List<({String id, String title, String url})>>
+  _resolvedEntries() {
+    final entries = _entries;
+    if (entries.length != 1 || !_isJsRule(entries.first.url)) {
+      return Future.value(entries);
+    }
+    return _resolvedEntriesFuture ??= () async {
+      try {
+        final evaluated = await _evalJsRule(
+          _stripJsPrefix(entries.first.url),
+          '',
+          source.url,
+        );
+        final parsed = parseLegadoExploreEntries(evaluated)
+            .where((e) => !_isJsRule(e.url))
+            .toList();
+        if (parsed.isNotEmpty) return parsed;
+      } catch (_) {}
+      return entries;
+    }();
+  }
+
   @override
   Future<List<DramaSiteCategory>> categories() async {
-    final entries = _entries;
+    final entries = await _resolvedEntries();
     if (entries.isEmpty) {
       return [
         searchOnly
@@ -1464,7 +2267,7 @@ class LegadoContentClient
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final entries = _entries;
+    final entries = await _resolvedEntries();
     if (entries.isEmpty) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
     }
@@ -1500,6 +2303,8 @@ class LegadoContentClient
         baseUrl: source.url,
         page: page,
         jsLib: source.jsLib,
+        sourceKey: _sourceKey,
+        sourceName: source.name,
       );
       // JS 发现规则常返回分类表（JSON 数组或「名::地址&&…」），
       // 不是单个网址：同口径解析后按当前分类选条，再填页码；
@@ -1565,6 +2370,8 @@ class LegadoContentClient
         key: query,
         page: 1,
         jsLib: source.jsLib,
+        sourceKey: _sourceKey,
+        sourceName: source.name,
       );
     }
     // URL 选项：method/body/headers/charset 全认（旧实现只拆
@@ -1640,7 +2447,17 @@ class LegadoContentClient
   @override
   Future<DramaSiteDetail> detail(String seriesId) async {
     final bookBody = await _fetch(seriesId);
-    final bookDoc = _docOf(bookBody);
+    var bookDoc = _docOf(bookBody);
+    // ruleBookInfo.init（24/102 内置源）：先跑 init 拿详情数据
+    // （APP 接口源靠它现算签名请求回 JSON），字段规则再在
+    // init 结果上取；旧实现整条忽略，标题/封面/目录地址全错。
+    final initRule = source.ruleBookInfo['init'] ?? '';
+    if (initRule.trim().isNotEmpty) {
+      try {
+        final initValue = await _evalField(initRule, bookDoc, seriesId);
+        if (initValue.trim().isNotEmpty) bookDoc = _docOf(initValue);
+      } catch (_) {}
+    }
     var title = await _evalField(
       source.ruleBookInfo['name'] ?? '',
       bookDoc,
