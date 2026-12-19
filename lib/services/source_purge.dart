@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'builtin_site_modules.dart';
 import 'fxp/plugin_market_store.dart';
 import 'public_folder.dart';
 import 'source_detect.dart';
@@ -367,6 +368,8 @@ Future<DetectCleanupResult> cleanupConfirmedDeadOutcomes(
     if (!seen.add(outcome.siteId)) continue;
     final entry = find(outcome.siteId, outcome.name);
     if (entry == null || entry.kind == SourceKind.cloudDrive) continue;
+    // 壳核心短剧常驻站（番茄/红果/镜像）检测判死也不删。
+    if (BuiltinSiteModules.isResidentCoreSite(entry.id)) continue;
     if (marketOnly && !isMarketPluginEntry(entry)) continue;
     targets.add(entry);
     reasonOf[entry.id] = outcome.failReason.isEmpty

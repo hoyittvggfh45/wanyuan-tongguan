@@ -84,7 +84,17 @@ List<DramaSite> get dramaSites {
 List<DramaSite> _buildModuleSites() {
   if (!BuiltinSiteModules.isLoaded) return _fallbackDramaSites;
   final out = <DramaSite>[];
-  for (final module in BuiltinSiteModules.all) {
+  // 壳核心短剧（番茄/红果/镜像）恒排站表最前：模块表是扫盘
+  // 顺序，番茄埋在几十站中间用户找不到（2026-12-19 报核心
+  // 短剧不见）；随包快照里有、已装表里缺时按快照补行，入口
+  // 不因模块文件缺失消失。
+  final modules = <BuiltinSiteModule>[
+    for (final id in BuiltinSiteModules.residentCoreSiteIds)
+      ?(BuiltinSiteModules.byId(id) ?? BuiltinSiteModules.bundledById(id)),
+    for (final module in BuiltinSiteModules.all)
+      if (!BuiltinSiteModules.isResidentCoreSite(module.id)) module,
+  ];
+  for (final module in modules) {
     if (BuiltinSiteModules.isUninstalled(module.id)) continue;
     // 空壳模式（默认）：随包内置站只留番茄/红果，其余摘除
     // 不显示；市场/外部装的模块不是内置站，照常显示。

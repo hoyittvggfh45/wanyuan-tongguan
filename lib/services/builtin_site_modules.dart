@@ -156,6 +156,20 @@ class BuiltinSiteModules {
   /// 用户报「卸载的站点下次启动又回来了」定根）。
   static const uninstalledKey = 'builtin_site_modules_uninstalled';
 
+  /// 壳核心短剧常驻站（与 BuiltinCoreMode.keepSiteIds 同一份名单）：
+  /// 番茄短剧/红果/红果镜像是壳自带核心入口，不可卸载、不可被
+  /// 源检测判死删除、墓碑残留启动自愈重铺（2026-12-19 用户报
+  /// 「我的壳核心短剧去哪里了」：短剧区模块可卸载口径把番茄摘掉
+  /// 后站表里再也找不回来）。其余短剧模块照常可装卸。
+  static const residentCoreSiteIds = <String>{
+    'original',
+    'hongguo',
+    'hgtvmirror',
+  };
+
+  static bool isResidentCoreSite(String id) =>
+      residentCoreSiteIds.contains(id);
+
   /// 上次见过的随包模块 id 集（JSON 列表）：与本次随包清单 diff，
   /// 新出现的 id 才是「升级新增站」，自动播种；不在新集里又没
   /// 文件的，是用户卸掉的，不许铺回来。
@@ -219,6 +233,7 @@ class BuiltinSiteModules {
   /// 已卸载 = 随包快照里有、且（记了墓碑或磁盘上没有）。
   /// 墓碑优先：残留文件还没清掉时也算已卸载，不许先露脸。
   static bool isUninstalled(String id) =>
+      !isResidentCoreSite(id) &&
       _bundled.containsKey(id) &&
       (_uninstalled.contains(id) || !_byId.containsKey(id));
 
@@ -319,7 +334,10 @@ class BuiltinSiteModules {
       if (firstRun) {
         await sitesDir.create(recursive: true);
         for (final module in _bundled.values) {
-          if (_uninstalled.contains(module.id)) continue;
+          if (_uninstalled.contains(module.id) &&
+              !isResidentCoreSite(module.id)) {
+            continue;
+          }
           await _writeModuleFile(module);
         }
       } else {
@@ -327,13 +345,24 @@ class BuiltinSiteModules {
         // 墓碑、盘上没文件）；墓碑站的残留模块文件防御性删掉。
         for (final module in _bundled.values) {
           final file = await _moduleFile(module.id);
-          if (_uninstalled.contains(module.id)) {
+          if (_uninstalled.contains(module.id) &&
+              !isResidentCoreSite(module.id)) {
             if (await file.exists()) await file.delete();
             continue;
           }
-          if (!knownIds.contains(module.id) && !await file.exists()) {
+          // 核心常驻站文件缺失（被删/墓碑残留）启动自愈重铺，
+          // 不等升级新增 diff——known 集里有它就永远补不回来。
+          if ((isResidentCoreSite(module.id) ||
+                  !knownIds.contains(module.id)) &&
+              !await file.exists()) {
             await _writeModuleFile(module);
           }
+        }
+        // 核心常驻站墓碑清账：旧版本卸掉留下的墓碑不再生效。
+        final residentTombstones = _uninstalled.length;
+        _uninstalled.removeAll(residentCoreSiteIds);
+        if (_uninstalled.length != residentTombstones) {
+          await _persistUninstalledTombstones();
         }
       }
       await _persistKnownBundledIds();
@@ -411,7 +440,11 @@ class BuiltinSiteModules {
     _byId
       ..clear()
       ..addEntries(
-        _bundled.entries.where((entry) => !_uninstalled.contains(entry.key)),
+        _bundled.entries.where(
+          (entry) =>
+              isResidentCoreSite(entry.key) ||
+              !_uninstalled.contains(entry.key),
+        ),
       );
     _loaded = true;
   }
@@ -452,7 +485,8 @@ class BuiltinSiteModules {
         final modules = _parseModules(text);
         for (final module in modules.values) {
           // 墓碑站的残留文件不进表（load 已先删一遍，这里兜底）。
-          if (_uninstalled.contains(module.id) &&
+          if (!isResidentCoreSite(module.id) &&
+              _uninstalled.contains(module.id) &&
               _bundled.containsKey(module.id)) {
             continue;
           }
@@ -465,6 +499,12 @@ class BuiltinSiteModules {
           error: error,
         );
       }
+    }
+    // 核心常驻站盘上文件缺失/损坏时按随包快照进表，入口不消失；
+    // 文件重铺在 load 播种段做，这里只保本次运行站表完整。
+    for (final id in residentCoreSiteIds) {
+      final bundled = _bundled[id];
+      if (bundled != null) next.putIfAbsent(id, () => bundled);
     }
     _byId
       ..clear()
@@ -599,6 +639,8 @@ class BuiltinSiteModules {
   /// 模块已不在表里（文件早没了）时墓碑照记——平行登记行清理与
   /// 后续播种判断都靠它。
   static Future<void> uninstall(String id) async {
+    // 壳核心短剧常驻：不可卸载（长按删/检测判死都摘不掉）。
+    if (isResidentCoreSite(id)) return;
     // 影视区固定内置：不可卸载。
     if ((_byId[id] ?? _bundled[id])?.isFilmZone ?? false) return;
     if (!_memoryMode) {
@@ -650,7 +692,7 @@ class BuiltinSiteModules {
     } else {
       final ids = [
         for (final m in _byId.values)
-          if (!m.isFilmZone) m.id,
+          if (!m.isFilmZone && !isResidentCoreSite(m.id)) m.id,
       ];
       for (final id in ids) {
         if (!_memoryMode) {
@@ -665,7 +707,7 @@ class BuiltinSiteModules {
       }
       _uninstalled = {
         for (final m in _bundled.values)
-          if (!m.isFilmZone) m.id,
+          if (!m.isFilmZone && !isResidentCoreSite(m.id)) m.id,
       };
       await _persistUninstalledTombstones();
     }

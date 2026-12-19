@@ -1144,6 +1144,8 @@ class SourceRegistry {
   /// 卸载内置站：删模块文件 + 记墓碑 + 摘同站平行登记行，
   /// 重启对账不复活。
   Future<void> uninstallBuiltinSite(String siteId) async {
+    // 壳核心短剧常驻站不可卸载：不删模块、不记平行行墓碑。
+    if (BuiltinSiteModules.isResidentCoreSite(siteId)) return;
     await load();
     _disabledBuiltin.remove(siteId);
     await BuiltinSiteModules.uninstall(siteId);
