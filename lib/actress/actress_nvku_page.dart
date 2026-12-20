@@ -1843,21 +1843,19 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               // 整个删掉（跟搜索框挨着、点开还串味），这里只剩
               // 人数文字，站点筛选不再有入口。
               if (_tab == 1 && _actressLeading != null) ...[
-                // 演员/作品数量叠一行小字（2026-12-13 用户令）：
-                // 原 13 号长串挤搜索框折两行，改 11 号单行缩放。
+                // 演员/作品统计两行（2026-12-20 用户令左上角
+                // 统计字体大一点点换行显示、演员下面是作品）：
+                // 13 号两行，演员一行作品一行。
                 Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      _actressLeading!.countLabel,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        color: AvStyle.text,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  child: Text(
+                    _actressLeading!.countLabel,
+                    maxLines: 2,
+                    softWrap: true,
+                    style: TextStyle(
+                      color: AvStyle.text,
+                      fontSize: 13,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),

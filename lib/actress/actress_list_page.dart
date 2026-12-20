@@ -485,8 +485,8 @@ class _ActressListPageState extends State<ActressListPage> {
       // 作品，有作品人数会显得像没换库）。
       countLabel: _overview == null
           ? '演员库'
-          : '演员 ${_overview!.persons}（有作品 ${_overview!.personsWithWorks}）'
-                ' · 作品 ${_overview!.works}',
+          : '演员 ${_overview!.persons}（有作品 ${_overview!.personsWithWorks}）\n'
+                '作品 ${_overview!.works}',
       current: _source,
       options: options,
       onPick: _setSiteFilter,
