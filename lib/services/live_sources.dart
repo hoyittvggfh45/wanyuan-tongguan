@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'gzip_sniff.dart';
 import '../security/hardening.dart';
+import 'builtin_bantang_live.dart';
 import 'midnight_gate.dart';
 
 enum LiveProtocol { pingtai, list, api }
@@ -709,6 +710,17 @@ class LiveSources {
       group: '内置片库',
       adult: true,
     ),
+    // 半糖直播（2026-12-20 用户令内置到直播区要能播放）：py 源
+    // 本体内嵌（builtin_bantang_live.dart），走 LiveProtocol.api
+    // 分发到 live_bantang.dart（分类公开房/收费房、房间列表、
+    // 播放按房间号现取 FLV 直链），adult 认 18 门控。
+    LiveSource(
+      id: builtinBantangLiveId,
+      name: builtinBantangLiveName,
+      description: '主播直播 · 公开房/收费房 · 实时开播',
+      protocol: LiveProtocol.api,
+      adult: true,
+    ),
     // 2026-11-22 魔蚁合入：哔哩哔哩（唯一非成人直播源，adult: false）。
     // 走 LiveProtocol.api：分类与房间列表调 B 站公开接口，播放时按
     // roomId 现取播放地址（见 lib/services/live_api.dart）。
@@ -1217,7 +1229,7 @@ class LiveSources {
   /// 覆盖站点库时 sqlSources 被清零/换表，旧写法直播表跟着
   /// 变、装完插件直播不见。sqlSources 只在随包抽取整表失败
   /// （assetBuiltin 为空）时作兜底供数，不与内置混排。
-  /// 顺序保持出厂序：内置片库第一、27 源居中、哔哩哔哩殿后。
+  /// 顺序保持出厂序：内置片库第一、27 源居中、半糖直播与哔哩哔哩殿后（共 30 源）。
   static List<LiveSource> get builtin {
     final seen = <String>{};
     final middle = <LiveSource>[];
@@ -1258,7 +1270,7 @@ class LiveSources {
   /// 当前 18 开关下能露脸的内置直播源（B7）：没开 18 不显示
   /// 成人站（2026-12-16 用户令）同样管直播——内置 27 源与
   /// 内置片库全是成人源、成人直播合集 177 频道在其中，没开
-  /// 18 时只剩哔哩哔哩；开 18 后恒 29 源口径不变。[builtin]
+  /// 18 时只剩哔哩哔哩；开 18 后恒 30 源口径不变。[builtin]
   /// 本体仍是全集（抽取完整性/计数口径不随门禁变），显示与
   /// 默认选取一律走本口。
   static List<LiveSource> visibleBuiltin({bool? adultEnabled}) {

@@ -147,6 +147,13 @@ class _LivePageState extends State<LivePage> {
 
   /// 内置片库下一页页码：已加载条数 / 每页 120 条 + 1。
   int get _whosLibNextPage => _allChannels.length ~/ whosLibPageSize + 1;
+
+  /// api 型源（bilibili/半糖直播）远端是否还有页：每页 30 条，
+  /// 满页即可能有下一页，滑到底续载（2026-12-20 半糖内置：
+  /// 此前 api 源只拉第 1 页，房间再多也看不到）。
+  bool _apiHasMore = false;
+  bool _apiAppending = false;
+  int _apiNextPage = 2;
   ({String group, List<LiveChannel> channels})? _lastGood;
   int _index = 0;
   bool _loading = false;
@@ -624,6 +631,9 @@ class _LivePageState extends State<LivePage> {
       _hasMore = false;
       _whosLibHasMore = false;
       _whosLibAppending = false;
+      _apiHasMore = false;
+      _apiAppending = false;
+      _apiNextPage = 2;
       _lastGood = null;
       _index = 0;
       _route = 0;
@@ -696,6 +706,9 @@ class _LivePageState extends State<LivePage> {
       _hasMore = false;
       _whosLibHasMore = false;
       _whosLibAppending = false;
+      _apiHasMore = false;
+      _apiAppending = false;
+      _apiNextPage = 2;
     });
     try {
       // 内置片库走本地库出分类（首屏只有最新 / 排行榜，厂牌聚合
@@ -759,7 +772,9 @@ class _LivePageState extends State<LivePage> {
       _channels = _allChannels.take(_page * _pageSize).toList();
       _hasMore =
           _source.paginated &&
-          (_allChannels.length > _page * _pageSize || _whosLibHasMore);
+          (_allChannels.length > _page * _pageSize ||
+              _whosLibHasMore ||
+              _apiHasMore);
     });
   }
 
@@ -775,6 +790,12 @@ class _LivePageState extends State<LivePage> {
         _whosLibHasMore &&
         !_loading &&
         !_whosLibAppending) {
+      unawaited(_loadChannels(_group, append: true));
+    }
+    if (_source.protocol == LiveProtocol.api &&
+        _apiHasMore &&
+        !_loading &&
+        !_apiAppending) {
       unawaited(_loadChannels(_group, append: true));
     }
   }
@@ -815,6 +836,8 @@ class _LivePageState extends State<LivePage> {
         _hasMore = false;
         _whosLibHasMore = false;
         _whosLibAppending = false;
+        _apiHasMore = false;
+        _apiAppending = false;
       });
       return;
     }
@@ -834,8 +857,12 @@ class _LivePageState extends State<LivePage> {
         _route = 0;
         _channels = const [];
         _allChannels = const [];
+        _apiHasMore = false;
+        _apiNextPage = 2;
       } else if (source.endpoint.startsWith(whosLibScheme)) {
         _whosLibAppending = true;
+      } else if (source.protocol == LiveProtocol.api) {
+        _apiAppending = true;
       }
     });
     try {
@@ -854,7 +881,14 @@ class _LivePageState extends State<LivePage> {
               ),
             )
           : source.protocol == LiveProtocol.api
-          ? await _guardedStep('拉频道', fetchApiChannels(source, platform))
+          ? await _guardedStep(
+              '拉频道',
+              fetchApiChannels(
+                source,
+                platform,
+                page: append ? _apiNextPage : 1,
+              ),
+            )
           : await _guardedStep('拉频道', fetchPingtaiChannels(source, platform));
       if (!mounted || gen != _loadGeneration) return;
       if (!append && channels.isEmpty && autoSwitch) {
@@ -862,15 +896,30 @@ class _LivePageState extends State<LivePage> {
       }
       if (!append) _lastGood = (group: id, channels: channels);
       setState(() {
-        if (append && isWhosLib) {
-          // 续载：新一页追加到已加载表尾，不重置 _page（滚动位置不变）。
-          _allChannels = [..._allChannels, ...channels];
+        if (append && (isWhosLib || source.protocol == LiveProtocol.api)) {
+          // 续载：新一页追加到已加载表尾，不重置 _page（滚动位置不变）；
+          // api 源按房间号去重（直播列表滚动期间房间进出会重叠）。
+          final seen = _allChannels.map((c) => '${c.token}|${c.title}').toSet();
+          _allChannels = [
+            ..._allChannels,
+            for (final channel in channels)
+              if (seen.add('${channel.token}|${channel.title}')) channel,
+          ];
         } else {
           _allChannels = channels;
           _page = 1;
         }
         if (isWhosLib) _whosLibHasMore = channels.length >= whosLibPageSize;
+        if (source.protocol == LiveProtocol.api) {
+          _apiHasMore = channels.length >= 30;
+          if (append) {
+            _apiNextPage++;
+          } else {
+            _apiNextPage = 2;
+          }
+        }
         _whosLibAppending = false;
+        _apiAppending = false;
         _loading = false;
       });
       _applyPage();
@@ -886,6 +935,7 @@ class _LivePageState extends State<LivePage> {
       setState(() {
         _loading = false;
         _whosLibAppending = false;
+        _apiAppending = false;
         if (fallback) {
           _group = restore.group;
           _allChannels = restore.channels;

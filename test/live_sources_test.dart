@@ -37,7 +37,7 @@ notaurl
       supportDirProvider: () async => dir,
     );
     expect(LiveSources.assetBuiltin, hasLength(27));
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
     final ids = LiveSources.builtin.map((source) => source.id).toList();
     expect(ids, containsAll(['whos_lib', 'xiuguo', 'maiyoux', 'bnzb', 'bilibili']));
     expect(LiveSources.defaultSource.id, 'xiuguo');

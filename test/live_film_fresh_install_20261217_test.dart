@@ -43,7 +43,7 @@ void main() {
     LiveSources.assetBuiltinExpected = 0;
     LiveSources.sqlSources = [];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
-    expect(ids, hasLength(29));
+    expect(ids, hasLength(30));
     expect(ids.first, 'whos_lib');
     expect(ids.last, 'bilibili');
     // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
@@ -70,7 +70,7 @@ void main() {
       ),
     ];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
-    expect(ids, hasLength(29));
+    expect(ids, hasLength(30));
     expect(ids, isNot(contains('plugin:market_film')));
     // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
     // 仍恒 29 源）；开 18 默认源仍是秀果。
@@ -90,7 +90,7 @@ void main() {
       ),
     ];
     LiveSources.assetBuiltinExpected = 27;
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
     expect(LiveSources.byId('m3u_zhubo')?.endpoint, '/data/live_builtin/m3u_zhubo.m3u');
     expect(LiveSources.byId('xiuguo')?.protocol, LiveProtocol.pingtai);
   });

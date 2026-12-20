@@ -105,7 +105,7 @@ void main() {
         ),
     ];
     LiveSources.assetBuiltinExpected = 27;
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
 
     const m3u = '#EXTM3U\n#EXTINF:-1,频道甲\nhttps://example.com/a.m3u8\n';
     final bytes = buildFxpPackageBytes(
@@ -144,7 +144,7 @@ void main() {
     final outcome = await PluginMarketStore.instance.install(entry);
     expect(outcome.ok, isTrue, reason: outcome.message);
     // 内置不消失，插件直播源进导入源并存。
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
     expect(LiveSources.defaultSource.id, isNot('bilibili'));
     expect(LiveSubscriptionStore.instance.items, hasLength(1));
   });

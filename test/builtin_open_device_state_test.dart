@@ -114,7 +114,7 @@ void main() {
 
     // ── 直播：26 源组装、内置共 29 源 ─────────────────
     expect(LiveSources.sqlSources, hasLength(27));
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
 
     // ── 直读态不被顺手 load() 冲掉（syncSqlSites 会调）──
     await service.load();

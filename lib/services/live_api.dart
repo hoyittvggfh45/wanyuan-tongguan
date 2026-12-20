@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'live_bantang.dart';
 import 'live_platform.dart';
 import 'live_sources.dart';
 
@@ -143,6 +144,8 @@ Future<String> _apiGet(String url, {Map<String, String> headers = const {}}) asy
 /// 取 api 源的分类（分区）表。spec 没给 platformsUrl 时退回单分区分支，
 /// 与魔蚁 LiveRepository._apiPlatforms 同口径。
 Future<List<LivePlatform>> fetchApiPlatforms(LiveSource source) async {
+  // 半糖直播：分类静态两档（公开房/收费房），不联网。
+  if (isBantangLiveSource(source)) return bantangLivePlatforms;
   final spec = liveApiSpecById(source.id);
   if (spec == null) throw StateError('该直播源暂未接入');
   if (spec.platformsUrl.isEmpty) {
@@ -182,6 +185,9 @@ Future<List<LiveChannel>> fetchApiChannels(
   LivePlatform platform, {
   int page = 1,
 }) async {
+  if (isBantangLiveSource(source)) {
+    return fetchBantangChannels(platform, page: page);
+  }
   final spec = liveApiSpecById(source.id);
   if (spec == null) throw StateError('该直播源暂未接入');
   final text = await _apiGet(
@@ -202,6 +208,7 @@ Future<String> resolveLiveApiPlayUrl(
   if (channel.url.isNotEmpty && channel.url.contains('://')) {
     return channel.url;
   }
+  if (isBantangLiveSource(source)) return resolveBantangPlayUrl(channel);
   final spec = liveApiSpecById(source.id);
   if (spec == null) return '';
   if (spec.playUrl.isEmpty || channel.token.isEmpty) return '';

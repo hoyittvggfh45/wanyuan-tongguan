@@ -58,7 +58,7 @@ void main() {
       supportDirProvider: () async => dir,
     );
     expect(LiveSources.assetBuiltin, hasLength(27));
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
     expect(LiveSources.defaultSource.id, 'xiuguo');
     final m3u = LiveSources.assetBuiltin.firstWhere(
       (s) => s.protocol == LiveProtocol.list,
@@ -98,7 +98,7 @@ void main() {
       force: true,
     );
     expect(LiveSources.assetBuiltin, hasLength(27));
-    expect(LiveSources.builtin, hasLength(29));
+    expect(LiveSources.builtin, hasLength(30));
     final m3u = LiveSources.assetBuiltin.firstWhere(
       (s) => s.id == 'user_m3u',
     );

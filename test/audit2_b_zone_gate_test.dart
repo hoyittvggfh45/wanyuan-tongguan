@@ -126,7 +126,7 @@ void main() {
       expect(visible.every((s) => !s.adult), isTrue);
       expect(LiveSources.defaultSourceFor(adultEnabled: false).adult, isFalse);
       // 开 18 全集 29 源不变（直播只是直播内置定版）。
-      expect(LiveSources.visibleBuiltin(adultEnabled: true), hasLength(29));
+      expect(LiveSources.visibleBuiltin(adultEnabled: true), hasLength(30));
     });
 
     test('全屏成人档与成人档同摘', () {

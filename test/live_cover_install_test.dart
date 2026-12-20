@@ -277,7 +277,7 @@ void main() {
     SourceRegistry.instance.debugResetForTest();
 
     Future<void> expectBuiltin29(String stage) async {
-      expect(LiveSources.builtin, hasLength(29), reason: stage);
+      expect(LiveSources.builtin, hasLength(30), reason: stage);
       expect(LiveSources.assetBuiltinComplete, isTrue, reason: stage);
       final listSource = LiveSources.assetBuiltin.firstWhere(
         (s) => s.protocol == LiveProtocol.list,
