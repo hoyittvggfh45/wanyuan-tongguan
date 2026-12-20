@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
+import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -317,7 +317,7 @@ test('Mini App：/panel 页面路由四页签', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   const html = await res.text();
-  for (const tab of ['订阅中心', '站点大厅', '软件下载', '个人中心', '鸿蒙视界 · 鉴权助手']) {
+  for (const tab of ['订阅中心', '观看排行', '软件下载', '个人中心', '鸿蒙视界 · 鉴权助手']) {
     assert.ok(html.includes(tab), tab);
   }
   // 皇帝频道入口卡（订阅中心）：文案+频道链接齐。
@@ -1288,7 +1288,7 @@ test('面板改版：四页签+个人中心要素，访问计数每人每天只�
   const sent = [];
   const deps = { fetch: makeFetch({ sent }), now: () => now };
   const html = await (await handleRequest(get('/panel'), env, deps)).text();
-  for (const t of ['订阅中心', '站点大厅', '软件下载', '个人中心',
+  for (const t of ['订阅中心', '观看排行', '软件下载', '个人中心',
     '鸿蒙视界 · 鉴权助手', '交流群', '本系统首次开户', '今日已有',
     '每日签到保活']) {
     assert.ok(html.includes(t), t);
@@ -1668,8 +1668,7 @@ test('面板全量对齐：接口状态/测速/大厅占位/任务答题徽章�
   const { env } = await makeEnv();
   const html = await (await handleRequest(get('/panel'), env, {})).text();
   for (const s of ['接口状态', '线路测速', '开始测速', '推荐软件',
-    '搜索站点', '今日推荐', '热门 TOP 1', '站点动态', '重要声明',
-    '站点列表更新中', '今日任务', '每日答题', '买补签卡', '成就徽章墙',
+    '搜索女优', '观看排行', '作品榜', '女优榜', 'watch-player', '重要声明', '今日任务', '每日答题', '买补签卡', '成就徽章墙',
     '我的关注', '新站上架提醒', '邀请好友', '添加到桌面', '玫瑰瓷',
     '鸿蒙小猫', '全完成额外 +20']) {
     assert.ok(html.includes(s), s);
@@ -2772,4 +2771,26 @@ test('手动旧ID重装激活：设备标识变了持码激活本机顶旧记录
     env.TG_AUTH.map.has('device:olddevicebeforeuninstall1'), false);
   assert.equal(JSON.parse(env.TG_AUTH.map.get('act:ABCD234567'))
     .device_id, 'hmnewstabledevice000000000001');
+});
+
+test('观看排行：上报女优作品按次数排行带库内线路', () => {
+  let board = {};
+  const body = { actresses: [{ name: '波多野結衣', avatar: 'https://img/a.jpg' }],
+    work: { code: 'ipx-001', title: '作品一', cover: 'https://img/c.jpg',
+      play_url: 'https://cdn/x.m3u8', play_from: '8k影库',
+      headers: { Referer: 'https://ref/', 'X-Bad': 'no' } } };
+  board = applyWatchReport(board, body, 100);
+  board = applyWatchReport(board, body, 200);
+  board = applyWatchReport(board, { actresses: [{ name: '三上悠亜' }],
+    work: { code: 'SSIS-002', title: '作品二', play_url: 'https://cdn/y.mp4' } }, 300);
+  const view = watchRankView(board);
+  assert.equal(view.actresses[0].name, '波多野結衣');
+  assert.equal(view.actresses[0].count, 2);
+  assert.equal(view.works[0].code, 'IPX-001');
+  assert.equal(view.works[0].count, 2);
+  assert.equal(view.works[0].play_url, 'https://cdn/x.m3u8');
+  assert.deepEqual(view.works[0].headers, { Referer: 'https://ref/' });
+  assert.ok(PANEL_HTML.includes('观看排行'));
+  assert.ok(PANEL_HTML.includes('id="watch-player"'));
+  assert.ok(!PANEL_HTML.includes('站点大厅'));
 });

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../auth/tg_group_auth.dart' show TgGroupAuth;
 import '../cloud_drive/auto_offline.dart';
 import '../cloud_drive/cloud_115_offline.dart'
     show pan115CodeKeyOf, pan115ExtractCode, pan115FileForCode;
@@ -552,6 +553,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   var _playBusy = false;
   String? _playError;
   final _autoTried = <String>{};
+  var _watchReported = false;
   var _generation = 0;
 
   bool get _isOnlineEntry => widget.onlineCard != null;
@@ -2577,6 +2579,31 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final target = _playingTarget;
     if (lineId == null || target == null || _code.isEmpty) return;
     _startedLineIds.add(lineId);
+    // 观看排行上报：本页真出画只报一次，带女优/作品/这条
+    // 真播成的库内线路，面板排行点开直接播。
+    if (!_watchReported) {
+      _watchReported = true;
+      final label =
+          _lines.where((row) => row.id == lineId).firstOrNull?.label ?? '';
+      unawaited(
+        TgGroupAuth.instance
+            .reportWatch(
+              actresses: [
+                for (final person in _cast)
+                  {'name': person.name, 'avatar': person.avatar},
+              ],
+              work: {
+                'code': _code,
+                'title': _title,
+                'cover': _poster,
+                'play_url': target.url,
+                'play_from': label,
+                'headers': target.headers,
+              },
+            )
+            .catchError((_) => false),
+      );
+    }
     // 真出画的这条就是保存线路：本页重试/收藏/历史都认它。
     _savedRoute = _currentRoute;
     _savedRouteLoaded = true;

@@ -7,7 +7,7 @@
 //
 // 机器人面板：按钮面板（/start 欢迎语+内联按钮）与 Mini App
 // 网页面板（GET /panel，鸿蒙视界面板）并存——按钮管要注册 ID/
-// 查状态/说明，Mini App 管我的绑定/站点大厅/软件下载三页签，
+// 查状态/说明，Mini App 管我的绑定/观看排行/软件下载三页签，
 // 菜单按钮打开面板（setChatMenuButton 部署侧执行，见 README）。
 //
 // 密钥只放 Worker secret，绝不进仓、绝不进包：
@@ -2826,7 +2826,7 @@ function findSelAsset(release, sel) {
     (a.arch === sel.arch || a.arch === 'universal')) ?? null;
 }
 
-// 站点大厅口径：env.SITES_JSON 可覆盖（[{name,desc,url?}]），
+// 观看排行口径：env.SITES_JSON 可覆盖（[{name,desc,url?}]），
 // 未配时给壳内分区清单（不编造站址），接口状态/线路测速面板实测。
 function siteHall(env) {
   if (env.SITES_JSON) {
@@ -2849,7 +2849,7 @@ function siteHall(env) {
 // ---------------------------------------------------------------------------
 // 面板全量对齐（2026-12-14 用户发 8 张同类面板截图令「机器人面板」
 // 「改成一样的」）：版式/卡片/页签/配色形态照截图，名称文案内容
-// 用咱们自己的。接口状态/线路测速/站点大厅/下载列表/等级进度/
+// 用咱们自己的。接口状态/线路测速/观看排行/下载列表/等级进度/
 // 今日任务/每日答题/补签卡/成就徽章/我的关注/邀请好友/添加到
 // 桌面/主题色，数据全走真实存储，拿不到显 — 不编造。站点列表
 // 用户令「等我更新」：大厅留搜索/分类/推荐/动态接口与占位，
@@ -2966,7 +2966,7 @@ function quizView(prof, today) {
 const TASK_DEFS = [
   ['signin', '完成今日签到', 5],
   ['quiz', '完成每日答题（3 题）', 5],
-  ['hall', '打开站点大厅', 5],
+  ['hall', '打开观看排行', 5],
   ['fetch', '取一个源文件', 10],
 ];
 
@@ -3484,7 +3484,7 @@ const HELP_TEXT =
   '4. 验证通过正常使用；没验证软件 2 分钟后自动退出。\n' +
   '5. 每天打开面板点「签到保活」签到：没签到软件会提示去群里签到，签完才能进界面，签到完成战绩卡发群里。\n' +
   '6. 有问题发 /feedback 加文字说明（可发截图、写版本号），收进 bug 清单排队改善；面板个人中心也能反馈。\n' +
-  '面板里还能看绑定状态、站点大厅和最新版软件下载。';
+  '面板里还能看绑定状态、观看排行和最新版软件下载。';
 
 /// 私聊回复统一带底部按键键盘（一条消息只能带一种 reply_markup，
 /// 按键覆盖签到/注册/反馈/下载/面板/状态/说明，私聊不再挂内联
@@ -3963,7 +3963,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
   }
   if (action === 'panel') {
     await botReply(env, fetchImpl, chatId,
-      '点底部「🏠 打开面板」进面板：订阅中心 / 站点大厅 / 软件下载 / 个人中心。');
+      '点底部「🏠 打开面板」进面板：订阅中心 / 观看排行 / 软件下载 / 个人中心。');
     return true;
   }
   if (action === 'channel') {
@@ -3975,7 +3975,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
   await botReply(env, fetchImpl, chatId,
     '欢迎使用鸿蒙视界鉴权机器人（鸿蒙群鉴权）。\n' +
     '点底部「📝 注册」：在鸿蒙群内直接发注册 ID，回软件填好验证即可；' +
-    '点底部「🏠 打开面板」看绑定状态、站点大厅和最新版下载，' +
+    '点底部「🏠 打开面板」看绑定状态、观看排行和最新版下载，' +
     '「📅 每日签到」每天签到保活。');
   return true;
 }
@@ -4597,6 +4597,102 @@ async function appCheckinExchange(env, fetchImpl, now, body) {
 // 机器人消息拿来分析哪个站域名哪步取不到。
 const DETECT_LOG_CAP = 20;
 const DETECT_LOG_MAX_CHARS = 200000;
+
+// 观看排行（2026-12-20 用户令：机器人面板观看排行改为用户观看
+// 某某女优某某作品来排行，面板支持播放器播放；自动化观影自动
+// 接口是数据库可以在面板上播放）：壳真出画后带绑定凭证上报
+// 女优/作品/库内播放线路，服务端按观看次数排行，面板点作品
+// 用库内线路在面板播放器直接播。单键 watch:board 聚合，
+// 女优/作品各封顶修剪，线路只留最近一条真播成的。
+const WATCH_BOARD_CAP = 500;
+export function applyWatchReport(board, body, at) {
+  const b = board && typeof board === 'object' ? board : {};
+  b.actresses = b.actresses && typeof b.actresses === 'object' ? b.actresses : {};
+  b.works = b.works && typeof b.works === 'object' ? b.works : {};
+  const clean = (v, n) => String(v ?? '').trim().slice(0, n);
+  const httpUrl = (v) => {
+    const u = clean(v, 2000);
+    return /^https?:\/\//i.test(u) ? u : '';
+  };
+  const cast = Array.isArray(body.actresses) ? body.actresses.slice(0, 8) : [];
+  for (const c of cast) {
+    const name = clean(c?.name ?? c, 60);
+    if (!name) continue;
+    const prev = b.actresses[name] || { name, avatar: '', count: 0, last_at: 0 };
+    prev.count = (prev.count || 0) + 1;
+    prev.last_at = at;
+    const avatar = httpUrl(c?.avatar);
+    if (avatar) prev.avatar = avatar;
+    b.actresses[name] = prev;
+  }
+  const work = body.work && typeof body.work === 'object' ? body.work : {};
+  const code = clean(work.code, 40).toUpperCase();
+  const title = clean(work.title, 200);
+  const key = code || title;
+  if (key) {
+    const prev = b.works[key] || { code, title, cover: '', actresses: [],
+      play_url: '', play_from: '', headers: {}, count: 0, last_at: 0 };
+    prev.count = (prev.count || 0) + 1;
+    prev.last_at = at;
+    if (title) prev.title = title;
+    if (code) prev.code = code;
+    const cover = httpUrl(work.cover);
+    if (cover) prev.cover = cover;
+    const names = cast.map((c) => clean(c?.name ?? c, 60)).filter(Boolean);
+    if (names.length) prev.actresses = names;
+    const playUrl = httpUrl(work.play_url);
+    if (playUrl) {
+      prev.play_url = playUrl;
+      prev.play_from = clean(work.play_from, 60);
+      const headers = {};
+      if (work.headers && typeof work.headers === 'object') {
+        for (const [k, v] of Object.entries(work.headers).slice(0, 6)) {
+          if (/^(referer|user-agent|cookie|origin)$/i.test(k)) {
+            headers[k] = clean(v, 500);
+          }
+        }
+      }
+      prev.headers = headers;
+    }
+    b.works[key] = prev;
+  }
+  for (const field of ['actresses', 'works']) {
+    const rows = Object.values(b[field])
+      .sort((x, y) => (y.count - x.count) || (y.last_at - x.last_at));
+    if (rows.length > WATCH_BOARD_CAP) {
+      b[field] = Object.fromEntries(rows.slice(0, WATCH_BOARD_CAP)
+        .map((r) => [field === 'actresses' ? r.name : (r.code || r.title), r]));
+    }
+  }
+  return b;
+}
+export function watchRankView(board, limit = 100) {
+  const b = board && typeof board === 'object' ? board : {};
+  const sort = (obj) => Object.values(obj || {})
+    .sort((x, y) => (y.count - x.count) || (y.last_at - x.last_at))
+    .slice(0, limit);
+  return { actresses: sort(b.actresses), works: sort(b.works) };
+}
+async function watchBoard(env) {
+  try { return JSON.parse(await safeGet(env, 'watch:board') || '{}'); }
+  catch (_) { return {}; }
+}
+async function watchReportSubmit(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
+  const payload = await verifyCredential(env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const bound = await boundRecord(env, payload.tg_id);
+  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  const member = await checkMember(env, payload.tg_id, fetchImpl, { cachePositive: true });
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const board = applyWatchReport(await watchBoard(env), body, now());
+  if (!await safePut(env, 'watch:board', JSON.stringify(board))) {
+    return { ok: false, reason: 'quota_exceeded' };
+  }
+  return { ok: true };
+}
+
 async function detectLogSubmit(env, fetchImpl, now, body) {
   if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
   const payload = await verifyCredential(env, body.credential, body.device_id, now);
@@ -4896,6 +4992,9 @@ async function handleRequestInner(request, env, deps = {}) {
   }
   if (url.pathname === '/api/app-checkin-exchange') {
     return json(await appCheckinExchange(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/watch-report') {
+    return json(await watchReportSubmit(env, fetchImpl, now, body));
   }
   if (url.pathname === '/api/detect-log') {
     return json(await detectLogSubmit(env, fetchImpl, now, body));
@@ -5369,6 +5468,7 @@ async function handleRequestInner(request, env, deps = {}) {
       checkin: { ...ckNow, rank: boardView.rank },
       board: boardView.top,
       sites: siteHall(env),
+      watch_rank: watchRankView(await watchBoard(env)),
       // 站点列表用户令等更新：大厅先留接口/占位，不编站点数据。
       sites_pending: true,
       release: publicReleaseView(release),
@@ -5728,7 +5828,7 @@ export default {
 };
 
 // ---------------------------------------------------------------------------
-// Mini App 面板页（鸿蒙视界面板）：订阅中心 / 站点大厅 / 软件下载 / 个人中心。
+// Mini App 面板页（鸿蒙视界面板）：订阅中心 / 观看排行 / 软件下载 / 个人中心。
 // 版式参考同类机器人面板，名称内容用咱们自己的；签到保活卡
 // （等级/连签/签到分/成就/积分榜）照群签到形态自定文案。
 // ---------------------------------------------------------------------------
@@ -5742,6 +5842,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <!-- 身份不依赖此 CDN：initData 先从 location.hash 自解析（见下方脚本），
      telegram.org 被墙/慢时异步加载不堵页面，tg 对象只作 ready/expand/
      openTelegramLink 等 UI 增强，加载成败记进诊断行显因。 -->
+<script async src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script async src="https://telegram.org/js/telegram-web-app.js"
   onload="window.__tgScript='loaded'" onerror="window.__tgScript='failed'"></script>
 <style>
@@ -5805,6 +5906,20 @@ export const PANEL_HTML = `<!DOCTYPE html>
   .btn.small { width:auto; padding:10px 22px; border-radius:999px;
     font-size:15px; margin-top:0; flex:0 0 auto; }
   .hide { display:none !important; }
+  .rank-row { display:flex; align-items:center; gap:12px; padding:10px 0;
+    border-bottom:1px solid var(--line); cursor:pointer; }
+  .rank-row:last-child { border-bottom:0; }
+  .rank-no { font-size:17px; font-weight:800; color:var(--accent);
+    min-width:30px; text-align:center; }
+  .rank-img { width:52px; height:52px; border-radius:50%; object-fit:cover;
+    background:var(--accent-soft); flex:0 0 52px; }
+  .rank-img.work { width:84px; height:52px; border-radius:10px; flex-basis:84px; }
+  .rank-main { flex:1; min-width:0; }
+  .rank-name { font-weight:700; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; }
+  .rank-count { color:var(--accent); font-weight:800; }
+  #watch-player { width:100%; border-radius:14px; background:#000;
+    aspect-ratio:16/9; }
   .dot { width:11px; height:11px; border-radius:50%; display:inline-block;
     margin-right:9px; background:#2ea05a; box-shadow:0 0 0 4px rgba(46,160,90,.16); }
   .dot.bad { background:#d83c3c; box-shadow:0 0 0 4px rgba(216,60,60,.14); }
@@ -6051,38 +6166,16 @@ export const PANEL_HTML = `<!DOCTYPE html>
   <section id="page-sites" class="hide">
     <div class="search">
       <span>🔍</span>
-      <input id="site-q" placeholder="搜索站点…" oninput="renderSites()">
-      <div class="count" id="site-count">—<br>站</div>
+      <input id="site-q" placeholder="搜索女优 / 番号 / 作品…" oninput="renderSites()">
+      <div class="count" id="site-count">—<br>榜</div>
     </div>
-    <div class="muted" id="hall-state" style="margin-bottom:9px">站点列表更新中，敬请期待。</div>
+    <div class="muted" id="hall-state" style="margin-bottom:9px">按用户观看次数排行，点作品在面板里直接播放。</div>
     <div class="capsules" id="site-caps"></div>
-    <div class="hero-grid">
-      <div class="hero">
-        <div class="h-k">✨ 今日推荐</div>
-        <div class="h-name" id="hero-name">站点列表更新中</div>
-        <div class="h-sub" id="hero-sub">更新后这里显示推荐站点</div>
-        <div class="h-btns">
-          <button onclick="fetchSource('今日推荐')">取源</button>
-          <button onclick="reportSite('今日推荐')">报障</button>
-        </div>
-      </div>
-      <div class="hero hot">
-        <div class="h-k">🔥 热门 TOP 1</div>
-        <div class="h-name" id="hot-name">敬请期待</div>
-        <div class="h-sub">近 7 天热门站点</div>
-        <div class="h-btns">
-          <button onclick="fetchSource('热门站点')">取源</button>
-          <button onclick="reportSite('热门站点')">报障</button>
-        </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-title">🆕 站点动态</div>
-      <div id="site-dyn" style="margin-top:6px">
-        <div class="dyn-row"><span class="dyn-tag up">更新</span>
-          <span>站点列表等更新，新增/更新/下架将显示在这里</span>
-          <span class="when">—</span></div>
-      </div>
+    <div class="card hide" id="watch-player-card">
+      <div class="card-title">▶ <span id="watch-player-title">播放</span></div>
+      <video id="watch-player" controls playsinline></video>
+      <div class="muted" id="watch-player-state" style="margin-top:6px"></div>
+      <button class="btn soft" onclick="closeWatchPlayer()">关闭播放器</button>
     </div>
     <div class="card" id="site-list"><div class="muted">读取中…</div></div>
   </section>
@@ -6243,7 +6336,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="card-title">⭐ 我的关注</div>
-      <div class="muted" id="follow-list" style="margin:8px 0">还没关注站点，去站点大厅点 ☆ 关注，状态变化会私聊提醒你。</div>
+      <div class="muted" id="follow-list" style="margin:8px 0">还没关注站点，去观看排行点 ☆ 关注，状态变化会私聊提醒你。</div>
       <div class="app-row" style="border:0;padding-bottom:0">
         <div style="flex:1;min-width:0">
           <div class="app-name" style="font-size:16px">🆕 新站上架提醒</div>
@@ -6320,7 +6413,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <div class="modal hide" id="declare-modal">
   <div class="modal-box">
     <h3>⚠ 重要声明</h3>
-    <div class="warn">本站点大厅所提供的源文件仅供学习交流使用。
+    <div class="warn">本观看排行所提供的源文件仅供学习交流使用。
       请遵守当地法律法规，取用源文件产生的任何后果由使用者自行承担，
       与本项目无关。</div>
     <button class="btn" onclick="ackDeclare()">我已了解，继续</button>
@@ -6337,7 +6430,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
 </div>
 <nav class="tabs">
   <button id="tab-bind" class="on" onclick="show('bind')"><span class="ic">📺</span>订阅中心</button>
-  <button id="tab-sites" onclick="show('sites')"><span class="ic">🏛</span>站点大厅</button>
+  <button id="tab-sites" onclick="show('sites')"><span class="ic">🏆</span>观看排行</button>
   <button id="tab-mp" onclick="show('mp')"><span class="ic">🎬</span>自动化观影</button>
   <button id="tab-dl" onclick="show('dl')"><span class="ic">📦</span>软件下载</button>
   <button id="tab-me" onclick="show('me')"><span class="ic">👤</span>个人中心</button>
@@ -6737,51 +6830,98 @@ export const PANEL_HTML = `<!DOCTYPE html>
       });
     });
   }
-  // 站点大厅：站点列表等用户更新，先留搜索/分类/推荐/动态接口与
+  // 观看排行：站点列表等用户更新，先留搜索/分类/推荐/动态接口与
   // 占位；分区卡是软件内真实分区，取源/报障/关注照常可用。
-  var siteCat = '全部';
-  var SITE_CATS = ['全部', '影视', '短剧', '直播', '演员库', '插件'];
+  var siteCat = '作品榜';
+  var SITE_CATS = ['作品榜', '女优榜'];
   function renderCaps() {
     document.getElementById('site-caps').innerHTML =
       SITE_CATS.map(function (c) {
         return '<button class="capsule' + (c === siteCat ? ' on' : '') +
-          '" onclick="pickCat(\\'' + c + '\\')">' +
-          (c === '全部' ? c : '✨ ' + c) + '</button>';
+          '" onclick="pickCat(\\'' + c + '\\')">' + c + '</button>';
       }).join('');
   }
   function pickCat(c) { siteCat = c; renderCaps(); renderSites(); }
   renderCaps();
   function renderSites() {
     var d = panelData;
-    if (!d || !d.sites) return;
-    var q = (document.getElementById('site-q').value || '').trim();
-    var follow = d.follow || [];
-    var list = d.sites.filter(function (s) {
-      if (siteCat !== '全部' && s.name.indexOf(siteCat) < 0 &&
-          (s.desc || '').indexOf(siteCat) < 0) return false;
-      if (q && s.name.indexOf(q) < 0 && (s.desc || '').indexOf(q) < 0) {
-        return false;
-      }
-      return true;
+    var rank = (d && d.watch_rank) || { actresses: [], works: [] };
+    var q = (document.getElementById('site-q').value || '').trim().toLowerCase();
+    var isWork = siteCat === '作品榜';
+    var list = (isWork ? rank.works : rank.actresses).filter(function (r) {
+      if (!q) return true;
+      var hay = ((r.name || '') + ' ' + (r.code || '') + ' ' +
+        (r.title || '') + ' ' + ((r.actresses || []).join(' '))).toLowerCase();
+      return hay.indexOf(q) >= 0;
     });
-    document.getElementById('site-count').innerHTML =
-      (d.sites_pending ? '—' : list.length) + '<br>站';
-    document.getElementById('hall-state').textContent = d.sites_pending
-      ? '站点列表更新中，敬请期待。下方为软件内分区，取源/报障照常可用。'
-      : '共 ' + list.length + ' 个站点';
+    document.getElementById('site-count').innerHTML = list.length + '<br>榜';
+    document.getElementById('hall-state').textContent =
+      '按用户观看次数排行' + (isWork ? '，点作品在面板里直接播放。' : '。');
     document.getElementById('site-list').innerHTML = list.length
-      ? list.map(function (s) {
-          var fav = follow.indexOf(s.name) >= 0;
-          return '<div class="site"><b>' + esc(s.name) + '</b>' +
-            '<div class="muted">' + esc(s.desc || '') + '</div>' +
-            '<div class="s-btns">' +
-            '<button onclick="fetchSource(\\'' + esc(s.name) + '\\')">取源</button>' +
-            '<button onclick="toggleFollow(\\'' + esc(s.name) + '\\')">' +
-            (fav ? '★ 已关注' : '☆ 关注') + '</button>' +
-            '<button onclick="reportSite(\\'' + esc(s.name) + '\\')">报障</button>' +
-            '</div></div>';
+      ? list.map(function (r, i) {
+          var img = isWork ? r.cover : r.avatar;
+          var name = isWork ? (r.title || r.code) : r.name;
+          var sub = isWork
+            ? ((r.code ? r.code + ' · ' : '') +
+              ((r.actresses || []).join('、') || '') +
+              (r.play_from ? ' · ' + r.play_from : ''))
+            : '用户观看排行';
+          return '<div class="rank-row"' +
+            (isWork && r.play_url
+              ? ' onclick="playWatchWork(' + i + ')"' : '') + '>' +
+            '<div class="rank-no">' + (i + 1) + '</div>' +
+            (img ? '<img class="rank-img' + (isWork ? ' work' : '') +
+              '" src="' + esc(img) + '" loading="lazy" onerror="this.remove()">'
+              : '') +
+            '<div class="rank-main"><div class="rank-name">' + esc(name) +
+            '</div><div class="muted">' + esc(sub) + '</div></div>' +
+            '<div class="rank-count">' + (r.count || 0) + ' 次</div></div>';
         }).join('')
-      : '<div class="muted">没有符合的站点。</div>';
+      : '<div class="muted">还没有观看记录，在软件里播放女优作品后这里自动排行。</div>';
+    window.__watchWorks = rank.works;
+    window.__watchShown = list;
+  }
+  var watchHls = null;
+  function playWatchWork(i) {
+    var r = (window.__watchShown || [])[i];
+    if (!r || !r.play_url) return;
+    var card = document.getElementById('watch-player-card');
+    var video = document.getElementById('watch-player');
+    var state = document.getElementById('watch-player-state');
+    document.getElementById('watch-player-title').textContent =
+      (r.code ? r.code + ' ' : '') + (r.title || '');
+    card.classList.remove('hide');
+    card.scrollIntoView({ behavior: 'smooth' });
+    if (watchHls) { watchHls.destroy(); watchHls = null; }
+    video.pause(); video.removeAttribute('src'); video.load();
+    state.textContent = '线路加载中…';
+    video.onerror = function () {
+      state.textContent = '这条线路在面板里播不了（可能要带头或已失效），回软件里播。';
+    };
+    video.onplaying = function () { state.textContent = '播放中'; };
+    if (r.play_url.toLowerCase().indexOf('.m3u8') >= 0 &&
+        !video.canPlayType('application/vnd.apple.mpegurl') &&
+        window.Hls && Hls.isSupported()) {
+      watchHls = new Hls();
+      watchHls.loadSource(r.play_url);
+      watchHls.attachMedia(video);
+      watchHls.on(Hls.Events.ERROR, function (e, data) {
+        if (data && data.fatal) {
+          state.textContent = '这条线路在面板里播不了（可能要带头或已失效），回软件里播。';
+        }
+      });
+    } else {
+      video.src = r.play_url;
+    }
+    video.play().catch(function () {
+      state.textContent = '点播放器上的播放键开始播放。';
+    });
+  }
+  function closeWatchPlayer() {
+    var video = document.getElementById('watch-player');
+    video.pause();
+    if (watchHls) { watchHls.destroy(); watchHls = null; }
+    document.getElementById('watch-player-card').classList.add('hide');
   }
   var hallClaimed = false;
   window.__onShowSites = function () {
@@ -6828,7 +6968,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     var follow = d.follow || [];
     document.getElementById('follow-list').textContent = follow.length
       ? '已关注：' + follow.join('、') + '。状态变化会私聊提醒你。'
-      : '还没关注站点，去站点大厅点 ☆ 关注，状态变化会私聊提醒你。';
+      : '还没关注站点，去观看排行点 ☆ 关注，状态变化会私聊提醒你。';
     document.getElementById('notify-btn').textContent =
       d.notify_new ? '已开启' : '开启';
     if (d.invite) {
