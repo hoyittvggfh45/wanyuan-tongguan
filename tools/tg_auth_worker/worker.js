@@ -6423,7 +6423,8 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <div class="modal hide" id="dl-modal">
   <div class="modal-box">
     <h3 id="dl-modal-title">下载最新版</h3>
-    <div id="dl-modal-body" style="line-height:1.75;white-space:pre-line"></div>
+    <div id="dl-modal-body" style="line-height:1.75;white-space:pre-line;word-break:break-all;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text"></div>
+    <button class="btn soft" id="dl-modal-copy" onclick="copyDownloadLink()">复制完整下载链接</button>
     <button class="btn" id="dl-modal-go" onclick="goDownload()">下载安装包</button>
     <button class="btn soft" onclick="closeDownloadModal()">关闭</button>
   </div>
@@ -6736,6 +6737,20 @@ export const PANEL_HTML = `<!DOCTYPE html>
   function closeDownloadModal() {
     document.getElementById('dl-modal').classList.add('hide');
   }
+  function copyDownloadLink() {
+    if (!dlUrl) return;
+    var done = function () {
+      document.getElementById('dl-modal-copy').textContent = '已复制完整链接';
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(dlUrl).then(done).catch(function () {});
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = dlUrl; document.body.appendChild(ta);
+      ta.select(); try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+  }
   function goDownload() {
     if (!dlUrl) return;
     var t = getTg();
@@ -6747,6 +6762,8 @@ export const PANEL_HTML = `<!DOCTYPE html>
     document.getElementById('dl-modal-title').textContent = title;
     document.getElementById('dl-modal-body').textContent = body;
     document.getElementById('dl-modal-go').classList.toggle('hide', !dlUrl);
+    document.getElementById('dl-modal-copy').classList.toggle('hide', !dlUrl);
+    document.getElementById('dl-modal-copy').textContent = '复制完整下载链接';
     document.getElementById('dl-modal').classList.remove('hide');
   }
   function downloadPersonal() {
