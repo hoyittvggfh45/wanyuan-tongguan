@@ -110,7 +110,7 @@ void main() {
     await sub.cancel();
   });
 
-  test('合成失败重试一次，仍失败发 error 不卡队列', () async {
+  test('合成失败不重试空等，发 error 交回退链换音色', () async {
     var attempts = 0;
     final engine = BuiltinTtsEngine(
       synthesizer: (_) async {
@@ -124,7 +124,7 @@ void main() {
     engine.initialize();
     await engine.speak('念不了。', 'x');
     await Future<void>.delayed(Duration.zero);
-    expect(attempts, 2);
+    expect(attempts, 1);
     expect(events, [
       {'type': 'error', 'id': 'x'},
     ]);

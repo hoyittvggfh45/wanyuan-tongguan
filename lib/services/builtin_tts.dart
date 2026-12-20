@@ -175,17 +175,9 @@ class BuiltinTtsEngine {
   Future<void> speak(String text, String id, {bool queue = false}) async {
     if (!queue) await _flush();
     final generation = _generation;
-    // 合成失败重试一次：在线合成偶发断连不该整场朗读判死。
-    Future<Uint8List> synth() async {
-      try {
-        return await _synthesizer(text);
-      } catch (_) {
-        if (generation != _generation) rethrow;
-        return _synthesizer(text);
-      }
-    }
-
-    final audio = synth();
+    // 不在同一音色上重试：失败由上层回退链换音色/引擎，同一路网络
+    // 再等一遍只是把静默时间翻倍（用户截图本章0%不能读）。
+    final audio = _synthesizer(text);
     // 队列被冲掉时这句可能永远没人 await，提前挂空处理防未捕获异步错误；
     // 真正消费时仍能拿到同一个 future 的结果/错误。
     audio.ignore();
@@ -205,7 +197,9 @@ class BuiltinTtsEngine {
           if (mp3.isEmpty) throw StateError('自带朗读合成失败，请检查网络后重试');
           _events.add({'type': 'start', 'id': utterance.id});
           final player = _player = _playerFactory();
-          await player.play(mp3);
+          // 播放器卡死不报完成也不能无限静默：一句最长300字，
+          // 90秒还没播完判失败，上层换引擎续念。
+          await player.play(mp3).timeout(const Duration(seconds: 90));
           if (generation != _generation) return;
           _events.add({'type': 'done', 'id': utterance.id});
         } catch (e) {
@@ -261,19 +255,19 @@ class EdgeTtsSynthesizer {
       'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
       '?TrustedClientToken=$_trustedToken'
       '&Sec-MS-GEC=${secMsGec(DateTime.now().toUtc())}'
-      '&Sec-MS-GEC-Version=1-130.0.2849.68',
+      '&Sec-MS-GEC-Version=1-143.0.3650.75',
     );
     final socket = await WebSocket.connect(
       uri.toString(),
       headers: const {
         'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
+            '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
         'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
         'Pragma': 'no-cache',
         'Cache-Control': 'no-cache',
       },
-    ).timeout(const Duration(seconds: 15));
+    ).timeout(const Duration(seconds: 8));
     final audio = BytesBuilder(copy: false);
     final done = Completer<void>();
     final sub = socket.listen(
@@ -302,7 +296,7 @@ class EdgeTtsSynthesizer {
           now: DateTime.now().toUtc(),
         ),
       );
-      await done.future.timeout(const Duration(seconds: 30));
+      await done.future.timeout(const Duration(seconds: 18));
     } finally {
       unawaited(sub.cancel());
       try {

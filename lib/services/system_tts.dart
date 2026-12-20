@@ -32,10 +32,16 @@ class SystemTts {
   /// 壳自带在线朗读：系统引擎缺失/启动失败时接管，任何书源的小说都能朗读，
   /// 不再要求手机先装 TTS 引擎（鸿蒙容器里装了也查不到）。
   static final _builtinSynthesizer = EdgeTtsSynthesizer();
-  static final _builtin = BuiltinTtsEngine(
+  static BuiltinTtsEngine _builtin = BuiltinTtsEngine(
     synthesizer: _builtinSynthesizer.call,
   );
   static bool _usingBuiltin = false;
+
+  /// 单测注入自带引擎的合成与播放，免得看门狗用例真连在线合成。
+  @visibleForTesting
+  static void debugSetBuiltinEngine(BuiltinTtsEngine engine) {
+    _builtin = engine;
+  }
 
   /// 当前朗读的回退链（用户2026-12-20截图系统朗读报「引擎朗读失败，
   /// 请检查音色或网络」）：首选失败不判死整场，依次自动换离线系统
@@ -111,25 +117,27 @@ class SystemTts {
       if (prefs.engine != null && prefs.engine != builtinTtsEnginePackage)
         prefs.engine,
     ];
-    String? defaultEngine;
-    try {
-      final listed = await engines();
-      defaultEngine = listed.defaultEngine;
-      if (defaultEngine != null) native.add(defaultEngine);
-      for (final e in listed.engines) {
-        if (e.package != builtinTtsEnginePackage) native.add(e.package);
-      }
-    } catch (_) {}
-    // 默认引擎未知时 null（系统默认）仍是一条独立回退；已知时 null 与
-    // 默认引擎包名是同一个引擎，不重复试刚失败的那个。
-    if (defaultEngine == null) native.add(null);
-    final seenNative = <String?>{};
-    native.retainWhere(seenNative.add);
     // 真人/说书是自带在线音色的演绎，系统引擎换不了音色：选了这两种
     // 风格首选恒走自带引擎，不受引擎下拉选择影响（失败仍可回退）。
     final preferBuiltin =
         prefs.style.usesBuiltinVoice ||
         prefs.engine == builtinTtsEnginePackage;
+    String? defaultEngine;
+    if (!preferBuiltin) {
+      try {
+        final listed = await engines();
+        defaultEngine = listed.defaultEngine;
+        if (defaultEngine != null) native.add(defaultEngine);
+        for (final e in listed.engines) {
+          if (e.package != builtinTtsEnginePackage) native.add(e.package);
+        }
+      } catch (_) {}
+    }
+    // 默认引擎未知时 null（系统默认）仍是一条独立回退；已知时 null 与
+    // 默认引擎包名是同一个引擎，不重复试刚失败的那个。
+    if (defaultEngine == null) native.add(null);
+    final seenNative = <String?>{};
+    native.retainWhere(seenNative.add);
     final chain =
         <({bool builtin, String? engine, NovelNarrationStyle style})>[];
     void add(bool builtin, String? engine, NovelNarrationStyle style) {
@@ -195,6 +203,19 @@ class SystemTts {
       // 链走完：下一次 initialize 会重排链，这里只报无可用引擎。
     }
     return null;
+  }
+
+  /// 系统引擎静默卡死（初始化与 speak 都报成功、却不出声不回调，
+  /// 卓易通容器里常见）时调用：把回退链里还没试的系统引擎全部跳过，
+  /// 下一步直接落自带在线朗读，不逐个系统引擎空等看门狗超时。
+  static void skipRemainingNativeEngines() {
+    if (_fallbackIndex < 0) return;
+    final kept = <({bool builtin, String? engine, NovelNarrationStyle style})>[
+      for (var i = 0; i < _fallbackChain.length; i++)
+        if (i <= _fallbackIndex || _fallbackChain[i].builtin)
+          _fallbackChain[i],
+    ];
+    _fallbackChain = kept;
   }
 
   /// Speaks [text] as utterance [id]. [queue] appends it behind the utterance
@@ -427,6 +448,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 引擎失败自动恢复进行中：error 事件连发时只恢复一次。
   bool _recoveringEngine = false;
+
+  /// 首句出声看门狗（用户2026-12-20截图系统朗读本章0%不能读）：
+  /// 核心自带小说走服务端智能朗读音频流、不用 TTS 所以能读；站点
+  /// 小说没服务端音频，只能走系统 TTS/自带在线合成。系统引擎在
+  /// 卓易通容器里初始化与 speak 都报成功、却不出声也不发 start/
+  /// done/error，旧链只认 error 事件，于是永远卡在 0% 暂停钮。
+  /// speak 后限时没等到 start 就判该引擎静默卡死，自动换引擎续念。
+  Timer? _startWatchdog;
+  final Set<String> _startedIds = {};
   bool _appActive = true;
   StreamSubscription<dynamic>? _subscription;
   Future<void> _notificationQueue = Future<void>.value();
@@ -574,6 +604,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Drops the engine side of the session and rewinds the enqueue cursor.
   void _resetQueue(int offset) {
+    _cancelStartWatchdog();
+    _startedIds.clear();
     _queued.clear();
     _speakingId = null;
     _cursor = offset;
@@ -614,7 +646,28 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
       if (!_current(token)) return;
+      if (flush) _armStartWatchdog(id);
     }
+  }
+
+  void _armStartWatchdog(String id) {
+    _startWatchdog?.cancel();
+    // 系统引擎出声应在数秒内报 start；自带在线朗读要先合成整句，
+    // 给足合成时间。超时仍无 start 即静默卡死：系统引擎整批跳过
+    // 直接换自带在线朗读，自带引擎则换下一个音色重试。
+    final limit = SystemTts.usingBuiltin
+        ? const Duration(seconds: 35)
+        : const Duration(seconds: 6);
+    _startWatchdog = Timer(limit, () {
+      if (closed || !wantPlay || _startedIds.contains(id)) return;
+      if (_speakingId != id) return;
+      unawaited(_recoverEngine(skipNative: !SystemTts.usingBuiltin));
+    });
+  }
+
+  void _cancelStartWatchdog() {
+    _startWatchdog?.cancel();
+    _startWatchdog = null;
   }
 
   /// Speak/pause/stop calls share one queue so a late pause/stop can never land
@@ -640,9 +693,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// 引擎朗读失败自动恢复：停旧引擎、推进回退链换离线系统引擎或
   /// 自带在线音色，从当前句偏移续念。用户不用手动查音色或网络；
   /// 全部引擎音色都试完才报失败。
-  Future<void> _recoverEngine() async {
+  Future<void> _recoverEngine({bool skipNative = false}) async {
     if (closed || !wantPlay || _recoveringEngine) return;
     _recoveringEngine = true;
+    _cancelStartWatchdog();
+    if (skipNative) SystemTts.skipRemainingNativeEngines();
     final token = ++_generation;
     loading = true;
     error = null;
@@ -736,6 +791,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (range == null && id != _speakingId) return;
     switch (value['type']) {
       case 'start':
+        _startedIds.add(id);
+        if (id == _speakingId) _cancelStartWatchdog();
         if (range != null) _show(id, range);
         _schedulePump(_generation);
       case 'range':
@@ -751,6 +808,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         _offset = _safeOffset(range.start + start);
         _publish(notification: false);
       case 'done':
+        _startedIds.add(id);
+        _cancelStartWatchdog();
         _queued.remove(id);
         if (_speakingId == id) _speakingId = null;
         if (range != null) _offset = range.end;
@@ -760,6 +819,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         final next = _earliest();
         if (next != null) {
           _show(next.key, next.value);
+          // 下一句已在引擎队列里：它若也静默不出声，同样看门狗换引擎，
+          // 不只首句有保障。
+          if (!_startedIds.contains(next.key)) _armStartWatchdog(next.key);
         } else if (nextSentenceRange(_text, _cursor, maxLength: _maxLength) ==
             null) {
           final token = _generation;

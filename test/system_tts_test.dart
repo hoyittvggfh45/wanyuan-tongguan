@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/builtin_tts.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/narration_sentence.dart';
@@ -503,6 +505,65 @@ void main() {
     }
   });
 
+  testWidgets('系统引擎静默不出声看门狗自动换自带在线朗读续念', (tester) async {
+    // 核心自带小说走服务端音频不用 TTS；站点小说只能走 TTS。系统
+    // 引擎在容器里初始化/speak 都成功却不发 start/done/error，
+    // 旧链永远卡本章0%。看门狗超时须跳过全部系统引擎换自带朗读。
+    SharedPreferences.setMockInitialValues({'system_tts_engine': 'engine.a'});
+    messenger.setMockMethodCallHandler(_methods, (call) async {
+      calls.add(call);
+      if (call.method == 'engines') {
+        return {
+          'engines': [
+            {'package': 'engine.a', 'label': '引擎A'},
+            {'package': 'engine.b', 'label': '引擎B'},
+          ],
+          'defaultEngine': 'engine.a',
+        };
+      }
+      if (call.method == 'initialize') return 4000;
+      return null;
+    });
+    final synthesized = <String>[];
+    SystemTts.debugSetBuiltinEngine(
+      BuiltinTtsEngine(
+        synthesizer: (text) async {
+          synthesized.add(text);
+          return Uint8List.fromList([1, 2, 3]);
+        },
+        playerFactory: () => _InstantTtsPlayer(),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(
+      text: '第一句。第二句。',
+      loader: (_) async => '第二章正文。',
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      await tester.pump();
+      expect(spoken(), isNotEmpty);
+      expect(synthesized, isEmpty);
+      // 系统引擎静默：6秒看门狗到期自动换自带在线朗读，不试引擎B。
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pump();
+      await tester.pump();
+      final inits = calls
+          .where((c) => c.method == 'initialize')
+          .map((c) => (c.arguments as Map)['engine'])
+          .toList();
+      expect(inits, isNot(contains('engine.b')));
+      expect(synthesized, contains('第一句。'));
+      expect(playback.error, isNull);
+      // 瞬时播放器已把两章念完进完成态，证明自带朗读真出声推进。
+      expect(playback.completed, isTrue);
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+
   testWidgets('已关闭的朗读页可重新朗读并换绑新会话', (tester) async {
     final old = session();
     await old.close();
@@ -524,4 +585,11 @@ void main() {
     await next.close();
     await tester.pump();
   });
+}
+
+class _InstantTtsPlayer implements BuiltinTtsPlayer {
+  @override
+  Future<void> play(Uint8List mp3) async {}
+  @override
+  Future<void> stop() async {}
 }
