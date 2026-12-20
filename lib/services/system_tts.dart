@@ -37,6 +37,17 @@ class SystemTts {
   );
   static bool _usingBuiltin = false;
 
+  /// 当前朗读的回退链（用户2026-12-20截图系统朗读报「引擎朗读失败，
+  /// 请检查音色或网络」）：首选失败不判死整场，依次自动换离线系统
+  /// 引擎、换自带在线音色重试，不让用户手动查音色。链在 initialize
+  /// 时按偏好排好，朗读中途 error 时由 switchToNextFallback 推进。
+  static List<({bool builtin, String? engine, NovelNarrationStyle style})>
+  _fallbackChain = const [];
+  static int _fallbackIndex = -1;
+  static SystemTtsPreferences _activePrefs = const SystemTtsPreferences();
+
+  static bool get usingBuiltin => _usingBuiltin;
+
   /// 原生与自带引擎的事件合并成一条：朗读会话只认 start/done/error + id，
   /// 不关心这句是谁念的。
   static final events = _mergedEvents();
@@ -91,38 +102,99 @@ class SystemTts {
   }
 
   static Future<int> initialize(SystemTtsPreferences prefs) async {
+    _activePrefs = prefs;
     _builtinSynthesizer.rate = prefs.rate;
-    _builtinSynthesizer.style = prefs.style;
-    // 真人/说书是自带在线音色的演绎，系统引擎换不了音色：选了这两种
-    // 风格恒走自带引擎，不受引擎下拉选择影响。
-    if (prefs.style.usesBuiltinVoice ||
-        prefs.engine == builtinTtsEnginePackage) {
-      _usingBuiltin = true;
-      return _builtin.initialize();
-    }
+    // 回退链排序：首选 → 离线系统引擎（默认引擎优先）→ 自带在线
+    // 其他音色。在线合成断网时先落离线系统 TTS，不逐个音色空等
+    // 网络超时；没有系统引擎时再换音色重试。
+    final native = <String?>[
+      if (prefs.engine != null && prefs.engine != builtinTtsEnginePackage)
+        prefs.engine,
+    ];
+    String? defaultEngine;
     try {
-      final maxLength = await _call<int>('initialize', {
-        'engine': prefs.engine,
-        'rate': prefs.rate,
-      });
-      _usingBuiltin = false;
-      return maxLength ?? 4000;
-    } on PlatformException catch (e) {
-      // 没装引擎、引擎启动失败、没中文音色：切自带在线朗读，不挡听书。
-      // 其余错误（取消等）照旧上抛，不偷偷换引擎。
-      const fallbackCodes = {
-        'no_engine',
-        'init_failed',
-        'init_timeout',
-        'language_missing',
-      };
-      if (!fallbackCodes.contains(e.code)) rethrow;
-      _usingBuiltin = true;
-      return _builtin.initialize();
-    } on MissingPluginException {
-      _usingBuiltin = true;
-      return _builtin.initialize();
+      final listed = await engines();
+      defaultEngine = listed.defaultEngine;
+      if (defaultEngine != null) native.add(defaultEngine);
+      for (final e in listed.engines) {
+        if (e.package != builtinTtsEnginePackage) native.add(e.package);
+      }
+    } catch (_) {}
+    // 默认引擎未知时 null（系统默认）仍是一条独立回退；已知时 null 与
+    // 默认引擎包名是同一个引擎，不重复试刚失败的那个。
+    if (defaultEngine == null) native.add(null);
+    final seenNative = <String?>{};
+    native.retainWhere(seenNative.add);
+    // 真人/说书是自带在线音色的演绎，系统引擎换不了音色：选了这两种
+    // 风格首选恒走自带引擎，不受引擎下拉选择影响（失败仍可回退）。
+    final preferBuiltin =
+        prefs.style.usesBuiltinVoice ||
+        prefs.engine == builtinTtsEnginePackage;
+    final chain =
+        <({bool builtin, String? engine, NovelNarrationStyle style})>[];
+    void add(bool builtin, String? engine, NovelNarrationStyle style) {
+      // null 引擎即系统默认：已知默认包名时归一，免得同一引擎在链里
+      // 以 null 和包名出现两次、失败后又试它自己。
+      final item = (
+        builtin: builtin,
+        engine: builtin ? null : (engine ?? defaultEngine),
+        style: style,
+      );
+      if (!chain.contains(item)) chain.add(item);
     }
+
+    if (preferBuiltin) {
+      add(true, null, prefs.style);
+    } else {
+      add(false, prefs.engine, prefs.style);
+    }
+    for (final engine in native) {
+      add(false, engine, prefs.style);
+    }
+    for (final style in NovelNarrationStyle.values) {
+      add(true, null, style);
+    }
+    _fallbackChain = chain;
+    _fallbackIndex = -1;
+    final maxLength = await switchToNextFallback();
+    if (maxLength == null) {
+      throw StateError('朗读引擎都不可用，已自动换音色和引擎重试');
+    }
+    return maxLength;
+  }
+
+  /// 推进回退链到下一个能启动的引擎/音色。返回其单句最大字数；
+  /// 链走完返回 null。朗读中途 error、引擎停止、speak 抛错都走这里，
+  /// 上层拿新引擎从当前句续念，不报「请检查音色或网络」让用户手动查。
+  static Future<int?> switchToNextFallback() async {
+    Object? lastError;
+    for (var i = _fallbackIndex + 1; i < _fallbackChain.length; i++) {
+      final item = _fallbackChain[i];
+      try {
+        final int maxLength;
+        if (item.builtin) {
+          _builtinSynthesizer.style = item.style;
+          _builtinSynthesizer.rate = _activePrefs.rate;
+          maxLength = _builtin.initialize();
+          _usingBuiltin = true;
+        } else {
+          final result = await _call<int>('initialize', {
+            'engine': item.engine,
+            'rate': _activePrefs.rate,
+          });
+          maxLength = result ?? 4000;
+          _usingBuiltin = false;
+        }
+        _fallbackIndex = i;
+        return maxLength;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (lastError != null) {
+      // 链走完：下一次 initialize 会重排链，这里只报无可用引擎。
+    }
+    return null;
   }
 
   /// Speaks [text] as utterance [id]. [queue] appends it behind the utterance
@@ -352,6 +424,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// page do not lag behind by a whole sentence.
   bool _rangeSeen = false;
   bool _rangeCapable = false;
+
+  /// 引擎失败自动恢复进行中：error 事件连发时只恢复一次。
+  bool _recoveringEngine = false;
   bool _appActive = true;
   StreamSubscription<dynamic>? _subscription;
   Future<void> _notificationQueue = Future<void>.value();
@@ -388,7 +463,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _subscription = SystemTts.events.listen(
       _event,
       onError: (Object e) {
-        if (!closed) unawaited(_fail(e));
+        if (!closed) unawaited(_recoverEngine());
       },
     );
     NativePlayer.setRemoteCommandHandler(
@@ -555,8 +630,45 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// reader waits for a `done` that never comes.
   void _schedulePump(int token) {
     _pumps = _pumps.then((_) => _pump(token)).catchError((Object e) async {
-      if (!closed && token == _generation) await _fail(e);
+      if (closed || token != _generation) return;
+      // speak 本身抛错（引擎死/通道断）与 error 事件同口径：自动换
+      // 引擎/音色续念，链走完才判失败。
+      await _recoverEngine();
     });
+  }
+
+  /// 引擎朗读失败自动恢复：停旧引擎、推进回退链换离线系统引擎或
+  /// 自带在线音色，从当前句偏移续念。用户不用手动查音色或网络；
+  /// 全部引擎音色都试完才报失败。
+  Future<void> _recoverEngine() async {
+    if (closed || !wantPlay || _recoveringEngine) return;
+    _recoveringEngine = true;
+    final token = ++_generation;
+    loading = true;
+    error = null;
+    _publish();
+    try {
+      try {
+        await _engineCall<void>(() => SystemTts.stop());
+      } catch (_) {}
+      if (closed || token != _generation || !wantPlay) return;
+      final maxLength = await _engineCall<int?>(
+        SystemTts.switchToNextFallback,
+      );
+      if (closed || token != _generation || !wantPlay) return;
+      if (maxLength == null) {
+        await _fail(StateError('朗读失败，已自动换音色和引擎重试仍不可用，请稍后再试'));
+        return;
+      }
+      _maxLength = maxLength.clamp(2, 300);
+      _ready = true;
+      loading = false;
+      _resetQueue(_offset);
+      _publish();
+      _schedulePump(token);
+    } finally {
+      _recoveringEngine = false;
+    }
   }
 
   /// Points the reader at [id] and publishes its sentence.
@@ -602,7 +714,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (value['type'] == 'engine_stopped') {
-      unawaited(_fail(StateError('朗读引擎已停止，请重试')));
+      unawaited(_recoverEngine());
       return;
     }
     if (value['type'] == 'focus_resume') {
@@ -656,7 +768,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         }
         _schedulePump(_generation);
       case 'error':
-        unawaited(_fail(StateError('引擎朗读失败，请检查音色或网络后重试')));
+        // 不再报「请检查音色或网络」判死：自动换引擎/音色续念。
+        unawaited(_recoverEngine());
     }
   }
 

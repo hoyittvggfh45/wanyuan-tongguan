@@ -454,6 +454,55 @@ void main() {
     }
   });
 
+  testWidgets('引擎朗读失败自动换离线系统引擎续念不判死', (tester) async {
+    SharedPreferences.setMockInitialValues({'system_tts_engine': 'engine.a'});
+    messenger.setMockMethodCallHandler(_methods, (call) async {
+      calls.add(call);
+      if (call.method == 'engines') {
+        return {
+          'engines': [
+            {'package': 'engine.a', 'label': '引擎A'},
+            {'package': 'engine.b', 'label': '引擎B'},
+          ],
+          'defaultEngine': 'engine.a',
+        };
+      }
+      if (call.method == 'initialize') return 4000;
+      return null;
+    });
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(text: '第一句。第二句。');
+    try {
+      playback.start();
+      await tester.pump();
+      await tester.pump();
+      expect(spoken(), isNotEmpty);
+      final firstId = (spoken().first.arguments as Map)['id'];
+      // 首选引擎朗读中途报 error：旧口径整场判死报「请检查音色或
+      // 网络」，新口径自动换下一个离线系统引擎从当前句续念。
+      await event({'type': 'error', 'id': firstId});
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final inits = calls
+          .where((c) => c.method == 'initialize')
+          .map((c) => (c.arguments as Map)['engine'])
+          .toList();
+      expect(inits, contains('engine.b'));
+      expect(playback.error, isNull);
+      expect(playback.wantPlay, isTrue);
+      // 续念重新 speak 当前句。
+      expect(
+        spoken().map((c) => (c.arguments as Map)['text']),
+        contains('第一句。'),
+      );
+      expect(spoken().length, greaterThan(2));
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+
   testWidgets('已关闭的朗读页可重新朗读并换绑新会话', (tester) async {
     final old = session();
     await old.close();
