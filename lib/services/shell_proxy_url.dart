@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 /// 旧壳本地代理地址解包：jar 蜘蛛常把封面/图片包成
 /// `http://127.0.0.1:9978/proxy?type=img&site=<站>&p=<base64 JSON>`，
@@ -242,6 +243,41 @@ String? proxySchemeQuery(String raw) {
   return rest.replaceFirst(RegExp(r'^/+'), '');
 }
 
+/// `data:image/...;base64,...` 封面解码（爱威奶 py 封面解密后脚本
+/// 改回 data URI）：CachedNetworkImage/Image.network 都认不了 data
+/// URI，整串交给它们必失败占位；显示层拿到字节走 Image.memory。
+/// 只认光栅图（jpeg/png/webp/gif/bmp/avif 等），SVG 内存图渲染不了
+/// 回 null 走占位；base64 里的空白/换行、URL 安全字母表、无补位
+/// 都容忍。非 data:image、解不开回 null。
+Uint8List? decodeDataImageUri(String raw) {
+  final text = raw.trim();
+  final comma = text.indexOf(',');
+  if (comma <= 5) return null;
+  final meta = text.substring(0, comma).toLowerCase();
+  if (!meta.startsWith('data:image/')) return null;
+  if (meta.contains('svg')) return null;
+  final payload = text.substring(comma + 1).trim();
+  if (payload.isEmpty) return null;
+  if (!meta.contains(';base64')) {
+    // 百分号编码的光栅图少见但有：解回字节。
+    try {
+      return Uint8List.fromList(Uri.decodeComponent(payload).codeUnits);
+    } catch (_) {
+      return null;
+    }
+  }
+  final cleaned = payload.replaceAll(RegExp(r'\s+'), '');
+  for (final candidate in _base64Candidates(cleaned)) {
+    try {
+      final bytes = base64.decode(candidate);
+      if (bytes.isNotEmpty) return bytes;
+    } catch (_) {
+      // 换一种 base64 形态再试。
+    }
+  }
+  return null;
+}
+
 /// 封面地址统一解析：把蜘蛛给的各种形态都换成图片组件能直接取的地址。
 ///
 /// 之前只有 `127.0.0.1:9978/proxy?p=` 这一种形态会被解包，其余形态
@@ -265,6 +301,12 @@ String? proxySchemeQuery(String raw) {
   String proxyBase = '',
   Map<String, String>? extraHeaders,
 }) {
+  // data:image 封面原样回：后缀拆分/地址改写都会把 base64 本体
+  // 弄坏，显示层认出后走 Image.memory（decodeDataImageUri）。
+  final rawTrimmed = raw.trim();
+  if (rawTrimmed.toLowerCase().startsWith('data:image/')) {
+    return (url: rawTrimmed, headers: null);
+  }
   // 先拆海阔图片后缀（@Referer= / @headers= / @js= / #旗标#）：
   // 本体去取图，头表随返回交给图片组件；后缀原样留在地址里必 404。
   final split = splitHikerPicSuffix(raw);
@@ -279,11 +321,14 @@ String? proxySchemeQuery(String raw) {
     return {...?base, ...suffixHeaders};
   }
   // proxy://do=py&siteKey=danai&u=...：Uri 会把整个查询串吞进
-  // host，字符串处理更稳：去掉前缀后剩下的就是查询串。
-  if (trimmed.startsWith('proxy://')) {
+  // host，字符串处理更稳。形态五花八门（整串即查询、头段查询+
+  // ?尾段、proxy://127.0.0.1:9978/proxy?do=…），统一经
+  // proxySchemeQuery 抽查询串再拼本地 /proxy 派发蜘蛛 localProxy；
+  // 老路直接拼前缀后整串，第三种形态会拼成 /proxy?127.0.0.1… 必 404。
+  final proxyQuery = proxySchemeQuery(trimmed);
+  if (proxyQuery != null) {
     if (proxyBase.isEmpty) return (url: trimmed, headers: mergeHeaders(null));
-    final query = trimmed.substring('proxy://'.length);
-    return (url: '$proxyBase/proxy?$query', headers: null);
+    return (url: '$proxyBase/proxy?$proxyQuery', headers: null);
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return (url: trimmed, headers: null);

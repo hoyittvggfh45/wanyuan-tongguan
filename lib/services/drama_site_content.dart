@@ -227,6 +227,12 @@ class DramaSiteDetail {
   final referer = '${row['referer'] ?? row['referer_url'] ?? ''}'.trim();
   if (referer.isNotEmpty) headers.putIfAbsent('Referer', () => referer);
   if (raw.isEmpty) return (url: '', headers: headers);
+  // data:image 封面（爱威奶 py 解密后脚本改回 data URI）原样保留：
+  // 后缀拆分/相对补全都会弄坏 base64 本体，显示层走 Image.memory。
+  // 老路末尾把 data: 整串清零，脚本改 data URI 也出不了图。
+  if (raw.toLowerCase().startsWith('data:image/')) {
+    return (url: raw, headers: headers);
+  }
   final split = splitHikerPicSuffix(raw);
   headers.addAll(split.headers);
   var url = split.url.trim();
@@ -242,7 +248,9 @@ class DramaSiteDetail {
       // 基准地址本身坏了就不猜，相对地址原样回（显示层占位）。
     }
   }
-  if (url.startsWith('data:')) url = '';
+  // 非图片 data:（data:text/html 等）不是封面，清掉；data:image
+  // 已在上面原样返回，不会走到这里。
+  if (url.toLowerCase().startsWith('data:')) url = '';
   // 黄果封面死中继拆包（2026-12-19 用户报 151 没有封面定根）：
   // 核心 hgdjv 与剧果回退把封面全包 hgimg.ystv.top/?u=<原址>，
   // 该中继源站已死（实测 Cloudflare 522），包着必全占位，字段

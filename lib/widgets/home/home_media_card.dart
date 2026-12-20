@@ -177,6 +177,20 @@ class _StoryCoverState extends State<StoryCover> {
       proxyBase: LocalMediaProxy.instance.baseUrl,
       extraHeaders: widget.item.coverHeaders,
     );
+    // data:image 封面（py 解密后脚本回 data URI）：网络图组件认
+    // 不了，解字节走内存图，失败回占位/头像链。
+    final dataBytes = decodeDataImageUri(resolved.url);
+    if (dataBytes != null) {
+      return Image.memory(
+        dataBytes,
+        fit: widget.fit,
+        alignment: widget.alignment,
+        cacheWidth: widget.cacheWidth.clamp(1, 1200),
+        frameBuilder: (context, child, frame, _) =>
+            frame == null ? fallback() : child,
+        errorBuilder: (context, error, stack) => avatarFallback(),
+      );
+    }
     // 重试改裸图直取（2026-12-19 全站没封面兜底）：缓存管理器
     // （sqflite/文件服务）一坏，旧重试同路重拉必再失败定格占位；
     // 第二次起绕开 PosterCache 用 Image.network 直取，缓存坏
