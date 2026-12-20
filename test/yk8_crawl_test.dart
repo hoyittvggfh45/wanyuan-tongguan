@@ -2,6 +2,7 @@
 // 按导入库字段对键合并（同番号合并/女优名字关联/片商关联/
 // 分类标签/播放线路去重）、临时库原子切换原库 .bak 回退、
 // 服务全链（假取页）与失败页不写标记。
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -528,6 +529,127 @@ void main() {
           "SELECT COUNT(*) c FROM video_play_urls WHERE play_from = '8k影库'",
         )).single['c'],
         1,
+      );
+      await exec.close();
+    });
+
+    test('同时爬：列表第二页未完，第一页作品详情播放链接已取', () async {
+      SharedPreferences.setMockInitialValues({});
+      final tmp = await Directory.systemTemp.createTemp('yk8pipe');
+      addTearDown(() => tmp.delete(recursive: true));
+      final saveDir = Directory(path.join(tmp.path, 'save'));
+      await WhosSavePath.storeDir(saveDir.path);
+      final fetched = <String>[];
+      final page2Gate = Completer<void>();
+      var page2Started = false;
+      String card(int vid, String code) =>
+          """<a id="content1" href='/video/info/$vid.html' title="$code 标题">"""
+          '<div class="cover"><img src="c.jpg"></div>'
+          '<span class="type">日本有码</span>'
+          '<span class="time">2026-01-01</span></a>';
+      Future<({int? status, String body})?> fetch(String url) async {
+        fetched.add(url);
+        if (url.endsWith('/')) {
+          return (
+            status: 200,
+            body: _pad(
+              '<link rel="canonical" href="https://8kyingku999.buzz/">'
+              '<a href="/video/type/1.html">日本有码</a>',
+            ),
+          );
+        }
+        if (url.endsWith('/actor.html')) {
+          return (
+            status: 200,
+            body: _pad(
+              '<a href="/type/actor/11.html" title="三上悠亚">'
+              '<img src="a.jpg" alt="1993年8月16日出生">作品数：2</a>',
+            ),
+          );
+        }
+        if (url.contains('/video/type/actor/11/1.html')) {
+          return (
+            status: 200,
+            body: _pad(
+              '${card(99, 'SSIS-001')}'
+              '<a href="/video/type/actor/11/2.html">尾页</a>',
+            ),
+          );
+        }
+        if (url.contains('/video/type/actor/11/2.html')) {
+          page2Started = true;
+          await page2Gate.future;
+          return (status: 200, body: _pad(card(100, 'SSIS-002')));
+        }
+        if (url.contains('/video/info/99.html')) {
+          return (status: 200, body: _pad('主演：三上悠亚 番号：SSIS-001 片商：S1 相关推荐'));
+        }
+        if (url.contains('/video/info/100.html')) {
+          return (status: 200, body: _pad('主演：三上悠亚 番号：SSIS-002 片商：S1 相关推荐'));
+        }
+        if (url.contains('/video/play/99.html')) {
+          return (status: 200, body: _pad('https://a.example/99.m3u8'));
+        }
+        if (url.contains('/video/play/100.html')) {
+          return (status: 200, body: _pad('https://a.example/100.m3u8'));
+        }
+        return (status: 404, body: '');
+      }
+
+      final service = WhosCrawlService(
+        executorFactory: FfiWhosDbExecutor.open,
+        supportDirProvider: () async =>
+            Directory(path.join(tmp.path, 'support')),
+        yk8Fetch: fetch,
+      );
+      final settings = WhosCrawlSettings(
+        targetSiteId: WhosCrawlTargetSite.yk8Default.id,
+        targetSiteName: '8k影库',
+        targetBaseUrl: WhosCrawlTargetSite.yk8Default.baseUrl,
+        targetEngine: WhosCrawlEngine.yk8,
+        threadCount: 3,
+        ykStudios: false,
+        ykCategories: false,
+      );
+      final running = service.start(settings);
+      // 等详情工人取到第一页作品的播放链接：此时列表第二页
+      // 还卡在闸上没爬完，证明不是等列表全完才取详情。
+      for (var i = 0; i < 200; i++) {
+        if (fetched.any((u) => u.contains('/video/play/99.html'))) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      // 列表工人随后进第二页并卡在闸上：第二页没爬完，
+      // 第一页作品的播放链接已经取到了。
+      for (var i = 0; i < 200 && !page2Started; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(page2Started, isTrue, reason: fetched.join('\n'));
+      expect(
+        fetched.any((u) => u.contains('/video/play/99.html')),
+        isTrue,
+        reason: '列表未爬完时详情播放链接应已同时取：${fetched.join('\n')}',
+      );
+      expect(service.state.value.running, isTrue);
+      expect(
+        service.logLines.value.any((l) => l.contains('同时爬：列表工人 1')),
+        isTrue,
+        reason: service.logLines.value.join('\n'),
+      );
+      page2Gate.complete();
+      await running;
+      expect(
+        service.state.value.runState,
+        WhosCrawlRunState.completed,
+        reason: service.logLines.value.join('\n'),
+      );
+      final exec = await FfiWhosDbExecutor.open(
+        WhosSavePath.ykDbPathOf(saveDir.path),
+      );
+      expect(
+        (await exec.query(
+          "SELECT COUNT(*) c FROM video_play_urls WHERE play_from = '8k影库'",
+        )).single['c'],
+        2,
       );
       await exec.close();
     });

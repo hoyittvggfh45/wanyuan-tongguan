@@ -745,8 +745,9 @@ class WhosCrawlService {
   Future<bool> _runPool<T>(
     WhosCrawlPhase phase,
     List<T> tasks,
-    Future<bool> Function(T task) runOne,
-  ) async {
+    Future<bool> Function(T task) runOne, {
+    int? workerCount,
+  }) async {
     if (tasks.isEmpty) return true;
     var cursor = 0;
     Future<void> worker() async {
@@ -768,7 +769,9 @@ class WhosCrawlService {
       }
     }
 
-    await Future.wait([for (var i = 0; i < _activeWorkerCount; i++) worker()]);
+    await Future.wait([
+      for (var i = 0; i < (workerCount ?? _activeWorkerCount); i++) worker(),
+    ]);
     return !_cancelled && _consecutiveFailures < networkAbortThreshold;
   }
 
@@ -1121,8 +1124,130 @@ class WhosCrawlService {
       if (_cancelled) return _finishCancelled();
     }
 
+    // 同时爬（用户 2026-12-20 追问定版）：视频列表与详情
+    // 播放链接同一条流水线——列表工人爬到一页作品当场把
+    // vid 入队，详情工人并行取详情+播放页，不等全部列表
+    // 爬完。工人分配：总数取设置并发，列表占约三分之一
+    // （一页 16 部、详情每部两取，详情是瓶颈多分），其余
+    // 全给详情；并发设 1 时也各保 1 个工人流水线不断。
+    // 断点口径不变：列表页/详情取页成功才写完成标记，
+    // 失败不写、下轮重取，已完成不重取；取消/暂停两类
+    // 工人同闸同停，后台保活走既有前台服务。
+    final listWorkers = settings.ykDetailPlay
+        ? (_activeWorkerCount <= 2 ? 1 : (_activeWorkerCount / 3).ceil())
+        : _activeWorkerCount;
+    final detailWorkers = settings.ykDetailPlay
+        ? (_activeWorkerCount - listWorkers).clamp(1, 10)
+        : 0;
+    final detailQueue = <int>[];
+    final detailEnqueued = <int>{};
+    var detailProducerDone = false;
+    Completer<void>? detailSignal;
+    void wakeDetailWorkers() {
+      final signal = detailSignal;
+      detailSignal = null;
+      signal?.complete();
+    }
+
+    void enqueueDetail(int vid) {
+      if (!settings.ykDetailPlay || vid <= 0) return;
+      if (store.detailDone.contains(vid) ||
+          store.detailDead.contains(vid) ||
+          !detailEnqueued.add(vid)) {
+        return;
+      }
+      detailQueue.add(vid);
+      _phaseGrowTotal(WhosCrawlPhase.detail, 1);
+      wakeDetailWorkers();
+    }
+
+    Future<bool> fetchDetailPlay(int vid) async {
+      final r = await _ykFetch('$_ykBase/video/info/$vid.html');
+      if (r != null && r.status == 404) {
+        await store.markDetailDead(vid);
+        return true;
+      }
+      if (r == null || r.status != 200 || r.body.length < 5000) {
+        return false;
+      }
+      final d = yk8ParseDetail(r.body);
+      final pr = await _ykFetch('$_ykBase/video/play/$vid.html');
+      if (pr == null || pr.status != 200 || pr.body.length < 5000) {
+        // 详情事实先落暂存，播放没取到不写完成标记下轮重取。
+        await store.appendWorks([
+          Yk8Work(
+            vid: vid,
+            code: d.code,
+            actressNames: {if (d.actress.isNotEmpty) d.actress},
+            studioNames: {if (d.studio.isNotEmpty) d.studio},
+          ),
+        ]);
+        return false;
+      }
+      await store.appendWorks([
+        Yk8Work(
+          vid: vid,
+          code: d.code,
+          actressNames: {if (d.actress.isNotEmpty) d.actress},
+          studioNames: {if (d.studio.isNotEmpty) d.studio},
+          playUrls: yk8ParsePlayUrls(pr.body).toSet(),
+          detailDone: true,
+        ),
+      ]);
+      await store.markDetailDone(vid);
+      return true;
+    }
+
+    Future<void> detailWorker() async {
+      while (true) {
+        if (_cancelled) return;
+        await _waitWhilePaused();
+        if (_cancelled) return;
+        if (_consecutiveFailures >= networkAbortThreshold) return;
+        if (detailQueue.isEmpty) {
+          if (detailProducerDone) return;
+          detailSignal ??= Completer<void>();
+          await detailSignal!.future;
+          continue;
+        }
+        final vid = detailQueue.removeAt(0);
+        final ok = await fetchDetailPlay(vid);
+        if (ok) {
+          _consecutiveFailures = 0;
+        } else {
+          _consecutiveFailures++;
+          _failedTasks++;
+        }
+        _phaseTick(WhosCrawlPhase.detail);
+      }
+    }
+
+    var detailFutures = const <Future<void>>[];
+    if (settings.ykDetailPlay) {
+      _phaseBeginSilent(WhosCrawlPhase.detail);
+      // 断点里已爬到但详情没取的作品开爬即入队，与本轮
+      // 列表同时推进（续爬不重取已完成详情）。
+      final existing = await store.loadWorks();
+      final pending = [
+        for (final vid in existing.keys)
+          if (!store.detailDone.contains(vid) &&
+              !store.detailDead.contains(vid))
+            vid,
+      ]..sort((a, b) => b.compareTo(a));
+      for (final vid in pending) {
+        enqueueDetail(vid);
+      }
+      _log(
+        '8k影库同时爬：列表工人 $listWorkers · 详情播放链接工人 '
+        '$detailWorkers，列表爬到的作品当场入队取详情+播放链接，'
+        '不等列表爬完（断点待取详情 ${pending.length} 部）',
+      );
+      detailFutures = [for (var i = 0; i < detailWorkers; i++) detailWorker()];
+    }
+
     // 列表：女优/片商/分类三面，页深优先扩页到爬完；
-    // 失败页不写标记、404 记死页跳过。
+    // 失败页不写标记、404 记死页跳过。每页作品落暂存后
+    // 当场入详情队列（详情工人同时在取）。
     Future<bool> listPhase(
       WhosCrawlPhase phase,
       String kind,
@@ -1170,98 +1295,46 @@ class WhosCrawlService {
             if (kind == 'category') w.tags.add(task.name);
           }
           await store.appendWorks(cards);
+          for (final w in cards) {
+            enqueueDetail(w.vid);
+          }
           await store.markPageDone(kind, task.id, task.page);
           return true;
-        });
+        }, workerCount: listWorkers);
         await store.saveMeta();
         if (!ok) return false;
       }
     }
 
+    var listOk = true;
     if (settings.ykActresses) {
-      final ok = await listPhase(WhosCrawlPhase.actressPages, 'actor', [
+      listOk = await listPhase(WhosCrawlPhase.actressPages, 'actor', [
         for (final a in actresses) (id: a.id, name: a.name),
       ]);
-      if (!ok) {
-        await stopEarly();
-        return;
-      }
-      await _mergeYk8(store, saveDir, settings);
-      if (_cancelled) return _finishCancelled();
     }
-    if (settings.ykStudios) {
-      final ok = await listPhase(WhosCrawlPhase.ykStudios, 'studio', [
+    if (listOk && settings.ykStudios) {
+      listOk = await listPhase(WhosCrawlPhase.ykStudios, 'studio', [
         for (final s in studios) (id: s.id, name: s.name),
       ]);
-      if (!ok) {
-        await stopEarly();
-        return;
-      }
-      await _mergeYk8(store, saveDir, settings);
-      if (_cancelled) return _finishCancelled();
     }
-    if (settings.ykCategories) {
-      final ok = await listPhase(WhosCrawlPhase.ykCategories, 'category', [
+    if (listOk && settings.ykCategories) {
+      listOk = await listPhase(WhosCrawlPhase.ykCategories, 'category', [
         for (final c in crawlableCats) (id: c.typeId, name: c.name),
       ]);
-      if (!ok) {
-        await stopEarly();
-        return;
-      }
-      await _mergeYk8(store, saveDir, settings);
-      if (_cancelled) return _finishCancelled();
     }
-
-    // 详情+播放链接：逐 vid，播放页取不到不写完成标记。
-    if (settings.ykDetailPlay) {
-      final works = await store.loadWorks();
-      final vids = [
-        for (final vid in works.keys)
-          if (!store.detailDone.contains(vid) &&
-              !store.detailDead.contains(vid))
-            vid,
-      ]..sort((a, b) => b.compareTo(a));
-      _phaseBegin(WhosCrawlPhase.detail, vids.length);
-      final ok = await _runPool(WhosCrawlPhase.detail, vids, (vid) async {
-        final r = await _ykFetch('$_ykBase/video/info/$vid.html');
-        if (r != null && r.status == 404) {
-          await store.markDetailDead(vid);
-          return true;
-        }
-        if (r == null || r.status != 200 || r.body.length < 5000) {
-          return false;
-        }
-        final d = yk8ParseDetail(r.body);
-        final pr = await _ykFetch('$_ykBase/video/play/$vid.html');
-        if (pr == null || pr.status != 200 || pr.body.length < 5000) {
-          // 详情事实先落暂存，播放没取到不写完成标记下轮重取。
-          await store.appendWorks([
-            Yk8Work(
-              vid: vid,
-              code: d.code,
-              actressNames: {if (d.actress.isNotEmpty) d.actress},
-              studioNames: {if (d.studio.isNotEmpty) d.studio},
-            ),
-          ]);
-          return false;
-        }
-        await store.appendWorks([
-          Yk8Work(
-            vid: vid,
-            code: d.code,
-            actressNames: {if (d.actress.isNotEmpty) d.actress},
-            studioNames: {if (d.studio.isNotEmpty) d.studio},
-            playUrls: yk8ParsePlayUrls(pr.body).toSet(),
-            detailDone: true,
-          ),
-        ]);
-        await store.markDetailDone(vid);
-        return true;
-      });
-      if (!ok) {
-        await stopEarly();
-        return;
-      }
+    // 列表生产结束（或取消/网络中断）：详情工人把队列里
+    // 已入队的取完或随取消/中断同停，再合并——合并时
+    // 没有工人在写暂存，读到的事实完整。
+    detailProducerDone = true;
+    wakeDetailWorkers();
+    await Future.wait(detailFutures);
+    if (!listOk) {
+      await stopEarly();
+      return;
+    }
+    if (_cancelled) {
+      await _mergeYk8(store, saveDir, settings);
+      return _finishCancelled();
     }
 
     _phaseBegin(WhosCrawlPhase.build, 1);

@@ -564,12 +564,20 @@ class Yk8CrawlStore {
     }
   }
 
-  Future<void> _append(String name, Map<String, Object?> json) async {
-    await _file(name).writeAsString(
-      '${jsonEncode(json)}\n',
-      mode: FileMode.append,
-      flush: true,
+  /// 暂存写入串行链：列表工人与详情播放链接工人同时落盘
+  /// 时逐行排队写，JSONL 不交错、不写出半行断点。
+  Future<void> _appendTail = Future.value();
+
+  Future<void> _append(String name, Map<String, Object?> json) {
+    final task = _appendTail.then(
+      (_) => _file(name).writeAsString(
+        '${jsonEncode(json)}\n',
+        mode: FileMode.append,
+        flush: true,
+      ),
     );
+    _appendTail = task.then((_) {}, onError: (_) {});
+    return task;
   }
 
   Future<void> appendActresses(List<Yk8Actress> rows) async {
