@@ -55,6 +55,18 @@ import 'package:fqapp/widgets/xp/xp_dialog.dart';
 import '../widgets/xp/xp_window_kit.dart';
 import '../widgets/xp/xp_dialog_shell.dart';
 
+/// 书源导入结果文案：带页签分流计数（小说/漫画/听书/影视各
+/// 几个，用户 2026-12-20 令导入自动匹配页签，导完明示去向）。
+String _bookImportSummary(List<SourceEntry> entries) {
+  final byType = <String, int>{};
+  for (final entry in entries) {
+    final label = entry.contentType.label;
+    byType[label] = (byType[label] ?? 0) + 1;
+  }
+  final detail = byType.entries.map((e) => '${e.key}${e.value}').join('、');
+  return '已导入 ${entries.length} 个书源${detail.isEmpty ? '' : '（$detail）'}';
+}
+
 /// Settings home: two-column macaron glass category cards (user order
 /// 2026-12-12, colors after the reference screenshots). Each category
 /// opens its own CommonSetting-style page; desktop keeps its body.
@@ -513,7 +525,7 @@ class SettingsPage extends StatelessWidget {
         if (!context.mounted) return;
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+        ).showSnackBar(SnackBar(content: Text(_bookImportSummary(entries))));
         return;
       }
       switch (classifyBookSourceInput(effective)) {
@@ -526,13 +538,13 @@ class SettingsPage extends StatelessWidget {
           if (!context.mounted) return;
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+          ).showSnackBar(SnackBar(content: Text(_bookImportSummary(entries))));
         case BookSourceImportKind.json:
           final entries = await registry.addLegadoImport(effective);
           if (!context.mounted) return;
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+          ).showSnackBar(SnackBar(content: Text(_bookImportSummary(entries))));
         case BookSourceImportKind.py:
           final base = pickedName
               .split('/')

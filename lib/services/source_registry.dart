@@ -127,6 +127,18 @@ extension SourceEntryContentType on SourceEntry {
       ContentTypeLabel.fromKey(extra['contentType'] as String?);
 }
 
+/// 书源分流判据版本：判据扩充时递增，存量导入书源靠它在启动
+/// 时按新判据复检一次（与 py 的 pyTypeDetectVersion 同口径）。
+const int legadoTypeDetectVersion = 1;
+
+/// 书源仓库/手动导入的 Legado 源自动匹配页签（用户 2026-12-20
+/// 令「漫画是漫画 听书是听书 小说是小说 视频是视频同时要
+/// 分流」）：bookSourceType 显式值优先（1 听书 / 2 漫画 /
+/// 4 视频）；字段缺失或为 0 时仓库源常把类型留空，靠站名+
+/// 分组+正文规则强信号补判——听书/有声→听书，漫画→漫画，
+/// 站名带小说→小说，视频/影视/电影/电视剧/短剧→视频，
+/// 规则里 .m3u8/.mp4→视频、.mp3/.m4a→听书；都判不出才
+/// 按阅读默认文本落小说。手动改类型打戳不被复检覆盖。
 ContentType contentTypeForLegadoSource(LegadoSource source) {
   switch (source.sourceType) {
     case 4:
@@ -135,9 +147,31 @@ ContentType contentTypeForLegadoSource(LegadoSource source) {
       return ContentType.audio;
     case 2:
       return ContentType.comic;
-    default:
-      return ContentType.novel;
   }
+  final label = '${source.name} ${source.group}';
+  if (label.contains('听书') || label.contains('有声')) {
+    return ContentType.audio;
+  }
+  if (label.contains('漫画') || label.contains('漫畫')) {
+    return ContentType.comic;
+  }
+  if (source.name.contains('小说')) return ContentType.novel;
+  if (label.contains('视频') ||
+      label.contains('影视') ||
+      label.contains('电影') ||
+      label.contains('电视剧') ||
+      label.contains('短剧')) {
+    return ContentType.video;
+  }
+  final rules = '${source.ruleContent['content'] ?? ''} ${source.jsLib}'
+      .toLowerCase();
+  if (rules.contains('.m3u8') || rules.contains('.mp4')) {
+    return ContentType.video;
+  }
+  if (rules.contains('.mp3') || rules.contains('.m4a')) {
+    return ContentType.audio;
+  }
+  return ContentType.novel;
 }
 
 /// py 内容自动分类的判据版本：判据扩充时递增，存量 mixed py
@@ -429,8 +463,12 @@ List<SourceEntry> buildSqlSiteEntries(
     // 不建登记行，热更新站点库带回来也不复活。
     if (station.contentType == 'music') continue;
     final rawType = station.contentType;
+    // content_type 缺失时按站点库 zone 归位（novel/comic/audio/
+    // video），旧口径一律落 video，缺类型的书源会串进影视区。
     final contentType = (rawType == null || rawType.isEmpty)
-        ? 'video'
+        ? (const {'novel', 'comic', 'audio', 'video'}.contains(station.zone)
+              ? station.zone
+              : 'video')
         : rawType;
     final verifyNote = station.verifyNote;
     switch (station.kind) {
@@ -825,6 +863,13 @@ class SourceRegistry {
     // 共飞口、对账在飞时 load 尾链会等一程正在等 load 的对账，
     // 自等死锁。本体内部的 load() 此时已 _loaded、直接返回。
     await _syncSqlSitesImpl();
+    // 存量导入书源分流复检（2026-12-20 用户令书源自动匹配
+    // 页签）：旧判据只认 bookSourceType，仓库源类型留空全落
+    // 小说区，漫画/听书/视频源串区。按新判据读源文件复检
+    // 一次归位，手动改过类型的打了戳不覆盖。
+    try {
+      await _autoClassifyLegadoEntries();
+    } catch (_) {}
     // 音乐全删存量清理（2026-12-18 用户再报没删）：补丁6只挡
     // 显示与打开，存量登记行还在站源管理/已装列表露脸。对账
     // 全跑完后把 music 行真摘掉并记墓碑，重启不复活。
@@ -1011,6 +1056,60 @@ class SourceRegistry {
       if (typeChanged) _registerCustomSites();
       await _persist();
     } catch (_) {}
+  }
+
+  /// 存量导入书源分流复检：读已导入的源 JSON 按
+  /// [contentTypeForLegadoSource] 新判据归位（漫画进漫画、
+  /// 听书进听书、小说进小说、视频进视频），判据版本戳防
+  /// 每次启动重复读文件；站点库行（sqlManaged）类型以库为
+  /// 准不复检，手动改类型的行打了戳不覆盖。文件读不到/
+  /// 解析不了不动不打戳，下次启动再试。整体 fail-soft。
+  Future<void> _autoClassifyLegadoEntries() async {
+    var touched = false;
+    final next = <SourceEntry>[];
+    for (final entry in _custom) {
+      if (entry.kind != SourceKind.legadoImport ||
+          entry.extra['sqlManaged'] == true ||
+          entry.extra['legadoTypeVersion'] == legadoTypeDetectVersion) {
+        next.add(entry);
+        continue;
+      }
+      final path = entry.extra['path'];
+      LegadoSource? source;
+      if (path is String && path.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(await File(path).readAsString());
+          if (decoded is Map<String, dynamic>) {
+            source = LegadoSource(decoded);
+          }
+        } catch (_) {}
+      }
+      if (source == null) {
+        next.add(entry);
+        continue;
+      }
+      final extra = Map<String, dynamic>.from(entry.extra)
+        ..['contentType'] = contentTypeForLegadoSource(source).key
+        ..['legadoTypeVersion'] = legadoTypeDetectVersion
+        ..['hasExplore'] =
+            source.enabledExplore && source.exploreUrl.trim().isNotEmpty;
+      touched = true;
+      next.add(
+        SourceEntry(
+          id: entry.id,
+          name: entry.name,
+          kind: entry.kind,
+          address: entry.address,
+          detail: entry.detail,
+          enabled: entry.enabled,
+          extra: extra,
+        ),
+      );
+    }
+    if (!touched) return;
+    _custom = next;
+    _registerCustomSites();
+    await _persist();
   }
 
   /// 定制站的注册分类：优先读导入/注册时提取后持久化在
@@ -2584,6 +2683,7 @@ class SourceRegistry {
           extra: {
             'path': file.path,
             'contentType': type.key,
+            'legadoTypeVersion': legadoTypeDetectVersion,
             'hasExplore':
                 source.enabledExplore && source.exploreUrl.trim().isNotEmpty,
           },
@@ -3287,6 +3387,7 @@ class SourceRegistry {
               ...entry.extra,
               'contentType': type.key,
               'typeDetectVersion': pyTypeDetectVersion,
+              'legadoTypeVersion': legadoTypeDetectVersion,
             }..remove('typeDetected'),
           )
         else

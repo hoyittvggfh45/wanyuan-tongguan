@@ -37,6 +37,7 @@ class YckFirstPageImportResult {
     required this.skippedInvalid,
     required this.failed,
     this.skippedDead = 0,
+    this.importedByType = const {},
   });
 
   /// 实际命中的仓库基址。
@@ -61,8 +62,13 @@ class YckFirstPageImportResult {
   /// 第一页里这类死源不少（用户截图爱看书吧即此），不占站表。
   final int skippedDead;
 
+  /// 本次新导入按页签分流的计数（小说/漫画/听书/影视），
+  /// 用户 2026-12-20 令导入自动匹配页签，导完明示各区几个。
+  final Map<String, int> importedByType;
+
   String get summary =>
       '书源仓库第一页 $listed 条：新导入 $imported 个'
+      '${importedByType.isEmpty ? '' : '（${importedByType.entries.map((e) => '${e.key}${e.value}').join('、')}）'}'
       '${skippedExisting > 0 ? '，已导入跳过 $skippedExisting 个' : ''}'
       '${skippedInvalid > 0 ? '，无效跳过 $skippedInvalid 个' : ''}'
       '${skippedDead > 0 ? '，域名失效跳过 $skippedDead 个' : ''}'
@@ -206,14 +212,20 @@ class YckBookSourceImporter {
       ..addAll(aliveRaws);
 
     var imported = 0;
+    final importedByType = <String, int>{};
     if (raws.isNotEmpty) {
       // 批量导入不逐条触发分类提取（100 路齐发会拖死导入），
       // 分类在打开该源时现场提取，与现有懒提取口径一致。
+      // 分流在 addLegadoImport 内按类型判据归页签，这里只计数。
       final entries = await registry.addLegadoImport(
         jsonEncode(raws),
         extractCategories: false,
       );
       imported = entries.length;
+      for (final entry in entries) {
+        final label = entry.contentType.label;
+        importedByType[label] = (importedByType[label] ?? 0) + 1;
+      }
     }
 
     return YckFirstPageImportResult(
@@ -224,6 +236,7 @@ class YckBookSourceImporter {
       skippedInvalid: skippedInvalid,
       failed: failed,
       skippedDead: skippedDead,
+      importedByType: importedByType,
     );
   }
 

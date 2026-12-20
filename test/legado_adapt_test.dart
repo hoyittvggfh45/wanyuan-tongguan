@@ -383,4 +383,145 @@ void main() {
     expect(legadoJsonSubValue(data, r'@json:$.data[0].name'), '甲');
     expect(legadoJsonSubValue(data['data']![0], 'name'), '甲');
   });
+
+  test('JSONPath 备选：\$..content||\$.message 逐个试（得奇正文形）', () {
+    expect(
+      legadoEvalJson({
+        'data': {'content': '正文甲'},
+      }, r'$..content||$.message'),
+      '正文甲',
+    );
+    expect(legadoEvalJson({'message': '提示乙'}, r'$..content||$.message'), '提示乙');
+    expect(legadoJsonSubValue({'a': '', 'b': '乙'}, r'$.a||$.b'), '乙');
+  });
+
+  test('URL 选项 bodyJs 不丢弃', () {
+    final options = legadoParseUrlOptions(
+      'https://x.test/list?page=0,{"bodyJs":"fqDecL(result)"}',
+    );
+    expect(options.url, 'https://x.test/list?page=0');
+    expect(options.bodyJs, 'fqDecL(result)');
+  });
+
+  test('番茄形发现：URL 里 JS 模板与 bodyJs 选项不原样发出', () async {
+    // 番茄小说发现地址带 {{fqFilter(source.getLoginInfo())}}
+    // 现算筛选 + ,{"bodyJs":...} 选项：旧实现 JS 模板字面
+    // 发出、选项后缀被 Uri.resolve 编码进查询串，服务端 400。
+    Uri? seen;
+    final client = MockClient((request) async {
+      seen = request.url;
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'data': {
+              'book_list': [
+                {
+                  'book_name': '书名甲',
+                  'author': '作者甲',
+                  'thumb_url': 'https://img.test/1.jpg',
+                  'book_id': '123',
+                },
+              ],
+            },
+          }),
+        ),
+        200,
+      );
+    });
+    final legado = LegadoContentClient(
+      'fanqie-shape-demo',
+      LegadoSource({
+        'bookSourceName': '番茄形源',
+        'bookSourceUrl': 'https://demo.test',
+        'exploreUrl':
+            '全部::https://demo.test/api/book_list/?page_index={{page-1}}'
+            '&gender=1&category_id=-1{{fqFilter(source.getLoginInfo())}},'
+            '{"bodyJs":"fqDecL(result)"}',
+        'ruleExplore': {
+          'bookList': r'$.data.book_list[*]',
+          'name': r'$.book_name',
+          'author': r'$.author',
+          'coverUrl': r'$.thumb_url',
+          'bookUrl': r'https://demo.test/api/book/info?bookId={{$.book_id}}',
+        },
+      }),
+      client: client,
+    );
+    final page = await legado.catalog('全部', 1);
+    expect(page.items.single.title, '书名甲');
+    expect(page.items.single.id, 'https://demo.test/api/book/info?bookId=123');
+    final sent = seen.toString();
+    expect(sent, contains('page_index=0'));
+    expect(sent, isNot(contains('{{')));
+    expect(sent, isNot(contains('%7B')));
+    expect(sent, isNot(contains('bodyJs')));
+  });
+
+  test('得奇形全链：分类封面不算通，详情目录正文能看', () async {
+    final client = MockClient((request) async {
+      final url = request.url.toString();
+      if (url.contains('/sort/')) {
+        return http.Response.bytes(
+          utf8.encode(
+            '<div class="bookbox"><div class="bookname">'
+            '<a href="/books/1/">重建修仙家族</a></div>'
+            '<p class="author">作者甲</p></div>',
+          ),
+          200,
+        );
+      }
+      if (url.contains('/books/1/1.html')) {
+        // 正文接口回 JSON，规则 $..content||$.message 取正文。
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'data': {'content': '第1章正文内容'},
+            }),
+          ),
+          200,
+        );
+      }
+      if (url.contains('/books/1/')) {
+        return http.Response.bytes(
+          utf8.encode(
+            '<html><head><title>重建修仙家族</title></head><body>'
+            '<div id="list-chapterAll"><dd>'
+            '<a href="/books/1/1.html">第1章 李家</a>'
+            '</dd></div></body></html>',
+          ),
+          200,
+        );
+      }
+      return http.Response('not found', 404);
+    });
+    final legado = LegadoContentClient(
+      'deqi-shape-demo',
+      LegadoSource({
+        'bookSourceName': '得奇形源',
+        'bookSourceUrl': 'https://demo.test',
+        'exploreUrl': r'全部::https://demo.test/sort/0/{{page}}.html',
+        'ruleSearch': {
+          'bookList': '.bookbox',
+          'name': '.bookname a@text',
+          'author': '.author.0@text',
+          'bookUrl': '.bookname a@href',
+          'coverUrl': '.bookname a@href',
+        },
+        'ruleToc': {
+          'chapterList': '#list-chapterAll dd a',
+          'chapterName': 'text',
+          'chapterUrl': 'href',
+        },
+        'ruleContent': {'content': r'$..content||$.message'},
+      }),
+      client: client,
+    );
+    final page = await legado.catalog('全部', 1);
+    expect(page.items.single.title, '重建修仙家族');
+    final detail = await legado.detail(page.items.single.id);
+    expect(detail.episodes.single.title, '第1章 李家');
+    final play = await legado.playSource(detail.episodes.single);
+    expect(play.url, startsWith('novel://'));
+    expect(play.url, contains('第1章正文内容'));
+  });
 }

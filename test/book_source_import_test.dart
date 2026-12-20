@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/legado_content.dart';
 import 'package:fqapp/services/source_registry.dart';
 
 SourceEntry _entry(String id, {String? contentType, SourceKind? kind}) {
@@ -104,5 +105,50 @@ class Spider:
       isBookSourceEntry(_entry('legado-video', contentType: 'video')),
       isFalse,
     );
+  });
+
+  test('书源分流：显式类型优先，类型留空靠站名分组规则补判', () {
+    ContentType typeOf(Map<String, dynamic> json) =>
+        contentTypeForLegadoSource(LegadoSource(json));
+    // 显式 bookSourceType：1 听书 / 2 漫画 / 4 视频 / 0 小说。
+    expect(
+      typeOf({'bookSourceName': '甲', 'bookSourceType': 1}),
+      ContentType.audio,
+    );
+    expect(
+      typeOf({'bookSourceName': '甲', 'bookSourceType': 2}),
+      ContentType.comic,
+    );
+    expect(
+      typeOf({'bookSourceName': '甲', 'bookSourceType': 4}),
+      ContentType.video,
+    );
+    expect(
+      typeOf({'bookSourceName': '甲小说', 'bookSourceType': 0}),
+      ContentType.novel,
+    );
+    // 仓库源类型留空：站名/分组强信号补判，不全落小说区。
+    expect(typeOf({'bookSourceName': '乙漫画'}), ContentType.comic);
+    expect(
+      typeOf({'bookSourceName': '丙', 'bookSourceGroup': '听书'}),
+      ContentType.audio,
+    );
+    expect(typeOf({'bookSourceName': '丁有声小说'}), ContentType.audio);
+    expect(
+      typeOf({'bookSourceName': '戊影视', 'bookSourceType': 0}),
+      ContentType.video,
+    );
+    expect(
+      typeOf({'bookSourceName': '己小说', 'bookSourceGroup': '视频'}),
+      ContentType.novel,
+    );
+    expect(
+      typeOf({
+        'bookSourceName': '庚',
+        'ruleContent': {'content': r'$.data.m3u8'},
+      }),
+      ContentType.video,
+    );
+    expect(typeOf({'bookSourceName': '辛'}), ContentType.novel);
   });
 }

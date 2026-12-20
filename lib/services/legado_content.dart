@@ -36,6 +36,7 @@ class LegadoSource {
     : name = '${json['bookSourceName'] ?? ''}',
       url = legadoStripUrlComment('${json['bookSourceUrl'] ?? ''}'),
       sourceType = int.tryParse('${json['bookSourceType'] ?? 0}') ?? 0,
+      hasSourceType = json['bookSourceType'] != null,
       group = '${json['bookSourceGroup'] ?? ''}',
       searchUrl = '${json['searchUrl'] ?? ''}',
       exploreUrl = '${json['exploreUrl'] ?? ''}',
@@ -52,6 +53,10 @@ class LegadoSource {
   final String name;
   final String url;
   final int sourceType;
+
+  /// bookSourceType 字段在不在：仓库源常整字段缺失（默认 0 文本），
+  /// 分流判据要靠站名/分组/规则强信号补判，不能全落小说区。
+  final bool hasSourceType;
   final String group;
   final String searchUrl;
   final String exploreUrl;
@@ -271,7 +276,9 @@ int? _evalPageArithmetic(String expr, int page) {
 /// URL 选项后缀（Legado AnalyzeUrl 的 `,{"method":"POST",…}`）：
 /// 搜索/发现/详情/目录/正文地址都可能带，旧实现只在搜索里拆，
 /// 其余地址整串当网址必失败。charset 决定关键词编码，headers
-/// 并入请求头，webView 源引擎跑不了须明示。
+/// 并入请求头，webView 源引擎跑不了须明示。bodyJs 是响应体
+/// 后处理 JS（番茄小说发现靠它解字体映射 fqDecL(result)），
+/// 旧实现整字段丢弃，列表标题全是字体加密字。
 ({
   String url,
   String method,
@@ -279,6 +286,7 @@ int? _evalPageArithmetic(String expr, int page) {
   Map<String, String> headers,
   String charset,
   bool webView,
+  String bodyJs,
 })
 legadoParseUrlOptions(String raw) {
   final text = raw.trim();
@@ -291,6 +299,7 @@ legadoParseUrlOptions(String raw) {
       headers: const {},
       charset: '',
       webView: false,
+      bodyJs: '',
     );
   }
   try {
@@ -309,6 +318,7 @@ legadoParseUrlOptions(String raw) {
         headers: headers,
         charset: '${suffix['charset'] ?? ''}',
         webView: suffix['webView'] == true,
+        bodyJs: '${suffix['bodyJs'] ?? ''}',
       );
     }
   } catch (_) {}
@@ -319,6 +329,7 @@ legadoParseUrlOptions(String raw) {
     headers: const {},
     charset: '',
     webView: false,
+    bodyJs: '',
   );
 }
 
@@ -465,6 +476,14 @@ function __resp(text) {
   };
 }
 function __jsonPath(content, path) {
+  if (String(path).indexOf('||') >= 0) {
+    var alts = String(path).split('||');
+    for (var ai = 0; ai < alts.length; ai++) {
+      var av = __jsonPath(content, alts[ai].trim());
+      if (av !== null && av !== undefined && String(av) !== '') return av;
+    }
+    return '';
+  }
   var data = content;
   if (typeof data === 'string') {
     try { data = JSON.parse(data); } catch (e) { return ''; }
@@ -918,9 +937,7 @@ List<({bool isJs, String text})> legadoSplitRuleSegments(String rule) {
         segments.add((isJs: true, text: rest.substring(cut + 4).trim()));
         break;
       }
-      segments.add(
-        (isJs: true, text: rest.substring(cut + 4, end).trim()),
-      );
+      segments.add((isJs: true, text: rest.substring(cut + 4, end).trim()));
       rest = rest.substring(end + 5);
     } else {
       // @js: 段吃到下一个 <js> 或结尾（段内再出现 @js: 是下一段）。
@@ -1455,6 +1472,17 @@ dynamic _jsonPathWalk(dynamic data, List<String> segments) {
 }
 
 dynamic legadoEvalJson(dynamic data, String rule) {
+  // JSONPath 备选 `$..content||$.message`（得奇小说正文即此形，
+  // 接在 <js> 段后）：逐个备选试，第一个取到非空的胜出。旧实现
+  // 整串当一条路径，递归键变成 `content||$` 永远取空，正文
+  // 报「规则不匹配」。
+  if (rule.contains('||')) {
+    for (final alternative in rule.split('||')) {
+      final value = legadoEvalJson(data, alternative.trim());
+      if (value != null && '$value'.isNotEmpty) return value;
+    }
+    return null;
+  }
   final parts = _splitRegexParts(rule);
   var path = parts.first.trim();
   if (path.startsWith('@json:')) path = path.substring(6).trim();
@@ -1502,6 +1530,13 @@ String _jsonValueToString(dynamic value) {
 }
 
 dynamic legadoJsonSubValue(dynamic item, String rule) {
+  if (rule.contains('||')) {
+    for (final alternative in rule.split('||')) {
+      final value = legadoJsonSubValue(item, alternative.trim());
+      if (value != null && '$value'.isNotEmpty) return value;
+    }
+    return null;
+  }
   var path = rule.trim();
   if (path.toLowerCase().startsWith('@json:')) {
     path = path.substring(6).trim();
@@ -1716,14 +1751,22 @@ class LegadoContentClient
     if (options.webView) {
       throw StateError('该源需要网页引擎（webView）加载，当前引擎不支持，建议换源');
     }
-    final body = postBody ?? (options.method == 'POST' ? options.body : null);
+    // URL/请求体里残留的 {{JS表达式}} 模板必须求值（阅读
+    // AnalyzeUrl 口径）：番茄小说发现地址带
+    // {{fqFilter(source.getLoginInfo())}} 现算筛选参数，旧实现
+    // 只填 {{page}}/{{key}}、JS 模板原样发给站点，服务端回
+    // HTTP 400 整站打不开。求值失败按空串处理，不把花括号
+    // 发出去。
+    final fetchUrl = await _substituteUrlTemplates(options.url);
+    final optionsBody = await _substituteUrlTemplates(options.body);
+    final body = postBody ?? (options.method == 'POST' ? optionsBody : null);
     final headers = {
       ..._defaultHeaders,
       ...await _resolvedHeaders(),
       ...options.headers,
       ...extraHeaders,
     };
-    final first = Uri.parse(options.url);
+    final first = Uri.parse(fetchUrl);
     final candidates = <Uri>[first];
     if (first.host.isNotEmpty) {
       final altHost = first.host.startsWith('www.')
@@ -1760,12 +1803,24 @@ class LegadoContentClient
         if (response.statusCode != 200) {
           throw StateError('HTTP ${response.statusCode}');
         }
-        final text = decodeHttpBody(
+        var text = decodeHttpBody(
           response.bodyBytes,
           contentType: response.headers['content-type'],
         );
         if (isChallengePage(text)) {
           throw StateError('该源返回了验证页（浏览器挑战），引擎无法通过；建议换源或稍后重试');
+        }
+        // bodyJs：响应体后处理（番茄字体解码 fqDecL(result)）。
+        // 求值失败保留原文，不拖死整页。
+        if (options.bodyJs.trim().isNotEmpty) {
+          try {
+            final processed = await _evalJsRule(
+              options.bodyJs,
+              text,
+              uri.toString(),
+            );
+            if (processed.isNotEmpty) text = processed;
+          } catch (_) {}
         }
         return text;
       } catch (e) {
@@ -1782,7 +1837,36 @@ class LegadoContentClient
 
   String _resolve(String pageUrl, String ref) {
     if (ref.isEmpty) return '';
-    return xbpqResolve(pageUrl, ref);
+    // URL 选项后缀 ,{...} 不能进 Uri.resolve：花括号引号会被
+    // 百分号编码进查询串，_fetch 再也拆不出选项、整串发给
+    // 站点回 HTTP 400（番茄小说发现即此形）。先拆后缀、只
+    // 解析地址部分、再原样拼回。
+    final cut = ref.indexOf(',{');
+    var address = ref;
+    var suffix = '';
+    if (cut > 0) {
+      try {
+        if (jsonDecode(ref.substring(cut + 1)) is Map) {
+          address = ref.substring(0, cut);
+          suffix = ref.substring(cut);
+        }
+      } catch (_) {}
+    }
+    // {{JS模板}} 同理不能进 Uri.resolve（花括号被编码成
+    // %7B%7B，_fetch 的模板求值再也认不出、字面发出回 400）：
+    // 占位保护、解析后还原。
+    final templates = <String>[];
+    final protected = address.replaceAllMapped(RegExp(r'\{\{[^{}]+\}\}'), (
+      match,
+    ) {
+      templates.add(match.group(0)!);
+      return '__HM_TEMPLATE_${templates.length - 1}__';
+    });
+    var resolved = xbpqResolve(pageUrl, protected);
+    for (var i = 0; i < templates.length; i++) {
+      resolved = resolved.replaceAll('__HM_TEMPLATE_${i}__', templates[i]);
+    }
+    return '$resolved$suffix';
   }
 
   /// 正则模式规则（以 `:` 开头）：整页正则匹配，捕获组按
@@ -1865,17 +1949,47 @@ class LegadoContentClient
       } else if (!jsCode && expr == 'page-1') {
         value = '${page - 1}';
       } else if (!jsCode) {
-        value = await _evalJsRule(
-          expr,
-          doc.raw,
-          pageUrl,
-          key: key,
-          page: page,
-        );
+        value = await _evalJsRule(expr, doc.raw, pageUrl, key: key, page: page);
       }
       if (value != null) out = out.replaceFirst(match.group(0)!, value);
     }
     return out;
+  }
+
+  /// 地址/请求体里的 {{JS表达式}} 模板求值：{{key}}/{{page}}
+  /// 已由 legadoFillUrl 先填，这里只处理残留的 JS 模板（与
+  /// {{@@规则}}/{{$.字段}} 无当前内容按空）。JS 求值失败回空串
+  /// ——把字面花括号发给站点必 400，空串至少请求能成立。
+  Future<String> _substituteUrlTemplates(String text) async {
+    if (!text.contains('{{')) return text;
+    try {
+      return await _substituteTemplates(text, _docOf(''), source.url);
+    } catch (_) {
+      return text.replaceAll(RegExp(r'\{\{[^{}]+\}\}'), '');
+    }
+  }
+
+  /// 发现/搜索地址准备：拆选项、填 {{key}}/{{page}} 算术、
+  /// 选项原样拼回（含 bodyJs/webView/charset，旧实现重组时
+  /// 只带 method/body/headers，bodyJs 被丢、番茄列表字体
+  /// 解码永远跑不到）。
+  String _prepareUrl(String raw, {String key = '', int page = 1}) {
+    final options = legadoParseUrlOptions(raw);
+    final url = legadoFillUrl(
+      options.url,
+      key: key,
+      page: page,
+      charset: options.charset,
+    );
+    final hasOptions =
+        options.method != 'GET' ||
+        options.body.isNotEmpty ||
+        options.headers.isNotEmpty ||
+        options.charset.isNotEmpty ||
+        options.webView ||
+        options.bodyJs.isNotEmpty;
+    if (!hasOptions) return url;
+    return '$url,${jsonEncode({'method': options.method, 'body': legadoFillUrl(options.body, key: key, page: page, charset: options.charset), 'headers': options.headers, 'charset': options.charset, 'webView': options.webView, 'bodyJs': options.bodyJs})}';
   }
 
   /// 单段普通规则求值（CSS/XPath/JSONPath/正则/模板文本）。
@@ -1896,9 +2010,7 @@ class LegadoContentClient
     // 模板文本段：{{@@..}}/{{$. ..}}/嵌在地址里的 {{..}}，
     // 整段不是选择器，先替换模板（旧实现只在 CSS 取空后兜底，
     // {{@@class.x@text}} 这类段被当选择器链取空）。
-    if (rule.contains('{{') &&
-        !rule.startsWith(r'$.') &&
-        !_isXPathRule(rule)) {
+    if (rule.contains('{{') && !rule.startsWith(r'$.') && !_isXPathRule(rule)) {
       final value = await _substituteTemplates(
         rule,
         doc,
@@ -2170,9 +2282,7 @@ class LegadoContentClient
           );
           value = _applyRegexParts(value, _splitRegexParts(segment));
         } else {
-          value = _jsonValueToString(
-            legadoJsonSubValue(effective, segment),
-          );
+          value = _jsonValueToString(legadoJsonSubValue(effective, segment));
           value = _applyRegexParts(value, _splitRegexParts(segment));
         }
       } else if (effective is String && effective.contains('<')) {
@@ -2225,11 +2335,9 @@ class LegadoContentClient
   /// （阅读发现页同口径，42/102 内置源是此形；旧实现只画
   /// 一个「全部」，点进去恒第一分类，其余分类永远选不到）。
   /// 求值结果缓存，失败回退静态条目不整站打不开。
-  Future<List<({String id, String title, String url})>>?
-  _resolvedEntriesFuture;
+  Future<List<({String id, String title, String url})>>? _resolvedEntriesFuture;
 
-  Future<List<({String id, String title, String url})>>
-  _resolvedEntries() {
+  Future<List<({String id, String title, String url})>> _resolvedEntries() {
     final entries = _entries;
     if (entries.length != 1 || !_isJsRule(entries.first.url)) {
       return Future.value(entries);
@@ -2241,9 +2349,9 @@ class LegadoContentClient
           '',
           source.url,
         );
-        final parsed = parseLegadoExploreEntries(evaluated)
-            .where((e) => !_isJsRule(e.url))
-            .toList();
+        final parsed = parseLegadoExploreEntries(
+          evaluated,
+        ).where((e) => !_isJsRule(e.url)).toList();
         if (parsed.isNotEmpty) return parsed;
       } catch (_) {}
       return entries;
@@ -2318,16 +2426,7 @@ class LegadoContentClient
       );
       exploreUrl = legadoFillUrl(picked.url, page: page);
     } else {
-      final options = legadoParseUrlOptions(exploreUrl);
-      exploreUrl = legadoFillUrl(
-        options.url,
-        page: page,
-        charset: options.charset,
-      );
-      if (options.body.isNotEmpty || options.headers.isNotEmpty) {
-        exploreUrl =
-            '$exploreUrl,${jsonEncode({'method': options.method, 'body': legadoFillUrl(options.body, page: page, charset: options.charset), 'headers': options.headers, 'charset': options.charset})}';
-      }
+      exploreUrl = _prepareUrl(exploreUrl, page: page);
     }
     final url = _resolve(source.url, exploreUrl);
     final body = await _fetch(url);
@@ -2360,8 +2459,6 @@ class LegadoContentClient
     if (searchUrl.isEmpty) {
       throw StateError('该书源未给搜索地址');
     }
-    String? postBody;
-    var extraHeaders = const <String, String>{};
     if (_isJsRule(searchUrl)) {
       searchUrl = await legadoEvalJs(
         searchUrl,
@@ -2374,33 +2471,15 @@ class LegadoContentClient
         sourceName: source.name,
       );
     }
-    // URL 选项：method/body/headers/charset 全认（旧实现只拆
-    // POST，charset=gbk 的老站关键词 UTF-8 编码查不到书）。
-    final options = legadoParseUrlOptions(searchUrl);
-    if (options.webView) {
+    // URL 选项：method/body/headers/charset/bodyJs 全认并原样
+    // 带进 _fetch（旧实现只拆 POST，charset=gbk 的老站关键词
+    // UTF-8 编码查不到书，bodyJs 还被整字段丢弃）。
+    if (legadoParseUrlOptions(searchUrl).webView) {
       throw StateError('该源搜索需要网页引擎（webView）加载，当前引擎不支持，建议换源');
     }
-    extraHeaders = options.headers;
-    searchUrl = legadoFillUrl(
-      options.url,
-      key: query,
-      page: 1,
-      charset: options.charset,
-    );
-    if (options.method == 'POST') {
-      postBody = legadoFillUrl(
-        options.body,
-        key: query,
-        page: 1,
-        charset: options.charset,
-      );
-    }
+    searchUrl = _prepareUrl(searchUrl, key: query, page: 1);
     final url = _resolve(source.url, searchUrl);
-    final body = await _fetch(
-      url,
-      postBody: postBody,
-      extraHeaders: extraHeaders,
-    );
+    final body = await _fetch(url);
     final doc = _docOf(body);
     final listRule = source.ruleSearch['bookList'] ?? '';
     if (listRule.isEmpty) {
@@ -2576,7 +2655,19 @@ class LegadoContentClient
     // ruleContent.replaceRegex：正文净化规则（去广告行/水印），
     // 旧实现整条忽略，广告文案原样进阅读器。
     final replaceRegex = source.ruleContent['replaceRegex'] ?? '';
-    if (replaceRegex.trim().isNotEmpty) {
+    if (_isJsRule(replaceRegex)) {
+      // replaceRegex 也可以是 @js: 净化脚本（得奇小说即此形，
+      // result 是正文、返回净化后正文）；旧实现按 ## 正则段
+      // 拆它，整条不执行、广告文案原样进阅读器。
+      try {
+        final cleaned = await _evalJsRule(
+          _stripJsPrefix(replaceRegex),
+          text,
+          episode.videoId,
+        );
+        if (cleaned.trim().isNotEmpty) text = cleaned.trim();
+      } catch (_) {}
+    } else if (replaceRegex.trim().isNotEmpty) {
       final parts = _splitRegexParts(replaceRegex);
       for (var i = 0; i + 1 < parts.length; i += 2) {
         try {

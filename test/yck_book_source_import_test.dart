@@ -137,6 +137,14 @@ void main() {
       imported.firstWhere((e) => e.name == '乙漫画').extra['contentType'],
       'comic',
     );
+    // 导入自动匹配页签：小说进小说、漫画进漫画，计数明示。
+    expect(
+      imported.firstWhere((e) => e.name == '甲小说').extra['contentType'],
+      'novel',
+    );
+    expect(first.importedByType, {'小说': 1, '漫画': 1});
+    expect(first.summary, contains('小说1'));
+    expect(first.summary, contains('漫画1'));
 
     final second = await importer.importFirstPage(registry: registry);
     expect(second.imported, 0);

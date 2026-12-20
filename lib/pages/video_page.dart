@@ -59,8 +59,14 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
               entry.kind == SourceKind.idjPlugin ||
               entry.kind == SourceKind.hopePlugin ||
               entry.kind == SourceKind.cloudDrive ||
+              // 视频书源（bookSourceType=4 分流进影视区）不要求
+              // 有发现页：纯搜索的视频源旧口径被 hasExplore
+              // 挡在影视区外，哪个页签都看不见（2026-12-20
+              // 书源分流令）。mixed 的 legado 行仍要求有发现页，
+              // 防小说源误判 mixed 串进影视区。
               (entry.kind == SourceKind.legadoImport &&
-                  entry.extra['hasExplore'] == true)) &&
+                  (entry.contentType == ContentType.video ||
+                      entry.extra['hasExplore'] == true))) &&
           entry.extra['builtin'] != true &&
           entry.extra['contentType'] != 'live' &&
           // B6：Hope/idj 的直播与短剧标记在这里消费——直播
@@ -512,7 +518,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   /// [consumeSiteGridOpenImportZoneOnce]，读一次即清掉，不影响
   /// 以后的默认区）。
 
-
   /// 午夜区站切换（午夜区就是影视区，统一表含核心影视站 + 午夜
   /// jar 视频站 + 内置导入视频站 + 用户导入的影视站）：点药丸弹居中弹窗，站点四列网格，点一项即切换
   /// 并持久化。分类走右上角分类按钮进分类页（卡片上方不再放分类
@@ -555,9 +560,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     final fallbackEntries = await SourceRegistry.instance
         .customWithBundledRosterFallback();
     if (!mounted) return;
-    final entries = videoZoneSiteEntries(
-      withCloudDriveSites(fallbackEntries),
-    );
+    final entries = videoZoneSiteEntries(withCloudDriveSites(fallbackEntries));
     const String? loadFailureHint = null;
     final entriesWithHiker = entries;
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
