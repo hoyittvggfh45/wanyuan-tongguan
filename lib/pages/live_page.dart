@@ -229,6 +229,10 @@ class _LivePageState extends State<LivePage> {
     _sleepTimer.pausePlayback = _pauseInlineHandler;
     LiveSubscriptionStore.instance.addListener(_subscriptionsChanged);
     MidnightGate.activated.addListener(_onAdultGateChanged);
+    // 进页先读门控落盘值：启动链把 load 延后与站点库装载
+    // 同程，覆盖装首进直播时 activated 仍是默认关，成人
+    // 内置源整表被藏。ensureLoaded 读到后经监听刷新恢复。
+    unawaited(MidnightGate.ensureLoaded());
     unawaited(_store.load());
     // 睡眠定时默认时长：设置里配了默认档，进直播自动起算
     //（计时器已在跑时不重置，见 live_settings.dart）。
@@ -309,7 +313,19 @@ class _LivePageState extends State<LivePage> {
   /// 合集/成人订阅）立即切到可见默认源，不许成人频道继续
   /// 挂着播；收藏表同步刷新。开 18 不擅自切源。
   void _onAdultGateChanged() {
-    if (!mounted || MidnightGate.activated.value) return;
+    if (!mounted) return;
+    if (MidnightGate.activated.value) {
+      // 门控落盘值延后读到（覆盖装首启进直播页时 activated
+      // 还是默认关）：成人内置源此前被整表藏掉只剩哔哩哔哩，
+      // 开启到达必须刷新可见表并切回内置默认源，不许停在
+      // 「直播源没了」状态等用户重进页面。
+      setState(() {});
+      if (_source.id == 'bilibili' &&
+          LiveSources.defaultSource.id != 'bilibili') {
+        unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
+      }
+      return;
+    }
     final sub = _subscriptionFor(_source.id);
     if (_source.adult || (sub?.adult ?? false)) {
       unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
@@ -984,6 +1000,7 @@ class _LivePageState extends State<LivePage> {
     await LiveSources.ensureBuiltinLoaded(
       force: true,
     ).timeout(const Duration(seconds: 3), onTimeout: () {});
+    await MidnightGate.ensureLoaded();
     if (!mounted) return;
     final adultOn = MidnightGate.activated.value;
     final visibleSubs = [

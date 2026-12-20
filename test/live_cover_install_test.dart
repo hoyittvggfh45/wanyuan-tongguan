@@ -11,6 +11,7 @@ import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/fxp/fxp_package.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
 import 'package:fqapp/services/live_subscriptions.dart';
+import 'package:fqapp/services/midnight_gate.dart';
 import 'package:fqapp/services/source_registry.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -30,6 +31,7 @@ void main() {
     liveChannelsFetcherForTest = null;
     PluginMarketStore.downloadBytesForTest = null;
     SourceRegistry.instance.debugResetForTest();
+    MidnightGate.resetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('plugins.flutter.io/path_provider'),
@@ -260,6 +262,19 @@ void main() {
     await tester.pump();
 
     expect(find.textContaining('本地台甲'), findsWidgets);
+  });
+
+  test('152覆盖装首进直播：门控落盘开但未读到时成人内置源恢复', () async {
+    // 覆盖装存量 18 已开，启动链延后读门控，首进直播时
+    // activated 仍默认关，成人内置源整表被藏只剩哔哩哔哩，
+    // 用户报「152覆盖安装把直播源搞没了」。
+    SharedPreferences.setMockInitialValues({'adultContentEnabled': true});
+    MidnightGate.resetForTest();
+    expect(LiveSources.visibleBuiltin().map((s) => s.id), ['bilibili']);
+    await MidnightGate.ensureLoaded();
+    expect(MidnightGate.activated.value, isTrue);
+    expect(LiveSources.visibleBuiltin(), hasLength(30));
+    expect(LiveSources.defaultSource.id, 'xiuguo');
   });
 
   test('装站点插件全链（市场收口）：装前装后内置 29 源+频道可读', () async {
