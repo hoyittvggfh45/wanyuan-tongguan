@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/bottom_nav_prefs.dart';
 import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
 import 'test_nav_core.dart';
@@ -72,7 +73,11 @@ class ArcBottomNavBar extends StatefulWidget {
     required this.onSelect,
     this.onSelectDrama,
     this.arcSideInset = kArcNavSideInset,
+    this.navState = BottomNavState.defaults,
   });
+
+  /// 底栏偏好（隐藏集）：首页/我的隐藏在弧形栏同样生效。
+  final BottomNavState navState;
 
   final String selectedId;
   final Color selectedColor;
@@ -177,9 +182,11 @@ class _ArcBottomNavBarState extends State<ArcBottomNavBar> {
       height: 64,
       child: Row(
         children: [
-          Expanded(child: _slot('home')),
+          if (!widget.navState.hidden.contains('home'))
+            Expanded(child: _slot('home')),
           Expanded(child: _centerSlot()),
-          Expanded(child: _slot('mine')),
+          if (!widget.navState.hidden.contains('mine'))
+            Expanded(child: _slot('mine')),
         ],
       ),
     );

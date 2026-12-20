@@ -1394,6 +1394,7 @@ class _RootShellState extends State<RootShell>
               // 弧两端与导航栏两边齐：浮动栏左右留白 16，
               // 通栏 0（用户令不用靠手机屏幕边缘）。
               arcSideInset: navFloating ? 16 : 0,
+              navState: _bottomNavPrefs.state,
             )
           : kHmysUi
           ? GroupedBottomNavBar(
@@ -1410,6 +1411,7 @@ class _RootShellState extends State<RootShell>
                 requestDramaEntry(fullscreenFeed: fullscreenFeed);
                 _selectTab(_pageTabIds.indexOf('drama'));
               },
+              navState: _bottomNavPrefs.state,
             )
           : EditableBottomNavBar(
               showLabels: true,

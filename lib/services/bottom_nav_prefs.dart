@@ -46,6 +46,11 @@ const List<String> kBottomNavDefaultOrder =
 const Set<String> kBottomNavDefaultHidden =
     kHmysUi ? <String>{'actress', 'live', 'library'} : <String>{};
 
+/// 分组底栏组钮 id（多媒体/阅读）：不是页签，只进隐藏集，
+/// 管理页可单独隐藏整组按钮（2026-12-20 反馈：首页按钮及
+/// 阅读按钮隐藏无效——分组底栏此前写死五槽、根本不读隐藏集）。
+const Set<String> kBottomNavGroupIds = <String>{'media', 'reading'};
+
 const String kBottomNavOrderKey = 'bottom_nav_order_v1';
 const String kBottomNavHiddenKey = 'bottom_nav_hidden_v1';
 const String kBottomNavStyleKey = 'bottom_nav_style_v1';
@@ -130,7 +135,7 @@ BottomNavState resolveBottomNavState(
   }
   final hidden = <String>{
     for (final id in storedHidden ?? const <String>[])
-      if (known.contains(id)) id,
+      if (known.contains(id) || kBottomNavGroupIds.contains(id)) id,
   };
   return BottomNavState(order: order, hidden: hidden);
 }
@@ -140,6 +145,51 @@ List<String> visibleBottomNavIds(BottomNavState state) => <String>[
   for (final id in state.order)
     if (!state.hidden.contains(id)) id,
 ];
+
+/// 组内「核心页签」：隐藏判定只看它们。演员库/直播/书架是
+/// 默认隐藏集成员、分组内仍可达（既定口径），不参与组钮
+/// 显隐、组内也恒显示，否则默认态直播/书架就没了。
+const Map<String, List<String>> kBottomNavGroupCoreTabIds =
+    <String, List<String>>{
+      'media': <String>['drama', 'film', 'cloud'],
+      'reading': <String>['novel', 'comic', 'listen'],
+    };
+
+/// 分组组钮是否显示：组钮被单独隐藏、或组内核心页签全被
+/// 隐藏（不看小说把小说/漫画/听书都藏了），阅读/多媒体
+/// 按钮整颗消失。
+bool bottomNavGroupVisible(BottomNavState state, String groupId) {
+  if (state.hidden.contains(groupId)) return false;
+  final core = kBottomNavGroupCoreTabIds[groupId] ?? const <String>[];
+  return core.any((id) => !state.hidden.contains(id));
+}
+
+/// 组内实际显示的页签：核心页签按隐藏集过滤，演员库/直播/
+/// 书架恒显示（默认隐藏口径，见上）。
+List<String> bottomNavGroupShownTabIds(
+  BottomNavState state,
+  BottomNavGroup group,
+) => <String>[
+  for (final id in group.tabIds)
+    if (!state.hidden.contains(id) ||
+        id == 'actress' ||
+        id == 'live' ||
+        id == 'library')
+      id,
+];
+
+/// 分组主底栏实际槽位（首页|多媒体|短剧圆钮|阅读|我的按
+/// 隐藏集过滤）。全藏时兜底留「我的」，底栏不许空。
+List<String> groupedMainSlotIds(BottomNavState state) {
+  final slots = <String>[
+    if (!state.hidden.contains('home')) 'home',
+    if (bottomNavGroupVisible(state, 'media')) 'media',
+    if (!state.hidden.contains('drama')) 'drama',
+    if (bottomNavGroupVisible(state, 'reading')) 'reading',
+    if (!state.hidden.contains('mine')) 'mine',
+  ];
+  return slots.isEmpty ? const <String>['mine'] : slots;
+}
 
 /// 底栏实际可见序列（2026-12-13 覆盖装反馈定根）：18 开
 /// 时演员库必显——覆盖装残留的隐藏集不许把演员库吞掉；
@@ -215,6 +265,9 @@ class BottomNavPrefs extends ChangeNotifier {
     await prefs.setStringList(kBottomNavHiddenKey, <String>[
       for (final id in _state.order)
         if (_state.hidden.contains(id)) id,
+      // 组钮 id 不在 order 里，单独落盘，重启还在。
+      for (final id in kBottomNavGroupIds)
+        if (_state.hidden.contains(id)) id,
     ]);
   }
 
@@ -254,13 +307,24 @@ class BottomNavPrefs extends ChangeNotifier {
   /// 隐藏页签。[id] 是最后一个可见页签时守卫拦下：返回 false
   /// 且不落盘、不改状态。
   Future<bool> hide(String id) async {
+    final isGroup = kBottomNavGroupIds.contains(id);
     final visible = visibleIds;
-    if (!visible.contains(id)) return false;
-    if (visible.length <= 1) return false;
-    _state = BottomNavState(
+    if (!isGroup && !visible.contains(id)) return false;
+    if (!isGroup && visible.length <= 1) return false;
+    if (_state.hidden.contains(id)) return false;
+    final next = BottomNavState(
       order: _state.order,
       hidden: {..._state.hidden, id},
     );
+    // 主底栏至少留一个槽位：藏到只剩兜底「我的」也拦下，
+    // 不让用户把底栏藏空找不回设置。
+    final slots = groupedMainSlotIds(next);
+    if (slots.length == 1 &&
+        slots.single == 'mine' &&
+        next.hidden.contains('mine')) {
+      return false;
+    }
+    _state = next;
     await _persist();
     notifyListeners();
     return true;

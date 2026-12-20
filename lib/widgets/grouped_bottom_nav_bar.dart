@@ -83,7 +83,12 @@ class GroupedBottomNavBar extends StatefulWidget {
     required this.indicatorColor,
     required this.onSelect,
     this.onSelectDrama,
+    this.navState = BottomNavState.defaults,
   });
+
+  /// 底栏偏好（隐藏集）：首页/阅读等按钮隐藏必须生效
+  /// （2026-12-20 反馈隐藏无效，旧实现写死五槽不读它）。
+  final BottomNavState navState;
 
   final String selectedId;
   final Color selectedColor;
@@ -138,12 +143,15 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   void _enterGroup(BottomNavGroup group) {
     setState(() => _groupId = group.id);
-    if (!group.contains(widget.selectedId)) {
-      // 进组落首个页签；多媒体首个是短剧区列表，不是全屏流。
-      if (group.tabIds.first == 'drama') {
+    final shown = bottomNavGroupShownTabIds(widget.navState, group);
+    if (!shown.contains(widget.selectedId)) {
+      // 进组落首个显示页签（小说藏了就落漫画）；多媒体首个
+      // 是短剧区列表，不是全屏流。
+      final first = shown.isEmpty ? group.tabIds.first : shown.first;
+      if (first == 'drama') {
         _selectDramaEntry(false);
       } else {
-        widget.onSelect(group.tabIds.first);
+        widget.onSelect(first);
       }
     } else if (group.id == 'media' && widget.selectedId == 'drama') {
       // 正停在全屏流时点多媒体：第一个是短剧区，切回列表。
@@ -167,7 +175,12 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   @override
   Widget build(BuildContext context) {
-    final group = _group;
+    var group = _group;
+    // 当前组被隐藏（管理页藏了阅读/多媒体）即回主底栏。
+    if (group != null && !bottomNavGroupVisible(widget.navState, group.id)) {
+      group = null;
+    }
+    final slots = groupedMainSlotIds(widget.navState);
     return SizedBox(
       height: 64,
       child: AnimatedSwitcher(
@@ -176,18 +189,25 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             ? Row(
                 key: const ValueKey('grouped_nav_main'),
                 children: [
-                  Expanded(child: _slot('home')),
-                  Expanded(child: _groupSlot(kBottomNavGroups[0])),
-                  Expanded(child: _centerSlot()),
-                  Expanded(child: _groupSlot(kBottomNavGroups[1])),
-                  Expanded(child: _slot('mine')),
+                  for (final slot in slots)
+                    Expanded(
+                      child: switch (slot) {
+                        'media' => _groupSlot(kBottomNavGroups[0]),
+                        'reading' => _groupSlot(kBottomNavGroups[1]),
+                        'drama' => _centerSlot(),
+                        _ => _slot(slot),
+                      },
+                    ),
                 ],
               )
             : Row(
                 key: ValueKey('grouped_nav_group_bar_${group.id}'),
                 children: [
                   Expanded(child: _returnSlot()),
-                  for (final id in group.tabIds)
+                  for (final id in bottomNavGroupShownTabIds(
+                    widget.navState,
+                    group,
+                  ))
                     Expanded(
                       child: _slot(
                         id,

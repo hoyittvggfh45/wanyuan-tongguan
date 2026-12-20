@@ -102,6 +102,43 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
     );
   }
 
+  /// 分组组钮行（多媒体/阅读）：整组按钮单独隐藏/恢复，
+  /// 与页签隐藏同集落盘（2026-12-20 反馈阅读按钮隐藏无效）。
+  Widget _groupRow(BottomNavGroup group) {
+    final hidden = !bottomNavGroupVisible(_prefs.state, group.id);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          ColorfulNavIcon(id: group.id, size: 28, selected: !hidden),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Text(
+              '${group.label}按钮',
+              style: const TextStyle(fontSize: 15, color: Colors.white),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              if (!hidden) {
+                await _hide(group.id);
+                return;
+              }
+              // 组钮可能因核心页签全藏而消失：恢复时一并
+              // 恢复核心页签，不然点恢复按钮还是不出来。
+              await _prefs.restore(group.id);
+              for (final id
+                  in kBottomNavGroupCoreTabIds[group.id] ?? const <String>[]) {
+                await _prefs.restore(id);
+              }
+            },
+            child: Text(hidden ? '恢复' : '隐藏'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _sectionTitle(String text) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
@@ -167,6 +204,12 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
                   _tabRow(bottomNavTabDef(id), hidden: true),
             ],
           ),
+          if (kHmysUi) ...[
+            _sectionTitle('主底栏按钮'),
+            SettingsGroupCard(
+              children: [for (final group in kBottomNavGroups) _groupRow(group)],
+            ),
+          ],
           const SizedBox(height: 24),
           OutlinedButton(onPressed: _confirmReset, child: const Text('恢复默认布局')),
         ],

@@ -3966,11 +3966,15 @@ class AliyunProvider implements CloudDriveProvider {
     final uri = Uri.parse(
       _queryUrl,
     ).replace(queryParameters: {'appName': 'aliyun_drive', 'fromSite': '52'});
+    // 取码回的 t 是数字（实测 generate.do 回 t:1797…），查询
+    // 必须按数字发回去：转成字符串发服务端不认、状态永远
+    // 不进 LOGINED，扫码确认了也登不进（2026-12-20 反馈）。
+    final tRaw = session.state['t'] ?? '';
     final response = await _postJson(
       client,
       uri,
       {
-        't': session.state['t'] ?? '',
+        't': int.tryParse(tRaw) ?? tRaw,
         'ck': session.state['ck'] ?? '',
         'appName': 'aliyun_drive',
         'appEntrance': 'web',
@@ -4005,6 +4009,12 @@ class AliyunProvider implements CloudDriveProvider {
           status: QrPollStatus.scanned,
           message: '已扫码，请在阿里云盘 App 内确认登录',
         );
+      case 'CANCELED':
+      case 'CANCELLED':
+        return const QrPollResult(
+          status: QrPollStatus.failed,
+          message: '已在阿里云盘 App 内取消登录，请重新获取',
+        );
       default:
         return const QrPollResult(
           status: QrPollStatus.waiting,
@@ -4017,25 +4027,56 @@ class AliyunProvider implements CloudDriveProvider {
     http.Client client,
     Map<String, dynamic> data,
   ) async {
-    final bizExt = data['bizExt'];
-    final loginResultRaw = bizExt is Map<String, dynamic>
-        ? bizExt['pds_login_result']
-        : null;
-    Map<String, dynamic>? loginResult;
-    if (loginResultRaw is String) {
-      final decoded = jsonDecode(loginResultRaw);
-      if (decoded is Map<String, dynamic>) loginResult = decoded;
-    } else if (loginResultRaw is Map<String, dynamic>) {
-      loginResult = loginResultRaw;
+    // 登录结果形态（2026-12-20 反馈定根）：bizExt 是 JSON
+    // 字符串、里面的 pds_login_result 是对象；旧实现只认
+    // bizExt 为 Map，扫码确认后刷新凭证整段丢弃、必报
+    // 「没有拿到刷新凭证」登不进。字符串/对象两种形态都认，
+    // refreshToken 也可能直接挂在 data/bizExt 上，一并兜底。
+    Map<String, dynamic>? asMap(Object? value) {
+      if (value is Map<String, dynamic>) return value;
+      if (value is Map) return value.cast<String, dynamic>();
+      if (value is String && value.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(value);
+          if (decoded is Map<String, dynamic>) return decoded;
+          if (decoded is Map) return decoded.cast<String, dynamic>();
+        } on FormatException {
+          return null;
+        }
+      }
+      return null;
     }
-    final refreshToken = _asString(loginResult?['refreshToken']);
+
+    final bizExt = asMap(data['bizExt']);
+    final loginResult = asMap(bizExt?['pds_login_result']) ?? bizExt;
+    final refreshToken = _asString(
+      loginResult?['refreshToken'] ?? data['refreshToken'],
+    );
     if (refreshToken.isEmpty) {
       return const QrPollResult(
         status: QrPollStatus.failed,
         message: '阿里登录失败：没有拿到刷新凭证',
       );
     }
-    final credentials = await _exchangeToken(client, refreshToken);
+    var credentials = await _exchangeToken(client, refreshToken);
+    if (credentials == null) {
+      // 换取失败时登录结果里若已带 accessToken+driveId，
+      // 直接用扫码拿到的凭证，不让一次换取抖动废掉整次登录。
+      final accessToken = _asString(loginResult?['accessToken']);
+      final driveId = _asString(
+        loginResult?['defaultDriveId'] ?? loginResult?['driveId'],
+      );
+      if (accessToken.isNotEmpty && driveId.isNotEmpty) {
+        credentials = CloudCredentials(
+          fields: {
+            'refresh_token': refreshToken,
+            'access_token': accessToken,
+            'drive_id': driveId,
+          },
+          savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+    }
     if (credentials == null) {
       return const QrPollResult(
         status: QrPollStatus.failed,
