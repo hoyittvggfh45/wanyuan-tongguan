@@ -40,6 +40,7 @@ class EngineReadingDetailPage extends StatefulWidget {
     this.loadSynopsis,
     this.loadCover,
     this.onPlay,
+    this.onListen,
     this.onSwitchSource,
   });
 
@@ -67,6 +68,9 @@ class EngineReadingDetailPage extends StatefulWidget {
 
   /// 点章 / 点底部主按钮：把整份目录和起始位置交回调用方开阅读。
   final Future<void> Function(List<Chapter> chapters, int startIndex)? onPlay;
+
+  /// 听书钮（仅小说）：进阅读器自动朗读，照官方核心详情听书。
+  final Future<void> Function(List<Chapter> chapters, int startIndex)? onListen;
 
   /// 换源入口（与阅读页同一套换源）。
   final VoidCallback? onSwitchSource;
@@ -631,6 +635,31 @@ class _EngineReadingDetailPageState extends State<EngineReadingDetailPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 8),
               ),
             ),
+          if (!_isManga && widget.onListen != null) ...[
+            SizedBox(
+              height: 46,
+              child: OutlinedButton.icon(
+                key: const ValueKey('engine-detail-listen-button'),
+                onPressed: _chapters.isEmpty
+                    ? null
+                    : () => unawaited(
+                        widget.onListen!(
+                          _chapters,
+                          _lastIndex.clamp(0, _chapters.length - 1),
+                        ),
+                      ),
+                icon: const Icon(Icons.headphones_rounded, size: 18),
+                label: const Text('听书'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _accent,
+                  side: BorderSide(color: _accent),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  shape: const StadiumBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
           const Spacer(),
           SizedBox(
             height: 46,

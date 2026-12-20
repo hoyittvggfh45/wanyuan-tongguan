@@ -113,6 +113,9 @@ class ReaderPage extends StatefulWidget {
   final List<Chapter> chapters;
   final int startIndex;
   final bool localOnly;
+
+  /// 进阅读器自动起听书朗读（详情页听书钮入口，所有小说源与本地书）。
+  final bool autoListen;
   final ChapterTextLoader? chapterLoader;
   final ReaderStore? readerStore;
   final ChapterCache? chapterCache;
@@ -148,6 +151,7 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.localOnly = false,
+    this.autoListen = false,
     this.chapterLoader,
     this.readerStore,
     this.chapterCache,

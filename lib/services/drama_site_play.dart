@@ -690,6 +690,7 @@ Future<void> openDramaSitePlayback(
   SeriesDetail? initialDetail,
   PlayUrlKind? preferKind,
   bool resumeFromHistory = false,
+  bool autoListen = false,
   bool openFullScreen = false,
   bool popOnFullscreenExit = false,
   PlayRouteRecord? savedRoute,
@@ -721,6 +722,7 @@ Future<void> openDramaSitePlayback(
     initialDetail: initialDetail,
     preferKind: preferKind,
     resumeFromHistory: resumeFromHistory,
+    autoListen: autoListen,
     openFullScreen: openFullScreen,
     popOnFullscreenExit: popOnFullscreenExit,
     savedRoute: savedRoute,
@@ -739,6 +741,7 @@ Future<void> _openDramaSitePlayback(
   SeriesDetail? initialDetail,
   PlayUrlKind? preferKind,
   bool resumeFromHistory = false,
+  bool autoListen = false,
   bool openFullScreen = false,
   bool popOnFullscreenExit = false,
   PlayRouteRecord? savedRoute,
@@ -1286,6 +1289,7 @@ Future<void> _openDramaSitePlayback(
             chapters: chapters,
             startIndex: readerStart,
             localOnly: true,
+            autoListen: autoListen,
             // 正文解包走容错版：novel:// 直接解，裸文本剥标签，裸章节页
             // 地址回空串（阅读器提示本章没有正文），不再抛异常把整本书
             // 打不开。
@@ -1838,6 +1842,20 @@ Future<void> _openDramaSiteItem(
                 ? PlayUrlKind.pics
                 : PlayUrlKind.novel,
           ),
+          onListen: readingKind == 'comic'
+              ? null
+              : (chapters, index) => openDramaSitePlayback(
+                  context,
+                  siteId: siteId,
+                  seriesId: item.id,
+                  title: item.title,
+                  cover: latestCover,
+                  coverHeaders: latestCoverHeaders,
+                  episodes: chapters,
+                  startIndex: index,
+                  preferKind: PlayUrlKind.novel,
+                  autoListen: true,
+                ),
           onSwitchSource: () => showEngineSourceSwitch(
             context,
             title: item.title,

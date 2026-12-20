@@ -134,6 +134,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// Set while 从本段听 is waiting on a timeline fetch, so a repeated long-press
   /// cannot stack a second listening page (and a second player) on top.
   bool _openingListening = false;
+  bool _autoListenDone = false;
   final LinkedHashMap<String, String> _chapterCache = LinkedHashMap();
   final Map<String, Future<_LoadedChapter>> _chapterRequests = {};
   final Map<String, int> _chapterCacheRevisions = {};

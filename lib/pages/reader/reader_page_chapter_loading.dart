@@ -119,6 +119,14 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       if (replacement.error != null) {
         _showMessage('本章替换失败，已显示原文：${replacement.error}');
       }
+      if (widget.autoListen && !_autoListenDone) {
+        _autoListenDone = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _error == null) {
+            unawaited(_openListening(fromPage: true));
+          }
+        });
+      }
       unawaited(_prefetchAround(_index));
       unawaited(_loadIdeas(chapter, generation));
       unawaited(_loadUnderlines());
