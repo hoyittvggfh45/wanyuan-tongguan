@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'actress_av_style.dart';
 import 'actress_database.dart';
+import 'daily_ranking.dart';
 import 'actress_film_library.dart';
 import 'actress_library_db.dart';
 import 'actress_models.dart';
@@ -119,6 +120,21 @@ List<FilmRankEntry> buildFilmRanking({
   return entries;
 }
 
+/// 作品榜当日榜（纯函数）：候选池按日期种子每日随机抽换，
+/// 取前 [limit] 部，名次即当日顺序（同日稳定、次日更换）。
+List<FilmRankEntry> buildFilmDailyTop(
+  List<FilmRankEntry> pool, {
+  int limit = 100,
+  DateTime? day,
+}) {
+  return dailyShuffled(
+    pool,
+    keyOf: (e) => e.code.isNotEmpty ? e.code : e.vodId,
+    salt: 'film',
+    day: day,
+  ).take(limit).toList();
+}
+
 /// 影片榜（2026-12-12 用户令：原「排行榜」改影片榜，按影片
 /// 火热度排前 100 部，不再排女优）。取数与排序依据见
 /// [buildFilmRanking]；点卡进标准作品详情页（库内榜单条目
@@ -131,6 +147,7 @@ class FilmRankingPage extends StatefulWidget {
     required this.database,
     this.rankedLoader,
     this.embedded = false,
+    this.today,
   });
 
   final AppRepository repository;
@@ -143,6 +160,9 @@ class FilmRankingPage extends StatefulWidget {
 
   /// 内嵌进日本女优榜单页作品榜页签时不套 Scaffold/AppBar。
   final bool embedded;
+
+  /// 测试注入：当日日期（每日随机种子）；不传用本地今天。
+  final DateTime? today;
 
   @override
   State<FilmRankingPage> createState() => _FilmRankingPageState();
@@ -192,7 +212,14 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 )
                 .toList()
               ..sort(compareActressRank);
-        final picked = top.take(60).toList();
+        // 每日随机：人气前 200 池按日期种子抽 60 位组候选，
+        // 同日稳定、次日换人，作品榜成员随之更换。
+        final picked = dailyShuffled(
+          top.take(200).toList(),
+          keyOf: (person) => actressNameKey(person.displayName),
+          salt: 'film-candidates',
+          day: widget.today,
+        ).take(60).toList();
         candidates = [
           for (final person in picked)
             (
@@ -210,7 +237,11 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
     }
     if (!mounted || generation != _generation) return;
     setState(() {
-      _entries = buildFilmRanking(ranked: ranked, candidates: candidates);
+      // 候选池组 300 部，当日榜从池里每日随机抽前 100。
+      _entries = buildFilmDailyTop(
+        buildFilmRanking(ranked: ranked, candidates: candidates, limit: 300),
+        day: widget.today,
+      );
       _loading = false;
     });
   }
@@ -246,7 +277,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
           child: Row(
             children: [
               Text(
-                '火热度前 100 部',
+                '每日随机前 100 部',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
@@ -256,7 +287,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
               const Spacer(),
               Flexible(
                 child: Text(
-                  '库内榜单优先 · 不足按女优人气补齐',
+                  '每日随机更换 · 库内榜单与女优人气池抽选',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,

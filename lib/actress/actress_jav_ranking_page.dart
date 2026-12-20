@@ -9,6 +9,7 @@ import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
 import 'actress_detail_page.dart';
+import 'daily_ranking.dart';
 import 'actress_film_ranking_page.dart';
 import 'actress_models.dart';
 import 'actress_work_detail_page.dart';
@@ -51,23 +52,44 @@ List<ActressPerson> buildActressTop100(
   return sorted.take(limit).toList();
 }
 
-/// 推荐（纯函数）：榜单靠前且未收藏未关注的人，recommended 优先。
+/// 推荐（纯函数）：未收藏未关注的人，recommended 优先，
+/// 组内按日期种子每日随机（同日稳定、次日换序换人）。
 List<ActressPerson> buildActressRecommend(
   List<ActressPerson> ranked, {
   required Set<String> excludeNameKeys,
   int limit = 60,
+  DateTime? day,
 }) {
-  final pool =
-      ranked
-          .where(
-            (p) => !excludeNameKeys.contains(actressNameKey(p.displayName)),
-          )
-          .toList()
-        ..sort((a, b) {
-          if (a.recommended != b.recommended) return a.recommended ? -1 : 1;
-          return compareActressRank(a, b);
-        });
-  return pool.take(limit).toList();
+  final pool = ranked
+      .where((p) => !excludeNameKeys.contains(actressNameKey(p.displayName)))
+      .toList();
+  final shuffled = dailyShuffled(
+    pool,
+    keyOf: (p) => actressNameKey(p.displayName),
+    salt: 'recommend',
+    day: day,
+  );
+  // recommended 组在前、组内保持当日随机序（不用不稳定排序）。
+  final ordered = [
+    ...shuffled.where((p) => p.recommended),
+    ...shuffled.where((p) => !p.recommended),
+  ];
+  return ordered.take(limit).toList();
+}
+
+/// 女优榜当日榜（纯函数）：人气候选池按日期种子每日随机抽换，
+/// 取前 [limit] 名，名次即当日顺序（同日稳定、次日更换）。
+List<ActressPerson> buildActressDailyTop(
+  List<ActressPerson> pool, {
+  int limit = 100,
+  DateTime? day,
+}) {
+  return dailyShuffled(
+    pool,
+    keyOf: (p) => actressNameKey(p.displayName),
+    salt: 'actress',
+    day: day,
+  ).take(limit).toList();
 }
 
 /// 数据画像统计（纯函数）：只数壳内真实数据。
@@ -120,6 +142,7 @@ class JavRankingPage extends StatefulWidget {
     required this.store,
     required this.database,
     this.personsLoader,
+    this.today,
   });
 
   final AppRepository repository;
@@ -128,6 +151,9 @@ class JavRankingPage extends StatefulWidget {
 
   /// 测试注入：榜单取数；不传读现行女优库。
   final Future<List<ActressPerson>> Function()? personsLoader;
+
+  /// 测试注入：当日日期（每日随机种子）；不传用本地今天。
+  final DateTime? today;
 
   @override
   State<JavRankingPage> createState() => _JavRankingPageState();
@@ -168,10 +194,18 @@ class _JavRankingPageState extends State<JavRankingPage> {
     });
   }
 
+  /// 当日随机序的候选池（同日稳定、次日更换）。
+  List<ActressPerson> get _dailyPool => dailyShuffled(
+    _persons,
+    keyOf: (p) => actressNameKey(p.displayName),
+    salt: 'actress',
+    day: widget.today,
+  );
+
   List<ActressPerson> get _filtered {
     final query = _search.text.trim().toLowerCase();
-    if (query.isEmpty) return _persons;
-    return _persons
+    if (query.isEmpty) return _dailyPool;
+    return _dailyPool
         .where(
           (p) =>
               p.displayName.toLowerCase().contains(query) ||
@@ -285,6 +319,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           store: widget.store,
           database: widget.database,
           embedded: true,
+          today: widget.today,
         );
       case 2:
         return _favTab();
@@ -298,6 +333,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
         return _personGrid(
           buildActressRecommend(
             _filtered,
+            day: widget.today,
             excludeNameKeys: {
               for (final fav in ActressFavStore.instance.records())
                 actressNameKey(fav.name),
