@@ -454,8 +454,32 @@ class ActressLibraryDbFallback {
     };
   }
 
+  /// 有播放链接才显示（2026-12-20 用户令「没有播放链接先不要
+  /// 显示有播放链接才显示出来」）：8k 新合并进库的作品播放链接
+  /// 还没爬下来时整批挂在女优作品列表里，点开全是暂无可播
+  /// 线路。作品列表/搜索/相关一律只回带非空播放链接的行
+  /// （video_play_urls 任一行非空，磁力行也算有链接、详情
+  /// 能走网盘；完整库另认 m3u8_url/vod_play_url 列），链接
+  /// 爬到合并进库后自动出现，不删库数据。磁力视图
+  /// （_magnetWorks）本身按磁力线路圈作品，不叠这道。
+  String _hasPlayLinkSql(Set<String> tables) {
+    final parts = <String>[
+      if (tables.contains('video_play_urls'))
+        'EXISTS (SELECT 1 FROM video_play_urls pu '
+            'WHERE pu.vod_id = v.vod_id '
+            "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+      if (!_isSlim) ...[
+        "TRIM(COALESCE(v.m3u8_url, '')) <> ''",
+        "TRIM(COALESCE(v.vod_play_url, '')) <> ''",
+      ],
+    ];
+    return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+  }
+
   /// 作品行查询：带第一女优名；m3u8_url 为空的行依次用播放地址
-  /// 表第一条、vod_play_url 兜底出 play。
+  /// 表第一条、vod_play_url 兜底出 play。默认只回有播放链接
+  /// 的作品（见 [_hasPlayLinkSql]），磁力视图传
+  /// [onlyWithPlayLink] false。
   Future<List<Map<String, dynamic>>> _videoRows(
     ActressLibRawQuery query,
     Set<String> tables, {
@@ -465,7 +489,11 @@ class ActressLibraryDbFallback {
     List<Object?> orderArgs = const [],
     required int limit,
     required int offset,
+    bool onlyWithPlayLink = true,
   }) async {
+    if (onlyWithPlayLink) {
+      where = '($where) AND ${_hasPlayLinkSql(tables)}';
+    }
     final actressExpr =
         tables.contains('video_actress') && tables.contains('actresses')
         ? '(SELECT a.name FROM video_actress va '
@@ -518,7 +546,8 @@ class ActressLibraryDbFallback {
       final rows = await query(
         'SELECT $_itemColumns FROM video_ranking r '
         'JOIN videos v ON v.vod_id = r.vod_id '
-        'WHERE $_exclusionSql ORDER BY r.rowid LIMIT 50',
+        'WHERE $_exclusionSql AND ${_hasPlayLinkSql(tables)} '
+        'ORDER BY r.rowid LIMIT 50',
         _exclusionArgs,
       );
       return {
@@ -1564,6 +1593,8 @@ class ActressLibraryDbFallback {
       orderBy: _latestOrder,
       limit: limit,
       offset: (page - 1) * limit,
+      // 磁力视图按磁力线路圈作品，本身即有链接口径。
+      onlyWithPlayLink: false,
     );
     return {'ok': true, 'items': items, 'total': total};
   }

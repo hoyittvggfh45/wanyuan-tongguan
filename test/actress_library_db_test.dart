@@ -59,8 +59,11 @@ class _FakeDb {
         {'name': '演员乙', 'avatar': '', 'cnt': 7},
       ];
     }
-    if (sql.contains('FROM video_play_urls')) {
-      // detail 的多线路 / list 的 play 兜底都走这张表。
+    if (sql.contains('FROM video_play_urls') &&
+        !sql.contains('FROM videos v')) {
+      // detail 的多线路 / list 的 play 兜底都走这张表。主查询
+      // 带 EXISTS (SELECT 1 FROM video_play_urls...) 有链接谓词，
+      // 不能被这条特征误认成播放地址单独查询。
       if (sql.contains('LIMIT 8')) {
         return [
           {'play_url': 'https://v.hersav.me/h/h.m3u8'},
@@ -210,6 +213,36 @@ void main() {
         (c) => c.$1.contains('FROM video_tag WHERE tag_name = ?'),
       );
       expect(call.$2, contains('中文字幕'));
+    });
+
+    test('没有播放链接先不显示：列表/女优作品/搜索/榜单都带'
+        '有链接谓词', () async {
+      // 2026-12-20 用户令：8k 新合并作品播放链接还没爬下来
+      // 时先不显示，有链接才显示。
+      const predicate = 'EXISTS (SELECT 1 FROM video_play_urls pu';
+      for (final params in [
+        {'op': 'list', 'kind': 'latest'},
+        {'op': 'list', 'kind': 'rank'},
+        {'op': 'works', 'actress': '演员甲'},
+        {'op': 'search', 'q': 'SSIS-001'},
+      ]) {
+        final db = _FakeDb();
+        final service = _service(db);
+        final result = await service.handle(params);
+        expect(result['ok'], isTrue, reason: '$params');
+        final workCall = db.calls.firstWhere(
+          (c) =>
+              (c.$1.contains('FROM videos v') ||
+                  c.$1.contains('FROM video_ranking')) &&
+              c.$1.contains('ORDER BY'),
+        );
+        expect(workCall.$1, contains(predicate), reason: '$params');
+        expect(
+          workCall.$1,
+          contains("TRIM(COALESCE(pu.play_url, '')) <> ''"),
+          reason: '$params',
+        );
+      }
     });
 
     test('works 无参数回 ok:false', () async {

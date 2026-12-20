@@ -740,6 +740,34 @@ String actressWorkExclusionSql({required bool slim, String alias = 'v'}) =>
 List<Object?> actressWorkExclusionArgs({required bool slim}) =>
     slim ? const [] : [...actressExcludedTypeNames];
 
+/// 有播放链接才显示（2026-12-20 用户令「没有播放链接先不要
+/// 显示有播放链接才显示出来」）：8k 新合并进库的作品播放链接
+/// 还没爬下来时整批挂在女优作品列表里，点开全是暂无可播
+/// 线路。作品列表/计数只回带非空播放链接的行
+/// （video_play_urls 任一行非空，磁力行也算有链接、详情能
+/// 走网盘；完整库另认 m3u8_url/vod_play_url 列），链接爬到
+/// 合并进库后自动出现，不删库数据。与查询层
+/// ActressLibraryDbFallback._hasPlayLinkSql、片库
+/// _hasPlayLinkPredicate 同口径。完整库不保证有播放地址表，
+/// 调用方先探表再传 [hasPlayUrlsTable]。
+String actressHasPlayLinkSql({
+  required bool slim,
+  bool hasPlayUrlsTable = true,
+  String alias = 'v',
+}) {
+  final parts = <String>[
+    if (hasPlayUrlsTable)
+      'EXISTS (SELECT 1 FROM video_play_urls pu '
+          'WHERE pu.vod_id = $alias.vod_id '
+          "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+    if (!slim) ...[
+      "TRIM(COALESCE($alias.m3u8_url, '')) <> ''",
+      "TRIM(COALESCE($alias.vod_play_url, '')) <> ''",
+    ],
+  ];
+  return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+}
+
 /// MissAV 框架筛人的集合条件（2026-11-29）：一个 MissAV
 /// 分类映射到的库主分类名集合 + 厂牌键集合，名下有任一主
 /// 分类作品、或任一厂牌作品（番号 vod_id 以「厂牌-」打头，
@@ -1295,6 +1323,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   Database? _probeDb;
   bool? _probeHasRollup;
   bool? _probeHasVideoTag;
+  bool? _probeHasPlayUrls;
   bool? _probeHasSex;
   bool? _probeHasActresses;
   bool? _probeSlim;
@@ -1303,6 +1332,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     _probeDb = null;
     _probeHasRollup = null;
     _probeHasVideoTag = null;
+    _probeHasPlayUrls = null;
     _probeHasSex = null;
     _probeHasActresses = null;
     _probeSlim = null;
@@ -1422,6 +1452,26 @@ class SqfliteActressDatabase implements ActressDatabase {
       result = false;
     }
     if (identical(_probeDb, db)) _probeHasVideoTag = result;
+    return result;
+  }
+
+  /// 库里有没有 video_play_urls 表（完整库不保证有；有播放
+  /// 链接才显示的谓词拼 EXISTS 前先探，见
+  /// [actressHasPlayLinkSql]）。
+  Future<bool> _hasPlayUrlsTable(Database db) async {
+    final cached = _probeHit(db, _probeHasPlayUrls);
+    if (cached != null) return cached;
+    var result = false;
+    try {
+      final rows = await db.rawQuery(
+        "SELECT 1 AS x FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'video_play_urls' LIMIT 1",
+      );
+      result = rows.isNotEmpty;
+    } catch (_) {
+      result = false;
+    }
+    if (identical(_probeDb, db)) _probeHasPlayUrls = result;
     return result;
   }
 
@@ -3066,6 +3116,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ? " : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')} ' : ''}'
           'ORDER BY v.vod_id ASC '
@@ -3098,6 +3149,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ? " : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
             'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?) ' : ''}"
@@ -3146,6 +3198,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ?" : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')}' : ''}',
           slimArgs,
@@ -3164,6 +3217,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ?" : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
             'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?)' : ''}",
@@ -3329,6 +3383,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "AND COALESCE(v.category, '') <> '' "
           "GROUP BY COALESCE(v.category, '') "
           'ORDER BY c DESC, name ASC',
@@ -3349,6 +3404,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "AND COALESCE(vc.main_category, '') <> '' "
         // GROUP BY 必须写完整表达式：写别名 name 有歧义（actresses
         // 表也有 name 列），SQLite 会按人名分组、全并成一组。
