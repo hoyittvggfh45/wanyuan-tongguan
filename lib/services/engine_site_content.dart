@@ -666,7 +666,7 @@ Future<DramaPlaySource> parseTvboxPlayResolved(
       if (html.isNotEmpty) {
         final text = extractNovelTextFromHtml(html);
         final images = extractComicImageUrlsFromHtml(html, candidate);
-        if (text.length >= 400 && looksLikeNovelText(text)) {
+        if (text.length >= 100 && looksLikeNovelText(text)) {
           return DramaPlaySource(
             url:
                 'novel://${jsonEncode({'title': _text(json['title']), 'content': text})}',
@@ -717,15 +717,21 @@ Future<DramaPlaySource> parseTvboxPlayResolved(
     }
     return source;
   } on StateError {
-    final candidate = pageUrl.startsWith('http')
-        ? pageUrl
-        : _text(json['url']).startsWith('http')
-        ? _text(json['url'])
+    // 章节页地址优先认 playerContent 回的 url（春色集 id 是相对
+    // 路径、只有回的 url 带 host），其次集 id 剥 web: 前缀
+    // （8k「开始阅读$web:https://…」）。解不出把章节页与头
+    // 随错误带给阅读器取章链抽正文/WebView 兜底，不再丢地址。
+    final fromJson = stripWebPlayPrefix(_text(json['url']));
+    final fromPage = stripWebPlayPrefix(pageUrl);
+    final candidate = fromJson.startsWith('http')
+        ? fromJson
+        : fromPage.startsWith('http')
+        ? fromPage
         : '';
     if (candidate.isEmpty) rethrow;
     final resolved = await resolvePage(candidate);
     if (resolved != null) return resolved;
-    rethrow;
+    throw ShellParseNeededError(candidate, headers: headers);
   }
 }
 

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/engine_site_content.dart';
+import 'package:fqapp/services/nonvideo_play.dart';
 
 void main() {
   test('TVBox 分类：class 列表转分类，空时退回全部', () {
@@ -238,5 +239,45 @@ void main() {
     );
     expect(source.url, startsWith('pics://'));
     expect(source.url, contains('https://x.com/1.jpg'));
+  });
+
+  test('parse=1 章节页抽不到正文：错误带章节页地址与头供阅读器救援', () async {
+    // 春色形态：集 id 相对路径，playerContent 回带 host 的章节页；
+    // 正文 JS 混淆渲染，http 原文抽不到，错误须带回章节页。
+    await expectLater(
+      parseTvboxPlayResolved(
+        {
+          'parse': 1,
+          'url': 'https://x.com/play?id=9',
+          'header': {'User-Agent': 'UA', 'Referer': 'https://x.com/'},
+        },
+        pageUrl: '/play?id=9',
+        sniffer: (url, headers) async => const [],
+        htmlFetcher: (url, headers) async => '<script>var h="aGVsbG8="</script>',
+      ),
+      throwsA(
+        isA<ShellParseNeededError>()
+            .having((e) => e.pageUrl, 'pageUrl', 'https://x.com/play?id=9')
+            .having((e) => e.headers['Referer'], 'Referer', 'https://x.com/'),
+      ),
+    );
+    // 8k 形态：集 id web:https://…，回的 url 同页，剥前缀认章节页。
+    await expectLater(
+      parseTvboxPlayResolved(
+        {'parse': 1, 'url': 'https://y.com/novel/1.html'},
+        pageUrl: 'web:https://y.com/novel/1.html',
+        sniffer: (url, headers) async => const [],
+        htmlFetcher: (url, headers) async => '<html></html>',
+      ),
+      throwsA(
+        isA<ShellParseNeededError>().having(
+          (e) => e.pageUrl,
+          'pageUrl',
+          'https://y.com/novel/1.html',
+        ),
+      ),
+    );
+    expect(stripWebPlayPrefix('web:https://y.com/a'), 'https://y.com/a');
+    expect(stripWebPlayPrefix('/play?id=9'), '/play?id=9');
   });
 }

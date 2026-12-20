@@ -1057,18 +1057,28 @@ Future<void> _openDramaSitePlayback(
       if (wantKind != PlayUrlKind.novel && wantKind != PlayUrlKind.pics) {
         return null;
       }
-      if (!pageUrl.startsWith('http')) return null;
-      var html = await sniffPageHtml(pageUrl, headers: headers);
+      final pageAddress = stripWebPlayPrefix(pageUrl);
+      if (!pageAddress.startsWith('http')) return null;
+      // 抓页没头容易被站拦：playerContent 的头优先，空了补移动 UA。
+      final fetchHeaders = headers.isEmpty
+          ? const {
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 13; Mobile) '
+                  'AppleWebKit/537.36 (KHTML, like Gecko) '
+                  'Chrome/131.0.0.0 Mobile Safari/537.36',
+            }
+          : headers;
+      var html = await sniffPageHtml(pageAddress, headers: fetchHeaders);
       // 正文 JS 混淆渲染的站（春色小说 #chapterContent）http 原文
       // 抽不到像样正文：离屏 WebView 渲染后再抽。
       bool usable(String page) =>
           page.isNotEmpty &&
           (wantKind == PlayUrlKind.pics
-              ? extractComicImageUrlsFromHtml(page, pageUrl).isNotEmpty
+              ? extractComicImageUrlsFromHtml(page, pageAddress).isNotEmpty
               : looksLikeNovelText(extractNovelTextFromHtml(page)));
       if (!usable(html)) {
         try {
-          final rendered = await WebViewPageFetcher.fetch(pageUrl);
+          final rendered = await WebViewPageFetcher.fetch(pageAddress);
           if (usable(rendered)) html = rendered;
         } catch (_) {
           // 网页引擎不可用保持 http 结果。
@@ -1087,7 +1097,7 @@ Future<void> _openDramaSitePlayback(
           ),
         );
       }
-      final images = extractComicImageUrlsFromHtml(html, pageUrl);
+      final images = extractComicImageUrlsFromHtml(html, pageAddress);
       if (images.isEmpty) return null;
       return (
         kind: PlayUrlKind.pics,
@@ -1101,7 +1111,15 @@ Future<void> _openDramaSitePlayback(
     DramaPlaySource source;
     try {
       source = await resolveSource(chapter);
-    } catch (_) {
+    } catch (error) {
+      // 取流抛壳解析时章节页地址与头在错误里（playerContent 回的
+      // url 带 host）：先认它抽正文/WebView 渲染；没有再拿集 id
+      // 剥 web: 试（8k web:https://…）。旧口径只拿集 id 猜，
+      // web: 前缀与相对路径都判死，阅读器恒报需要壳解析。
+      if (error is ShellParseNeededError) {
+        final rescued = await fromPage(error.pageUrl, error.headers);
+        if (rescued != null) return rescued;
+      }
       final playId = chapter.itemId.contains('\u0001')
           ? chapter.itemId.split('\u0001').sublist(1).join('\u0001')
           : chapter.itemId;

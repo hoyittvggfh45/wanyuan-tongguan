@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
 import 'gbk_codec.dart';
+import 'nonvideo_play.dart';
 import 'drama_sites.dart';
 
 String? _field(Map<String, dynamic> rule, List<String> keys) {
@@ -512,6 +513,6 @@ class XbpqContentClient implements DramaSiteContentClient {
     if (direct.isNotEmpty && direct.toLowerCase().startsWith('http')) {
       return DramaPlaySource(url: direct);
     }
-    throw StateError('该集播放页未取到直链，需要壳解析，当前播放合同只支持直链');
+    throw ShellParseNeededError(stripWebPlayPrefix(link));
   }
 }

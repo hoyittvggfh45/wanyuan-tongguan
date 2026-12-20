@@ -2,6 +2,34 @@ import 'dart:convert';
 
 enum PlayUrlKind { video, novel, pics, audio }
 
+/// 取流回 parse=1 章节/播放页、壳嗅探抽取都没解出时的错误：
+/// 把章节页地址与 playerContent 的头带出来，阅读器取章链据此
+/// 抓页抽正文/WebView 渲染兜底。旧口径只抛一句「需要壳解析」，
+/// 章节页地址随异常一起丢了，阅读器救援只能拿集 id 猜地址：
+/// 8k 集 id 是 web:https://…、春色集 id 是相对路径 /play?id=，
+/// 都不是裸 http，救援第一步就判死（2026-12-20 用户实测小说区
+/// py 小说仍报 Bad state 该集需要壳解析）。其余调用方仍按
+/// StateError 看，行为不变。
+class ShellParseNeededError extends StateError {
+  ShellParseNeededError(this.pageUrl, {this.headers = const {}})
+    : super('该集需要壳解析，当前播放合同只支持直链');
+
+  /// playerContent 回的章节/播放页地址（已剥 web: 前缀）。
+  final String pageUrl;
+
+  /// playerContent 回的 dict 头（UA/Referer 等），抓页带上。
+  final Map<String, String> headers;
+}
+
+/// 集 id / 取流地址里的 web: 前缀剥掉（8k 小说集
+/// 「开始阅读$web:https://…」形态）：剥完是 http 才算章节页。
+String stripWebPlayPrefix(String value) {
+  final trimmed = value.trim();
+  return trimmed.toLowerCase().startsWith('web:')
+      ? trimmed.substring(4).trim()
+      : trimmed;
+}
+
 class NovelPayload {
   const NovelPayload({required this.title, required this.content});
 

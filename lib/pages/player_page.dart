@@ -4,6 +4,7 @@ import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -30,6 +31,8 @@ import '../services/player_panel_preferences.dart';
 import '../services/playlet_interaction_posting.dart';
 import '../services/watched_episodes.dart';
 import '../services/nonvideo_play.dart';
+import '../services/web_page_fetch.dart';
+import '../services/web_sniff.dart';
 import '../services/screen_awake.dart';
 import 'listen_mode_page.dart';
 import 'pics_viewer_page.dart';
@@ -3273,8 +3276,31 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (loader == null || widget.eps.isEmpty) return;
     final start = index.clamp(0, widget.eps.length - 1);
     Future<String> resolveUrl(Chapter chapter) async {
-      final payload = await loader(chapter);
-      return _rawPlayUrlOf(payload) ?? '';
+      try {
+        final payload = await loader(chapter);
+        return _rawPlayUrlOf(payload) ?? '';
+      } on ShellParseNeededError catch (error) {
+        // 改道进阅读器后逐章取流仍可能回 parse=1 章节页：章节页
+        // 地址在错误里，抓页抽正文、抽不到离屏 WebView 渲染再抽，
+        // 组 novel:// 载荷回阅读器，不再报需要壳解析。
+        var html = await sniffPageHtml(
+          error.pageUrl,
+          headers: error.headers,
+        );
+        var text = extractNovelTextFromHtml(html);
+        if (!looksLikeNovelText(text)) {
+          try {
+            html = await WebViewPageFetcher.fetch(error.pageUrl);
+            text = extractNovelTextFromHtml(html);
+          } catch (_) {}
+        }
+        if (looksLikeNovelText(text)) {
+          return 'novel://${jsonEncode({'title': chapter.title, 'content': text})}';
+        }
+        final images = extractComicImageUrlsFromHtml(html, error.pageUrl);
+        if (images.isNotEmpty) return 'pics://${images.join('&&')}';
+        rethrow;
+      }
     }
 
     final navigator = Navigator.of(context);
