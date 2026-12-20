@@ -9,6 +9,7 @@ import 'drama_site_content.dart';
 import 'gbk_codec.dart';
 import 'drama_sites.dart';
 import 'js_bridge.dart';
+import 'site_cookie_store.dart';
 import 'xbpq_content.dart';
 
 Map<String, String> _stringRuleMap(dynamic raw) {
@@ -1781,9 +1782,16 @@ class LegadoContentClient
     for (var i = 0; i < candidates.length; i++) {
       final uri = candidates[i];
       try {
+        // 站内浏览器验证收获的 cookie（cf_clearance）并入，
+        // 与会话 cookie 合并，验证后重试能带票过盾。
+        final verifyCookie = await SiteCookieStore.cookieHeaderFor(uri.host);
+        final cookieParts = <String>[
+          if (verifyCookie.isNotEmpty) verifyCookie,
+          if (_cookieJar[uri.host] != null) _cookieJar[uri.host]!,
+        ];
         final requestHeaders = {
           ...headers,
-          if (_cookieJar[uri.host] != null) 'Cookie': _cookieJar[uri.host]!,
+          if (cookieParts.isNotEmpty) 'Cookie': cookieParts.join('; '),
         };
         final response = body == null
             ? await _client
@@ -1808,7 +1816,7 @@ class LegadoContentClient
           contentType: response.headers['content-type'],
         );
         if (isChallengePage(text)) {
-          throw StateError('该源返回了验证页（浏览器挑战），引擎无法通过；建议换源或稍后重试');
+          throw StateError('CF_CHALLENGE：该源触发浏览器验证，点「浏览器验证」在本页完成验证后自动重试');
         }
         // bodyJs：响应体后处理（番茄字体解码 fqDecL(result)）。
         // 求值失败保留原文，不拖死整页。

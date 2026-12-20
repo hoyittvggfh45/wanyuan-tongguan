@@ -637,9 +637,13 @@ class _HomePageState extends ConsumerState<HomePage> {
       }
     } catch (_) {}
     if (!mounted || _readingSiteIdOf(zone) != siteId) return;
-    final usable = (categories ?? const <DramaSiteCategory>[])
-        .where((c) => c.id.isNotEmpty && c.id != 'author')
-        .toList();
+    // 混合源分类按区分流：comic· 只进漫画区、不进小说区。
+    final usable = filterCategoriesForContentType(
+      (categories ?? const <DramaSiteCategory>[])
+          .where((c) => c.id.isNotEmpty && c.id != 'author')
+          .toList(),
+      zone.contentType,
+    );
     final firstReal = usable.where((c) => c.id != 'all').firstOrNull;
     setState(() {
       switch (zone) {
@@ -799,7 +803,10 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 阅读区切换弹窗的导入钮回调：导完重开本区弹窗、落到新源上。
   Future<void> _importSitesThenReopenReadingList(ReadingZone zone) async {
-    final result = await runSiteImportFlow(context);
+    final result = await runSiteImportFlow(
+      context,
+      importZone: zone.contentType,
+    );
     if (!mounted) return;
     await _openReadingSiteList(zone, landOnSiteIds: result.importedSiteIds);
   }
@@ -819,7 +826,11 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
   /// 导完重开对应弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenFilmList() async {
-    final result = await runSiteImportFlow(context, includeHikerRoute: true);
+    final result = await runSiteImportFlow(
+      context,
+      includeHikerRoute: true,
+      importZone: ContentType.video,
+    );
     if (!mounted) return;
     await _openFilmSiteList(landOnSiteIds: result.importedSiteIds);
   }
@@ -1053,9 +1064,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       } catch (_) {}
     }
     if (!mounted || _filmSiteId != siteId) return;
-    final usable = (categories ?? const <DramaSiteCategory>[])
-        .where((c) => c.id.isNotEmpty)
-        .toList();
+    final usable = filterCategoriesForContentType(
+      (categories ?? const <DramaSiteCategory>[])
+          .where((c) => c.id.isNotEmpty)
+          .toList(),
+      ContentType.video,
+    );
     if (usable.isEmpty) return;
     setState(() {
       _filmCategories = usable;
@@ -1834,8 +1848,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 引擎导入站的分类从蜘蛛 class 列表动态取，取到后替换全部。
   Widget _dramaCategoryStrip() {
     final site = dramaSiteById(_dramaSiteId);
-    if (_engineCategoriesSiteId != _dramaSiteId ||
-        _engineCategories == null) {
+    if (_engineCategoriesSiteId != _dramaSiteId || _engineCategories == null) {
       _refreshEngineCategories(_dramaSiteId);
     }
     final categories =

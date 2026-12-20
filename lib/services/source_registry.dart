@@ -556,11 +556,16 @@ class PyImportBatchItem {
     required this.name,
     required this.source,
     this.fileBaseName,
+    this.contentType,
   });
 
   final String name;
   final String source;
   final String? fileBaseName;
+
+  /// 导入入口所在区强制类型（在哪个区导入就进哪个区）；
+  /// null 走源码自动判据。
+  final ContentType? contentType;
 }
 
 /// 批量 py 导入单项结果：成功带登记行；同名同内容未变化时
@@ -2089,6 +2094,7 @@ class SourceRegistry {
         'path': file.path,
         'ext': '',
         'contentType': effectiveType.key,
+        if (contentType != ContentType.mixed) 'importZone': contentType.key,
         if (contentType == ContentType.mixed) 'typeDetected': true,
         if (contentType == ContentType.mixed)
           'typeDetectVersion': pyTypeDetectVersion,
@@ -2177,7 +2183,9 @@ class SourceRegistry {
             } catch (_) {}
           }
         }
-        if (unchanged) {
+        if (unchanged &&
+            (item.contentType == null ||
+                existing.contentType == item.contentType)) {
           outcomes[i] = PyImportBatchOutcome(entry: existing, skipped: true);
           reportProgress(item.name);
           continue;
@@ -2291,9 +2299,15 @@ class SourceRegistry {
             ...?existing?.extra,
             'path': filePath,
             'ext': '',
-            'contentType': (detectPyContentType(text) ?? ContentType.mixed).key,
-            'typeDetected': true,
-            'typeDetectVersion': pyTypeDetectVersion,
+            'contentType':
+                (item.contentType ??
+                        detectPyContentType(text) ??
+                        ContentType.mixed)
+                    .key,
+            if (item.contentType == null) 'typeDetected': true,
+            if (item.contentType == null)
+              'typeDetectVersion': pyTypeDetectVersion,
+            if (item.contentType != null) 'importZone': item.contentType!.key,
             'contentHash': hashes[i],
           },
         );

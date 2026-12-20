@@ -331,6 +331,12 @@ class LocalFileImportService {
   Future<LocalImportBatchResult> importPickedFiles(
     List<PickedTextFile> files, {
     void Function(int index, int total, String fileName)? onProgress,
+
+    /// 导入入口所在区（2026-12-20 用户定版「应该要在那个区
+    /// 导入就进那个区」）：小说区导入 py 必须进小说区，入口
+    /// 上下文优先于源码自动判据；漫画/听书/影视区同理。
+    /// 不传（站源管理等无区入口）走自动判据。
+    ContentType? forcedContentType,
   }) async {
     final results = <LocalImportFileResult>[];
     for (var i = 0; i < files.length; i++) {
@@ -368,7 +374,13 @@ class LocalFileImportService {
           results.add(await _importHikerRule(file.name, text));
           continue;
         }
-        final entries = await _importOne(kind, base, file.name, text);
+        final entries = await _importOne(
+          kind,
+          base,
+          file.name,
+          text,
+          forcedContentType: forcedContentType,
+        );
         results.add(
           LocalImportFileResult(
             fileName: file.name,
@@ -430,9 +442,14 @@ class LocalFileImportService {
   Future<LocalImportBatchResult> importPyFolder(
     String folderPath, {
     void Function(int index, int total, String fileName)? onProgress,
+    ContentType? forcedContentType,
   }) async {
     final pyPaths = await scanPyFolder(folderPath);
-    return importPyFiles(pyPaths, onProgress: onProgress);
+    return importPyFiles(
+      pyPaths,
+      onProgress: onProgress,
+      forcedContentType: forcedContentType,
+    );
   }
 
   /// 导入勾选的 .py 文件列表（全选/反选后调用）：同名替换、
@@ -446,6 +463,7 @@ class LocalFileImportService {
   Future<LocalImportBatchResult> importPyFiles(
     List<String> pyPaths, {
     void Function(int index, int total, String fileName)? onProgress,
+    ContentType? forcedContentType,
   }) async {
     final results = List<LocalImportFileResult?>.filled(pyPaths.length, null);
     final items = <PyImportBatchItem>[];
@@ -468,7 +486,12 @@ class LocalFileImportService {
           }
           final base = _fileBase(fileName);
           items.add(
-            PyImportBatchItem(name: base, source: text, fileBaseName: base),
+            PyImportBatchItem(
+              name: base,
+              source: text,
+              fileBaseName: base,
+              contentType: forcedContentType,
+            ),
           );
           itemIndex.add(i);
         } catch (e) {
@@ -568,12 +591,21 @@ class LocalFileImportService {
     LocalImportKind kind,
     String base,
     String fileName,
-    String text,
-  ) async {
+    String text, {
+    ContentType? forcedContentType,
+  }) async {
     final registry = SourceRegistry.instance;
+    final forced = forcedContentType ?? ContentType.mixed;
     switch (kind) {
       case LocalImportKind.py:
-        return [await registry.addPyImport(base, text, fileBaseName: base)];
+        return [
+          await registry.addPyImport(
+            base,
+            text,
+            fileBaseName: base,
+            contentType: forced,
+          ),
+        ];
       case LocalImportKind.js:
         // dr3 源用自报站名，不拿上传文件名（常是乱码串，且短剧
         // 分区判定靠站名含「短剧」）。
@@ -582,10 +614,11 @@ class LocalFileImportService {
           await registry.addJsImport(
             analyzed.title.isNotEmpty ? analyzed.title : base,
             text,
+            contentType: forced,
           ),
         ];
       case LocalImportKind.jsonLegado:
-        return await registry.addLegadoImport(text);
+        return await registry.addLegadoImport(text, contentType: forced);
       case LocalImportKind.jsonTvbox:
         final parent = await registry.addLocalTvboxConfig(
           text,
@@ -599,7 +632,7 @@ class LocalFileImportService {
         ];
         return [parent, ...children];
       case LocalImportKind.jsonXbpq:
-        return [await registry.addXbpqImport(base, text)];
+        return [await registry.addXbpqImport(base, text, contentType: forced)];
       case LocalImportKind.jsonHiker:
         // 海阔规则不进登记表（它在海阔仓库里，条目 id 带 hiker: 前缀），
         // 由 importPickedFiles 里的分支直接落账，不走这里。

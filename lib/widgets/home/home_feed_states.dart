@@ -174,12 +174,18 @@ class HomeFeedError extends StatelessWidget {
   final String detail;
   final Future<void> Function() onRetry;
 
+  /// 次级动作（如 CF 验证态的「浏览器验证」），空则不画。
+  final String? secondaryLabel;
+  final Future<void> Function()? onSecondary;
+
   const HomeFeedError({
     super.key,
     required this.headline,
     required this.message,
     required this.detail,
     required this.onRetry,
+    this.secondaryLabel,
+    this.onSecondary,
   });
 
   @override
@@ -234,6 +240,26 @@ class HomeFeedError extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
+          if (secondaryLabel != null && onSecondary != null) ...[
+            FilledButton.icon(
+              key: const ValueKey('home-feed-error-secondary'),
+              onPressed: onSecondary,
+              icon: const Icon(LucideIcons.shield, size: 16),
+              label: Text(secondaryLabel!),
+              style: FilledButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: HomePalette.accentStrong,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 15,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           FilledButton.icon(
             onPressed: onRetry,
             icon: const Icon(LucideIcons.rotate_ccw, size: 16),

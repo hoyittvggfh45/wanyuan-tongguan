@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../../pages/home_provider.dart' show coreReadingRecommendItem;
+import '../../pages/site_verify_page.dart';
+import '../../services/legado_content.dart' show LegadoContentClient;
+import '../../services/site_cookie_store.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/section_refresh_gate.dart';
@@ -141,8 +145,9 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       firstError = e;
     }
     try {
-      final categories = await client.categories().timeout(
-        const Duration(seconds: 45),
+      final categories = filterCategoriesForContentType(
+        await client.categories().timeout(const Duration(seconds: 45)),
+        widget.zone.contentType,
       );
       for (final category in categories) {
         if (category.id.isEmpty ||
@@ -194,10 +199,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
           _error = null;
         });
         if (!manual &&
-            SectionRefreshGate.withinInterval(
-              cached.savedAt,
-              DateTime.now(),
-            )) {
+            SectionRefreshGate.withinInterval(cached.savedAt, DateTime.now())) {
           return;
         }
       }
@@ -429,6 +431,61 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     );
   }
 
+  /// CF/浏览器验证态：当前站源内打开验证页，完成后回流重试，
+  /// 不让用户绕「我的›模組」（2026-12-20 輕小說文庫截图）。
+  bool get _isVerifyChallenge =>
+      _error != null && SiteCookieStore.isVerifyChallengeError(_error!);
+
+  Future<String> _verifyUrl() async {
+    final entry = SourceRegistry.instance.customById(widget.siteId);
+    final candidates = <String>[
+      '${entry?.extra['bookSourceUrl'] ?? ''}',
+      '${entry?.extra['url'] ?? ''}',
+      entry?.address ?? '',
+    ];
+    final client = _client;
+    if (client is LegadoContentClient) candidates.insert(0, client.source.url);
+    for (final candidate in candidates) {
+      final text = candidate.trim().split('##').first;
+      if (text.startsWith('http')) return text;
+    }
+    // py/js 源：从源码里找第一个站点地址作验证入口。
+    final path = entry?.extra['path'];
+    if (path is String && path.isNotEmpty) {
+      try {
+        final text = await File(path).readAsString();
+        final match = RegExp(
+          r'https?://[^\s"'
+          "'"
+          '<>]+',
+        ).firstMatch(text);
+        if (match != null) return match.group(0)!;
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  Future<void> _openVerify() async {
+    final url = await _verifyUrl();
+    if (!mounted) return;
+    if (url.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('没找到本站验证地址，换个源试试')));
+      return;
+    }
+    final entry = SourceRegistry.instance.customById(widget.siteId);
+    final done = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SiteVerifyPage(title: entry?.name ?? '本站', url: url),
+      ),
+    );
+    if (!mounted || done != true) return;
+    _client = null;
+    await _loadFirst(manual: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading && _items.isEmpty) {
@@ -460,9 +517,17 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
       return SliverToBoxAdapter(
         child: HomeFeedError(
           headline: '故事还在路上',
-          message: _errorIsTimeout ? '加载超时，请重试。' : '暂时无法加载该站源，稍后再试一次。',
-          detail: _error!,
+          message: _errorIsTimeout
+              ? '加载超时，请重试。'
+              : _isVerifyChallenge
+              ? '本站触发了浏览器验证，在本页完成验证后自动重试，不用去别处。'
+              : '暂时无法加载该站源，稍后再试一次。',
+          detail: _isVerifyChallenge
+              ? '本站需要先过一次人机验证（Cloudflare）。点下面「浏览器验证」在本页完成，回来自动重试。'
+              : _error!,
           onRetry: () => _loadFirst(manual: true),
+          secondaryLabel: _isVerifyChallenge ? '浏览器验证' : null,
+          onSecondary: _isVerifyChallenge ? _openVerify : null,
         ),
       );
     }
@@ -529,9 +594,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
                         context,
                         widget.siteId,
                         item,
-                        readingCore: coreReadingSiteIds.contains(
-                          widget.siteId,
-                        ),
+                        readingCore: coreReadingSiteIds.contains(widget.siteId),
                       );
                     },
                   );

@@ -58,6 +58,11 @@ Future<SiteImportFlowResult> runSiteImportFlow(
   BuildContext context, {
   bool includeHikerRoute = false,
   HaikuoStore? haikuoStoreOverride,
+
+  /// 导入入口所在区（2026-12-20 用户定版「应该要在那个区
+  /// 导入就进那个区」）：小说区导入 py 进小说区、漫画/听书/
+  /// 影视区同理，入口上下文优先于自动判据。
+  ContentType? importZone,
 }) async {
   final route = await showDialog<String>(
     context: context,
@@ -157,8 +162,12 @@ Future<SiteImportFlowResult> runSiteImportFlow(
       haikuoStoreOverride: haikuoStoreOverride,
     );
   }
-  if (route == 'local') return _importLocalFilesFlow(context);
-  if (route == 'pyfolder') return _importPyFolderFlow(context);
+  if (route == 'local') {
+    return _importLocalFilesFlow(context, importZone: importZone);
+  }
+  if (route == 'pyfolder') {
+    return _importPyFolderFlow(context, importZone: importZone);
+  }
   if (route == 'hiker') {
     return _importHikerFlow(context, storeOverride: haikuoStoreOverride);
   }
@@ -605,7 +614,10 @@ class _ProgressThrottle {
 
 /// 本地多选支路：选文件（多选）→ 进度框（第 i/N 个：文件名）→
 /// 逐个登记 → 汇总框（成功/失败计数 + 未成功文件名与原因）。
-Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
+Future<SiteImportFlowResult> _importLocalFilesFlow(
+  BuildContext context, {
+  ContentType? importZone,
+}) async {
   List<PickedTextFile> files;
   try {
     files = await pickTextFiles(
@@ -653,6 +665,7 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
     batch = await LocalFileImportService.instance.importPickedFiles(
       files,
       onProgress: throttle.update,
+      forcedContentType: importZone,
     );
   } finally {
     // 关进度框（它在导航栈顶）。
@@ -666,7 +679,10 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
 /// 绑定文件夹支路：路径框（预填上次绑定、默认 MYTV/py）→
 /// 扫描 .py 批量导入（进度框第 i/N 个）→ 汇总框。读不到
 /// 文件夹时先弹既有全部文件访问权限提醒，再报原因。
-Future<SiteImportFlowResult> _importPyFolderFlow(BuildContext context) async {
+Future<SiteImportFlowResult> _importPyFolderFlow(
+  BuildContext context, {
+  ContentType? importZone,
+}) async {
   final prefs = await SharedPreferences.getInstance();
   if (!context.mounted) return const SiteImportFlowResult([]);
   final controller = TextEditingController(
@@ -766,6 +782,7 @@ Future<SiteImportFlowResult> _importPyFolderFlow(BuildContext context) async {
     batch = await LocalFileImportService.instance.importPyFiles(
       selected,
       onProgress: _ProgressThrottle(progressLabel).update,
+      forcedContentType: importZone,
     );
   } catch (e) {
     failure = e;

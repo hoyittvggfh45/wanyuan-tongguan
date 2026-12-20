@@ -1,4 +1,5 @@
 import 'drama_site_content.dart';
+import 'drama_sites.dart';
 import 'source_registry.dart';
 
 /// 源按区域区分的切换决策（2026-12-01 用户定版，游戏版同批；
@@ -148,9 +149,84 @@ bool readingZoneAcceptsContentType(ReadingZone zone, ContentType type) =>
 /// xbpq / legado 导入或远程配置行——与详情页换源的
 /// `engineSwitchCandidates` 同一份可消费口径，保证名单里每个源
 /// 点开都能真消费，不列只登记不能用的行）。
+/// 混合源分类前缀判型（2026-12-20 用户发图：禁漫天堂
+/// 「漫画小说视频」comic·分类出现在小说页签）：分类名/id 带
+/// `comic·`/`novel·`/`audio·`/`video·`（或中文区名）前缀的，
+/// 该分类只属于对应区。无前缀回 null（普通单型源）。
+ContentType? categoryZoneType(String label) {
+  final text = label.trim();
+  final match = RegExp(
+    r'^([A-Za-z]+|小说|漫画|听书|有声|视频|影视|短剧)\s*[·・:：]',
+  ).firstMatch(text);
+  if (match == null) return null;
+  return switch (match.group(1)!.toLowerCase()) {
+    'comic' || '漫画' => ContentType.comic,
+    'novel' || '小说' => ContentType.novel,
+    'audio' || '听书' || '有声' => ContentType.audio,
+    'video' || '视频' || '影视' || '短剧' => ContentType.video,
+    _ => null,
+  };
+}
+
+/// 一条登记行已提取分类里出现的区类型集合（混合源分流依据）。
+Set<ContentType> entryCategoryZoneTypes(SourceEntry entry) {
+  final raw = entry.extra['extractedCategories'];
+  final types = <ContentType>{};
+  if (raw is List) {
+    for (final item in raw) {
+      if (item is! Map) continue;
+      for (final key in const ['name', 'id']) {
+        final type = categoryZoneType('${item[key] ?? ''}');
+        if (type != null) types.add(type);
+      }
+    }
+  }
+  return types;
+}
+
+/// 站名自报多区（如「禁漫天堂（漫画小说视频）」）的区集合：
+/// 分类还没提取到时靠它让混合源在各区名单都出现，提取后
+/// 以分类前缀为准。只认同时出现两个以上区词的站名。
+Set<ContentType> entryNameZoneTypes(SourceEntry entry) {
+  final types = <ContentType>{
+    if (entry.name.contains('漫画')) ContentType.comic,
+    if (entry.name.contains('小说')) ContentType.novel,
+    if (entry.name.contains('听书') || entry.name.contains('有声'))
+      ContentType.audio,
+    if (entry.name.contains('视频') || entry.name.contains('影视'))
+      ContentType.video,
+  };
+  return types.length >= 2 ? types : const {};
+}
+
+/// 混合源分类按区分流：分类带区前缀时只留本区分类（comic·
+/// 只进漫画区、不进小说区）；无前缀的普通源原样返回。
+List<DramaSiteCategory> filterCategoriesForContentType(
+  List<DramaSiteCategory> categories,
+  ContentType type,
+) {
+  final hasPrefixed = categories.any(
+    (c) => categoryZoneType(c.name) != null || categoryZoneType(c.id) != null,
+  );
+  if (!hasPrefixed) return categories;
+  return [
+    for (final c in categories)
+      if ((categoryZoneType(c.name) ?? categoryZoneType(c.id)) == type) c,
+  ];
+}
+
 bool readingZoneAcceptsEntry(ReadingZone zone, SourceEntry entry) {
   if (!entry.enabled) return false;
-  if (!readingZoneAcceptsContentType(zone, entry.contentType)) return false;
+  // 混合源按分类分流：已提取分类带区前缀时以分类为准
+  // （有 comic· 分类就进漫画区，哪怕整行登记成小说）；
+  // 分类未提取时站名自报多区也各区都列。
+  final categoryTypes = entryCategoryZoneTypes(entry);
+  if (categoryTypes.isNotEmpty) {
+    if (!categoryTypes.contains(zone.contentType)) return false;
+  } else if (!readingZoneAcceptsContentType(zone, entry.contentType) &&
+      !entryNameZoneTypes(entry).contains(zone.contentType)) {
+    return false;
+  }
   return entry.kind == SourceKind.pyImport ||
       entry.kind == SourceKind.jarImport ||
       entry.kind == SourceKind.jsImport ||

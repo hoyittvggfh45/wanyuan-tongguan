@@ -76,8 +76,13 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
           entry.extra['live'] != true &&
           entry.extra['shortDrama'] != true &&
           entry.enabled &&
-          (entry.contentType == ContentType.video ||
-              entry.contentType == ContentType.mixed))
+          // 混合源按分类分流：有 video· 分类进影视区（哪怕
+          // 整行登记成小说/漫画）；分类带前缀却没有 video·
+          // 的不串进影视区。
+          (entryCategoryZoneTypes(entry).contains(ContentType.video) ||
+              (entryCategoryZoneTypes(entry).isEmpty &&
+                  (entry.contentType == ContentType.video ||
+                      entry.contentType == ContentType.mixed))))
         entry,
   ];
 }
@@ -642,7 +647,11 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
   /// 导完重开弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenVideoSwitcher() async {
-    final result = await runSiteImportFlow(context, includeHikerRoute: true);
+    final result = await runSiteImportFlow(
+      context,
+      includeHikerRoute: true,
+      importZone: ContentType.video,
+    );
     if (!mounted) return;
     await _openVideoZoneSiteSwitcher(landOnSiteIds: result.importedSiteIds);
   }
