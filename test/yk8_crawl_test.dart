@@ -422,6 +422,60 @@ void main() {
       expect(cancelled.ok, isFalse);
       expect(await File(dbPath).readAsBytes(), before);
     });
+
+    test('合并进导入区数据库：同番号关联新增播放线路不建单独库', () async {
+      final store = await seedStore();
+      // 导入区库预置同番号作品 + 一条旧线路。
+      final importedPath = path.join(tmp.path, 'imported', '女优库.db');
+      await Directory(path.dirname(importedPath)).create(recursive: true);
+      var exec = await FfiWhosDbExecutor.open(importedPath);
+      for (final ddl in WhosLibraryMerger.standardDdl) {
+        await exec.execute(ddl);
+      }
+      await exec.execute(
+        "INSERT INTO videos (vod_id, title) VALUES ('SSIS-001', '旧标题')",
+      );
+      await exec.execute(
+        "INSERT INTO video_play_urls (vod_id, play_url, play_from) "
+        "VALUES ('SSIS-001', 'https://old.example/0.m3u8', 'whos')",
+      );
+      await exec.close();
+
+      final merger = Yk8LibraryMerger(executorFactory: FfiWhosDbExecutor.open);
+      final result = await merger.merge(
+        store: store,
+        saveDir: tmp.path,
+        scopeLabel: 'test-imported',
+        targetDbPath: importedPath,
+      );
+      expect(result.ok, isTrue, reason: result.error ?? '');
+      expect(result.dbPath, importedPath);
+      expect(result.videosAdded, 0);
+      expect(result.videosMerged, 1);
+      expect(result.playLinesAdded, 2);
+      expect(result.linksAdded, 1);
+      // 单独 8k 库不建，导入库原位更新且留 .bak。
+      expect(await File(WhosSavePath.ykDbPathOf(tmp.path)).exists(), isFalse);
+      expect(await File('$importedPath.bak').exists(), isTrue);
+      exec = await FfiWhosDbExecutor.open(importedPath);
+      expect(
+        (await exec.query(
+          "SELECT COUNT(*) c FROM video_play_urls WHERE vod_id = 'SSIS-001'",
+        )).single['c'],
+        3,
+      );
+      expect(
+        (await exec.query(
+          "SELECT COUNT(*) c FROM video_play_urls WHERE play_from = '8k影库'",
+        )).single['c'],
+        2,
+      );
+      expect(
+        (await exec.query('SELECT COUNT(*) c FROM video_actress')).single['c'],
+        1,
+      );
+      await exec.close();
+    });
   });
 
   group('服务全链', () {
@@ -652,6 +706,119 @@ void main() {
         2,
       );
       await exec.close();
+    });
+
+    test('服务全链并入导入区数据库：播放线路与新增统计落导入库', () async {
+      SharedPreferences.setMockInitialValues({});
+      final tmp = await Directory.systemTemp.createTemp('yk8imp');
+      addTearDown(() => tmp.delete(recursive: true));
+      final saveDir = Directory(path.join(tmp.path, 'save'));
+      await WhosSavePath.storeDir(saveDir.path);
+      // 导入区库预置同番号旧作品，爬取后应关联新增播放线路。
+      final importedPath = path.join(tmp.path, 'imported', '女优库.db');
+      await Directory(path.dirname(importedPath)).create(recursive: true);
+      var exec = await FfiWhosDbExecutor.open(importedPath);
+      for (final ddl in WhosLibraryMerger.standardDdl) {
+        await exec.execute(ddl);
+      }
+      await exec.execute(
+        "INSERT INTO videos (vod_id, title) VALUES ('SSIS-001', '旧标题')",
+      );
+      await exec.close();
+
+      Future<({int? status, String body})?> fetch(String url) async {
+        if (url.endsWith('/')) {
+          return (
+            status: 200,
+            body: _pad(
+              '<link rel="canonical" href="https://8kyingku999.buzz/">'
+              '<a href="/video/type/1.html">日本有码</a>',
+            ),
+          );
+        }
+        if (url.endsWith('/actor.html')) {
+          return (
+            status: 200,
+            body: _pad(
+              '<a href="/type/actor/11.html" title="三上悠亚">'
+              '<img src="a.jpg" alt="1993年8月16日出生">作品数：1</a>',
+            ),
+          );
+        }
+        if (url.contains('/video/type/actor/11/1.html')) {
+          return (
+            status: 200,
+            body: _pad(
+              """<a id="content1" href='/video/info/99.html' title="SSIS-001 标题">"""
+              '<div class="cover"><img src="c.jpg"></div>'
+              '<span class="type">日本有码</span>'
+              '<span class="time">2026-01-01</span></a>',
+            ),
+          );
+        }
+        if (url.contains('/video/info/99.html')) {
+          return (status: 200, body: _pad('主演：三上悠亚 番号：SSIS-001 片商：S1 相关推荐'));
+        }
+        if (url.contains('/video/play/99.html')) {
+          return (status: 200, body: _pad('https://a.example/1.m3u8'));
+        }
+        return (status: 404, body: '');
+      }
+
+      final service = WhosCrawlService(
+        executorFactory: FfiWhosDbExecutor.open,
+        supportDirProvider: () async =>
+            Directory(path.join(tmp.path, 'support')),
+        yk8Fetch: fetch,
+        ykImportedDbPath: () async => importedPath,
+      );
+      await service.start(
+        WhosCrawlSettings(
+          targetSiteId: WhosCrawlTargetSite.yk8Default.id,
+          targetSiteName: '8k影库',
+          targetBaseUrl: WhosCrawlTargetSite.yk8Default.baseUrl,
+          targetEngine: WhosCrawlEngine.yk8,
+          threadCount: 1,
+          ykStudios: false,
+          ykCategories: false,
+        ),
+      );
+      expect(
+        service.state.value.runState,
+        WhosCrawlRunState.completed,
+        reason: service.logLines.value.join('\n'),
+      );
+      // 统计实数：新增女优 1、同番号合并 1、新增播放线路 1。
+      expect(service.state.value.mergeResult?.actressesAdded, 1);
+      expect(service.state.value.mergeResult?.videosUpdated, 1);
+      expect(
+        service.logLines.value.any(
+          (l) => l.contains('已并入导入区数据库') && l.contains('播放线路新增 1'),
+        ),
+        isTrue,
+        reason: service.logLines.value.join('\n'),
+      );
+      expect(
+        service.logLines.value.any(
+          (l) => l.contains('本轮累计新增作品 0') && l.contains('新增女优 1'),
+        ),
+        isTrue,
+        reason: service.logLines.value.join('\n'),
+      );
+      exec = await FfiWhosDbExecutor.open(importedPath);
+      expect(
+        (await exec.query(
+          "SELECT COUNT(*) c FROM video_play_urls "
+          "WHERE vod_id = 'SSIS-001' AND play_from = '8k影库'",
+        )).single['c'],
+        1,
+      );
+      expect(
+        (await exec.query('SELECT COUNT(*) c FROM video_actress')).single['c'],
+        1,
+      );
+      await exec.close();
+      expect(await File(WhosSavePath.ykDbPathOf(saveDir.path)).exists(), isFalse);
     });
   });
 }

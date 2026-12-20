@@ -734,7 +734,8 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
         const Text(
           '不能爬的分类入口已剔除，不会出现在可勾范围里。'
           '这个站走翻墙线，没开梯子会中文提示并保留断点。'
-          '库文件固定名 8k影库女优库.db，与 whos 库分开、互不覆盖。',
+          '爬到的数据并入导入区数据库合并关联、新增播放链接线路'
+          '（每 20 部检查点落库）；没导入库时先存 8k影库女优库.db。',
           style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
         ),
         const SizedBox(height: 8),
@@ -1029,8 +1030,9 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
         ),
         Text(
           _selectedTarget.engine == WhosCrawlEngine.yk8
-              ? '8k影库库文件就一个：8k影库女优库.db，越爬越全、再爬只并入不覆盖，'
-                    '与 whos 库分开互不覆盖；合并走临时库原子切换，原库留 .bak 可回退。'
+              ? '8k影库爬到的数据并入导入区数据库（合并关联、新增播放链接线路），'
+                    '合并走临时库原子切换不锁读取、原库留 .bak 可回退；'
+                    '没导入库时先存这里的 8k影库女优库.db。'
               : '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。'
                     '原爬虫、Termux 工具与导入脚本保存的文件都统一存这个路径。',
           style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
@@ -1098,10 +1100,15 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             children: [
               Expanded(
                 child: Text(
+                  // 8k 总页数是边爬边发现的（女优/片商/分类
+                  // 每面总页数爬到第 1 页才知道、详情总数随
+                  // 入队增长），416→816→848 是发现量在涨，
+                  // 不是总量算错——文案如实写已发现。
                   state.paused
-                      ? '已暂停 · 已爬 ${state.runDone} / 共 ${state.runTotal} 页$pct'
+                      ? '已暂停 · 已爬 ${state.runDone} / 已发现 ${state.runTotal} 页$pct'
                       : state.runTotal > 0
-                      ? '已爬 ${state.runDone} / 共 ${state.runTotal} 页$pct'
+                      ? '已爬 ${state.runDone} / 已发现 ${state.runTotal} 页'
+                            '${_selectedTarget.engine == WhosCrawlEngine.yk8 ? '（总数随发现增长）' : ''}$pct'
                       : '还没开始',
                   style: const TextStyle(
                     fontSize: 13,

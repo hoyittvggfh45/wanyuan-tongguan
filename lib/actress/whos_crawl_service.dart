@@ -13,6 +13,7 @@ import '../services/drama_sites.dart';
 import '../services/engine_site_content.dart' show PySiteContentClient;
 import '../services/py_bridge.dart';
 import '../services/source_registry.dart';
+import 'actress_db_source.dart';
 import 'import_job_service.dart'
     show
         ImportForegroundBridge,
@@ -152,6 +153,7 @@ class WhosCrawlService {
     ImportForegroundBridge? foreground,
     WhosSpiderClientResolver? spiderClientResolver,
     Yk8Fetch? yk8Fetch,
+    Future<String?> Function()? ykImportedDbPath,
     this.workerCount = 3,
   }) : _fetcher =
            fetcher ??
@@ -175,6 +177,7 @@ class WhosCrawlService {
            spiderClientResolver ??
            ((siteId) => SourceRegistry.instance.clientFor(siteId)),
        _yk8FetchOverride = yk8Fetch,
+       _ykImportedDbPathOverride = ykImportedDbPath,
        _foreground = foreground ?? MethodChannelImportForegroundBridge(),
        _activeWorkerCount = workerCount {
     // 重试过程如实进日志框（取不到不许静默重试）。
@@ -196,6 +199,10 @@ class WhosCrawlService {
   final WhosSpiderClientResolver _spiderClientResolver;
   final ImportForegroundBridge _foreground;
   final Yk8Fetch? _yk8FetchOverride;
+
+  /// 8k 合并目标导入区库路径（测试注入；生产走
+  /// ActressDbSource 已激活导入库）。
+  final Future<String?> Function()? _ykImportedDbPathOverride;
   Yk8CrawlStore? _yk8Store;
 
   /// 取页并发的构造默认值（单例服务的兜底）；每轮实际路
@@ -991,22 +998,96 @@ class WhosCrawlService {
     _log(msg);
   }
 
+  /// 8k 合并串行链：检查点合并与收尾/取消合并排队跑，
+  /// 不并发复制切换同一目标库。
+  Future<void> _ykMergeTail = Future.value();
+
+  /// 本轮 8k 合并累计实数（用户 2026-12-20 12:36 令统计
+  /// 显示新增作品与新增女优增加）：索引合并、检查点合并、
+  /// 收尾合并逐次累加，日志与完成文案报累计，不只报最后
+  /// 一次合并（最后一次常是 0，看着像没增加）。
+  int _ykTotalVideosAdded = 0;
+  int _ykTotalVideosMerged = 0;
+  int _ykTotalPlayLinesAdded = 0;
+  int _ykTotalActressesAdded = 0;
+  int _ykTotalLinksAdded = 0;
+  int _ykTotalTagsAdded = 0;
+
+  String get _ykTotalsZh =>
+      '本轮累计新增作品 $_ykTotalVideosAdded · 同番号合并 '
+      '$_ykTotalVideosMerged · 新增播放线路 $_ykTotalPlayLinesAdded · '
+      '新增女优 $_ykTotalActressesAdded · 关联新增 $_ykTotalLinksAdded · '
+      '标签新增 $_ykTotalTagsAdded';
+
   Future<Yk8MergeResult> _mergeYk8(
     Yk8CrawlStore store,
     String saveDir,
     WhosCrawlSettings settings,
+  ) {
+    final task = _ykMergeTail.then(
+      (_) => _mergeYk8Once(store, saveDir, settings),
+    );
+    _ykMergeTail = task.then((_) {}, onError: (_) {});
+    return task;
+  }
+
+  Future<Yk8MergeResult> _mergeYk8Once(
+    Yk8CrawlStore store,
+    String saveDir,
+    WhosCrawlSettings settings,
   ) async {
+    // 合并目标（用户 2026-12-20 12:35 定版）：爬取保存的
+    // 数据进导入区数据库合并关联、新增播放链接线路，不只
+    // 是单独 8k 库计数。已激活导入库在就并进它（临时库
+    // 合并原子切换回原位、原库 .bak，读取不锁）；没导入
+    // 库才回落单独 8k影库女优库.db 并明示。
+    String? importedPath;
+    try {
+      importedPath =
+          await (_ykImportedDbPathOverride?.call() ??
+              () async {
+                final status = await ActressDbSource.instance.status();
+                return status.activated ? status.imported.dbPath : null;
+              }());
+    } catch (_) {
+      importedPath = null;
+    }
+    final intoImported =
+        importedPath != null &&
+        importedPath.isNotEmpty &&
+        File(importedPath).existsSync();
+    // 合并本身不认爬取取消（2026-12-20 12:34 定根：旧实现
+    // 把 _cancelled 传给合并器，用户点取消后合并在作品循环
+    // 里自判取消删临时库，已爬的播放链接永远落不了库；
+    // 且合并只在收尾跑，爬取中途库里一直没有新线路）。
+    // 现在取消/中断也把已爬部分并完再停，检查点合并同理。
     final result = await Yk8LibraryMerger(executorFactory: _executorFactory)
         .merge(
           store: store,
           saveDir: saveDir,
           scopeLabel: '8k影库整站爬取',
-          isCancelled: () => _cancelled,
+          targetDbPath: intoImported ? importedPath : null,
         );
     if (result.ok) {
-      _log('已并入 8k影库库：${result.summaryZh}（${result.dbPath}）');
+      _ykTotalVideosAdded += result.videosAdded;
+      _ykTotalVideosMerged += result.videosMerged;
+      _ykTotalPlayLinesAdded += result.playLinesAdded;
+      _ykTotalActressesAdded += result.actressesAdded;
+      _ykTotalLinksAdded += result.linksAdded;
+      _ykTotalTagsAdded += result.tagsAdded;
+      if (intoImported) {
+        ActressDbSource.instance.notifyChanged();
+        _log('已并入导入区数据库：${result.summaryZh}（${result.dbPath}）');
+      } else {
+        _log(
+          '未检测到已激活的导入区数据库，先并入 8k影库库：'
+          '${result.summaryZh}（${result.dbPath}）；导入女优库后'
+          '再爬会自动合并关联进导入区。',
+        );
+      }
+      _log(_ykTotalsZh);
     } else {
-      _log('并入 8k影库库没成（${result.error ?? '未知原因'}），断点保留');
+      _log('并入数据库没成（${result.error ?? '未知原因'}），断点保留');
     }
     return result;
   }
@@ -1016,6 +1097,12 @@ class WhosCrawlService {
     _runDone = 0;
     _runTotal = 0;
     _liveTotal = null;
+    _ykTotalVideosAdded = 0;
+    _ykTotalVideosMerged = 0;
+    _ykTotalPlayLinesAdded = 0;
+    _ykTotalActressesAdded = 0;
+    _ykTotalLinksAdded = 0;
+    _ykTotalTagsAdded = 0;
     final store = await _openYk8Store();
     if (!settings.ykActresses &&
         !settings.ykStudios &&
@@ -1161,14 +1248,24 @@ class WhosCrawlService {
       wakeDetailWorkers();
     }
 
-    Future<bool> fetchDetailPlay(int vid) async {
+    // 本轮详情实数：成功部数 / 取到的播放链接条数 / 播放页
+    // 无链接部数。详情进度条只数尝试（含失败），播放链接
+    // 有没有必须看这组实数与合并日志，不能只看进度涨。
+    var detailOkCount = 0;
+    var playUrlsTaken = 0;
+    var emptyPlayCount = 0;
+    var sinceCheckpoint = 0;
+
+    /// 回 -1 = 没取到（不写完成标记）；>=0 = 本部取到的
+    /// 播放链接条数（404 死页回 0 算处理完）。
+    Future<int> fetchDetailPlay(int vid) async {
       final r = await _ykFetch('$_ykBase/video/info/$vid.html');
       if (r != null && r.status == 404) {
         await store.markDetailDead(vid);
-        return true;
+        return 0;
       }
       if (r == null || r.status != 200 || r.body.length < 5000) {
-        return false;
+        return -1;
       }
       final d = yk8ParseDetail(r.body);
       final pr = await _ykFetch('$_ykBase/video/play/$vid.html');
@@ -1182,7 +1279,26 @@ class WhosCrawlService {
             studioNames: {if (d.studio.isNotEmpty) d.studio},
           ),
         ]);
-        return false;
+        return -1;
+      }
+      final urls = yk8ParsePlayUrls(pr.body).toSet();
+      if (urls.isEmpty) {
+        // 播放页取到了却没有 m3u8：不写完成标记（旧实现照
+        // 样记完成，这部永远没有播放链接还看不出来），
+        // 详情事实落暂存，下轮重取播放页。
+        emptyPlayCount++;
+        if (emptyPlayCount <= 3 || emptyPlayCount % 20 == 0) {
+          _log('播放页没有解析到播放链接（vid $vid，累计 $emptyPlayCount 部），下轮重取');
+        }
+        await store.appendWorks([
+          Yk8Work(
+            vid: vid,
+            code: d.code,
+            actressNames: {if (d.actress.isNotEmpty) d.actress},
+            studioNames: {if (d.studio.isNotEmpty) d.studio},
+          ),
+        ]);
+        return -1;
       }
       await store.appendWorks([
         Yk8Work(
@@ -1190,12 +1306,12 @@ class WhosCrawlService {
           code: d.code,
           actressNames: {if (d.actress.isNotEmpty) d.actress},
           studioNames: {if (d.studio.isNotEmpty) d.studio},
-          playUrls: yk8ParsePlayUrls(pr.body).toSet(),
+          playUrls: urls,
           detailDone: true,
         ),
       ]);
       await store.markDetailDone(vid);
-      return true;
+      return urls.length;
     }
 
     Future<void> detailWorker() async {
@@ -1211,9 +1327,23 @@ class WhosCrawlService {
           continue;
         }
         final vid = detailQueue.removeAt(0);
-        final ok = await fetchDetailPlay(vid);
-        if (ok) {
+        final taken = await fetchDetailPlay(vid);
+        if (taken >= 0) {
           _consecutiveFailures = 0;
+          detailOkCount++;
+          playUrlsTaken += taken;
+          sinceCheckpoint++;
+          // 检查点合并（每 20 部详情成功）：播放链接当场
+          // 并进导入区数据库新增线路，不等整站爬完/取消
+          // 才落库——爬取中途打开演员库就能看到新线路。
+          if (sinceCheckpoint >= 20) {
+            sinceCheckpoint = 0;
+            _log(
+              '播放链接已取 $playUrlsTaken 条（详情成功 $detailOkCount 部），'
+              '检查点合并进数据库…',
+            );
+            await _mergeYk8(store, saveDir, settings);
+          }
         } else {
           _consecutiveFailures++;
           _failedTasks++;
@@ -1341,14 +1471,17 @@ class WhosCrawlService {
     final result = await _mergeYk8(store, saveDir, settings);
     _phaseTick(WhosCrawlPhase.build);
     if (_cancelled) return _finishCancelled();
+    // 报告统计报本轮累计（索引+检查点+收尾），新增作品/
+    // 新增女优/新增播放线路都是实数增加。
     final report = WhosMergeResult(
       ok: result.ok,
       error: result.error,
       dbPath: result.dbPath,
-      videosAdded: result.videosAdded,
-      videosUpdated: result.videosMerged,
-      actressesAdded: result.actressesAdded,
-      linksAdded: result.linksAdded + result.playLinesAdded + result.tagsAdded,
+      videosAdded: _ykTotalVideosAdded,
+      videosUpdated: _ykTotalVideosMerged,
+      actressesAdded: _ykTotalActressesAdded,
+      linksAdded:
+          _ykTotalLinksAdded + _ykTotalPlayLinesAdded + _ykTotalTagsAdded,
     );
     if (result.ok && _failedTasks > 0) {
       _setState(
@@ -1357,7 +1490,7 @@ class WhosCrawlService {
           mergeResult: report,
           error:
               '有 $_failedTasks 项没取到（断点保留、没取到的下次自动重取）；'
-              '已取到的部分已并进库：${result.summaryZh}。',
+              '已取到的部分已并进库：$_ykTotalsZh。',
         ),
       );
     } else if (result.ok) {
@@ -1365,7 +1498,7 @@ class WhosCrawlService {
         state.value.copyWith(
           runState: WhosCrawlRunState.completed,
           mergeResult: report,
-          message: '8k影库爬取完成，库已更新：${result.summaryZh}。文件在 ${result.dbPath}',
+          message: '8k影库爬取完成，库已更新：$_ykTotalsZh。文件在 ${result.dbPath}',
         ),
       );
       _log('全部完成。库文件：${result.dbPath}');

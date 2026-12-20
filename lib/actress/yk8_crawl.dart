@@ -738,8 +738,17 @@ class Yk8LibraryMerger {
     required String saveDir,
     required String scopeLabel,
     bool Function()? isCancelled,
+
+    /// 合并目标库（用户 2026-12-20 12:35 定版）：爬取保存
+    /// 的数据进导入区数据库合并关联、新增播放链接线路——
+    /// 服务层把已激活导入库路径传进来，临时库合并后原子
+    /// 切换回导入库原位、原库留 .bak；没导入库才回落
+    /// 单独的 8k影库女优库.db。
+    String? targetDbPath,
   }) async {
-    final dbPath = WhosSavePath.ykDbPathOf(saveDir);
+    final dbPath = (targetDbPath != null && targetDbPath.isNotEmpty)
+        ? targetDbPath
+        : WhosSavePath.ykDbPathOf(saveDir);
     final tmpPath = '$dbPath.merge-tmp';
     final bakPath = '$dbPath.bak';
     WhosDbExecutor? executor;
@@ -792,32 +801,63 @@ class Yk8LibraryMerger {
         old.playUrls.addAll(w.playUrls);
       }
 
-      final existingVideos = <String>{
-        for (final row in await executor.query('SELECT vod_id FROM videos'))
-          '${row['vod_id']}',
-      };
-      final existingActresses = <String>{
-        for (final row in await executor.query('SELECT name FROM actresses'))
-          '${row['name']}',
-      };
-      final existingPlay = <String>{
-        for (final row in await executor.query(
-          'SELECT vod_id, play_url FROM video_play_urls',
-        ))
-          '${row['vod_id']}|${row['play_url']}',
-      };
-      final existingLinks = <String>{
-        for (final row in await executor.query(
-          'SELECT vod_id, cate_id FROM video_actress',
-        ))
-          '${row['vod_id']}|${row['cate_id']}',
-      };
-      final existingTags = <String>{
-        for (final row in await executor.query(
-          'SELECT vod_id, tag_name FROM video_tag',
-        ))
-          '${row['vod_id']}|${row['tag_name']}',
-      };
+      // 已存集合只查本轮要合并的键（导入区库几十万作品/
+      // 近百万播放链接，整表拉进内存既慢又吃内存，检查点
+      // 合并更不能每轮整表扫）：按 vod_id 分片 IN 查询。
+      Future<Set<String>> existingByKeys(
+        String table,
+        String keyCol,
+        String? valCol,
+        Iterable<String> keys,
+      ) async {
+        final out = <String>{};
+        final keyList = keys.toSet().toList();
+        for (var i = 0; i < keyList.length; i += 400) {
+          final chunk = keyList.skip(i).take(400);
+          final inList = chunk.map(_q).join(',');
+          final cols = valCol == null ? keyCol : '$keyCol, $valCol';
+          for (final row in await executor!.query(
+            'SELECT $cols FROM $table WHERE $keyCol IN ($inList)',
+          )) {
+            out.add(
+              valCol == null
+                  ? '${row[keyCol]}'
+                  : '${row[keyCol]}|${row[valCol]}',
+            );
+          }
+        }
+        return out;
+      }
+
+      final workKeys = worksByKey.keys;
+      final existingVideos = await existingByKeys(
+        'videos',
+        'vod_id',
+        null,
+        workKeys,
+      );
+      final existingActresses = await existingByKeys('actresses', 'name', null, [
+        for (final a in actresses) a.name,
+        for (final w in worksByKey.values) ...w.actressNames,
+      ]);
+      final existingPlay = await existingByKeys(
+        'video_play_urls',
+        'vod_id',
+        'play_url',
+        workKeys,
+      );
+      final existingLinks = await existingByKeys(
+        'video_actress',
+        'vod_id',
+        'cate_id',
+        workKeys,
+      );
+      final existingTags = await existingByKeys(
+        'video_tag',
+        'vod_id',
+        'tag_name',
+        workKeys,
+      );
 
       final nowIso = DateTime.now().toIso8601String();
       var videosAdded = 0, videosMerged = 0, playLinesAdded = 0;
