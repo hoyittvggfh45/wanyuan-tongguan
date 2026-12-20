@@ -139,12 +139,18 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   String get _effectiveCategoryId => _drillId ?? widget.categoryId;
   bool get _drilled => _drillId != null;
 
-  void _onItemTap(DramaSiteItem item) {
+  Future<void> _onItemTap(DramaSiteItem item) async {
     // 通用 folder（女优/分类目录卡）页内下钻；网盘文件夹条目
     // kind 为空不进这里，照旧走 openDramaSiteItem 的 rooted 页。
     if (item.isFolder) {
       _drillInto(item);
       return;
+    }
+    // 混合源小说/漫画分类名还没解析回来就点卡，分类信号是
+    // 数字 id 判不出阅读形态会落视频播放器：先等分类名。
+    if (widget.browseCategory == null && _resolvedCategoryName == null) {
+      await _ensureCategoryName();
+      if (!mounted) return;
     }
     openDramaSiteItem(
       context,

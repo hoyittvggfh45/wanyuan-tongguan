@@ -43,4 +43,37 @@ void main() {
       );
     });
   });
+
+  group('readingKindForOpen', () {
+    test('小说区混合源条目进小说阅读不进播放器', () {
+      // 2026-12-20 录屏：小说区 8k 小说分类点军校生活进影视
+      // 详情播放器。区形态最强，整站混合判不出也不落视频。
+      expect(
+        readingKindForOpen(
+          preferReadingKind: 'novel',
+          engineReadingKind: null,
+          categoryName: '小说',
+          title: '军校生活',
+        ),
+        'novel',
+      );
+      expect(
+        readingKindForOpen(preferReadingKind: 'comic', title: '某漫画'),
+        'comic',
+      );
+    });
+
+    test('无区信号时整站与分类判定不变', () {
+      expect(readingKindForOpen(engineReadingKind: 'audio'), 'audio');
+      expect(
+        readingKindForOpen(categoryName: '小说·不偷恋情', title: 'x'),
+        'novel',
+      );
+      expect(
+        readingKindForOpen(categoryName: '视频·最近更新', title: 'x'),
+        isNull,
+      );
+      expect(readingKindForOpen(preferReadingKind: 'video'), isNull);
+    });
+  });
 }

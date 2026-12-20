@@ -146,6 +146,7 @@ class _CoreNovelCategoryPageState extends State<CoreNovelCategoryPage> {
           cover: item.cover,
           remark: item.ep,
         ),
+        preferReadingKind: 'novel',
       ),
     );
   }

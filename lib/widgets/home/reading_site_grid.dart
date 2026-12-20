@@ -710,6 +710,11 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
                         widget.siteId,
                         item,
                         readingCore: coreReadingSiteIds.contains(widget.siteId),
+                        // 本区形态最强：小说区/漫画区/听书区条目
+                        // 一律进对应阅读详情目录，混合源（如 8k）
+                        // 不进视频详情播放器。
+                        preferReadingKind: widget.zone.coreKindKey,
+                        categoryName: widget.zone.label,
                       );
                     },
                   );

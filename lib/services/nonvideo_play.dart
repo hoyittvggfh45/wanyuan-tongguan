@@ -299,6 +299,33 @@ String? readingKindForCategoryItem({
   return null;
 }
 
+/// 打开条目时阅读形态判定（纯函数）：调用方所在区形态最强
+/// （小说区/漫画区/听书区点卡一律进对应阅读详情，混合源也
+/// 不例外——2026-12-20 录屏小说区 8k 小说进影视播放器定根：
+/// 阅读区网格没传区形态，混合源整站判不出、分类名又没传，
+/// 落视频详情）；其次整站登记形态；最后分类/条目标记。
+String? readingKindForOpen({
+  String preferReadingKind = '',
+  String? engineReadingKind,
+  String categoryName = '',
+  String itemCategory = '',
+  String title = '',
+  String remark = '',
+}) {
+  if (preferReadingKind == 'novel' ||
+      preferReadingKind == 'comic' ||
+      preferReadingKind == 'audio') {
+    return preferReadingKind;
+  }
+  return engineReadingKind ??
+      readingKindForCategoryItem(
+        categoryName: categoryName,
+        itemCategory: itemCategory,
+        title: title,
+        remark: remark,
+      );
+}
+
 /// 书架分区声明的打开形态 vs 站方实际返回的形态，谁说话算数。
 ///
 /// [preferred] 是书架 tab（或详情页品类）声明的品类，[detected] 是按第一条

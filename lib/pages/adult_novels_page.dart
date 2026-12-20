@@ -211,6 +211,12 @@ Future<void> openAdultReadingItem(BuildContext context, MediaItem item) async {
         cover: item.cover,
         remark: item.ep,
       ),
+      preferReadingKind: switch (item.kind) {
+        'book' => 'novel',
+        'manga' => 'comic',
+        'audio' => 'audio',
+        _ => 'novel',
+      },
     ),
   );
 }

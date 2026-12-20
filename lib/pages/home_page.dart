@@ -2937,6 +2937,14 @@ class _HomePageState extends ConsumerState<HomePage> {
       // 详情页暂无剧集，看着就是选不了书。单源网格与搜索路
       // 早已传，合并点卡漏了这一处。
       readingCore: coreReadingSiteIds.contains(siteId),
+      // 合并流卡片形态（book/manga/audio）同样是最强信号：
+      // 混合源小说/漫画卡不进视频详情播放器。
+      preferReadingKind: switch (item.kind) {
+        'book' => 'novel',
+        'manga' => 'comic',
+        'audio' => 'audio',
+        _ => '',
+      },
     );
   }
 

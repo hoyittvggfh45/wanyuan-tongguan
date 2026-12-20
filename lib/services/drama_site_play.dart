@@ -1632,6 +1632,10 @@ Future<void> openDramaSiteItem(
   /// 条目所在分类名（混合站分流信号）：分类是漫画/小说/听书时
   /// 该条目按阅读形态走，同站视频分类照常视频详情。
   String categoryName = '',
+
+  /// 调用方所在区形态（novel/comic/audio）：小说区/漫画区/
+  /// 听书区点卡一律进对应阅读详情，混合源不例外。
+  String preferReadingKind = '',
 }) {
   final resolvedSiteId = SourceRegistry.instance.customById(siteId) != null
       ? siteId
@@ -1649,6 +1653,7 @@ Future<void> openDramaSiteItem(
     item,
     readingCore: readingCore,
     categoryName: categoryName,
+    preferReadingKind: preferReadingKind,
   );
 }
 
@@ -1661,6 +1666,7 @@ Future<void> _openDramaSiteItem(
   /// 这个 id 视频站与听书站撞名，登记表解析会抢先拿到视频客户端。
   bool readingCore = false,
   String categoryName = '',
+  String preferReadingKind = '',
 }) async {
   final client = readingCore
       ? (readingSiteContentClient(siteId) ??
@@ -1747,16 +1753,16 @@ Future<void> _openDramaSiteItem(
   // 调用方的信号认核心阅读品类。
   // 整站形态优先；混合站整站判不出时按分类/条目形态判（12.95：
   // 站点分类带漫画，漫画条目不能进视频详情页暂无剧集）。
-  final readingKind =
-      (readingCore
-          ? (coreReadingKinds[siteId] ?? engineReadingKindOf(siteId))
-          : engineReadingKindOf(siteId)) ??
-      readingKindForCategoryItem(
-        categoryName: categoryName,
-        itemCategory: item.category,
-        title: item.title,
-        remark: item.remark,
-      );
+  final readingKind = readingKindForOpen(
+    preferReadingKind: preferReadingKind,
+    engineReadingKind: readingCore
+        ? (coreReadingKinds[siteId] ?? engineReadingKindOf(siteId))
+        : engineReadingKindOf(siteId),
+    categoryName: categoryName,
+    itemCategory: item.category,
+    title: item.title,
+    remark: item.remark,
+  );
   if (readingKind != null) {
     final siteLabel = entry?.name.isNotEmpty == true
         ? entry!.name
