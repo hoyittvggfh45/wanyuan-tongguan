@@ -10,6 +10,7 @@ import 'jar_bridge.dart';
 import 'js_bridge.dart';
 import 'js_catvod_runtime.dart';
 import 'js_dr3_runtime.dart';
+import 'js_shun_runtime.dart';
 import 'js_spider_package.dart';
 import 'js_xptv_runtime.dart';
 import 'nonvideo_play.dart';
@@ -870,6 +871,32 @@ class JsSiteContentClient extends DramaSiteContentClient
   /// 是 unknown/classic，不按源码识别就得让用户删了重导。
   bool get _dr3Form => form == JsSpiderForm.dr3 || isDr3SpiderScript(script);
 
+  /// 听书插件包（ShunSources/ebook）：整包源码 + siteKey 挑源，
+  /// 分类/列表/详情/取流走 js_shun_runtime 映射 TVBox 形状，
+  /// 听书区详情目录与番茄听书播放器、记忆播放直接吃。
+  bool get _shunForm =>
+      form == JsSpiderForm.shunAudio || looksLikeShunScript(script);
+
+  Future<Map<String, dynamic>> _shun(
+    String operation, {
+    String tid = '',
+    int page = 1,
+    String query = '',
+    String vodId = '',
+    String playId = '',
+  }) => callShunSource(
+    script: script,
+    sourceId: siteKey,
+    operation: operation,
+    tid: tid,
+    page: page,
+    query: query,
+    vodId: vodId,
+    playId: playId,
+    registryId: registryId,
+    timeoutMs: operation == 'detail' ? 120000 : 60000,
+  );
+
   Future<Map<String, dynamic>> _dr3(
     String operation, {
     String tid = '',
@@ -991,6 +1018,9 @@ class JsSiteContentClient extends DramaSiteContentClient
       await _ensureInit();
       return parseTvboxCategories(await _route('/home', const {}));
     }
+    if (_shunForm) {
+      return parseTvboxCategories(await _shun('home'));
+    }
     if (_dr3Form) {
       return parseTvboxCategories(await _dr3('home'));
     }
@@ -1015,6 +1045,18 @@ class JsSiteContentClient extends DramaSiteContentClient
           'page': '$page',
           'filters': const <String, String>{},
         }),
+      );
+    }
+    if (_shunForm) {
+      if (categoryId == 'all' || categoryId.isEmpty) {
+        final home = await _shun('home');
+        return DramaSiteCatalogPage(
+          items: parseTvboxItems(home),
+          hasMore: false,
+        );
+      }
+      return parseTvboxCatalog(
+        await _shun('category', tid: categoryId, page: page),
       );
     }
     if (_dr3Form) {
@@ -1090,6 +1132,9 @@ class JsSiteContentClient extends DramaSiteContentClient
         return parseTvboxDetail(await _route('/detail', {'id': seriesId}));
       }
     }
+    if (_shunForm) {
+      return parseTvboxDetail(await _shun('detail', vodId: seriesId));
+    }
     if (_dr3Form) {
       return parseTvboxDetail(await _dr3('detail', vodId: seriesId));
     }
@@ -1112,6 +1157,9 @@ class JsSiteContentClient extends DramaSiteContentClient
       return parseTvboxItems(
         await _route('/search', {'wd': query, 'page': '1'}),
       );
+    }
+    if (_shunForm) {
+      return parseTvboxItems(await _shun('search', query: query, page: 1));
     }
     if (_dr3Form) {
       return parseTvboxItems(await _dr3('search', query: query, page: 1));
@@ -1156,6 +1204,12 @@ class JsSiteContentClient extends DramaSiteContentClient
       await _ensureInit();
       return parseTvboxPlayResolved(
         await _route('/play', {'flag': parts[0], 'id': playId}),
+        pageUrl: playId,
+      );
+    }
+    if (_shunForm) {
+      return parseTvboxPlayResolved(
+        await _shun('play', playId: playId),
         pageUrl: playId,
       );
     }

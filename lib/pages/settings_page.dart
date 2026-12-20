@@ -483,7 +483,7 @@ class SettingsPage extends StatelessWidget {
                   keyboardType: TextInputType.url,
                   decoration: const InputDecoration(
                     labelText: '远程书源地址',
-                    hintText: '粘贴远程书源地址 http(s)://…（.json / .py）',
+                    hintText: '粘贴远程书源地址 http(s)://…（.json / .py / 听书插件包 .zip）',
                     border: OutlineInputBorder(),
                   ),
                   onChanged: (_) => setDialogState(() {}),
@@ -563,6 +563,14 @@ class SettingsPage extends StatelessWidget {
               content: Text(
                 '已导入 py 书源「${entry.name}」（${entry.contentType.label}区）',
               ),
+            ),
+          );
+        case BookSourceImportKind.remoteShunZip:
+          final entries = await registry.addShunBundleRemote(effective.trim());
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('已导入听书插件包 ${entries.length} 个源（听书区）'),
             ),
           );
         case BookSourceImportKind.remotePy:

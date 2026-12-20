@@ -8,6 +8,7 @@ import 'file_text_picker.dart';
 import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
+import 'js_shun_runtime.dart';
 
 /// 本地文件批量导入：统一入口的服务层（站源管理页“批量导入本地文件”
 /// 按钮背后）。一次多选 py/json/html/js，逐个按扩展名 + 内容嗅探
@@ -345,6 +346,25 @@ class LocalFileImportService {
       try {
         if (file.bytes == null) {
           throw StateError(file.error ?? '读取文件失败');
+        }
+        // 听书插件包 zip（manifest+registerSource）按内容认，
+        // 逐源登记听书区（2026-12-20 ShunSources/ebook）。
+        if (looksLikeShunBundle(file.bytes!)) {
+          final entries = await SourceRegistry.instance.addShunBundleImport(
+            file.bytes!,
+          );
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                for (final entry in entries)
+                  (name: entry.name, zone: zoneLabelForEntry(entry)),
+              ],
+              siteIds: [for (final entry in entries) entry.id],
+            ),
+          );
+          continue;
         }
         // Hope 插件包（单站/合包 zip）按内容认，先于文本判型
         // （2026-12-15 用户令直接运行 Hope 插件）。

@@ -24,7 +24,7 @@ import 'package:crypto/crypto.dart';
 /// - [websiteBundle]：`globalThis.websiteBundle` 里包着整段网页应用源码，
 ///   是整站前端而不是接口，只能当网页开，不能当蜘蛛调。
 /// - [unknown]：都认不出，按 classic 试着调，失败如实报。
-enum JsSpiderForm { classic, catvodServer, xptv, dr3, websiteBundle, unknown }
+enum JsSpiderForm { classic, catvodServer, xptv, dr3, websiteBundle, shunAudio, unknown }
 
 /// 路由型接口里的一个站（对应一段 `meta:{key,name,type}`）。
 class JsSpiderSite {
@@ -92,6 +92,7 @@ class JsSpiderPackage {
     JsSpiderForm.xptv => 'XPTV 单站蜘蛛',
     JsSpiderForm.dr3 => 'dr3 JS 源',
     JsSpiderForm.websiteBundle => '网页应用包',
+    JsSpiderForm.shunAudio => '听书插件包',
     JsSpiderForm.unknown => 'JS 源码',
   };
 
@@ -102,6 +103,7 @@ class JsSpiderPackage {
     // 经典/未知形态命中才提示跑不全。
     if (form == JsSpiderForm.catvodServer ||
         form == JsSpiderForm.xptv ||
+        form == JsSpiderForm.shunAudio ||
         form == JsSpiderForm.dr3) {
       return '';
     }
@@ -143,6 +145,9 @@ JsSpiderPackage analyzeJsSpider(String source) {
   final hasWebBundle = code.contains('websiteBundle');
 
   final form = switch (true) {
+    _ when code.contains('registerSource') &&
+            (code.contains('categoryMenus') || code.contains('bookDetail')) =>
+      JsSpiderForm.shunAudio,
     _ when looksLikeDr3SpiderSource(code) => JsSpiderForm.dr3,
     _ when hasMeta && (hasRoutes || code.contains('api:')) =>
       JsSpiderForm.catvodServer,

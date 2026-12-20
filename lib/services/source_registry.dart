@@ -15,6 +15,7 @@ import 'site_id_utils.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'engine_site_content.dart';
+import 'js_shun_runtime.dart';
 import 'jar_bridge.dart';
 import 'local_db_site_content.dart';
 import 'midnight_gate.dart';
@@ -328,7 +329,7 @@ ContentType? singleCategoryPrefixType(Iterable<String> labels) {
 /// 还进不了阅读区。现 py 源码（class Spider + CatVod 方法）与
 /// .py 远程地址同走书源导入，导入后按 detectPyContentType 归
 /// 小说/漫画/听书，判不出按小说兜底（用户从书源入口导的）。
-enum BookSourceImportKind { remote, json, py, remotePy, invalid }
+enum BookSourceImportKind { remote, json, py, remotePy, remoteShunZip, invalid }
 
 /// 一段文本是不是 py 蜘蛛源码：class Spider 且带 CatVod 协议
 /// 方法（home/category/detail/search/player 任一 Content）。
@@ -346,9 +347,9 @@ BookSourceImportKind classifyBookSourceInput(String input) {
   final lower = text.toLowerCase();
   if (lower.startsWith('http://') || lower.startsWith('https://')) {
     final path = lower.split('?').first.split('#').first;
-    return path.endsWith('.py')
-        ? BookSourceImportKind.remotePy
-        : BookSourceImportKind.remote;
+    if (path.endsWith('.py')) return BookSourceImportKind.remotePy;
+    if (path.endsWith('.zip')) return BookSourceImportKind.remoteShunZip;
+    return BookSourceImportKind.remote;
   }
   if (text.startsWith('{') || text.startsWith('[')) {
     return BookSourceImportKind.json;
@@ -2089,6 +2090,7 @@ class SourceRegistry {
       JsSpiderForm.dr3 => 'dr3 JS 源',
       JsSpiderForm.classic => 'JS 蜘蛛',
       JsSpiderForm.websiteBundle => '网页应用包',
+      JsSpiderForm.shunAudio => '听书插件包',
       JsSpiderForm.unknown => 'JS 源码',
     };
     var detail = '$label · 已导入';
@@ -2939,6 +2941,67 @@ class SourceRegistry {
       name: base,
       fileBaseName: base.isEmpty ? null : base,
     );
+  }
+
+  /// 听书插件包导入（2026-12-20 用户发 ShunSources/ebook 直链
+  /// 问这种听书可以支持吗）：zip 整包按源逐个登记听书区，
+  /// 同 siteKey 旧行先摘（同名 ZIP 更新插件包口径）；音乐组
+  /// 源按音乐全删定版不登记。电子书朗读源同进听书区，
+  /// 章节正文经 host.speak 映射 novel 载荷朗读。
+  Future<List<SourceEntry>> addShunBundleImport(List<int> bytes) async {
+    final bundle = parseShunBundle(bytes);
+    if (bundle == null) {
+      throw StateError('不是听书插件包（缺 manifest.json 或 registerSource 脚本）');
+    }
+    final sources = await enumerateShunSources(bundle.script);
+    final usable = [
+      for (final source in sources)
+        if (source.group != '音乐' && !source.name.contains('音乐')) source,
+    ];
+    if (usable.isEmpty) {
+      throw StateError('听书插件包里没有可登记的源');
+    }
+    await load();
+    for (final source in usable) {
+      final stale = [
+        for (final entry in _custom)
+          if (entry.kind == SourceKind.jsImport &&
+              entry.extra['jsForm'] == JsSpiderForm.shunAudio.name &&
+              entry.extra['siteKey'] == source.id)
+            entry.id,
+      ];
+      for (final id in stale) {
+        await removeCustom(id);
+      }
+    }
+    final entries = <SourceEntry>[];
+    for (final source in usable) {
+      entries.add(
+        await addJsImport(
+          source.name,
+          bundle.script,
+          contentType: ContentType.audio,
+          siteKey: source.id,
+          form: JsSpiderForm.shunAudio,
+        ),
+      );
+    }
+    return entries;
+  }
+
+  /// 远程听书插件包直链（.zip）：拉包后走 [addShunBundleImport]。
+  Future<List<SourceEntry>> addShunBundleRemote(String url) async {
+    final trimmed = url.trim();
+    if (!trimmed.toLowerCase().startsWith('http')) {
+      throw StateError('远程听书插件包地址需要以 http 开头');
+    }
+    final response = await http
+        .get(Uri.parse(trimmed))
+        .timeout(const Duration(seconds: 60));
+    if (response.statusCode != 200) {
+      throw StateError('HTTP ${response.statusCode}');
+    }
+    return addShunBundleImport(response.bodyBytes);
   }
 
   /// 插件站对账：按插件仓库的已装清单，把 _custom 里的 idjPlugin

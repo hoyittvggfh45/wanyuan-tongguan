@@ -810,6 +810,10 @@ const String _xptvPrelude = r'''
 
 ''';
 
+/// XPTV 垫片原文（cheerio/CryptoJS）：听书插件包运行时复用同一份
+/// HTML 解析与加解密垫片，不另写第二套。
+const String xptvJsPrelude = _xptvPrelude;
+
 /// 识别 XPTV 蜘蛛脚本（安装/导入时分流用）：含 createCheerio 或五函数约定。
 bool looksLikeXptvSpider(String script) {
   return script.contains('createCheerio') ||
