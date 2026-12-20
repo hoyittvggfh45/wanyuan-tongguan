@@ -120,7 +120,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         )
         val maxReadBytes = (call.argument<Number>("maxBytes")?.toInt() ?: MAX_BYTES)
             .coerceIn(1, MAX_PICK_BYTES)
-        val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes, parts, maxReadBytes)
+        val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes = bytes, parts = parts, maxReadBytes = maxReadBytes)
         pending = request
         try {
             request.token = DocumentPickerBridge.launch(
