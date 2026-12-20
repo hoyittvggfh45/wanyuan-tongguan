@@ -1365,7 +1365,7 @@ class _LivePageState extends State<LivePage> {
       await player.play();
       // 切频道/切线路新建的播放器带上当前倍速与静音。
       if (_rate != 1) await player.setRate(_rate);
-      if (_muted) await player.setVolume(0);
+      await player.setVolume(_muted ? 0 : 1);
       if (!_isCurrentPlayer(generation, player)) return;
       if (mounted) {
         setState(() => _playing = true);

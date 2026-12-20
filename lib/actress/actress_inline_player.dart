@@ -484,6 +484,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
         _playing = player.playing;
         _duration = player.duration;
       });
+      await player.setVolume(1);
       await player.play();
       if (_rate != 1) await player.setRate(_rate);
       _showControls();

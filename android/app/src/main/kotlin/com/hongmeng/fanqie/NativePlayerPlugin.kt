@@ -1958,23 +1958,24 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         .build()
     val builder = ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
-    if (options.audioOnly) {
-        // 听书后台不杀（2026-12-18 定根）：此前播放器没设 wake mode、
-        // 没声明音频属性/焦点，息屏后 CPU 与网络休眠、缓冲耗尽自动停，
-        // 前台保活服务也没持唤醒锁。WAKE_MODE_NETWORK 让 ExoPlayer 在
-        // 播放期间自持 CPU+Wi-Fi 锁；音频属性声明媒体用途并接管焦点，
-        // 系统才按媒体播放对待、不当普通后台进程回收。
-        builder
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setAudioAttributes(
-                Media3AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-    }
+    // 全区音频（2026-12-20 用户报152直播没有声音/很多没有声音）：
+    // 视频播放器此前没声明音频属性/焦点，卓易通容器里被其他
+    // 焦点持有者压住时画面在播却无声。全部播放器声明媒体
+    // 用途并接管焦点（静音预览 volume=0 时 ExoPlayer 不抢
+    // 焦点），听书内容类型 speech、视频 movie。
+    builder
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setAudioAttributes(
+            Media3AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(
+                    if (options.audioOnly) C.AUDIO_CONTENT_TYPE_SPEECH
+                    else C.AUDIO_CONTENT_TYPE_MOVIE
+                )
+                .build(),
+            true
+        )
+        .setHandleAudioBecomingNoisy(true)
     return builder.build()
 }
 
