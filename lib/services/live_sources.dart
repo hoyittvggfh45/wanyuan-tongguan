@@ -1274,11 +1274,12 @@ class LiveSources {
   /// 本体仍是全集（抽取完整性/计数口径不随门禁变），显示与
   /// 默认选取一律走本口。
   static List<LiveSource> visibleBuiltin({bool? adultEnabled}) {
-    final enabled = adultEnabled ?? MidnightGate.activated.value;
-    return [
-      for (final source in builtin)
-        if (enabled || !source.adult) source,
-    ];
+    // 直播常驻（2026-12-20 群反馈覆盖/卸载重装直播不出现
+    // 只剩哔哩哔哩）：直播内置源不随 18 开关藏，覆盖装/
+    // 重装/门控未读到恒 30 源。adultEnabled 参数保留兼容
+    // 调用方口径，不再决定直播可见性；影视/短剧成人门控
+    // 不受影响。
+    return builtin;
   }
 
   /// 进页默认源：登记表里第一个真正的直播源，**不是内置片库**。

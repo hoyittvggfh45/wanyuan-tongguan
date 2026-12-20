@@ -270,7 +270,8 @@ void main() {
     // 用户报「152覆盖安装把直播源搞没了」。
     SharedPreferences.setMockInitialValues({'adultContentEnabled': true});
     MidnightGate.resetForTest();
-    expect(LiveSources.visibleBuiltin().map((s) => s.id), ['bilibili']);
+    // 直播常驻：门控未读到/关着也恒 30 源，不只剩哔哩哔哩。
+    expect(LiveSources.visibleBuiltin(), hasLength(30));
     await MidnightGate.ensureLoaded();
     expect(MidnightGate.activated.value, isTrue);
     expect(LiveSources.visibleBuiltin(), hasLength(30));

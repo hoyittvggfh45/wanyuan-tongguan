@@ -206,6 +206,24 @@ void main() {
     expect(auth.builtinLocked, isTrue);
   });
 
+  test('重装无缓存凭证：启动自动取回云端绑定免手动输ID', () async {
+    final device = await auth.deviceId();
+    var checkCalls = 0;
+    auth.debugPostOverride = (path, body) async {
+      expect(path, '/check');
+      checkCalls++;
+      return {
+        ...signer.unlockResponse(device),
+        'activation_id': 'ABCDEFGHJK',
+      };
+    };
+    await auth.ensureStartupState();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(checkCalls, 1);
+    expect(auth.state.value, TgAuthState.unlocked);
+    expect(auth.activationId.value, 'ABCDEFGHJK');
+  });
+
   test('2 分钟倒计时：未验证到期退出，验证通过取消', () async {
     var expired = 0;
     auth.armExitDeadline(

@@ -1261,10 +1261,14 @@ class TgGroupAuth {
       _unlockRoute = 'hash';
       _setState(TgAuthState.unlocked);
     } else {
-      // 全手动（2026-12-19 用户令）：无有效凭证只出鉴权页，
-      // 不自动跳面板、不轮询、不自动认绑定；用户手动打开面板
-      // 复制 ID、粘贴验证绑定。
+      // 绑定恢复自动（2026-12-20 用户令「重装没有自动取回
+      // 云端绑定信息」）：无缓存凭证先按稳定设备 ID 联网
+      // /check 取回云端绑定（服务端认 device↔tg 下发凭证
+      // 与 activation_id 自动写入），免每次更新/重装手动
+      // 输入注册 ID。取回失败/真未绑定才出鉴权页手动绑定；
+      // 不自动注册、不自动签到，全手动口径其余不变。
       _setState(_tgId == null ? TgAuthState.unbound : TgAuthState.locked);
+      unawaited(checkNow());
     }
     return state.value;
   }
