@@ -25,6 +25,7 @@ import 'site_identity.dart';
 import 'import_failure_record.dart';
 import 'builtin_core_mode.dart';
 import 'builtin_dr3_sanzhanheyi.dart';
+import 'builtin_shun_audio.dart';
 import 'builtin_site_modules.dart';
 import 'site_library.dart';
 import 'sql_text_stream.dart' show importFailureZh;
@@ -938,6 +939,12 @@ class SourceRegistry {
     try {
       await _ensureBuiltinDr3Sanzhanheyi();
     } catch (_) {}
+    // 听书插件包内置（2026-12-20 用户令把听书包内置进去打
+    // 补丁自动带进去）：ebook + Sources 两包内嵌本体，启动
+    // 播种登记听书区常驻，不导入也有。
+    try {
+      await _ensureBuiltinShunAudio();
+    } catch (_) {}
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
@@ -1044,6 +1051,99 @@ class SourceRegistry {
     if (_deletedBuiltin.remove(builtinDr3SanzhanheyiId) ||
         _deletedSeeds.remove(builtinDr3SanzhanheyiId) ||
         _disabledBuiltin.remove(builtinDr3SanzhanheyiId)) {
+      changed = true;
+    }
+    if (changed) await _persist();
+  }
+
+  /// 听书插件包内置播种：两包 zip 内嵌本体解包，逐源登记
+  /// 听书区（contentType=audio、siteZone=builtin、常驻不可
+  /// 卸载）。音乐组按全删不登记。手动导入的同 siteKey 行
+  /// 摘掉去重（内置行顶替，不留两个同源）。包哈希戳对上
+  /// 且行齐时跳过枚举，不拖启动；JS 桥不可用时本轮不播种
+  /// （静态抽取抽不全循环注册源），下次启动再试。
+  Future<void> _ensureBuiltinShunAudio() async {
+    final bundles = builtinShunAudioBundles();
+    bool seeded(String bundleId, String sha) => _custom.any(
+      (e) =>
+          e.id.startsWith('$builtinShunAudioIdPrefix${bundleId}_') &&
+          e.extra['builtinShunHash'] == sha,
+    );
+    if (bundles.every((b) => seeded(b.bundleId, b.sha256))) return;
+    final status = await JsBridge.status();
+    if (!status.available) return;
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_js');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    var changed = false;
+    for (final item in bundles) {
+      if (seeded(item.bundleId, item.sha256)) continue;
+      final bundle = parseShunBundle(item.bytes);
+      if (bundle == null) continue;
+      final sources = await enumerateShunSources(bundle.script);
+      final usable = [
+        for (final source in sources)
+          if (source.group != '音乐' && !source.name.contains('音乐')) source,
+      ];
+      if (usable.isEmpty) continue;
+      final file = File(
+        '${dir.path}/$builtinShunAudioIdPrefix${item.bundleId}.js',
+      );
+      var fileChanged = true;
+      try {
+        fileChanged =
+            !await file.exists() || await file.readAsString() != bundle.script;
+      } catch (_) {}
+      if (fileChanged) await file.writeAsString(bundle.script);
+      final wantedIds = <String>{};
+      final entries = <SourceEntry>[];
+      for (final source in usable) {
+        final safeKey = source.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+        final id = '$builtinShunAudioIdPrefix${item.bundleId}_$safeKey';
+        if (!wantedIds.add(id)) continue;
+        entries.add(
+          SourceEntry(
+            id: id,
+            name: source.name,
+            kind: SourceKind.jsImport,
+            address: '$builtinShunAudioIdPrefix${item.bundleId}.js',
+            detail: '听书插件包 · 内置',
+            extra: {
+              'path': file.path,
+              'contentType': ContentType.audio.key,
+              'jsForm': JsSpiderForm.shunAudio.name,
+              'siteKey': source.id,
+              'builtin': true,
+              'siteZone': 'builtin',
+              'builtinShunHash': item.sha256,
+            },
+          ),
+        );
+      }
+      final usableKeys = {for (final s in usable) s.id};
+      final next = <SourceEntry>[];
+      for (final row in _custom) {
+        // 本包旧内置行整批换新（包更新/源增减对账）。
+        if (row.id.startsWith('$builtinShunAudioIdPrefix${item.bundleId}_')) {
+          changed = true;
+          continue;
+        }
+        // 手动导入同源去重：同 siteKey 的 shun 行摘掉，内置顶替。
+        if (row.kind == SourceKind.jsImport &&
+            row.extra['jsForm'] == JsSpiderForm.shunAudio.name &&
+            row.extra['builtin'] != true &&
+            usableKeys.contains(row.extra['siteKey'])) {
+          changed = true;
+          continue;
+        }
+        next.add(row);
+      }
+      _custom = [...next, ...entries];
+      for (final entry in entries) {
+        _deletedBuiltin.remove(entry.id);
+        _deletedSeeds.remove(entry.id);
+        _disabledBuiltin.remove(entry.id);
+      }
       changed = true;
     }
     if (changed) await _persist();
@@ -2962,10 +3062,23 @@ class SourceRegistry {
       throw StateError('听书插件包里没有可登记的源');
     }
     await load();
-    for (final source in usable) {
+    // 内置同源去重：已内置登记的 siteKey 手动导入不再重复
+    // 登记（内置行常驻顶替），只登记内置没有的新源。
+    final builtinKeys = {
+      for (final entry in _custom)
+        if (entry.extra['builtin'] == true &&
+            entry.extra['jsForm'] == JsSpiderForm.shunAudio.name)
+          entry.extra['siteKey'],
+    };
+    final fresh = [
+      for (final source in usable)
+        if (!builtinKeys.contains(source.id)) source,
+    ];
+    for (final source in fresh) {
       final stale = [
         for (final entry in _custom)
           if (entry.kind == SourceKind.jsImport &&
+              entry.extra['builtin'] != true &&
               entry.extra['jsForm'] == JsSpiderForm.shunAudio.name &&
               entry.extra['siteKey'] == source.id)
             entry.id,
@@ -2975,7 +3088,7 @@ class SourceRegistry {
       }
     }
     final entries = <SourceEntry>[];
-    for (final source in usable) {
+    for (final source in fresh) {
       entries.add(
         await addJsImport(
           source.name,

@@ -170,7 +170,11 @@ class BuiltinSiteModules {
     'builtin_dr3_sanzhanheyi',
   };
 
-  static bool isResidentCoreSite(String id) => residentCoreSiteIds.contains(id);
+  static bool isResidentCoreSite(String id) =>
+      residentCoreSiteIds.contains(id) ||
+      // 听书插件包内置源（ebook/Sources 两包播种登记）同常驻
+      // 口径不可卸载、检测判死不删（2026-12-20 用户令内置）。
+      id.startsWith('builtin_shun_');
 
   /// 上次见过的随包模块 id 集（JSON 列表）：与本次随包清单 diff，
   /// 新出现的 id 才是「升级新增站」，自动播种；不在新集里又没

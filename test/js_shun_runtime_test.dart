@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:fqapp/services/builtin_shun_audio.dart';
+import 'package:fqapp/services/builtin_site_modules.dart';
 import 'package:fqapp/services/js_shun_runtime.dart';
 import 'package:fqapp/services/js_spider_package.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -76,6 +79,25 @@ void main() {
     expect(
       classifyBookSourceInput('https://x.test/book.json'),
       BookSourceImportKind.remote,
+    );
+  });
+
+  test('听书包内置两包解包哈希与常驻口径', () {
+    final bundles = builtinShunAudioBundles();
+    expect(bundles.length, 2);
+    for (final item in bundles) {
+      expect(sha256.convert(item.bytes).toString(), item.sha256);
+      final bundle = parseShunBundle(item.bytes);
+      expect(bundle, isNotNull, reason: item.bundleId);
+      expect(bundle!.script, contains('registerSource'));
+    }
+    expect(
+      BuiltinSiteModules.isResidentCoreSite('builtin_shun_sources_x'),
+      isTrue,
+    );
+    expect(
+      BuiltinSiteModules.isResidentCoreSite('builtin_shun_ebook_y'),
+      isTrue,
     );
   });
 }
