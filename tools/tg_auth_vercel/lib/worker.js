@@ -6192,6 +6192,11 @@ export const PANEL_HTML = `<!DOCTYPE html>
   </section>
   <section id="page-mp" class="hide">
     <div class="card">
+      <div class="card-title">👩 演员库</div>
+      <div class="muted">演员库女优与作品全部显示，点作品在面板里直接播放。</div>
+      <div id="mp-library"><div class="muted">读取中…</div></div>
+    </div>
+    <div class="card">
       <div class="card-title">🎬 自动化观影</div>
       <div class="muted">云端版：搜索、订阅、任务都在服务器，免填地址。下载落你已登录的网盘离线，刮削在软件里自动入库并通知到群里。</div>
       <div class="search" style="margin-top:10px">
@@ -6705,7 +6710,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     renderCheckin(d.checkin, d.board);
     renderProfile(d);
     renderLines(d.lines);
-    renderSites();
+    renderSites(); renderMpLibrary();
     renderTasks(d.tasks);
     renderQuiz(d.quiz);
     renderBadges(d);
@@ -6871,6 +6876,29 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function pickCat(c) { siteCat = c; renderCaps(); renderSites(); }
   renderCaps();
+
+  function renderMpLibrary() {
+    var rank = (panelData && panelData.watch_rank) || { actresses: [], works: [] };
+    var el = document.getElementById('mp-library');
+    if (!el) return;
+    var acts = rank.actresses.map(function (r) {
+      return '<div class="rank-row">' +
+        (r.avatar ? '<img class="rank-img" src="' + esc(r.avatar) + '" loading="lazy" onerror="this.remove()">' : '') +
+        '<div class="rank-main"><div class="rank-name">' + esc(r.name) + '</div>' +
+        '<div class="muted">演员库女优</div></div>' +
+        '<div class="rank-count">' + (r.seed ? (r.count || 0) + ' 部' : (r.count || 0) + ' 次') + '</div></div>';
+    }).join('');
+    var works = rank.works.map(function (r, i) {
+      return '<div class="rank-row"' + (r.play_url ? ' onclick="playWatchWork(' + i + ')"' : '') + '>' +
+        (r.cover ? '<img class="rank-img work" src="' + esc(r.cover) + '" loading="lazy" onerror="this.remove()">' : '') +
+        '<div class="rank-main"><div class="rank-name">' + esc(r.title || r.code) + '</div>' +
+        '<div class="muted">' + esc((r.code ? r.code + ' · ' : '') + ((r.actresses || []).join('、'))) + '</div></div>' +
+        '<div class="rank-count">' + (r.seed ? '库内' : (r.count || 0) + ' 次') + '</div></div>';
+    }).join('');
+    el.innerHTML = '<div class="muted" style="margin:8px 0">女优 ' + rank.actresses.length +
+      ' · 作品 ' + rank.works.length + '</div>' + acts + works;
+    window.__watchShown = rank.works;
+  }
   function renderSites() {
     var d = panelData;
     var rank = (d && d.watch_rank) || { actresses: [], works: [] };
@@ -6884,7 +6912,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     });
     document.getElementById('site-count').innerHTML = list.length + '<br>榜';
     document.getElementById('hall-state').textContent =
-      '按用户观看次数排行，观看记录不足时库内榜单补位' + (isWork ? '，点作品在面板里直接播放。' : '。');
+      '按观看次数排行，观看记录不足时库内榜单补位' + (isWork ? '，点作品在面板里直接播放。' : '。');
     document.getElementById('site-list').innerHTML = list.length
       ? list.map(function (r, i) {
           var img = isWork ? r.cover : r.avatar;
@@ -6893,7 +6921,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
             ? ((r.code ? r.code + ' · ' : '') +
               ((r.actresses || []).join('、') || '') +
               (r.play_from ? ' · ' + r.play_from : ''))
-            : '用户观看排行';
+            : '观看排行';
           return '<div class="rank-row"' +
             (isWork && r.play_url
               ? ' onclick="playWatchWork(' + i + ')"' : '') + '>' +
