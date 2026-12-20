@@ -130,6 +130,7 @@ class FilmRankingPage extends StatefulWidget {
     required this.store,
     required this.database,
     this.rankedLoader,
+    this.embedded = false,
   });
 
   final AppRepository repository;
@@ -139,6 +140,9 @@ class FilmRankingPage extends StatefulWidget {
   /// 测试注入：库内榜单取数；不传时现建 FilmLibraryService
   /// 读导入库 video_ranking 表。
   final Future<List<FilmLibraryEntry>> Function()? rankedLoader;
+
+  /// 内嵌进日本女优榜单页作品榜页签时不套 Scaffold/AppBar。
+  final bool embedded;
 
   @override
   State<FilmRankingPage> createState() => _FilmRankingPageState();
@@ -180,13 +184,14 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
         final persons = await widget.database.allPersonsForRanking(
           sex: ActressSexFilter.all,
         );
-        final top = persons
-            .where(
-              (person) =>
-                  !actressPseudoNames.contains(person.displayName.trim()),
-            )
-            .toList()
-          ..sort(compareActressRank);
+        final top =
+            persons
+                .where(
+                  (person) =>
+                      !actressPseudoNames.contains(person.displayName.trim()),
+                )
+                .toList()
+              ..sort(compareActressRank);
         final picked = top.take(60).toList();
         candidates = [
           for (final person in picked)
@@ -234,6 +239,40 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final body = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(
+            children: [
+              Text(
+                '火热度前 100 部',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
+                ),
+              ),
+              const Spacer(),
+              Flexible(
+                child: Text(
+                  '库内榜单优先 · 不足按女优人气补齐',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: _buildBody(colors)),
+      ],
+    );
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
         title: const Row(
@@ -245,39 +284,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
           ],
         ),
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: Row(
-              children: [
-                Text(
-                  '火热度前 100 部',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: colors.onSurface,
-                  ),
-                ),
-                const Spacer(),
-                Flexible(
-                  child: Text(
-                    '库内榜单优先 · 不足按女优人气补齐',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(child: _buildBody(colors)),
-        ],
-      ),
+      body: body,
     );
   }
 
@@ -356,10 +363,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 ].join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: colors.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
               ),
             ],
           ),

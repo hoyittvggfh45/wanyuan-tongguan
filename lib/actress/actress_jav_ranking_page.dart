@@ -1,0 +1,552 @@
+import 'package:flutter/material.dart';
+
+import '../services/actress_fav_store.dart';
+import '../services/follow_store.dart';
+import '../services/library_store.dart';
+import '../services/shelf_store.dart';
+import 'actress_adapter_repository.dart';
+import 'actress_adapter_store.dart';
+import 'actress_av_style.dart';
+import 'actress_database.dart';
+import 'actress_detail_page.dart';
+import 'actress_film_ranking_page.dart';
+import 'actress_models.dart';
+import 'actress_work_detail_page.dart';
+import 'actress_library_db.dart';
+
+/// 日本女优榜单（2026-12-20 用户录屏令「我也要建一个这样的」）：
+/// 搜索女优/番号/标题 + 八页签（女优榜/作品榜/我的收藏/我的关注/
+/// 我的爱看/我的播放列表/推荐/数据画像）。数据全接现行在线女优库
+/// 与壳内收藏/关注/历史/书架，点卡站内详情、播放走库内真实线路，
+/// 不跳外站、不编造热度。
+const javRankingTabs = [
+  '女优榜',
+  '作品榜',
+  '我的收藏',
+  '我的关注',
+  '我的爱看',
+  '我的播放列表',
+  '推荐',
+  '数据画像',
+];
+
+/// 女优榜前 [limit]（纯函数）：按现行库人气分排序（作品数/名次），
+/// 剔占位名与男优，简繁同名只出一张（取作品多者）。
+List<ActressPerson> buildActressTop100(
+  List<ActressPerson> persons, {
+  int limit = 100,
+}) {
+  final byKey = <String, ActressPerson>{};
+  for (final person in persons) {
+    final name = person.displayName.trim();
+    if (name.isEmpty || actressPseudoNames.contains(name)) continue;
+    if (person.sex.contains('男')) continue;
+    final key = actressNameKey(name);
+    final old = byKey[key];
+    if (old == null || person.displayWorks > old.displayWorks) {
+      byKey[key] = person;
+    }
+  }
+  final sorted = byKey.values.toList()..sort(compareActressRank);
+  return sorted.take(limit).toList();
+}
+
+/// 推荐（纯函数）：榜单靠前且未收藏未关注的人，recommended 优先。
+List<ActressPerson> buildActressRecommend(
+  List<ActressPerson> ranked, {
+  required Set<String> excludeNameKeys,
+  int limit = 60,
+}) {
+  final pool =
+      ranked
+          .where(
+            (p) => !excludeNameKeys.contains(actressNameKey(p.displayName)),
+          )
+          .toList()
+        ..sort((a, b) {
+          if (a.recommended != b.recommended) return a.recommended ? -1 : 1;
+          return compareActressRank(a, b);
+        });
+  return pool.take(limit).toList();
+}
+
+/// 数据画像统计（纯函数）：只数壳内真实数据。
+({
+  int favs,
+  int follows,
+  int history,
+  int shelf,
+  String topAuthor,
+  int topAuthorCount,
+})
+javProfileStats({
+  required int favs,
+  required int follows,
+  required List<Map<String, dynamic>> history,
+  required int shelf,
+}) {
+  final byAuthor = <String, int>{};
+  for (final entry in history) {
+    final author = '${entry['author'] ?? ''}'.trim();
+    if (author.isEmpty) continue;
+    for (final name in author.split(RegExp(r'[/、,，]'))) {
+      final clean = name.trim();
+      if (clean.isEmpty) continue;
+      byAuthor[clean] = (byAuthor[clean] ?? 0) + 1;
+    }
+  }
+  var topAuthor = '';
+  var topCount = 0;
+  byAuthor.forEach((name, count) {
+    if (count > topCount) {
+      topAuthor = name;
+      topCount = count;
+    }
+  });
+  return (
+    favs: favs,
+    follows: follows,
+    history: history.length,
+    shelf: shelf,
+    topAuthor: topAuthor,
+    topAuthorCount: topCount,
+  );
+}
+
+class JavRankingPage extends StatefulWidget {
+  const JavRankingPage({
+    super.key,
+    required this.repository,
+    required this.store,
+    required this.database,
+    this.personsLoader,
+  });
+
+  final AppRepository repository;
+  final LocalStore store;
+  final ActressDatabase database;
+
+  /// 测试注入：榜单取数；不传读现行女优库。
+  final Future<List<ActressPerson>> Function()? personsLoader;
+
+  @override
+  State<JavRankingPage> createState() => _JavRankingPageState();
+}
+
+class _JavRankingPageState extends State<JavRankingPage> {
+  var _tab = 0;
+  var _loading = true;
+  var _persons = <ActressPerson>[];
+  final _search = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    var persons = <ActressPerson>[];
+    try {
+      persons =
+          await (widget.personsLoader?.call() ??
+              widget.database.allPersonsForRanking(sex: ActressSexFilter.all));
+    } catch (_) {
+      persons = [];
+    }
+    if (!mounted) return;
+    setState(() {
+      _persons = buildActressTop100(persons, limit: 500);
+      _loading = false;
+    });
+  }
+
+  List<ActressPerson> get _filtered {
+    final query = _search.text.trim().toLowerCase();
+    if (query.isEmpty) return _persons;
+    return _persons
+        .where(
+          (p) =>
+              p.displayName.toLowerCase().contains(query) ||
+              p.aliases.any((a) => a.toLowerCase().contains(query)),
+        )
+        .toList();
+  }
+
+  void _openPerson(ActressPerson person) {
+    if (person.localId == 0) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ActressDetailPage(
+          localId: person.localId,
+          repository: widget.repository,
+          store: widget.store,
+          database: widget.database,
+        ),
+      ),
+    );
+  }
+
+  void _openByName(String name, int localId) {
+    final hit = _persons.where(
+      (p) => actressNameKey(p.displayName) == actressNameKey(name),
+    );
+    if (hit.isNotEmpty) {
+      _openPerson(hit.first);
+    } else if (localId != 0) {
+      _openPerson(ActressPerson(localId: localId, displayName: name));
+    }
+  }
+
+  void _submitSearch(String value) {
+    final query = value.trim();
+    if (query.isEmpty) return;
+    // 番号形态直接进作品详情（站内按番号匹配库内播放线路）。
+    if (RegExp(r'^[A-Za-z]{2,10}[-_ ]?\d{2,6}$').hasMatch(query)) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: 'detail'),
+          builder: (_) => ActressWorkDetailPage.byCode(
+            code: query.toUpperCase(),
+            title: query.toUpperCase(),
+            poster: '',
+            fallback: ActressLibraryDbFallback.shared,
+            repository: widget.repository,
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('日本女优榜单')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: TextField(
+              key: const ValueKey('jav-ranking-search'),
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: _submitSearch,
+              decoration: InputDecoration(
+                hintText: '搜索女优 / 番号 / 标题',
+                prefixIcon: const Icon(Icons.search),
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                ),
+              ),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              children: [
+                for (var i = 0; i < javRankingTabs.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: ValueKey('jav-ranking-tab-$i'),
+                      label: Text(javRankingTabs[i]),
+                      selected: _tab == i,
+                      onSelected: (_) => setState(() => _tab = i),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(child: _body()),
+        ],
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_loading && _tab != 1) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    switch (_tab) {
+      case 1:
+        return FilmRankingPage(
+          repository: widget.repository,
+          store: widget.store,
+          database: widget.database,
+          embedded: true,
+        );
+      case 2:
+        return _favTab();
+      case 3:
+        return _followTab();
+      case 4:
+        return _historyTab(playlist: false);
+      case 5:
+        return _historyTab(playlist: true);
+      case 6:
+        return _personGrid(
+          buildActressRecommend(
+            _filtered,
+            excludeNameKeys: {
+              for (final fav in ActressFavStore.instance.records())
+                actressNameKey(fav.name),
+              for (final target in FollowStore.instance.records())
+                actressNameKey(target.displayName),
+            },
+          ),
+          emptyText: '暂无推荐（先导入女优库）',
+        );
+      case 7:
+        return _profileTab();
+      default:
+        return _personGrid(
+          _filtered.take(100).toList(),
+          emptyText: '暂无女优榜数据（先导入数据库）',
+          ranked: true,
+        );
+    }
+  }
+
+  Widget _personGrid(
+    List<ActressPerson> persons, {
+    required String emptyText,
+    bool ranked = false,
+  }) {
+    if (persons.isEmpty) return Center(child: Text(emptyText));
+    return GridView.builder(
+      key: const ValueKey('jav-ranking-persons'),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        crossAxisSpacing: 10,
+        mainAxisSpacing: 14,
+        childAspectRatio: 0.72,
+      ),
+      itemCount: persons.length,
+      itemBuilder: (context, index) {
+        final person = persons[index];
+        return InkWell(
+          key: ValueKey('jav-rank-person-$index'),
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => _openPerson(person),
+          child: Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: person.avatarUrl.isEmpty
+                          ? ColoredBox(
+                              color: AvStyle.fieldFill,
+                              child: Center(
+                                child: Text(
+                                  person.displayName.characters.first,
+                                  style: const TextStyle(fontSize: 28),
+                                ),
+                              ),
+                            )
+                          : Image.network(
+                              person.avatarUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  ColoredBox(color: AvStyle.fieldFill),
+                            ),
+                    ),
+                    if (ranked)
+                      Positioned(
+                        left: 6,
+                        top: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: index < 3
+                                ? const Color(0xFFD4A017)
+                                : const Color(0x99000000),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${index + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                person.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                '约 ${person.displayWorks} 部',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _favTab() {
+    final favs = ActressFavStore.instance.records();
+    final shelf = ShelfStore.instance
+        .records()
+        .where((r) => r.item.kind == 'film' || r.item.kind == 'video')
+        .toList();
+    if (favs.isEmpty && shelf.isEmpty) {
+      return const Center(child: Text('暂无收藏（女优详情点星标、作品点追剧）'));
+    }
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        for (final fav in favs)
+          ListTile(
+            leading: CircleAvatar(
+              backgroundImage: fav.avatarUrl.isEmpty
+                  ? null
+                  : NetworkImage(fav.avatarUrl),
+              child: fav.avatarUrl.isEmpty
+                  ? Text(fav.name.characters.first)
+                  : null,
+            ),
+            title: Text(fav.name),
+            subtitle: Text('约 ${fav.worksCount} 部'),
+            onTap: () => _openByName(fav.name, fav.localId),
+          ),
+        for (final record in shelf)
+          ListTile(
+            leading: const Icon(Icons.movie_outlined),
+            title: Text(record.item.title),
+            subtitle: Text(record.item.author),
+          ),
+      ],
+    );
+  }
+
+  Widget _followTab() {
+    final targets = FollowStore.instance.records();
+    if (targets.isEmpty) {
+      return const Center(child: Text('暂无关注（女优详情关注后在这里）'));
+    }
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        for (final target in targets)
+          ListTile(
+            leading: const Icon(Icons.person_outline),
+            title: Text(target.displayName),
+            subtitle: Text(
+              target.unreadCount > 0 ? '新增 ${target.unreadCount} 部未读' : '已关注',
+            ),
+            onTap: () => _openByName(target.displayName, 0),
+          ),
+      ],
+    );
+  }
+
+  Widget _historyTab({required bool playlist}) {
+    final history = LibraryStore.instance
+        .historySnapshot()
+        .where((e) => e['kind'] == 'film' || e['kind'] == 'video' || playlist)
+        .toList();
+    final shelf = ShelfStore.instance.records();
+    final items = playlist
+        ? [
+            for (final r in shelf)
+              {'title': r.item.title, 'author': r.item.author},
+            ...history,
+          ]
+        : history;
+    if (items.isEmpty) {
+      return Center(child: Text(playlist ? '播放列表为空' : '暂无爱看记录'));
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final entry = items[index];
+        return ListTile(
+          leading: Icon(playlist ? Icons.playlist_play : Icons.favorite_border),
+          title: Text('${entry['title'] ?? ''}'),
+          subtitle: Text('${entry['author'] ?? ''}'),
+        );
+      },
+    );
+  }
+
+  Widget _profileTab() {
+    final stats = javProfileStats(
+      favs: ActressFavStore.instance.records().length,
+      follows: FollowStore.instance.records().length,
+      history: LibraryStore.instance.historySnapshot(),
+      shelf: ShelfStore.instance.records().length,
+    );
+    final totalWorks = _persons.fold<int>(0, (sum, p) => sum + p.displayWorks);
+    Widget card(String label, String value) => Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(label),
+          ],
+        ),
+      ),
+    );
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          childAspectRatio: 1.6,
+          children: [
+            card('收藏女优', '${stats.favs}'),
+            card('关注', '${stats.follows}'),
+            card('观看历史', '${stats.history}'),
+            card('书架/播放列表', '${stats.shelf}'),
+            card('榜单女优', '${_persons.length}'),
+            card('榜单作品合计', '$totalWorks'),
+          ],
+        ),
+        if (stats.topAuthor.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.insights_outlined),
+            title: Text('最爱看：${stats.topAuthor}'),
+            subtitle: Text('历史里出现 ${stats.topAuthorCount} 次'),
+          ),
+      ],
+    );
+  }
+}

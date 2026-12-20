@@ -25,7 +25,7 @@ import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
 import 'actress_nvku_cache.dart';
 import 'actress_py_bridge.dart' show ActressPyBridge;
-import 'actress_film_ranking_page.dart';
+import 'actress_jav_ranking_page.dart';
 import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
@@ -2051,7 +2051,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           item(
             keyName: 'nvku-entrance-film-ranking',
             iconSlot: iconOf(Icons.emoji_events_outlined),
-            label: '影片榜',
+            label: '女优榜单',
             onTap: _openFilmRanking,
           ),
           const SizedBox(width: 8),
@@ -2123,7 +2123,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => FilmRankingPage(
+        builder: (_) => JavRankingPage(
           repository: widget.repository,
           store: widget.store,
           database: widget.database ?? SqfliteActressDatabase.instance,
