@@ -366,7 +366,9 @@ extension _ReaderPageProgress on _ReaderPageState {
   Future<void> _next() async {
     if (_changingChapter) return;
     if (_index >= widget.chapters.length - 1) {
-      _showMessage('已是最后一章');
+      // 手动翻过最后一章走书末推荐（策略关/请求失败仍是「已是最后一章」，
+      // 上游 7bd7a253）；自动连播路径不经此入口。
+      unawaited(_maybeOfferBookEndRecommendation());
       return;
     }
     // 同 [_prev]：主动翻到下一章也要退出跟随。

@@ -2,6 +2,47 @@ part of '../reader_page.dart';
 
 /// Paragraph ideas (段评) loading and the ideas sheet.
 extension _ReaderPageIdeas on _ReaderPageState {
+  /// 段评开关复用 [ReaderPreferences.showParagraphBubbles]（上游
+  /// d4a0dede）：关掉后跳过段评的全部喂数——加载、连读预取、面板本身。
+  bool get _paragraphCommentsEnabled => _preferences.showParagraphBubbles;
+
+  /// 这本书能不能加载段评（与 [_loadIdeas] 同门槛）；顶栏开关在关闭时
+  /// 也要能点回来，所以可见性按这个判、不按已加载总数判。
+  bool get _paragraphCommentsAvailable {
+    if (widget.localOnly) return false;
+    if (widget.ideasLoader == null && widget.chapterCache != null) {
+      return false;
+    }
+    return true;
+  }
+
+  /// 顶栏段评开关：关掉丢弃已加载段评（在 _previewPreferences 里），
+  /// 再打开重新拉当前章。
+  void _toggleParagraphComments() {
+    _previewPreferences(
+      _preferences.copyWith(
+        showParagraphBubbles: !_preferences.showParagraphBubbles,
+      ),
+    );
+    unawaited(_savePreferences());
+  }
+
+  /// Upstream per-book comment switch (`comment/user_config/get`, 7bd7a253).
+  ///
+  /// The official client hides the 段评 entry when `show` is false; core
+  /// exposes the same call as `/api/v1/comments/config`. Cached once per book
+  /// so chapter turns do not re-ask; failures fall back to visible (本地核心
+  /// 若无此路由，ApiClient 回落 visible，不失效).
+  Future<bool> _commentsAllowedByServer() async {
+    final bookId = widget.bookId;
+    if (_commentConfigBookId == bookId) return _commentConfigShow;
+    final config = await ApiClient.instance.commentUserConfig(bookId);
+    if (!mounted) return config.show;
+    _commentConfigBookId = bookId;
+    _commentConfigShow = config.show;
+    return config.show;
+  }
+
   /// Loads the chapter's paragraph ideas. Decoration only: a failure leaves the
   /// reader fully usable with the段评 action hidden.
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
@@ -12,6 +53,11 @@ extension _ReaderPageIdeas on _ReaderPageState {
       // for the network behind its back.
       return;
     }
+    // Only the production path asks the server for the switch; an injected
+    // loader is authoritative and must not pay an extra round trip (caffa089).
+    if (loader == null && !await _commentsAllowedByServer()) return;
+    if (!mounted || generation != _loadGeneration) return;
+    if (!_paragraphCommentsEnabled) return;
     try {
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (!mounted || generation != _loadGeneration) return;

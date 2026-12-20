@@ -63,6 +63,16 @@
             android:taskAffinity="${applicationId}.core_restart"
             android:excludeFromRecents="true"
             android:theme="@style/LaunchTheme"/>
+        <!-- 系统文件选择器独立承载页（上游 d13fb598）：standard 启动模式，
+             避免墨水屏 ROM 吞掉 MainActivity 的选择回调。包名相对名，
+             随 applicationId 解析，鸿蒙视界/测试版通用。 -->
+        <activity
+            android:name=".DocumentPickerActivity"
+            android:exported="false"
+            android:launchMode="standard"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -164,6 +174,33 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT"/>
+            <category android:name="android.intent.category.OPENABLE"/>
+            <data android:mimeType="*/*"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT"/>
+            <category android:name="android.intent.category.OPENABLE"/>
+            <data android:mimeType="image/*"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT"/>
+            <category android:name="android.intent.category.OPENABLE"/>
+            <data android:mimeType="*/*"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.CREATE_DOCUMENT"/>
+            <category android:name="android.intent.category.OPENABLE"/>
+            <data android:mimeType="*/*"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PICK"/>
+            <data android:mimeType="image/*"/>
         </intent>
     </queries>
 </manifest>

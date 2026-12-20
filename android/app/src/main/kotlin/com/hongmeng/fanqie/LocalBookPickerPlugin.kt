@@ -28,6 +28,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingResult: MethodChannel.Result? = null
     private var pendingMode: String = "pickBookFile"
+    private var pendingToken: Int? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -78,40 +79,35 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         }
         pendingResult = result
         pendingMode = call.method
-        val intent = if (call.method == "pickBookFolder") {
-            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf("text/plain", "application/epub+zip", "application/zip", "application/octet-stream"),
-                )
-                if (call.method == "pickBookFiles") {
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
+        // 独立 Activity 承载系统选择器（上游 d13fb598）：墨水屏 ROM 上
+        // MainActivity 的 startActivityForResult 回调会被吞。活树单选/多选/扫描文件夹三路都走桥。
         try {
-            activity.startActivityForResult(intent, REQUEST_CODE)
+            pendingToken = DocumentPickerBridge.launch(
+                activity,
+                DocumentPickerBridge.buildBookPickerIntents(
+                    multiple = call.method == "pickBookFiles",
+                    folder = call.method == "pickBookFolder",
+                ),
+            ) { outcome -> handleOutcome(outcome) }
         } catch (error: Exception) {
             pendingResult = null
             result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开文件选择器", null)
         }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_CODE) return false
-        val result = pendingResult ?: return true
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean = false
+
+    private fun handleOutcome(outcome: DocumentPickerBridge.Outcome) {
+        val result = pendingResult ?: run { outcome.release(); return }
+        pendingToken = null
         val mode = pendingMode
-        if (resultCode != Activity.RESULT_OK || data == null) {
+        val data = outcome.data
+        val uri = DocumentPickerBridge.extractSingleUri(data)
+        if (outcome.resultCode != Activity.RESULT_OK || data == null) {
             pendingResult = null
+            outcome.release()
             result.success(null)
-            return true
+            return
         }
         ioExecutor.execute {
             val loaded = runCatching {
@@ -130,7 +126,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                         if (uris.isEmpty()) data.data?.let { uris.add(it) }
                         readDocuments(uris)
                     }
-                    else -> readDocument(data.data ?: error("无法读取所选文件"))
+                    else -> readDocument(uri ?: error("无法读取所选文件"))
                 }
             }
             mainHandler.post {
@@ -142,9 +138,9 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                         result.error("BOOK_IMPORT_READ_FAILED", it.message ?: "读取书籍文件失败", null)
                     },
                 )
+                outcome.release()
             }
         }
-        return true
     }
 
     /** 批量读取：单本超限/读失败记 error 条目，不整批失败。 */
@@ -256,13 +252,14 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     }
 
     private fun cancelPending(message: String) {
+        DocumentPickerBridge.cancel(pendingToken)
+        pendingToken = null
         val pending = pendingResult ?: return
         pendingResult = null
         pending.error("PICKER_CANCELED", message, null)
     }
 
     companion object {
-        private const val REQUEST_CODE = 53271
         private const val MAX_FILE_BYTES = 32 * 1024 * 1024
         private const val MAX_BATCH_FILES = 200
         private const val MAX_SCAN_DEPTH = 8

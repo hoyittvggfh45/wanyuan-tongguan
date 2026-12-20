@@ -30,6 +30,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
     private data class Pending(
         val result: MethodChannel.Result,
         val requestCode: Int,
+        var token: Int? = null,
         val bytes: ByteArray?,
         val parts: List<String>? = null,
         // 选文件读入上限按用途传（2026-12-18 下一整包必带③）：普通
@@ -110,49 +111,46 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         } else null
         val requestedName = call.argument<String>("name")
         val savingZip = exporting || (saving && requestedName != null && requestedName.matches(ZIP_NAME))
-        val intent = Intent(if (saving) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (savingZip) "application/zip" else if (saving) "application/json" else "*/*"
-            if (saving) {
-                val name = requestedName
-                    ?.takeIf { it.matches(if (savingZip) ZIP_NAME else Regex("[a-zA-Z0-9_.-]{1,100}\\.json")) }
-                    ?: if (exporting) "fqapp-fanqie-capture.zip" else "fqapp-backup.json"
-                putExtra(Intent.EXTRA_TITLE, name)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            } else {
-                // Some providers report JSON as plain text or octet-stream,
-                // external Legado theme packages are ZIP files, and bundled
-                // theme fonts are TTF/OTF binaries.
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                    "application/json", "text/json", "text/plain",
-                    "application/zip", "application/x-zip-compressed",
-                    "font/ttf", "font/otf", "font/sfnt",
-                    "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt",
-                    "application/octet-stream",
-                ))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
+        // 独立 Activity 承载系统选择器（上游 d13fb598），intent 构造走桥。
+        val intents = DocumentPickerBridge.buildBackupPickerIntents(
+            saving = saving,
+            savingZip = savingZip,
+            exporting = exporting,
+            requestedName = requestedName,
+        )
         val maxReadBytes = (call.argument<Number>("maxBytes")?.toInt() ?: MAX_BYTES)
             .coerceIn(1, MAX_PICK_BYTES)
         val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes, parts, maxReadBytes)
         pending = request
         try {
-            activity.startActivityForResult(intent, request.requestCode)
+            request.token = DocumentPickerBridge.launch(
+                activity,
+                intents,
+                grantFlags = if (saving) {
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                } else {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                },
+            ) { outcome -> handleOutcome(request, outcome) }
         } catch (_: Exception) {
             pending = null
             result.error("BACKUP_PICKER_UNAVAILABLE", "无法打开系统文件选择器", null)
         }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        val request = pending ?: return false
-        if (requestCode != request.requestCode) return false
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean = false
+
+    private fun handleOutcome(request: Pending, outcome: DocumentPickerBridge.Outcome) {
+        if (pending !== request) {
+            outcome.release()
+            return
+        }
+        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
+        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
             pending = null
+            outcome.release()
             request.result.success(if (request.bytes == null) null else false)
-            return true
+            return
         }
         ioExecutor.execute {
             val completed = runCatching {
@@ -209,9 +207,9 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
                         )
                     },
                 )
+                outcome.release()
             }
         }
-        return true
     }
 
     private fun readDocument(uri: Uri, maxBytes: Int): ByteArray =
@@ -311,6 +309,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
 
     private fun cancelPending() {
         val request = pending ?: return
+        DocumentPickerBridge.cancel(request.token)
         pending = null
         request.result.error("BACKUP_INTERRUPTED", "文件操作已中断，请重新操作", null)
     }

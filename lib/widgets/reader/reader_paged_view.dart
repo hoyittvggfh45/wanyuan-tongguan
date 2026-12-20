@@ -222,10 +222,15 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _chapterTurnAnimation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 220),
+      // A page turn is an explicit user action, not a decorative animation.
+      // `AnimationBehavior.normal` would shrink it to 5% under the system
+      // "remove animations" setting, which looks like a hard cut (45eb9a32).
+      animationBehavior: AnimationBehavior.preserve,
     )..addStatusListener(_onChapterTurnStatus);
     _curlAnimation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
+      animationBehavior: AnimationBehavior.preserve,
     )..addStatusListener(_onCurlStatus);
 
     // The chapter load swaps the whole content subtree, so a boundary turn

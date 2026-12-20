@@ -47,6 +47,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         if (focused) systemBars.reapply()
     }
     private var pendingFont: MethodChannel.Result? = null
+    private var pendingFontToken: Int? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val filesExecutor = Executors.newSingleThreadExecutor()
 
@@ -303,31 +304,30 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             return
         }
         pendingFont = result
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                "font/ttf", "font/otf", "font/collection", "application/x-font-ttf",
-                "application/x-font-opentype", "application/font-sfnt", "application/octet-stream"
-            ))
-        }
+        // 独立 Activity 承载系统选择器（上游 d13fb598）；本地无背景图
+        // 选择器，只接字体这一路。
         try {
-            @Suppress("DEPRECATION")
-            activity.startActivityForResult(intent, FONT_REQUEST)
+            pendingFontToken = DocumentPickerBridge.launch(
+                activity,
+                DocumentPickerBridge.buildFontPickerIntents(),
+            ) { outcome -> handleFontOutcome(outcome) }
         } catch (_: Exception) {
             pendingFont = null
             result.error("FONT_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
         }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != FONT_REQUEST) return false
-        val result = pendingFont ?: return true
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean = false
+
+    private fun handleFontOutcome(outcome: DocumentPickerBridge.Outcome) {
+        val result = pendingFont ?: run { outcome.release(); return }
+        pendingFontToken = null
+        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
+        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
             pendingFont = null
+            outcome.release()
             result.success(null)
-            return true
+            return
         }
         filesExecutor.execute {
             val imported = runCatching { importFont(uri) }
@@ -339,9 +339,9 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                         onFailure = { result.error("FONT_IMPORT_FAILED", it.message ?: "字体导入失败", null) }
                     )
                 }
+                outcome.release()
             }
         }
-        return true
     }
 
     private fun importFont(uri: Uri): Map<String, String> {
@@ -385,6 +385,8 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     private fun cancelFontPicker() {
+        DocumentPickerBridge.cancel(pendingFontToken)
+        pendingFontToken = null
         pendingFont?.error("READER_CLOSED", "阅读界面已关闭", null)
         pendingFont = null
     }
@@ -401,7 +403,6 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     companion object {
-        private const val FONT_REQUEST = 0x4651
         private const val MAX_RETAINED_FONTS = 4
     }
 }

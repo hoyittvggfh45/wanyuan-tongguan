@@ -18,6 +18,9 @@ import '../models/channel_tab.dart';
 import '../models/chapter_media.dart';
 import '../models/chapter_summary.dart';
 import '../models/comment_reply.dart';
+import '../models/comment_user_config.dart';
+import '../models/reader_strategy.dart';
+import '../models/reading_recommendation.dart';
 import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/playlet_comment.dart';
@@ -99,6 +102,125 @@ class ApiClient {
           _url('/api/v1/books/${Uri.encodeComponent(bookId)}/detail', {}),
         ),
       );
+
+  /// 批量书籍详情（官方 `bookapi/multi-detail`，上游 a0222e93）。
+  ///
+  /// 书架更新探测一次问一批（上游核心按 100 本上限切片拼 `data` 数组）；
+  /// 本地核心若还没这条路由，调用方 [loadBookUpdateSnapshots] 会回落逐本。
+  /// 返回扁平字段行（与 `/detail` 同 schema、缺 `author_info`），可直接
+  /// 交 `BookDetail.fromPayload` 解释。
+  Future<List<Map<String, dynamic>>> bookDetailsBatch(
+    List<String> bookIds,
+  ) async {
+    final ids = [
+      for (final id in bookIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(_url('/api/v1/books/batch', {'ids': ids.join(',')}));
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// 批量章节元数据（官方 `directory/all_infos`，上游 a0222e93）。
+  /// 一次最多 50 章、核心自动切片；每行是目录同款字段。
+  Future<List<Map<String, dynamic>>> chapterInfosBatch(
+    List<String> itemIds,
+  ) async {
+    final ids = [
+      for (final id in itemIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(
+      _url('/api/v1/chapters/infos', {'ids': ids.join(',')}),
+    );
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// Reader strategy for [bookId] (`GET /reading/reader/strategy/v`, 7bd7a253).
+  ///
+  /// Tolerant by design: 书末推荐是装饰能力，请求失败或字段缺失都退化为
+  /// [ReaderStrategy.empty]，不能影响正常的最后一章提示。本地核心若无此
+  /// 路由同样回落空（sync28 适配：短超时，不拖住书末提示）。
+  Future<ReaderStrategy> readerStrategy(String bookId) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/books/${Uri.encodeComponent(bookId)}/strategy', const {}),
+        timeout: const Duration(seconds: 10),
+      );
+      return ReaderStrategy.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return ReaderStrategy.empty;
+    }
+  }
+
+  /// One launch recommendation (`read_progress/recommend`, 7bd7a253).
+  ///
+  /// Returns null when the upstream has nothing to recommend or the call
+  /// fails; callers already own a「已是最后一章」fallback.
+  Future<ReadingRecommendation?> readProgressRecommendation({
+    int landingTabType = 16,
+  }) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/recommend/read-progress', {
+          'landing_tab_type': '$landingTabType',
+        }),
+        timeout: const Duration(seconds: 10),
+      );
+      return ReadingRecommendation.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return null;
+    }
+  }
+
+  /// Per-book comment switches (`comment/user_config/get`, 7bd7a253).
+  ///
+  /// Missing payloads fall back to [CommentUserConfig.visible]: a config
+  /// request must never be the reason the reader loses its 段评 entry.
+  Future<CommentUserConfig> commentUserConfig(
+    String bookId, {
+    int commentSource = 1501,
+  }) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/comments/config', {
+          'book_id': bookId,
+          'comment_source': '$commentSource',
+        }),
+        timeout: const Duration(seconds: 10),
+      );
+      return CommentUserConfig.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return CommentUserConfig.visible;
+    }
+  }
+
+  /// Writes the per-channel comment switches (`comment/user_config/set`).
+  ///
+  /// The core reads `config` as a JSON object from the query, so the map keeps
+  /// its channel-id keys as strings (`{"1":1,"4":1}`).
+  Future<void> setCommentUserConfig(Map<int, int> config) async {
+    final r = await _get(
+      _url('/api/v1/comments/config/set', {
+        'config': jsonEncode(
+          config.map((key, value) => MapEntry('$key', value)),
+        ),
+      }),
+      method: 'POST',
+    );
+    await _decodeAsync(r);
+  }
+
+  /// `data` 是数组的端点（批量详情 / 批量章节信息）统一的取行逻辑。
+  static List<Map<String, dynamic>> _payloadRows(Map<String, dynamic> payload) {
+    final data = payload['data'];
+    if (data is! List) return const [];
+    return [
+      for (final row in data)
+        if (row is Map<String, dynamic>) row,
+    ];
+  }
 
   /// Read-only upstream operation. POST keeps the temporary login cookie out
   /// of URLs; the Rust adapter only permits the fixed upstream history GET.

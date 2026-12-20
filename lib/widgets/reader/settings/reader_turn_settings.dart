@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/app_theme.dart';
 import '../../../services/reader_preferences.dart';
 import '../reader_scroll_mode_setting.dart';
+import '../reader_theme.dart';
+import '../reader_turn_motion.dart';
 import 'reader_settings_widgets.dart';
 
 /// 翻页与滚动跨章共用上游设置行；分页时不显示跨章选项。
@@ -20,6 +23,32 @@ class ReaderTurnSettings extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       _turnRow(),
+      if (value.pageMode == ReaderPageMode.paged)
+        ValueListenableBuilder<bool>(
+          valueListenable: einkModeNotifier,
+          builder: (context, globalEink, _) {
+            final reason = readerTurnMotionSuppressionReason(
+              context,
+              style: value.pageTurnStyle,
+              globalEink: globalEink,
+              einkPreset: value.themePreset.isEink,
+              instantSwipe: value.instantSwipeTurn,
+            );
+            if (reason == null) return const SizedBox.shrink();
+            return Padding(
+              key: const ValueKey('reader-turn-motion-reason'),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Text(
+                reason,
+                style: TextStyle(
+                  color: value.themePreset.mutedTextColor,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            );
+          },
+        ),
       if (value.pageMode == ReaderPageMode.scroll)
         ReaderScrollModeSetting(
           value: value.scrollChapterMode,
