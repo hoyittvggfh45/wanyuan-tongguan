@@ -171,17 +171,114 @@ const String _shunHostPrelude = r'''
     if (src && src.id) sources.push(src);
   };
   G.__shunSources = sources;
-  var state = { prefs: {}, cache: {} };
+  var state = { prefs: {}, cache: {}, cookies: {} };
   G.__shunSetState = function (s) {
     if (s && typeof s === 'object') {
       state.prefs = s.prefs || {};
       state.cache = s.cache || {};
+      state.cookies = s.cookies || {};
     }
   };
   G.__shunGetState = function () { return state; };
 
+  // 原宿主注入的全局取数函数（包内 493 处 str/126 处 int/
+  // 108 处 items/15 处 at/13 处 parseJson/23 处 regexInt，
+  // 没垫就是央视直播「str is not defined」整源死）：按点路径
+  // 取值，数字段认数组下标，取不到回空/0/空数组不抛。
+  function atPath(obj, path) {
+    if (obj == null) return null;
+    if (path == null || path === '') return obj;
+    var parts = String(path).split('.'), cur = obj;
+    for (var i = 0; i < parts.length; i++) {
+      if (cur == null) return null;
+      cur = cur[parts[i]];
+    }
+    return cur == null ? null : cur;
+  }
+  if (typeof G.at !== 'function') G.at = atPath;
+  if (typeof G.str !== 'function') {
+    G.str = function (obj, path) {
+      var v = atPath(obj, path);
+      return v == null ? '' : String(v);
+    };
+  }
+  if (typeof G.int !== 'function') {
+    G.int = function (obj, path, def) {
+      var v = atPath(obj, path);
+      var n = typeof v === 'number' ? Math.trunc(v) : parseInt(String(v), 10);
+      return isNaN(n) ? (def === undefined ? 0 : def) : n;
+    };
+  }
+  if (typeof G.items !== 'function') {
+    G.items = function (obj, path) {
+      var v = atPath(obj, path);
+      if (Array.isArray(v)) return v;
+      return v == null ? [] : [v];
+    };
+  }
+  if (typeof G.parseJson !== 'function') {
+    G.parseJson = function (text) {
+      if (text && typeof text === 'object') return text;
+      try { return JSON.parse(String(text || '')); } catch (e) { return null; }
+    };
+  }
+  if (typeof G.regexInt !== 'function') {
+    G.regexInt = function (text, regex, def) {
+      var m = regex.exec(String(text == null ? '' : text));
+      if (!m) return def === undefined ? 0 : def;
+      var n = parseInt(m[1] !== undefined ? m[1] : m[0], 10);
+      return isNaN(n) ? (def === undefined ? 0 : def) : n;
+    };
+  }
+
   var DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+
+  // Cookie 罐：原生信封通道的 OkHttp 没挂 CookieJar，站点
+  // 先回 403 种 Cookie 再刷新（ptcms retry403）/会话 Cookie
+  // 全丢，13听书网分类恒 403。罐随 state 落盘跨次调用保留，
+  // 响应 Set-Cookie 入罐、后续同域请求自动带、host.cookies
+  // 回罐内串（登录判定认它）。
+  function hostOf(url) {
+    var m = /^[a-zA-Z]+:\/\/([^\/:?#]+)/.exec(String(url || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+  function jarFor(url) {
+    var host = hostOf(url), out = {};
+    Object.keys(state.cookies || {}).forEach(function (domain) {
+      if (host === domain || host.slice(-domain.length - 1) === '.' + domain) {
+        var row = state.cookies[domain] || {};
+        Object.keys(row).forEach(function (k) { out[k] = row[k]; });
+      }
+    });
+    return out;
+  }
+  function cookieHeader(url) {
+    var jar = jarFor(url);
+    return Object.keys(jar).map(function (k) { return k + '=' + jar[k]; }).join('; ');
+  }
+  function storeCookies(url, headers) {
+    var raw = headers && (headers['set-cookie'] || headers['Set-Cookie']);
+    if (!raw) return;
+    var host = hostOf(url);
+    if (!host) return;
+    // 信封把多条 Set-Cookie 以 ", " 连接，Expires 里的逗号
+    // 后面不是 cookie 名=，按「, 名=」边界切分。
+    String(raw).split(/,\s*(?=[^;,=\s]+=[^;,]*?(?:;|$))/)
+      .forEach(function (piece) {
+        var seg = piece.split(';'), kv = seg[0], eq = kv.indexOf('=');
+        if (eq <= 0) return;
+        var name = kv.slice(0, eq).trim(), value = kv.slice(eq + 1).trim();
+        var domain = host;
+        for (var i = 1; i < seg.length; i++) {
+          var dm = /^\s*domain=\.?([^;\s]+)/i.exec(seg[i]);
+          if (dm) domain = dm[1].toLowerCase();
+        }
+        if (!state.cookies[domain]) state.cookies[domain] = {};
+        if (value) state.cookies[domain][name] = value;
+        else delete state.cookies[domain][name];
+      });
+  }
 
   function reqOnce(url, opts) {
     opts = opts || {};
@@ -189,11 +286,40 @@ const String _shunHostPrelude = r'''
     var headers = {};
     var raw = opts.headers || {};
     Object.keys(raw).forEach(function (k) { headers[k] = String(raw[k]); });
-    if (!headers['User-Agent'] && !headers['user-agent']) {
+    function hasHeader(name) {
+      return Object.keys(headers).some(function (k) {
+        return k.toLowerCase() === name;
+      });
+    }
+    if (!hasHeader('user-agent')) {
       headers['User-Agent'] = opts.desktop ? DESKTOP_UA : MOBILE_UA;
     }
-    if (opts.contentType && !headers['Content-Type']) {
+    if (!hasHeader('accept-language')) {
+      headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8';
+    }
+    if (!hasHeader('accept')) {
+      headers['Accept'] = 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8';
+    }
+    var originMatch = /^([a-zA-Z]+:\/\/[^\/]+)/.exec(String(url || ''));
+    if (originMatch && !hasHeader('referer')) {
+      headers['Referer'] = originMatch[1] + '/';
+    }
+    if (opts.contentType && !hasHeader('content-type')) {
       headers['Content-Type'] = opts.contentType;
+    }
+    var jarCookie = cookieHeader(url);
+    if (jarCookie) {
+      var given = '';
+      Object.keys(headers).forEach(function (k) {
+        if (k.toLowerCase() === 'cookie') given = headers[k];
+      });
+      var merged = {};
+      (jarCookie + (given ? '; ' + given : '')).split(';').forEach(function (p) {
+        var eq = p.indexOf('=');
+        if (eq > 0) merged[p.slice(0, eq).trim()] = p.slice(eq + 1).trim();
+      });
+      headers['Cookie'] = Object.keys(merged)
+        .map(function (k) { return k + '=' + merged[k]; }).join('; ');
     }
     var body = opts.body;
     if (body !== undefined && body !== null && typeof body !== 'string') {
@@ -213,9 +339,13 @@ const String _shunHostPrelude = r'''
     try { env = JSON.parse(rawResp); } catch (e) { env = null; }
     if (!env || env.ok !== true) {
       var err = new Error((env && env.error) || ('网络请求失败：' + url));
-      err.status = (env && env.status) || 0;
+      // 原生被盾拦截时信封不带状态码，按 403 回，源内
+      // retry403/cfPage 才能走带 Cookie/过盾重试。
+      err.status = (env && env.status) ||
+        (/拦截|验证|blocked/i.test(err.message) ? 403 : 0);
       throw err;
     }
+    storeCookies(env.url || String(url), env.headers || {});
     return {
       body: env.body || '',
       status: env.status || 0,
@@ -226,6 +356,18 @@ const String _shunHostPrelude = r'''
 
   function getString(url, opts) {
     var r = reqOnce(url, opts);
+    if (r.status === 403 || r.status === 503) {
+      // 先带刚种下的 Cookie 原样重试一次（ptcms 口径），
+      // 还 403 再换另一端 UA 重试（桌面/手机互换）。
+      r = reqOnce(url, opts);
+      if (r.status === 403 || r.status === 503) {
+        var flipped = {};
+        Object.keys(opts || {}).forEach(function (k) { flipped[k] = opts[k]; });
+        flipped.desktop = !(opts && opts.desktop);
+        var retry = reqOnce(url, flipped);
+        if (retry.status < 400) r = retry;
+      }
+    }
     if (r.status >= 400) {
       var err = new Error('HTTP ' + r.status + '：' + url);
       err.status = r.status;
@@ -261,8 +403,30 @@ const String _shunHostPrelude = r'''
     return {
       exists: function () { return wrap.length > 0; },
       text: function () { return wrap.text().replace(/\s+/g, ' ').trim(); },
-      ownText: function () { return wrap.text().replace(/\s+/g, ' ').trim(); },
+      ownText: function () {
+        var el = wrap._els && wrap._els[0];
+        if (!el) return '';
+        return (el.children || [])
+          .filter(function (c) { return c.type === 'text'; })
+          .map(function (c) { return c.text || ''; })
+          .join(' ').replace(/\s+/g, ' ').trim();
+      },
       html: function () { return wrap.html() || ''; },
+      outerHtml: function () {
+        var el = wrap._els && wrap._els[0];
+        if (!el || el.type !== 'element') return wrap.html() || '';
+        var attrs = Object.keys(el.attrs || {}).map(function (k) {
+          return ' ' + k + '="' + String(el.attrs[k]).replace(/"/g, '&quot;') + '"';
+        }).join('');
+        return '<' + el.tag + attrs + '>' + (wrap.html() || '') + '</' + el.tag + '>';
+      },
+      tag: function () {
+        var el = wrap._els && wrap._els[0];
+        return el && el.tag ? String(el.tag).toLowerCase() : '';
+      },
+      byId: function (id) {
+        return nodeWrap($, wrap.find('#' + String(id)), base);
+      },
       attr: function (name) {
         var v = wrap.attr(name);
         return v == null ? '' : String(v);
@@ -324,15 +488,23 @@ const String _shunHostPrelude = r'''
 
   G.__shunHost = {
     getString: getString,
-    getHtml: getString,
+    // 原宿主 getHtml 回解析后的文档节点（Shun.getDoc 直接
+    // doc.select/doc.first），回字符串整批源 not a function。
+    getHtml: function (url, opts) {
+      return parseHtml(getString(url, opts), url);
+    },
     getJson: function (url, opts) {
       var text = getString(url, opts);
       try { return JSON.parse(text); }
       catch (e) { throw new Error('接口返回不是 JSON：' + url); }
     },
     getStrings: function (urls, opts) {
-      return (urls || []).map(function (url) {
-        try { return getString(url, opts); } catch (e) { return null; }
+      // opts 可以是逐 URL 的选项数组（云听签名请求），
+      // 第三参并发数同步引擎串行执行忽略。
+      return (urls || []).map(function (url, i) {
+        try {
+          return getString(url, Array.isArray(opts) ? opts[i] : opts);
+        } catch (e) { return null; }
       });
     },
     fetch: function (url, opts) { return reqOnce(url, opts); },
@@ -365,8 +537,9 @@ const String _shunHostPrelude = r'''
       if (!m) throw new Error('页面里没嗅探到音频地址：' + url);
       return m[0].replace(/\\\//g, '/');
     },
-    // 登录 Cookie 桥未接：回空，源按游客走或报登录提示。
-    cookies: function () { return ''; },
+    // Cookie 罐回读：站点种下的会话/校验 Cookie 在罐里，
+    // 登录判定认它；真登录 Cookie 桥仍未接，游客降级。
+    cookies: function (url) { return cookieHeader(url || ''); },
     getPref: function (key, def) {
       return Object.prototype.hasOwnProperty.call(state.prefs, key)
         ? state.prefs[key] : (def === undefined ? '' : def);
@@ -477,7 +650,16 @@ const String _shunDriver = r'''
       }
       if (!src) throw new Error('听书插件包里没有这个源：' + args.sourceId);
       if (args.op === 'home') {
-        var menus = typeof src.categoryMenus === 'function' ? src.categoryMenus() : [];
+        var menus = [];
+        if (typeof src.categoryMenus === 'function') {
+          try { menus = src.categoryMenus() || []; } catch (e) {
+            // 菜单要现抓首页的源（悦听吧等）抓不到时回落
+            // 站点首页一个分类，列表还能进，不整源判死。
+            if (src.url) {
+              menus = [{ title: '分类', tabs: [{ title: '全部', url: String(src.url) }] }];
+            } else throw e;
+          }
+        }
         var classes = [], firstTab = '';
         (menus || []).forEach(function (menu) {
           (menu.tabs || []).forEach(function (tab) {
@@ -498,6 +680,9 @@ const String _shunDriver = r'''
         }
         result = { 'class': classes, list: homeList };
       } else if (args.op === 'category') {
+        if (typeof src.categoryPage !== 'function') {
+          throw new Error('这个听书源不支持分类浏览');
+        }
         var url = String(args.tid || '');
         var pageResult = src.categoryPage(url);
         var page = Number(args.page || 1);
@@ -512,19 +697,28 @@ const String _shunDriver = r'''
           pagecount: (pageResult && pageResult.totalPage) || Number(args.page || 1)
         };
       } else if (args.op === 'search') {
+        if (typeof src.search !== 'function') {
+          throw new Error('这个听书源不支持搜索');
+        }
         result = { list: bookList(src.search(String(args.query || ''), Number(args.page || 1))) };
       } else if (args.op === 'detail') {
+        if (typeof src.bookDetail !== 'function') {
+          throw new Error('这个听书源不支持详情目录');
+        }
         var detail = src.bookDetail(String(args.vodId || ''), true, true) || {};
         var episodes = detail.episodes || [];
         var playUrls = episodes.map(function (ep, idx) {
           var title = clean(ep.title || ('第' + (idx + 1) + '集')) || ('第' + (idx + 1) + '集');
-          return title + '$' + String(ep.url || '');
+          // 集地址常带 #ting= 等片段，TVBox 选集串以 # 分集、
+          // $ 分标题，裸拼会被切碎（悦听吧章节地址格式不正确），
+          // 编码后 play 动作再解码，自闭环。
+          return title + '$' + encodeURIComponent(String(ep.url || ''));
         }).filter(function (row) { return row.split('$')[1]; });
         if (!playUrls.length) throw new Error('这个源没有给出章节目录');
         result = {
           list: [{
             vod_id: String(args.vodId || ''),
-            vod_name: String(detail.title || detail.name || ''),
+            vod_name: String(detail.title || detail.name || src.name || ''),
             vod_pic: String(detail.coverUrl || detail.cover || ''),
             vod_remarks: String(detail.status || ''),
             vod_actor: String(detail.artist || ''),
@@ -535,7 +729,12 @@ const String _shunDriver = r'''
           }]
         };
       } else if (args.op === 'play') {
-        var audio = src.audio(String(args.playId || ''));
+        if (typeof src.audio !== 'function') {
+          throw new Error('这个听书源不支持取流播放');
+        }
+        var playId = String(args.playId || '');
+        try { playId = decodeURIComponent(playId); } catch (e) {}
+        var audio = src.audio(playId);
         if (audio && typeof audio === 'object' && audio.__shunSpeak) {
           result = {
             url: 'novel://' + JSON.stringify({

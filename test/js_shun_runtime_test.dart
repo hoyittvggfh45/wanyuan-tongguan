@@ -69,6 +69,37 @@ void main() {
     expect(driver, contains('createCheerio'));
   });
 
+  test('宿主全局与 Cookie 罐垫片齐全', () {
+    // 2026-12-20 真机三图：央视直播 str is not defined、
+    // 悦听吧 not a function、13听书网 HTTP 403。定根原宿主
+    // 全局 str/int/items/at/parseJson/regexInt 没垫、getHtml
+    // 回字符串不是文档节点、节点缺 byId/tag/outerHtml、
+    // 无 Cookie 罐 retry403 第二次不带种下的 Cookie。
+    final driver = buildShunDriverScript(
+      script: _script,
+      operation: 'home',
+      sourceId: 's1',
+    );
+    for (final marker in [
+      'G.str = function',
+      'G.int = function',
+      'G.items = function',
+      'G.at = atPath',
+      'G.parseJson = function',
+      'G.regexInt = function',
+      'getHtml: function',
+      'return parseHtml(getString(url, opts), url)',
+      'byId: function',
+      'tag: function',
+      'outerHtml: function',
+      'storeCookies(env.url',
+      'cookieHeader(url',
+      'Array.isArray(opts) ? opts[i] : opts',
+    ]) {
+      expect(driver, contains(marker), reason: marker);
+    }
+  });
+
   test('远程 zip 直链分类为听书插件包', () {
     expect(
       classifyBookSourceInput(
