@@ -277,3 +277,28 @@ Future<List<String>> sniffPlayPageMedia(
 
   return walk(pageUrl, 0);
 }
+
+/// 拉一页 HTML 原文（阅读分流用：playerContent 回 parse=1 章节页
+/// 时壳抓页抽正文/图集）。安全口径与媒体嗅探一致：私网字面量
+/// 主机不拉，敏感头只发同 host。失败回空串。
+Future<String> sniffPageHtml(
+  String pageUrl, {
+  Map<String, String> headers = const {},
+  SniffPageFetcher? fetcher,
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  if (!_sniffablePageUrl(pageUrl)) return '';
+  final fetch = fetcher ?? _defaultFetcher;
+  try {
+    return await fetch(
+      pageUrl,
+      sniffHeadersForHost(
+        headers,
+        Uri.parse(pageUrl).host,
+        Uri.parse(pageUrl).host,
+      ),
+    ).timeout(timeout);
+  } catch (_) {
+    return '';
+  }
+}

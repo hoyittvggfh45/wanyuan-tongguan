@@ -193,4 +193,50 @@ void main() {
     expect(String.fromCharCodes(response.body), '#EXTM3U');
     expect(response.headers['Cache-Control'], 'no-cache');
   });
+
+  test('py 书源取流：content 字段与正文 url 直认 novel', () {
+    expect(
+      parseTvboxPlay({
+        'parse': 1,
+        'url': 'https://x/ch/1',
+        'content': '正文内容',
+      }).url,
+      startsWith('novel://'),
+    );
+    final longText = '第一章开始了，他推开门走了进去。\n' * 5;
+    expect(
+      parseTvboxPlay({'parse': 1, 'url': longText}).url,
+      startsWith('novel://'),
+    );
+    expect(
+      parseTvboxPlay({
+        'parse': 1,
+        'url': 'https://x/1.jpg&&https://x/2.jpg',
+      }).url,
+      startsWith('pics://'),
+    );
+  });
+
+  test('parse=1 章节页：嗅不到媒体抽正文进阅读（播放器支持阅读）', () async {
+    final body = '他站在山门前，望着远处的云海，心中默念着师父的话。' * 20;
+    final source = await parseTvboxPlayResolved(
+      {'parse': 1, 'url': 'https://x.com/chapter/1'},
+      sniffer: (url, headers) async => const [],
+      htmlFetcher: (url, headers) async =>
+          '<div class="content"><p>$body</p></div>',
+    );
+    expect(source.url, startsWith('novel://'));
+    expect(source.url, contains('山门前'));
+  });
+
+  test('parse=1 漫画页：嗅不到媒体抽图集', () async {
+    final source = await parseTvboxPlayResolved(
+      {'parse': 1, 'url': 'https://x.com/comic/1'},
+      sniffer: (url, headers) async => const [],
+      htmlFetcher: (url, headers) async =>
+          '<img src="/1.jpg"><img src="/2.jpg"><img src="/3.jpg">',
+    );
+    expect(source.url, startsWith('pics://'));
+    expect(source.url, contains('https://x.com/1.jpg'));
+  });
 }

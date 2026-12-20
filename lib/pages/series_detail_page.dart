@@ -46,6 +46,7 @@ import '../services/review_aggregate.dart' show ShortReview;
 import '../services/hongguo_seasons.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart' show NativePlayer;
+import '../services/nonvideo_play.dart' show PlayUrlKind, classifyPlayUrl;
 import '../services/play_route_save.dart';
 import '../services/player_history.dart';
 import '../services/shelf_store.dart';
@@ -445,6 +446,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 的进页自动播门（[_entryAutoPlayOnline]）。短剧风味不走
   /// 这里（无内联面，宿主契约是关详情回宿主播放，见报告）。
   bool _entryAutoPlayDone = false;
+  bool _nonVideoRouted = false;
   bool _entryAutoPlayOnline = false;
 
   /// 网盘/本站无视频时在线磁力补位（2026-12-13 用户令）：
@@ -2212,7 +2214,22 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 'headers': _offlinePlayHeaders,
               };
             }
-            return widget.contentLoader!(itemId, tab);
+            final payload = await widget.contentLoader!(itemId, tab);
+            // 播放器支持阅读（2026-12-20 用户令进播放器也要播放器
+            // 支持阅读）：内联取流回来是小说正文/漫画图集/音频时
+            // 不塞视频内核，改道整页分流进阅读器/看图/听书。
+            final rawUrl =
+                '${payload['video_url'] ?? payload['main_url'] ?? ''}'.trim();
+            if (rawUrl.isNotEmpty &&
+                classifyPlayUrl(rawUrl) != PlayUrlKind.video &&
+                !_nonVideoRouted) {
+              _nonVideoRouted = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _play(_currentIndex);
+              });
+              throw StateError('这一集不是视频，已切到阅读页面');
+            }
+            return payload;
           },
     playerFactory: widget.playerFactory,
     onBack: () => Navigator.of(context).maybePop(),

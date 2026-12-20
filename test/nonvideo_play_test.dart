@@ -184,4 +184,29 @@ void main() {
       expect(splitComicImageUrls('https://a.com/1.jpg#frag'), isNull);
     });
   });
+
+  group('章节页抽取（py 书源 parse=1 章节页）', () {
+    test('正文容器优先、剥导航与脚本', () {
+      final body = '这是正文段落，故事继续展开。' * 12;
+      final html =
+          '<html><head><title>x</title></head><body><nav>首页 目录</nav>'
+          '<div class="chapter-content"><p>$body</p><p>第二段内容。</p></div>'
+          '<script>var x=1;</script><footer>上一章 下一章</footer></body></html>';
+      final text = extractNovelTextFromHtml(html);
+      expect(text, contains('这是正文段落'));
+      expect(text, contains('第二段内容'));
+      expect(text, isNot(contains('var x')));
+      expect(text, isNot(contains('上一章')));
+    });
+
+    test('漫画图集：data-src 认、相对补全、去 logo 去重', () {
+      final html =
+          '<img src="/logo.png"><img data-src="/p/1.jpg">'
+          '<img src="https://cdn.x.com/2.jpg"><img data-original="/p/1.jpg">';
+      expect(
+        extractComicImageUrlsFromHtml(html, 'https://site.com/chapter/9'),
+        ['https://site.com/p/1.jpg', 'https://cdn.x.com/2.jpg'],
+      );
+    });
+  });
 }

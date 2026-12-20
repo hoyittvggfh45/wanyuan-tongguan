@@ -292,3 +292,157 @@ PlayUrlKind resolveShelfOpenKind({
   }
   return preferred;
 }
+
+/// HTML 实体解码（正文抽取用）：命名实体只认常见几个，数字
+/// 实体（十进制/十六进制）全认，解不开原样保留。
+String decodeHtmlEntities(String text) {
+  var out = text
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&amp;', '&');
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  out = out.replaceAllMapped(RegExp(r'&#[xX]([0-9a-fA-F]+);'), (m) {
+    final code = int.tryParse(m.group(1)!, radix: 16);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  return out;
+}
+
+String _stripHtmlToText(String html) {
+  var text = html
+      .replaceAll(
+        RegExp(
+          r'<(script|style|head|header|footer|nav|aside|form|noscript|svg)[^>]*>.*?</\1>',
+          caseSensitive: false,
+          dotAll: true,
+        ),
+        '\n',
+      )
+      .replaceAll(RegExp(r'<!--.*?-->', dotAll: true), '\n')
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(
+        RegExp(
+          r'</(p|div|li|tr|h[1-6]|section|article)>',
+          caseSensitive: false,
+        ),
+        '\n',
+      )
+      .replaceAll(RegExp(r'<[^>]+>'), '');
+  text = decodeHtmlEntities(text);
+  const boilerplate = {
+    '上一章',
+    '下一章',
+    '上一页',
+    '下一页',
+    '目录',
+    '章节目录',
+    '返回目录',
+    '首页',
+    '返回首页',
+    '返回',
+    '收藏',
+    '加入书架',
+    '推荐',
+    '相关推荐',
+    '上一话',
+    '下一话',
+    '上一集',
+    '下一集',
+  };
+  final lines = <String>[];
+  for (final raw in text.split('\n')) {
+    final line = raw.replaceAll(RegExp(r'[ \t\u3000]+'), ' ').trim();
+    if (line.isEmpty || boilerplate.contains(line)) continue;
+    if (lines.isNotEmpty && lines.last == line) continue;
+    lines.add(line);
+  }
+  return lines.join('\n');
+}
+
+/// 从章节页 HTML 抽小说正文（py 书源 playerContent 回 parse=1
+/// 章节页地址、壳解析口径）：优先正文容器（id/class 带
+/// content/chapter/article/novel/book/text 的块），其次 <p>
+/// 段落群，最后整页剥标签。抽不到回空串，不把导航菜单当正文
+/// 的判定靠调用方长度门槛。
+String extractNovelTextFromHtml(String html) {
+  if (html.trim().isEmpty) return '';
+  // 正文容器：开标签 id/class 命中关键词，取其后到同名闭合的
+  // 粗略范围（嵌套 div 靠多取一段再剥标签，宁多勿少）。
+  final container = RegExp(
+    r'<(div|article|section)[^>]*(?:id|class)\s*=\s*"[^"]*(?:content|chapter|article|novel|book|text)[^"]*"[^>]*>',
+    caseSensitive: false,
+  ).firstMatch(html);
+  if (container != null) {
+    final rest = html.substring(container.end);
+    // 截到页脚/推荐区标记前，避免把整页尾巴带进来。
+    final cut = RegExp(
+      r'<(footer|aside)[\s>]|相关推荐|猜你喜欢',
+      caseSensitive: false,
+    ).firstMatch(rest);
+    final slice = cut == null ? rest : rest.substring(0, cut.start);
+    final text = _stripHtmlToText(slice);
+    if (text.length >= 100) return text;
+  }
+  final paragraphs = <String>[];
+  for (final m in RegExp(
+    r'<p[^>]*>(.*?)</p>',
+    caseSensitive: false,
+    dotAll: true,
+  ).allMatches(html)) {
+    final text = _stripHtmlToText(m.group(1)!);
+    if (text.isNotEmpty) paragraphs.add(text);
+  }
+  final joined = paragraphs.join('\n');
+  if (joined.length >= 100) return joined;
+  return _stripHtmlToText(html);
+}
+
+/// 从章节页 HTML 抽漫画图址：img 的 src/data-src/data-original/
+/// data-lazy-src 全认，相对地址按页面补全，去重保序，logo/icon/
+/// 头像类小图剔除。抽不到回空表。
+List<String> extractComicImageUrlsFromHtml(String html, String pageUrl) {
+  if (html.trim().isEmpty) return const [];
+  final base = Uri.tryParse(pageUrl);
+  final seen = <String>{};
+  final out = <String>[];
+  void add(String raw) {
+    var url = decodeHtmlEntities(raw.trim());
+    if (url.isEmpty || url.startsWith('data:')) return;
+    if (url.startsWith('//')) url = 'https:$url';
+    if (!url.startsWith('http')) {
+      if (base == null) return;
+      url = base.resolve(url).toString();
+    }
+    final lower = url.toLowerCase();
+    if (lower.contains('logo') ||
+        lower.contains('icon') ||
+        lower.contains('avatar') ||
+        lower.contains('favicon')) {
+      return;
+    }
+    if (seen.add(url)) out.add(url);
+  }
+
+  for (final m in RegExp(
+    r'''<img[^>]+(?:data-original|data-src|data-lazy-src|src)\s*=\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  ).allMatches(html)) {
+    add(m.group(1)!);
+  }
+  return out;
+}
+
+/// 抽出的文本像不像小说正文：中文占比过低（base64 混淆页、
+/// 英文导航菜单）不认，防把混淆脚本当正文塞阅读器。
+bool looksLikeNovelText(String text) {
+  if (text.length < 50) return false;
+  final han = RegExp(r'[一-鿿]').allMatches(text).length;
+  return han / text.length >= 0.15;
+}

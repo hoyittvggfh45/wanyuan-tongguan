@@ -131,8 +131,62 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 'film'（下标「影视」）。站名先问登记表（jar/py 内置站），再问
   /// 短剧站表；两边都没有时按影视站算，不拿首站名字冒充。
   /// 当前分类名（混合站分流信号）：分类是漫画/小说/听书时条目
-  /// 按阅读形态打开，同站视频分类照常。
-  String get _categoryName => widget.browseCategory?.name ?? widget.categoryId;
+  /// 按阅读形态打开，同站视频分类照常。调用方没传 browseCategory
+  /// 时（影视/点播/短剧网格）自己按分类 id 查名——此前只回
+  /// categoryId（数字 id），小说·/漫画·分类条目判不出阅读形态，
+  /// 点进影视详情播放器报壳解析（2026-12-20 8k影视截图）。
+  String? _resolvedCategoryName;
+  static final Map<String, List<DramaSiteCategory>> _categoryCache = {};
+
+  String get _categoryName =>
+      widget.browseCategory?.name ?? _resolvedCategoryName ?? widget.categoryId;
+
+  Future<void> _ensureCategoryName() async {
+    if (widget.browseCategory != null ||
+        widget.categoryId.isEmpty ||
+        widget.categoryId == 'all') {
+      return;
+    }
+    // 登记表已提取分类先查，不联网。
+    final entry = SourceRegistry.instance.customById(widget.siteId);
+    final raw = entry?.extra['extractedCategories'];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map && '${item['id'] ?? ''}' == widget.categoryId) {
+          final name = '${item['name'] ?? ''}'.trim();
+          if (name.isNotEmpty) {
+            _resolvedCategoryName = name;
+            return;
+          }
+        }
+      }
+    }
+    try {
+      var categories = _categoryCache[widget.siteId];
+      if (categories == null) {
+        final client =
+            widget.client ??
+            await SourceRegistry.instance.clientFor(widget.siteId);
+        if (client == null) return;
+        categories = await client.categories().timeout(
+          const Duration(seconds: 20),
+        );
+        _categoryCache[widget.siteId] = categories;
+      }
+      for (final category in categories) {
+        if (category.id == widget.categoryId) {
+          if (mounted && _resolvedCategoryName != category.name) {
+            setState(() => _resolvedCategoryName = category.name);
+          } else {
+            _resolvedCategoryName = category.name;
+          }
+          return;
+        }
+      }
+    } catch (_) {
+      // 查不到名保持 categoryId 兜底，不挡列表。
+    }
+  }
 
   /// 过滤结果缓存：build 每帧都可能跑（滚动中父级重建/翻页），
   /// 旧实现每次对全部已加载条目（翻几页后几百条）逐条跑过滤
@@ -351,6 +405,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     ContentFilterPreferences.instance.config.addListener(_onFilterChanged);
     unawaited(ContentFilterPreferences.instance.load());
     _seedFromMemory();
+    unawaited(_ensureCategoryName());
     _loadFirst();
   }
 
@@ -376,7 +431,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _filterGroups = [];
       _filters = {};
       _items = [];
+      _resolvedCategoryName = null;
       _seedFromMemory();
+      unawaited(_ensureCategoryName());
       _loadFirst();
     }
   }

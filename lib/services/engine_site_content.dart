@@ -12,6 +12,7 @@ import 'js_catvod_runtime.dart';
 import 'js_dr3_runtime.dart';
 import 'js_spider_package.dart';
 import 'js_xptv_runtime.dart';
+import 'nonvideo_play.dart';
 import 'py_bridge.dart';
 import 'shell_proxy_url.dart';
 import 'web_sniff.dart';
@@ -509,6 +510,56 @@ DramaPlaySource parseTvboxPlay(Map<String, dynamic> json) {
       }
     }
   }
+  // py 书源/漫画源正文形态直认（2026-12-20 用户报小说区 py
+  // 直接不支持小说阅读）：playerContent 把正文放 content/text/
+  // body 字段、或 url 本身就是正文纯文本/图址串时，组 novel://
+  // /pics:// 载荷直达阅读器，不再按 parse=1 判死走嗅探。
+  final bodyText = _text(json['content']).isNotEmpty
+      ? _text(json['content'])
+      : _text(json['text']).isNotEmpty
+      ? _text(json['text'])
+      : _text(json['body']);
+  if (bodyText.isNotEmpty && (url.isEmpty || _text(json['parse']) == '1')) {
+    return DramaPlaySource(
+      url:
+          'novel://${jsonEncode({'title': _text(json['title']), 'content': bodyText})}',
+      headers: headers,
+      subs: parseExternalSubtitles(json['subs']),
+    );
+  }
+  if (url.isNotEmpty && !url.contains('://') && !url.startsWith('//')) {
+    final images = splitComicImageUrls(url);
+    if (images != null && images.isNotEmpty) {
+      return DramaPlaySource(
+        url: 'pics://${images.join('&&')}',
+        headers: headers,
+        subs: parseExternalSubtitles(json['subs']),
+      );
+    }
+    final looksLikeText =
+        url.contains('\n') ||
+        RegExp(r'[\u4e00-\u9fff]').hasMatch(url) && url.length > 40;
+    if (looksLikeText) {
+      return DramaPlaySource(
+        url:
+            'novel://${jsonEncode({'title': _text(json['title']), 'content': url})}',
+        headers: headers,
+        subs: parseExternalSubtitles(json['subs']),
+      );
+    }
+  }
+  // parse=1 但 url 本身是图/音频直链（8k 图集每张 web:图址）：
+  // 直认 pics/音频，不进嗅探判死。
+  if (RegExp(
+    r'\.(?:jpe?g|png|webp|gif|avif)(?:\?[^#]*)?$',
+    caseSensitive: false,
+  ).hasMatch(url)) {
+    return DramaPlaySource(
+      url: 'pics://$url',
+      headers: headers,
+      subs: parseExternalSubtitles(json['subs']),
+    );
+  }
   if (url.isEmpty) {
     throw StateError('该集没有可播地址');
   }
@@ -570,6 +621,7 @@ Future<DramaPlaySource> parseTvboxPlayResolved(
   String pageUrl = '',
   Future<List<String>> Function(String url, Map<String, String> headers)?
   sniffer,
+  Future<String> Function(String url, Map<String, String> headers)? htmlFetcher,
 }) async {
   final cover = _text(json['pic']);
   final headers = parseTvboxHeaders(json);
@@ -600,7 +652,40 @@ Future<DramaPlaySource> parseTvboxPlayResolved(
       }
     }
     final found = await sniff(candidate, headers);
-    if (found.isEmpty) return null;
+    if (found.isEmpty) {
+      // 播放器支持阅读（2026-12-20 用户令进播放器也要播放器
+      // 支持阅读）：parse=1 的页嗅不到媒体时抓页抽正文/图集，
+      // 组 novel:// / pics:// 载荷，播放器改道阅读器/看图页，
+      // 不再报需要壳解析只支持直链。门槛防视频播放页菜单误判：
+      // 正文够长才认小说，图够多且正文短才认漫画。
+      final html = await sniffPageHtml(
+        candidate,
+        headers: headers,
+        fetcher: htmlFetcher,
+      );
+      if (html.isNotEmpty) {
+        final text = extractNovelTextFromHtml(html);
+        final images = extractComicImageUrlsFromHtml(html, candidate);
+        if (text.length >= 400 && looksLikeNovelText(text)) {
+          return DramaPlaySource(
+            url:
+                'novel://${jsonEncode({'title': _text(json['title']), 'content': text})}',
+            headers: headers,
+            variants: variants,
+            subs: subs,
+          );
+        }
+        if (images.length >= 3) {
+          return DramaPlaySource(
+            url: 'pics://${images.join('&&')}',
+            headers: headers,
+            variants: variants,
+            subs: subs,
+          );
+        }
+      }
+      return null;
+    }
     final merged = <String, String>{
       if (!headers.keys.any((k) => k.toLowerCase() == 'referer'))
         'Referer': candidate,

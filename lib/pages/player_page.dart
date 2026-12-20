@@ -3291,7 +3291,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 startIndex: start,
                 localOnly: true,
                 chapterLoader: (chapter) async =>
-                    parseNovelPayload(await resolveUrl(chapter)).content,
+                    novelTextOfPlayUrl(await resolveUrl(chapter)),
                 shelfItem: MediaItem(
                   id: widget.bookId,
                   title: widget.title,
@@ -3320,7 +3320,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 episodes: widget.eps,
                 startIndex: start,
                 resolve: (chapter) async =>
-                    parsePicsUrls(await resolveUrl(chapter)),
+                    comicImageUrlsOfPlayUrl(await resolveUrl(chapter)),
               ),
             ),
           ),

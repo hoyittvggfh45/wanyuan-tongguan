@@ -53,6 +53,8 @@ import 'source_registry.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 import 'token_signer.dart';
+import 'web_sniff.dart';
+import 'web_page_fetch.dart';
 
 /// 外站剧集的详情与播放入口：只用原始站点的详情页与播放页。
 /// 详情页拿目录与标题封面，播放页拿选集与取流；评论与底部信息
@@ -1037,7 +1039,82 @@ Future<void> _openDramaSitePlayback(
   Future<({PlayUrlKind kind, DramaPlaySource source})> resolveAdapted(
     Chapter chapter,
   ) async {
-    final source = await resolveSource(chapter);
+    // 阅读形态明确（入口偏好或登记类型）时，playerContent 回
+    // parse=1 章节页/报错壳解析也不判死：抓章节页抽正文/图集
+    // （2026-12-20 小说区 py 直接不支持小说阅读定根）。章节页
+    // 地址从集 id 的 playId 段取，取不到再用取流回的 http 地址。
+    final wantKind =
+        preferKind ??
+        switch (registeredType) {
+          RegisteredPlayType.novel => PlayUrlKind.novel,
+          RegisteredPlayType.comic => PlayUrlKind.pics,
+          _ => null,
+        };
+    Future<({PlayUrlKind kind, DramaPlaySource source})?> fromPage(
+      String pageUrl,
+      Map<String, String> headers,
+    ) async {
+      if (wantKind != PlayUrlKind.novel && wantKind != PlayUrlKind.pics) {
+        return null;
+      }
+      if (!pageUrl.startsWith('http')) return null;
+      var html = await sniffPageHtml(pageUrl, headers: headers);
+      // 正文 JS 混淆渲染的站（春色小说 #chapterContent）http 原文
+      // 抽不到像样正文：离屏 WebView 渲染后再抽。
+      bool usable(String page) =>
+          page.isNotEmpty &&
+          (wantKind == PlayUrlKind.pics
+              ? extractComicImageUrlsFromHtml(page, pageUrl).isNotEmpty
+              : looksLikeNovelText(extractNovelTextFromHtml(page)));
+      if (!usable(html)) {
+        try {
+          final rendered = await WebViewPageFetcher.fetch(pageUrl);
+          if (usable(rendered)) html = rendered;
+        } catch (_) {
+          // 网页引擎不可用保持 http 结果。
+        }
+      }
+      if (html.isEmpty) return null;
+      if (wantKind == PlayUrlKind.novel) {
+        final text = extractNovelTextFromHtml(html);
+        if (!looksLikeNovelText(text)) return null;
+        return (
+          kind: PlayUrlKind.novel,
+          source: DramaPlaySource(
+            url:
+                'novel://${jsonEncode({'title': chapter.title, 'content': text})}',
+            headers: headers,
+          ),
+        );
+      }
+      final images = extractComicImageUrlsFromHtml(html, pageUrl);
+      if (images.isEmpty) return null;
+      return (
+        kind: PlayUrlKind.pics,
+        source: DramaPlaySource(
+          url: 'pics://${images.join('&&')}',
+          headers: headers,
+        ),
+      );
+    }
+
+    DramaPlaySource source;
+    try {
+      source = await resolveSource(chapter);
+    } catch (_) {
+      final playId = chapter.itemId.contains('\u0001')
+          ? chapter.itemId.split('\u0001').sublist(1).join('\u0001')
+          : chapter.itemId;
+      final rescued = await fromPage(playId, const {});
+      if (rescued != null) return rescued;
+      rethrow;
+    }
+    if ((wantKind == PlayUrlKind.novel || wantKind == PlayUrlKind.pics) &&
+        source.url.startsWith('http') &&
+        !looksLikeVideoStreamUrl(source.url)) {
+      final rescued = await fromPage(source.url, source.headers);
+      if (rescued != null) return rescued;
+    }
     final adapted = adaptPlayKindForEntry(
       source.url,
       registeredType: registeredType,
