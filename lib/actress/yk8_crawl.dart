@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as path;
 
+import 'actress_models.dart';
 import 'whos_crawl_settings.dart';
 import 'whos_library_builder.dart';
 
@@ -836,10 +837,37 @@ class Yk8LibraryMerger {
         null,
         workKeys,
       );
-      final existingActresses = await existingByKeys('actresses', 'name', null, [
-        for (final a in actresses) a.name,
-        for (final w in worksByKey.values) ...w.actressNames,
-      ]);
+      // 女优简繁/异体归一对键（2026-12-20 用户令：简体繁体不
+      // 一样不许又新建一行）：现行名册全量拉 cate/name/avatar
+      // （三万多行小表），按归一键建图，8k 中文名/日文名都认
+      // 同一键命中已有行（如波多野结衣/波多野 結衣→波多野結衣）。
+      final existingCateByKey = <String, String>{};
+      final existingAvatarByCate = <String, String>{};
+      for (final row in await executor.query(
+        'SELECT cate_id, name, avatar FROM actresses',
+      )) {
+        final cate = '${row['cate_id']}';
+        final avatar = '${row['avatar'] ?? ''}';
+        existingAvatarByCate[cate] = avatar;
+        for (final n in ['${row['name'] ?? ''}', cate]) {
+          final k = actressNameKey(n);
+          if (k.isEmpty) continue;
+          final prev = existingCateByKey[k];
+          if (prev == null ||
+              (!isLoadableAvatarUrl(existingAvatarByCate[prev] ?? '') &&
+                  isLoadableAvatarUrl(avatar))) {
+            existingCateByKey[k] = cate;
+          }
+        }
+      }
+      String? resolveCate(String name, [String jpName = '']) {
+        for (final n in [name, jpName]) {
+          final k = actressNameKey(n);
+          final hit = existingCateByKey[k];
+          if (hit != null) return hit;
+        }
+        return null;
+      }
       final existingPlay = await existingByKeys(
         'video_play_urls',
         'vod_id',
@@ -876,13 +904,26 @@ class Yk8LibraryMerger {
         ...actressByName.keys,
         for (final w in worksByKey.values) ...w.actressNames,
       };
+      final cateByIncomingName = <String, String>{};
       for (final name in allActressNames) {
         if (name.isEmpty) continue;
         final a = actressByName[name];
+        // 归一命中已有行就挂已有行（资料只补空），不新建简繁
+        // 重复行；没命中才以名字建行并登记归一键供本轮后续认。
+        final resolved = resolveCate(name, a?.jpName ?? '');
+        final cate = resolved ?? name;
+        cateByIncomingName[name] = cate;
+        if (resolved == null) {
+          for (final n in [name, a?.jpName ?? '']) {
+            final k = actressNameKey(n);
+            if (k.isNotEmpty) existingCateByKey[k] = cate;
+          }
+          actressesAdded++;
+        }
         batch.add(
           'INSERT INTO actresses (cate_id, name, avatar, created_at, sex, '
           'roster_id, claimed, debut_year, measurements, height, birth) '
-          'VALUES (${_q(name)}, ${_q(name)}, ${_q(a?.avatar ?? '')}, '
+          'VALUES (${_q(cate)}, ${_q(name)}, ${_q(a?.avatar ?? '')}, '
           '${_q(nowIso)}, ${_q('female')}, ${_q('')}, 0, '
           '${_q(a?.debutYear ?? '')}, ${_q(a?.measurements ?? '')}, '
           '${_q(a?.height ?? '')}, ${_q(a?.birth ?? '')}) '
@@ -905,7 +946,6 @@ class Yk8LibraryMerger {
             '${_q(a.jpName)}, ${_q(a.intro)}, ${_q(a.cup)}, ${a.workCount})',
           );
         }
-        if (!existingActresses.contains(name)) actressesAdded++;
         if (batch.length >= 4000) await flush();
       }
       await flush();
@@ -1003,12 +1043,14 @@ class Yk8LibraryMerger {
           );
         }
         for (final name in w.actressNames) {
-          if (name.isEmpty || existingLinks.contains('$key|$name')) continue;
-          existingLinks.add('$key|$name');
+          if (name.isEmpty) continue;
+          final cate = cateByIncomingName[name] ?? resolveCate(name) ?? name;
+          if (existingLinks.contains('$key|$cate')) continue;
+          existingLinks.add('$key|$cate');
           linksAdded++;
           batch.add(
             'INSERT OR IGNORE INTO video_actress (vod_id, cate_id) VALUES '
-            '(${_q(key)}, ${_q(name)})',
+            '(${_q(key)}, ${_q(cate)})',
           );
         }
         for (final studio in w.studioNames) {

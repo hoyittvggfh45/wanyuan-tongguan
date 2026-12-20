@@ -1225,7 +1225,7 @@ class _ActressListPageState extends State<ActressListPage> {
             )
             .timeout(_firstTimeout);
         _rawOffset = raw.length;
-        final persons = await _applySiteFilter(raw);
+        final persons = mergeActressPersonsByName(await _applySiteFilter(raw));
         if (!mounted || generation != _generation) return;
         setState(() {
           _persons = persons;
@@ -1271,7 +1271,7 @@ class _ActressListPageState extends State<ActressListPage> {
       final persons = await _applySiteFilter(raw);
       if (!mounted || generation != _generation) return;
       setState(() {
-        _persons = [..._persons, ...persons];
+        _persons = mergeActressPersonsByName([..._persons, ...persons]);
         _hasMore = raw.length >= _pageSize;
         _loadingMore = false;
       });

@@ -30,10 +30,55 @@ bool actressTextBlocked(String text) {
   return false;
 }
 
-/// 名字归一化键：去全部空白（含全角空格）、小写。去重只认这个键，
-/// 显示永远用原始名字。
-String actressNameKey(String name) =>
-    name.replaceAll(RegExp(r'[\s\u3000\u00A0]+'), '').toLowerCase();
+/// 简繁/异体字归一对表（2026-12-20 用户令：女优库就因为简体和
+/// 繁体不一样又新建一个要合并）：每两个字一对，前字归一成后字
+/// （繁体/日式异体→简体），覆盖现行女优库全部名字用字+常用异体。
+/// 库侧同口径见 yk8_merge name_norm.py，壳侧显示归一兜底同认此键。
+const _actressNameS2tPairs =
+    '『‘』’ヮワヰイヱエヵカヶケ並并乗乘乾干亀龟亜亚亞亚仮假伝传併并來来係系倉仓倖幸倫伦倹俭備备働动僕仆優优兎兔児儿兒儿內内'
+    '円圆凜凛処处別别則则剛刚剤剂剰剩効效勅敕動动務务勝胜勢势勲勋単单厳严収收吳吴呂吕員员啓启噴喷嚮向団团図图國国園园圓圆圧压'
+    '報报場场塚冢塩盐壇坛壌壤売卖壺壶壽寿夢梦奧奥姉姊姫姬婦妇嬌娇嬢娘実实宮宫實实寧宁寶宝対对専专尋寻岡冈峯峰島岛嵐岚嶺岭巣巢'
+    '師师帰归幹干幾几庁厅広广廃废廣广強强彌弥後后従从徠徕徳德徴征徹彻応应恵惠悩恼悶闷愛爱態态慶庆憂忧憐怜憲宪憶忆懐怀戀恋戦战'
+    '戶户抜拔拠据挙举挿插捜搜掛挂揚扬搾榨摂摄撃击撫抚斉齐斎齐於于昇升時时暁晓曉晓曖暧書书東东査查栄荣栞刊栢柏桜樱條条棗枣棲栖'
+    '検检楓枫業业極极楽乐榮荣樂乐樞枢権权樫㭴樹树樺桦橋桥機机橫横檜桧檸柠櫻樱歓欢歩步歯齿歲岁殺杀毬球気气氷冰決决沖冲沢泽洩泄'
+    '浄净浜滨涼凉淵渊淺浅済济渋涩湊凑湧涌湯汤準准溝沟溫温漢汉漣涟潔洁潤润澀涩澁涩澤泽濃浓濱滨瀧泷瀨濑灘滩為为烏乌無无燈灯爛烂'
+    '獣兽獲获現现瑤瑶瑪玛環环產产産产甯宁畫画異异畳叠當当療疗癒愈発发皐皋盤盘眞真砕碎確确磯矶禮礼稟禀種种穂穗積积窓窗窪洼竜龙'
+    '競竞筧笕節节範范築筑篠筿篤笃籐藤籠笼籬篱粋粹粛肃粧妆糸丝紀纪紅红紋纹納纳純纯紕纰紗纱紘纮紙纸級级紡纺紬䌷細细紺绀絃弦組组'
+    '絆绊結结絢绚絲丝絶绝絹绢継继続续綠绿維维綺绮綾绫綿绵緋绯緑绿緒绪線线緩缓縄绳縦纵繊纤織织繪绘繭茧羅罗聖圣聴听職职脅胁脇胁'
+    '臓脏臨临與与舎舍舘馆舩船艦舰芸艺菫堇華华萬万葉叶葦苇蒔莳蒼苍蓮莲蕎荞蕪芜薊蓟薫薰藍蓝藺蔺蘭兰蛍萤螢萤術术衛卫裏里裡里製制'
+    '複复覇霸見见規规視视覚觉親亲観观記记訪访設设証证詠咏詩诗話话詳详認认誕诞誘诱語语誠诚読读誾訚調调諏诹諒谅諭谕諸诸謎谜講讲'
+    '謝谢謹谨護护貝贝貞贞財财貢贡貨货販贩貫贯責责貴贵費费賀贺資资賓宾賢贤質质賴赖跡迹車车軍军軒轩転转輔辅輝辉輩辈輪轮輸输轟轰'
+    '辺边逓递連连週周進进遅迟遊游運运過过達达違违遙遥遠远選选遼辽邊边酔醉醬酱釈释針针鈍钝鈴铃鉄铁鉱矿銀银銭钱鋳铸錠锭錦锦錯错'
+    '録录鍄𨱉鍋锅鎌镰鎬镐鎮镇鏑镝鏡镜鐘钟長长門门開开閑闲間间関关闘斗關关陣阵陳陈陸陆陽阳階阶際际雑杂雙双雛雏離离雲云電电霧雾'
+    '靜静韓韩響响頂顶順顺須须領领頭头頼赖額额顔颜顕显願愿類类風风颯飒飛飞飯饭飲饮飴饴飼饲餅饼養养餡馅館馆饗飨馬马馳驰馴驯駅驿'
+    '駆驱駐驻駒驹駿骏騎骑験验髄髓髏髅髪发魚鱼鮎鲇鮫鲛鳥鸟鳩鸠鳳凤鳴鸣鴨鸭鵜鹈鵝鹅鶏鸡鶴鹤鷲鹫鷹鹰鷺鹭麗丽麥麦齊齐齋斋龍龙';
+
+final Map<int, int> _actressNameS2t = () {
+  final map = <int, int>{};
+  final runes = _actressNameS2tPairs.runes.toList();
+  for (var i = 0; i + 1 < runes.length; i += 2) {
+    map[runes[i]] = runes[i + 1];
+  }
+  return map;
+}();
+
+/// 名字归一化键：去括号别名段、去空白与分隔符、全角转半角、小写、
+/// 简繁/异体归一、平假名转片假名。去重只认这个键，显示永远用原始
+/// 名字。波多野结衣/波多野結衣/波多野 結衣同键。
+String actressNameKey(String name) {
+  final stripped = name.replaceAll(RegExp(r'[（(].*?[)）]'), '');
+  final buf = StringBuffer();
+  for (final rune in stripped.runes) {
+    var r = rune;
+    if (r >= 0xFF01 && r <= 0xFF5E) r -= 0xFEE0; // 全角→半角
+    if (r >= 0x3041 && r <= 0x3096) r += 0x60; // 平假名→片假名
+    r = _actressNameS2t[r] ?? r;
+    final ch = String.fromCharCode(r);
+    if (' \u3000\u00A0·・-_~〜.。\'’'.contains(ch)) continue;
+    buf.write(ch);
+  }
+  return buf.toString().toLowerCase();
+}
 
 /// 名字切别名：潮流名册的 n 字段含逗号分隔的别名；`、` 与中文逗号
 /// 同样切分。返回去重后的非空原形（不做归一化，归一化在比对时做）。
@@ -827,6 +872,76 @@ class ActressPerson {
     about: about ?? this.about,
     whosRank: whosRank ?? this.whosRank,
   );
+}
+
+/// 名单显示归一合并（2026-12-20 用户令简繁重复要合并）：库里若还有
+/// 简体/繁体/异体同名两行（如波多野结衣无头像、波多野結衣有头像），
+/// 名单只出一张卡——有可加载头像者作显示名、作品数相加（约数口径）、
+/// 别名并集、来源身份各自保留。库侧合并后此兜底自然无事可做。
+List<ActressPerson> mergeActressPersonsByName(List<ActressPerson> persons) {
+  final order = <String>[];
+  final byKey = <String, ActressPerson>{};
+  for (final person in persons) {
+    final key = actressNameKey(person.displayName);
+    if (key.isEmpty) {
+      order.add('');
+      byKey['\u0000${order.length}'] = person;
+      continue;
+    }
+    final existing = byKey[key];
+    if (existing == null) {
+      byKey[key] = person;
+      order.add(key);
+      continue;
+    }
+    final winner = isLoadableAvatarUrl(existing.avatarUrl) ||
+            !isLoadableAvatarUrl(person.avatarUrl)
+        ? existing
+        : person;
+    final loser = identical(winner, existing) ? person : existing;
+    final aliases = <String>[];
+    final aliasSeen = <String>{winner.displayName};
+    for (final candidate in [
+      loser.displayName,
+      ...winner.aliases,
+      ...loser.aliases,
+    ]) {
+      if (candidate.isNotEmpty && aliasSeen.add(candidate)) {
+        aliases.add(candidate);
+      }
+    }
+    int? bestRank(int? a, int? b) =>
+        a == null ? b : (b == null || a <= b ? a : b);
+    byKey[key] = winner.copyWith(
+      aliases: aliases,
+      sex: winner.sex.isNotEmpty ? winner.sex : loser.sex,
+      avatarUrl: preferLoadableAvatar(winner.avatarUrl, loser.avatarUrl),
+      tags: {...winner.tags, ...loser.tags}.toList(),
+      worksCount: existing.worksCount + person.worksCount,
+      rosterWorks: existing.rosterWorks > person.rosterWorks
+          ? existing.rosterWorks
+          : person.rosterWorks,
+      fromChaoliu: existing.fromChaoliu || person.fromChaoliu,
+      fromWhos: existing.fromWhos || person.fromWhos,
+      fromMissav: existing.fromMissav || person.fromMissav,
+      chaoliuId: winner.chaoliuId.isNotEmpty ? winner.chaoliuId : loser.chaoliuId,
+      whosSlug: winner.whosSlug.isNotEmpty ? winner.whosSlug : loser.whosSlug,
+      missavPath:
+          winner.missavPath.isNotEmpty ? winner.missavPath : loser.missavPath,
+      missavRank: bestRank(existing.missavRank, person.missavRank),
+      recommended: existing.recommended || person.recommended,
+      rating: winner.rating ?? loser.rating,
+      exactWorks: existing.exactWorks > person.exactWorks
+          ? existing.exactWorks
+          : person.exactWorks,
+      about: {...loser.about, ...winner.about},
+      whosRank: bestRank(existing.whosRank, person.whosRank),
+    );
+  }
+  return [
+    for (var i = 0; i < order.length; i++)
+      byKey[order[i].isEmpty ? '\u0000${i + 1}' : order[i]]!,
+  ];
 }
 
 /// 三家名册人物合并规则（写死，测试钉死）：

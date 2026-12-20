@@ -180,9 +180,9 @@ Future<void> mirrorActressJsonEntriesToDb(
   }
 }
 
-/// 名字归一化（仅兜底匹配用）：去空白、全小写。
-String normalizeActressJsonName(String name) =>
-    name.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+/// 名字归一化（仅兜底匹配用）：与名单去重同键（简繁/异体归一，
+/// 2026-12-20 用户令），见 [actressNameKey]。
+String normalizeActressJsonName(String name) => actressNameKey(name);
 
 /// JSON 里的一条视频：一个站的一条，不跨站合并。
 class ActressJsonEntry {
