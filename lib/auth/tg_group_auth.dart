@@ -303,9 +303,10 @@ class TgGroupAuth {
       checkinGate.value = false;
       final streak = (ck['streak'] as num?)?.toInt() ?? 0;
       final points = (ck['points'] as num?)?.toInt() ?? 0;
-      checkinStatusText.value =
-          '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
-          '${points > 0 ? ' · 积分 $points' : ''}';
+      checkinStatusText.value = ck['exempt'] == true
+          ? '作者免签到'
+          : '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
+              '${points > 0 ? ' · 积分 $points' : ''}';
     } else if (prefs.getString(_kCheckinSignedDay) == checkinToday()) {
       // 本机今天已确认签过（服务端数据抖动/换路读不到记录）：
       // 不重复盖页锁人，明天再按服务端判定。

@@ -1071,6 +1071,25 @@ test('签到保活：连签计数/积分等级/榜单，重复签到不重写不
   assert.equal(panel.board[0].name, '小明');
 });
 
+test('作者免签到：面板显已签exempt、签到不写记录不发群卡', async () => {
+  const { env } = await makeEnv();
+  const sent = [];
+  const now = 1_700_000_000;
+  const deps = { fetch: makeFetch({ sent }), now: () => now };
+  const initData = await makeInitData('test-bot-token',
+    { id: 8670231448, first_name: '作者' }, now);
+  const panel = await (await handleRequest(
+    req('/api/panel', { initData }), env, deps)).json();
+  assert.equal(panel.checkin.signed_today, true);
+  assert.equal(panel.checkin.exempt, true);
+  const res = await (await handleRequest(
+    req('/api/checkin', { initData }), env, deps)).json();
+  assert.equal(res.checkin.exempt, true);
+  assert.equal(env.TG_AUTH.map.has('checkin:8670231448'), false);
+  assert.equal(sent.filter((m) =>
+    m.payload.text?.includes('今日签到')).length, 0);
+});
+
 test('签到保活 ID：未绑定注册 ID 续满 24 小时，过期不复活，退群不签', async () => {
   const { env } = await makeEnv();
   const sent = [];

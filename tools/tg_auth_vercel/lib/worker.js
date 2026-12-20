@@ -1500,14 +1500,23 @@ async function checkinRecord(env, tgId) {
   try { return JSON.parse(raw); } catch (_) { return null; }
 }
 
+// 作者免签到（2026-12-20 用户令「我是作者要免签到」）：作者本人
+// 绑定壳不盖签到门、不写签到记录、不发群战绩卡；他人签到保活
+// 口径不变，退群失效不变（免签到不绕群成员校验）。
+function checkinExempt(tgId) {
+  return String(tgId) === FEEDBACK_ADMIN_ID;
+}
+
 async function checkinStatus(env, tgId, now) {
   const today = checkinDay(now());
   const rec = await checkinRecord(env, tgId);
-  const signedToday = rec?.day === today;
+  const exempt = checkinExempt(tgId);
+  const signedToday = exempt || rec?.day === today;
   const streakAlive = rec && checkinStreakAliveDay(rec.day, today);
   return {
     day: today,
     signed_today: signedToday,
+    exempt,
     streak: streakAlive ? (rec.streak ?? 0) : 0,
     points: rec?.points ?? 0,
     total_days: rec?.total_days ?? 0,
@@ -1813,6 +1822,16 @@ async function doCheckin(env, fetchImpl, now, user,
   delay = delay ?? env.BG_DELAY ?? null;
   const tgId = user.id;
   const today = checkinDay(now());
+  if (checkinExempt(tgId)) {
+    const prev = await checkinRecord(env, tgId);
+    return {
+      ok: true, already: true, exempt: true, day: today,
+      streak: prev?.streak ?? 0, gained: 0,
+      points: prev?.points ?? 0, total_days: prev?.total_days ?? 0,
+      level: checkinLevel(prev?.points ?? 0),
+      achievement: '作者免签到', rank: null, keepalive: 'exempt',
+    };
+  }
   let perKv = checkinCache.get(env.TG_AUTH);
   const cached = perKv?.get(String(tgId));
   if (cached && cached.day === today) return { ...cached, already: true };

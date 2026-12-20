@@ -217,6 +217,7 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
       builder: (context, status, _) {
         final signed =
             status?.contains('已签到') == true ||
+            status?.contains('免签到') == true ||
             status?.contains('今日已签到') == true;
         return Card(
           key: const ValueKey('mine-checkin-tile'),
