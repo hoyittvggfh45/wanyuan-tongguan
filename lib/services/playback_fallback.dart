@@ -301,3 +301,16 @@ int? alternateLineEpisodeIndex(
   }
   return null;
 }
+
+/// 直播多线路失效自动切换（2026-12-20 用户令全部区域线路
+/// 失效自动切换）：当前线路判死后挑下一条没试过的线路，
+/// 全试完回 null 交报错卡。手动切频道/切线路时调用方清
+/// [triedRoutes] 重新计。
+int? nextUntriedRoute(int currentRoute, int routeCount, Set<int> triedRoutes) {
+  if (routeCount <= 1) return null;
+  for (var step = 1; step < routeCount; step++) {
+    final candidate = (currentRoute + step) % routeCount;
+    if (!triedRoutes.contains(candidate)) return candidate;
+  }
+  return null;
+}

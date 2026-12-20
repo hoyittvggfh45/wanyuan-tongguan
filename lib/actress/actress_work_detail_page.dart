@@ -450,6 +450,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 前网盘线不显示，读到后登录了的才出现。
   Set<String> _loggedInProviders = const {};
   String? _playingUrl;
+  Duration _lastInlinePosition = Duration.zero;
 
   /// 当前起播线路的原始目标（代理加工前的 url + 请求头）：
   /// 线路缓存落存时按它记账，见 _handlePlaybackStarted。
@@ -2513,15 +2514,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
   }
 
-  Future<void> _startPlayback(_Line line, ActressPlayTarget target) async {
+  /// 起播地址加工（内嵌与全屏换线同口径）：原线路
+  /// Referer/Cookie/UA 头经本地代理带上，点播能播的链演员
+  /// 库同口径播，不裸链直连触发机器人拦截（2026-12-20 用户
+  /// 令）。去广告清洗、surrit 盾 CDN 中继同在此收口。
+  Future<String> _prepPlayUrl(String rawUrl, Map<String, String> headers) {
     final prep =
         widget.playUrlPrep ??
         (String url, Map<String, String> headers) async {
-          // 去广告收口（2026-12-17 用户报每个视频都有广告字幕）：
-          // 本地库 m3u8 贴片广告段此前直链原样播、从没过清洗；
-          // m3u8 先包 /fixad（请求头随包带），非 m3u8 带头走代理。
-          // surrit 盾 CDN：不包 fixad（清洗清单分片裸链必 403），
-          // 强制本机中继带头转发+过盾通道。
           if (isMissavShieldCdnUrl(url)) {
             return LocalMediaProxy.instance.register(
               targetUrl: url,
@@ -2536,24 +2536,36 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             headers: headers,
           );
         };
-    final url = await prep(target.url, target.headers);
+    return prep(rawUrl, headers);
+  }
+
+  Future<void> _startPlayback(
+    _Line line,
+    ActressPlayTarget target, {
+    bool autoLineSwitch = false,
+    Duration? resumeOverride,
+  }) async {
+    final url = await _prepPlayUrl(target.url, target.headers);
     if (!mounted) return;
     // 记忆播放：起播前读本作品的历史条目，按统一判定算续播
     // 位置（看完/开头几秒不续）。此前这里恒清零，内嵌面永远
     // 从头播——全屏存下的进度也接不上。
-    Duration? resume;
-    try {
-      final saved = await PlayerHistory(
-        LibraryStore.instance,
-      ).load(_historyBookId);
-      resume = PlaybackResume.resumePositionFromEntry(saved);
-    } catch (_) {
-      // 历史读不到不挡起播：从头播。
+    Duration? resume = resumeOverride;
+    if (resume == null) {
+      try {
+        final saved = await PlayerHistory(
+          LibraryStore.instance,
+        ).load(_historyBookId);
+        resume = PlaybackResume.resumePositionFromEntry(saved);
+      } catch (_) {
+        // 历史读不到不挡起播：从头播。
+      }
     }
     if (!mounted) return;
-    _autoTried
-      ..clear()
-      ..add(line.id);
+    // 自动换线不清空已试账：清了会切回刚判死的线来回弹
+    // （2026-12-20 线路失效自动切换定根）。手动起播才重计。
+    if (!autoLineSwitch) _autoTried.clear();
+    _autoTried.add(line.id);
     _playingTarget = target;
     setState(() {
       _playingLineId = line.id;
@@ -2736,7 +2748,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             continue;
           }
           candidate.verified = true;
-          await _startPlayback(candidate, target);
+          await _startPlayback(
+            candidate,
+            target,
+            autoLineSwitch: true,
+            resumeOverride: _lastInlinePosition > Duration.zero
+                ? _lastInlinePosition
+                : null,
+          );
           return;
         } catch (_) {
           // 这条切不成，试下一条（预约 → 池序）。
@@ -2823,6 +2842,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (url == null) return;
     final bookId = _historyBookId;
     final title = _title.isEmpty ? _code : _title;
+    // 全屏带全部线路作备选集（2026-12-20 线路失效自动切
+    // 换）：当前线失效播放页自动切下一条续播，不再只有一
+    // 条线报错收场。集 id 带线路 flag 供换线判定对位。
+    final lineRows = [
+      for (final line in [..._lines, ..._lateLines])
+        if (line.target != null || line.resolver != null) line,
+    ];
+    final startAt = lineRows.indexWhere((line) => line.id == lineId);
     setState(() => _playingUrl = null);
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -2831,17 +2858,45 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           kind: 'video',
           title: title,
           cover: _poster,
-          eps: [
-            Chapter(itemId: lineId ?? bookId, title: title, volumeName: ''),
-          ],
-          startIndex: 0,
+          eps: lineRows.isEmpty
+              ? [
+                  Chapter(
+                    itemId: lineId ?? bookId,
+                    title: title,
+                    volumeName: '',
+                  ),
+                ]
+              : [
+                  for (final line in lineRows)
+                    Chapter(
+                      itemId: '${line.label}\u0001${line.id}',
+                      title: line.label,
+                      volumeName: '',
+                    ),
+                ],
+          startIndex: startAt < 0 ? 0 : startAt,
           startPosition: position,
           openFullScreen: true,
           // 借来的全屏页：退出全屏直接退页，回到本页恢复内嵌
           // 舞台续播（下方 push 返回后的恢复逻辑接住）。
           popOnFullscreenExit: true,
           shortSeries: false,
-          contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
+          contentLoader: (chapter) async {
+            final id = chapter.itemId.split('\u0001').last;
+            if (id == lineId) return {'video_url': url, 'key_hex': ''};
+            final line = lineRows.where((row) => row.id == id).firstOrNull;
+            final target = await line?.resolve();
+            if (target == null) throw StateError('这条线路取不到播放地址');
+            // 换线带原线路头经本地代理（同内嵌口径），不裸链
+            // 直连触发机器人拦截。
+            final prepared = await _prepPlayUrl(target.url, target.headers);
+            return {
+              'video_url': prepared,
+              'key_hex': '',
+              if (target.headers.isNotEmpty) 'headers': target.headers,
+              'original_url': target.url,
+            };
+          },
           playerFactory: widget.playerFactory,
         ),
       ),
@@ -3113,7 +3168,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                 onPlaybackStarted: _handlePlaybackStarted,
                 onFullscreen: (position) =>
                     unawaited(_openFullscreenPlayer(position)),
-                onProgressReport: _saveInlineProgress,
+                onProgressReport: (position, duration) {
+                  _lastInlinePosition = position;
+                  _saveInlineProgress(position, duration);
+                },
                 onBack: () => Navigator.of(context).maybePop(),
                 onTheaterChanged: (theater) {
                   if (mounted && theater != _theater) {
@@ -3682,9 +3740,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   children: [
                     for (final person in _cast)
                       InkWell(
-                        key: ValueKey(
-                          'work-detail-header-cast-${person.name}',
-                        ),
+                        key: ValueKey('work-detail-header-cast-${person.name}'),
                         onTap: () =>
                             setState(() => _inlineActressName = person.name),
                         borderRadius: BorderRadius.circular(99),

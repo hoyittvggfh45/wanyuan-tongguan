@@ -15,6 +15,7 @@ import '../services/midnight_gate.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
+import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
@@ -173,6 +174,7 @@ class _LivePageState extends State<LivePage> {
   /// 内嵌播放当前线路（频道 urls 的下标）：三列网格的线路列
   /// 点按切换；切频道时回 0。进全屏时经 startRoute 传给全屏页。
   int _route = 0;
+  final Set<int> _triedRoutes = <int>{};
 
   /// 触控层（点播同款）：点画面显隐、3 秒无操作自动隐藏；
   /// 暂停时常显（中央播放钮不能藏，用户 2026-12-15 令直播
@@ -1225,6 +1227,10 @@ class _LivePageState extends State<LivePage> {
     _bufferWatchdog?.cancel();
     _bufferWatchdog = Timer(_bufferStallLimit, () {
       if (!_isCurrentPlayer(generation, player)) return;
+      if ((_channel == null || liveDrmForChannel(_channel!) == null) &&
+          _tryNextRoute()) {
+        return;
+      }
       if (mounted) {
         setState(() {
           // DRM 频道本就不起播、不会走到这里；万一判定口径变化
@@ -1254,7 +1260,26 @@ class _LivePageState extends State<LivePage> {
   /// 内嵌起播：[route] 指定线路（缺省时同频道沿用当前线路、
   /// 换频道回线路 0）；[overrideUrl] 是回看起播用的现成地址，
   /// 给了就直接播它、不再按线路取址。
-  Future<void> _loadInline(int index, {int? route, String? overrideUrl}) async {
+  /// 线路失效自动切换（2026-12-20 用户令全部区域）：当前线
+  /// 判死切下一条没试过的线路，全试完回 false 交报错卡。
+  /// 回看 overrideUrl 起播不走线路表，不自动切。
+  bool _tryNextRoute() {
+    final channel = _channel;
+    if (!mounted || channel == null) return false;
+    _triedRoutes.add(_route);
+    final next = nextUntriedRoute(_route, channel.urls.length, _triedRoutes);
+    if (next == null) return false;
+    unawaited(_loadInline(_index, route: next, autoRouteSwitch: true));
+    return true;
+  }
+
+  Future<void> _loadInline(
+    int index, {
+    int? route,
+    String? overrideUrl,
+    bool autoRouteSwitch = false,
+  }) async {
+    if (!autoRouteSwitch) _triedRoutes.clear();
     if (_channels.isEmpty) return;
     _sleepTimer.clearSleepPaused();
     final generation = ++_playerGeneration;
@@ -1332,6 +1357,7 @@ class _LivePageState extends State<LivePage> {
     } catch (error) {
       if (!_isCurrentPlayer(generation, player)) return;
       _disarmBufferWatchdog();
+      if (overrideUrl == null && _tryNextRoute()) return;
       if (mounted) {
         setState(() {
           _playerError = error.toString();
@@ -1388,6 +1414,7 @@ class _LivePageState extends State<LivePage> {
       player.errorStream.listen((error) {
         if (_isCurrentPlayer(generation, player) && mounted) {
           _disarmBufferWatchdog();
+          if (_tryNextRoute()) return;
           setState(() {
             _playerError = error.toString();
             _initVideo = false;

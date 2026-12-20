@@ -215,6 +215,12 @@ void main() {
         2,
       );
     });
+    test('直播线路失效切下一条没试过的，全试完回 null', () {
+      expect(nextUntriedRoute(0, 3, {0}), 1);
+      expect(nextUntriedRoute(1, 3, {0, 1}), 2);
+      expect(nextUntriedRoute(2, 3, {0, 1, 2}), null);
+      expect(nextUntriedRoute(0, 1, {0}), null);
+    });
     test('无 flag 多集逐个试不来回弹', () {
       const plain = ['a.m3u8', 'b.m3u8', 'c.m3u8'];
       expect(alternateLineEpisodeIndex(plain, 0, {''}, triedIndexes: {0}), 1);
