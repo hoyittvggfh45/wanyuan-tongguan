@@ -129,7 +129,7 @@ extension SourceEntryContentType on SourceEntry {
 
 /// 书源分流判据版本：判据扩充时递增，存量导入书源靠它在启动
 /// 时按新判据复检一次（与 py 的 pyTypeDetectVersion 同口径）。
-const int legadoTypeDetectVersion = 1;
+const int legadoTypeDetectVersion = 2;
 
 /// 书源仓库/手动导入的 Legado 源自动匹配页签（用户 2026-12-20
 /// 令「漫画是漫画 听书是听书 小说是小说 视频是视频同时要
@@ -137,9 +137,15 @@ const int legadoTypeDetectVersion = 1;
 /// 4 视频）；字段缺失或为 0 时仓库源常把类型留空，靠站名+
 /// 分组+正文规则强信号补判——听书/有声→听书，漫画→漫画，
 /// 站名带小说→小说，视频/影视/电影/电视剧/短剧→视频，
-/// 规则里 .m3u8/.mp4→视频、.mp3/.m4a→听书；都判不出才
-/// 按阅读默认文本落小说。手动改类型打戳不被复检覆盖。
-ContentType contentTypeForLegadoSource(LegadoSource source) {
+/// 规则里 .m3u8/.mp4→视频、.mp3/.m4a→听书；都判不出才落
+/// [fallback]（导入所在区，2026-12-20 用户令「影视区导入
+/// 小说py没有自动分流」合并口径：类型明确按实际类型分流，
+/// 判不出才在哪个区导入就进哪个区），无 fallback 按阅读
+/// 默认文本落小说。手动改类型打戳不被复检覆盖。
+ContentType contentTypeForLegadoSource(
+  LegadoSource source, {
+  ContentType? fallback,
+}) {
   switch (source.sourceType) {
     case 4:
       return ContentType.video;
@@ -171,18 +177,19 @@ ContentType contentTypeForLegadoSource(LegadoSource source) {
   if (rules.contains('.mp3') || rules.contains('.m4a')) {
     return ContentType.audio;
   }
-  return ContentType.novel;
+  return fallback ?? ContentType.novel;
 }
 
 /// py 内容自动分类的判据版本：判据扩充时递增，存量 mixed py
 /// 靠它在启动时按新判据复检一次（旧口径 typeDetected=true 就
 /// 永不复检，判据修了也救不回已导入的 py 书源）。
-const int pyTypeDetectVersion = 2;
+const int pyTypeDetectVersion = 3;
 
-/// py 蜘蛛内容自动分类：只看源码里的取流标记，显式选型优先。
-/// 调用方只在 contentType == mixed（未指定）时用它：
-/// novel:// → 小说；pics:// → 漫画；纯音频标记 → 听书；
-/// 带视频标记、小说漫画双标记混用、无标记 → null（保持 mixed）。
+/// py 蜘蛛内容自动分类：只看源码里的类型信号，明确类型
+/// 优先于导入所在区（resolveImportContentType 合并落位）：
+/// 分类前缀单型 / novel:// → 小说；pics:// → 漫画；纯音频
+/// 标记 → 听书；纯视频取流字面量 → 视频；混合源与无标记
+/// → null（判不出，交导入区落位）。
 /// 2026-12-20 py 书源核查扩充（用户问「阅读这边支持py书源吧」）：
 /// 一是 novel/pics 显式标记不再被源码里顺带出现的音频扩展名
 /// （朗读/TTS/注释里的 .mp3）顶掉——显式阅读标记比音频字面量
@@ -194,6 +201,21 @@ const int pyTypeDetectVersion = 2;
 /// 此时用站源管理的改类型手动纠正一次即可（显式选型不再被覆盖）。
 ContentType? detectPyContentType(String source) {
   final lower = source.toLowerCase();
+  // 分类前缀是站方自报的类型（截图小说 py 分类全是「小说·
+  // 校园言情」却落在影视区）：只出现一种前缀就是明确类型，
+  // 不被源码里顺带的视频字面量顶掉；多前缀是混合源，判不出
+  // 交导入区落位、分类条按前缀分流。
+  final prefixTypes = <ContentType>{
+    if (source.contains('小说·') || lower.contains('novel·')) ContentType.novel,
+    if (source.contains('漫画·') || lower.contains('comic·')) ContentType.comic,
+    if (source.contains('听书·') || lower.contains('audio·')) ContentType.audio,
+    if (source.contains('视频·') ||
+        source.contains('影视·') ||
+        lower.contains('video·'))
+      ContentType.video,
+  };
+  if (prefixTypes.length == 1) return prefixTypes.single;
+  if (prefixTypes.length > 1) return null;
   final hasNovel = source.contains('novel://');
   final hasPics = source.contains('pics://');
   final hasVideo =
@@ -213,35 +235,90 @@ ContentType? detectPyContentType(String source) {
       lower.contains('audio_url') ||
       lower.contains('audiourl') ||
       lower.contains('audio/mpeg');
-  if (hasNovel && !hasPics && !hasVideo) {
-    return ContentType.novel;
-  }
-  if (hasPics && !hasNovel && !hasVideo) {
-    return ContentType.comic;
-  }
-  if (hasVideo || (hasNovel && hasPics)) return null;
-  if (hasAudio) {
+  // 明确阅读标记优先于视频/音频字面量（小说 py 源码常带
+  // .m3u8 兜底字面量）；但同蜘蛛明说有视频线路（在线播放）
+  // 又有阅读标记的是混合源，判不出。
+  final hasVideoLine =
+      source.contains('在线播放') ||
+      source.contains('视频线路') ||
+      source.contains('影视线路');
+  if (hasNovel && hasPics) return null;
+  if (hasNovel && !hasVideoLine) return ContentType.novel;
+  if (hasPics && !hasVideoLine) return ContentType.comic;
+  if (hasNovel || hasPics) return null;
+  if (hasAudio && !hasVideo) {
     return ContentType.audio;
   }
   // 无显式取流标记的 py 书源：按站内分类/线路词认（顺序听书
-  // 先于小说，「有声小说」是听书不是小说）。
-  if (source.contains('听书') ||
-      source.contains('有声小说') ||
-      source.contains('有声书')) {
-    return ContentType.audio;
+  // 先于小说，「有声小说」是听书不是小说）。带视频字面量时
+  // 小说词不认（影视站「小说改编」），落到下面视频判据外
+  // 判不出，交导入区。
+  if (!hasVideo) {
+    if (source.contains('听书') ||
+        source.contains('有声小说') ||
+        source.contains('有声书')) {
+      return ContentType.audio;
+    }
+    if (source.contains('漫画') || source.contains('图集')) {
+      return ContentType.comic;
+    }
+    if (source.contains('小说') ||
+        source.contains('书城') ||
+        source.contains('书源') ||
+        RegExp(
+          r'''vod_play_from["']?\s*[:=][^\n]{0,40}(阅读|章节|正文)''',
+        ).hasMatch(source)) {
+      return ContentType.novel;
+    }
   }
-  if (source.contains('漫画') || source.contains('图集')) {
-    return ContentType.comic;
-  }
-  if (source.contains('小说') ||
+  // 明确视频：只有视频取流字面量、没有阅读词，是视频源，
+  // 在小说区导入也要分流进影视区（判据 v3，旧口径回 null
+  // 靠 mixed 落影视区，入口区强制后反而会被钉在小说区）。
+  final hasReadingWord =
+      source.contains('小说') ||
+      source.contains('漫画') ||
+      source.contains('听书') ||
       source.contains('书城') ||
-      source.contains('书源') ||
-      RegExp(
-        r'''vod_play_from["']?\s*[:=][^\n]{0,40}(阅读|章节|正文)''',
-      ).hasMatch(source)) {
-    return ContentType.novel;
+      source.contains('书源');
+  if (hasVideo && !hasReadingWord && !hasAudio) {
+    return ContentType.video;
   }
   return null;
+}
+
+/// 导入落位合并口径（2026-12-20 用户两令合并）：内容类型
+/// 明确（[detected] 非空）按实际类型自动分流，哪怕在别的
+/// 区导入；类型判不出才按导入所在区落位（在哪个区导入就
+/// 进哪个区）；无区入口判不出保持 mixed。
+ContentType resolveImportContentType({
+  required ContentType? detected,
+  ContentType? importZone,
+}) {
+  if (detected != null) return detected;
+  if (importZone != null && importZone != ContentType.mixed) {
+    return importZone;
+  }
+  return ContentType.mixed;
+}
+
+/// 已提取分类的单一类型前缀（存量复检用）：分类全是
+/// 「小说·」就是小说源，哪怕源码判据判不出。
+ContentType? singleCategoryPrefixType(Iterable<String> labels) {
+  final types = <ContentType>{};
+  for (final label in labels) {
+    if (label.startsWith('小说·') || label.startsWith('novel·')) {
+      types.add(ContentType.novel);
+    } else if (label.startsWith('漫画·') || label.startsWith('comic·')) {
+      types.add(ContentType.comic);
+    } else if (label.startsWith('听书·') || label.startsWith('audio·')) {
+      types.add(ContentType.audio);
+    } else if (label.startsWith('视频·') ||
+        label.startsWith('影视·') ||
+        label.startsWith('video·')) {
+      types.add(ContentType.video);
+    }
+  }
+  return types.length == 1 ? types.single : null;
 }
 
 /// 书源导入输入的判定：阅读（Legado）导入框同款——JSON 对象/数组
@@ -563,8 +640,9 @@ class PyImportBatchItem {
   final String source;
   final String? fileBaseName;
 
-  /// 导入入口所在区强制类型（在哪个区导入就进哪个区）；
-  /// null 走源码自动判据。
+  /// 导入入口所在区（判不出类型时的落位区：在哪个区导入
+  /// 就进哪个区）；源码类型明确时按实际类型自动分流、
+  /// 不受入口区钉住。null 无区入口，判不出保持 mixed。
   final ContentType? contentType;
 }
 
@@ -1006,21 +1084,37 @@ class SourceRegistry {
     await removeCustomBatch(ids);
   }
 
-  /// 存量 mixed py 站的自动分类：读已导入文件跑检测，
-  /// 命中小说/漫画/听书就改类型并持久化；未命中也打版本标记，
-  /// 避免每次启动重复读文件。判据版本递增后旧标记失效、复检
-  /// 一次（py 书源判据扩充后存量 mixed 书源靠这条进阅读区）。
-  /// 文件读不到时不动、不打标记，下次启动再试。
-  /// 整体 fail-soft，绝不打断 load。
+  /// 存量 py 站的自动分类复检：读已导入文件跑检测，明确
+  /// 类型与登记类型不一致就改类型并持久化；未命中也打版本
+  /// 标记，避免每次启动重复读文件。判据版本递增后旧标记
+  /// 失效、复检一次。2026-12-20 用户令「影视区导入小说py
+  /// 没有自动分流」：复检范围从 mixed 扩到全部导入 py——
+  /// 补丁9入口区无条件强制时误落影视区的小说 py（带
+  /// importZone 戳）靠这条启动自动归位。手动改过类型的
+  /// （typeManual 戳；旧手动行是版本2+无 typeDetected+无
+  /// importZone 的形态）与市场/站点库行不覆盖。文件读不到
+  /// 时不动、不打标记，下次启动再试。整体 fail-soft。
   Future<void> _autoClassifyMixedPy() async {
     try {
       var touched = false;
       var typeChanged = false;
       final next = <SourceEntry>[];
       for (final entry in _custom) {
+        final extra0 = entry.extra;
+        final oldManualShape =
+            extra0['typeDetectVersion'] == 2 &&
+            extra0['typeDetected'] != true &&
+            extra0['importZone'] == null &&
+            entry.contentType != ContentType.mixed;
         if (entry.kind != SourceKind.pyImport ||
-            entry.contentType != ContentType.mixed ||
-            entry.extra['typeDetectVersion'] == pyTypeDetectVersion) {
+            extra0['typeManual'] == true ||
+            extra0['pluginId'] != null ||
+            extra0['marketStationId'] != null ||
+            extra0['sqlManaged'] == true ||
+            extra0['siteZone'] == 'plugin' ||
+            extra0['siteZone'] == 'builtin' ||
+            oldManualShape ||
+            extra0['typeDetectVersion'] == pyTypeDetectVersion) {
           next.add(entry);
           continue;
         }
@@ -1035,11 +1129,20 @@ class SourceRegistry {
           next.add(entry);
           continue;
         }
-        final detected = detectPyContentType(text);
+        // 源码判据优先；判不出再看已提取分类的单一前缀
+        // （截图站分类全「小说·」但登记影视）。
+        final rawCategories = entry.extra['extractedCategories'];
+        final detected =
+            detectPyContentType(text) ??
+            singleCategoryPrefixType([
+              if (rawCategories is List)
+                for (final item in rawCategories)
+                  if (item is Map) '${item['name'] ?? ''}',
+            ]);
         final extra = Map<String, dynamic>.from(entry.extra)
           ..['typeDetected'] = true
           ..['typeDetectVersion'] = pyTypeDetectVersion;
-        if (detected != null) {
+        if (detected != null && detected != entry.contentType) {
           extra['contentType'] = detected.key;
           typeChanged = true;
         }
@@ -1075,6 +1178,7 @@ class SourceRegistry {
     for (final entry in _custom) {
       if (entry.kind != SourceKind.legadoImport ||
           entry.extra['sqlManaged'] == true ||
+          entry.extra['typeManual'] == true ||
           entry.extra['legadoTypeVersion'] == legadoTypeDetectVersion) {
         next.add(entry);
         continue;
@@ -1094,7 +1198,12 @@ class SourceRegistry {
         continue;
       }
       final extra = Map<String, dynamic>.from(entry.extra)
-        ..['contentType'] = contentTypeForLegadoSource(source).key
+        ..['contentType'] = contentTypeForLegadoSource(
+          source,
+          fallback: entry.contentType == ContentType.mixed
+              ? ContentType.novel
+              : entry.contentType,
+        ).key
         ..['legadoTypeVersion'] = legadoTypeDetectVersion
         ..['hasExplore'] =
             source.enabledExplore && source.exploreUrl.trim().isNotEmpty;
@@ -1952,6 +2061,10 @@ class SourceRegistry {
     String name,
     String source, {
     ContentType contentType = ContentType.mixed,
+
+    /// 导入入口所在区：源码类型明确按实际类型分流，判不出
+    /// 才落入口区（contentType 显式指定时以显式为准）。
+    ContentType? importZone,
     String siteKey = '',
     JsSpiderForm? form,
     String interfaceUrl = '',
@@ -2006,7 +2119,15 @@ class SourceRegistry {
       detail: detail,
       extra: {
         'path': file.path,
-        'contentType': contentType.key,
+        'contentType':
+            (contentType != ContentType.mixed
+                    ? contentType
+                    : resolveImportContentType(
+                        detected: detectPyContentType(text),
+                        importZone: importZone,
+                      ))
+                .key,
+        if (importZone != null) 'importZone': importZone.key,
         'jsForm': effectiveForm.name,
         'siteKey': siteKey,
         if (interfaceUrl.isNotEmpty) 'interfaceUrl': interfaceUrl,
@@ -2049,6 +2170,12 @@ class SourceRegistry {
     String name,
     String source, {
     ContentType contentType = ContentType.mixed,
+
+    /// 导入入口所在区：源码类型明确（小说 py 在影视区导入）
+    /// 按实际类型自动分流，判不出才落入口区。contentType
+    /// 显式指定（手动选型/市场分区/书源入口兜底）时以显式
+    /// 为准、不走分流。
+    ContentType? importZone,
     String? fileBaseName,
     bool oneClick = false,
     String? downloadPath,
@@ -2074,7 +2201,10 @@ class SourceRegistry {
     final file = File('${dir.path}/$fileName');
     await file.writeAsString(text);
     final effectiveType = contentType == ContentType.mixed
-        ? (detectPyContentType(text) ?? contentType)
+        ? resolveImportContentType(
+            detected: detectPyContentType(text),
+            importZone: importZone,
+          )
         : contentType;
     var detail = 'Python 蜘蛛 · 已导入';
     final validation = await PyBridge.validate(text);
@@ -2094,10 +2224,9 @@ class SourceRegistry {
         'path': file.path,
         'ext': '',
         'contentType': effectiveType.key,
-        if (contentType != ContentType.mixed) 'importZone': contentType.key,
+        if (importZone != null) 'importZone': importZone.key,
         if (contentType == ContentType.mixed) 'typeDetected': true,
-        if (contentType == ContentType.mixed)
-          'typeDetectVersion': pyTypeDetectVersion,
+        'typeDetectVersion': pyTypeDetectVersion,
         if (oneClick) 'oneClick': true,
         'downloadPath': ?downloadPath,
         'contentHash': sha256.convert(utf8.encode(text)).toString(),
@@ -2152,6 +2281,9 @@ class SourceRegistry {
     final pending = <int>[];
     final hashes = <int, String>{};
     final texts = <int, String>{};
+    // 每项落位类型：源码明确类型自动分流，判不出落入口区
+    // （item.contentType 是入口区，不是强制类型）。
+    final effectiveTypes = <int, ContentType>{};
     var done = 0;
     void reportProgress(String name) {
       done++;
@@ -2167,6 +2299,10 @@ class SourceRegistry {
         continue;
       }
       texts[i] = text;
+      effectiveTypes[i] = resolveImportContentType(
+        detected: detectPyContentType(text),
+        importZone: item.contentType,
+      );
       final hash = sha256.convert(utf8.encode(text)).toString();
       hashes[i] = hash;
       final existing = existingByName[item.name];
@@ -2183,9 +2319,7 @@ class SourceRegistry {
             } catch (_) {}
           }
         }
-        if (unchanged &&
-            (item.contentType == null ||
-                existing.contentType == item.contentType)) {
+        if (unchanged && existing.contentType == effectiveTypes[i]) {
           outcomes[i] = PyImportBatchOutcome(entry: existing, skipped: true);
           reportProgress(item.name);
           continue;
@@ -2299,17 +2433,12 @@ class SourceRegistry {
             ...?existing?.extra,
             'path': filePath,
             'ext': '',
-            'contentType':
-                (item.contentType ??
-                        detectPyContentType(text) ??
-                        ContentType.mixed)
-                    .key,
-            if (item.contentType == null) 'typeDetected': true,
-            if (item.contentType == null)
-              'typeDetectVersion': pyTypeDetectVersion,
+            'contentType': effectiveTypes[i]!.key,
+            'typeDetected': true,
+            'typeDetectVersion': pyTypeDetectVersion,
             if (item.contentType != null) 'importZone': item.contentType!.key,
             'contentHash': hashes[i],
-          },
+          }..remove('typeManual'),
         );
         if (existing != null) {
           replacedIds.add(existing.id);
@@ -2577,6 +2706,10 @@ class SourceRegistry {
     String name,
     String ruleJson, {
     ContentType contentType = ContentType.mixed,
+
+    /// 导入入口所在区：规则类型明确按实际类型分流，判不出
+    /// 才落入口区（contentType 显式指定时以显式为准）。
+    ContentType? importZone,
   }) async {
     await load();
     final text = ruleJson.trim();
@@ -2603,7 +2736,18 @@ class SourceRegistry {
       kind: SourceKind.xbpqImport,
       address: '$id.json',
       detail: 'XBPQ 规则 · 已导入',
-      extra: {'path': file.path, 'contentType': contentType.key},
+      extra: {
+        'path': file.path,
+        'contentType':
+            (contentType != ContentType.mixed
+                    ? contentType
+                    : resolveImportContentType(
+                        detected: detectPyContentType(text),
+                        importZone: importZone,
+                      ))
+                .key,
+        if (importZone != null) 'importZone': importZone.key,
+      },
     );
     _custom = [..._custom, entry];
     _registerCustomSites();
@@ -2658,6 +2802,10 @@ class SourceRegistry {
     String jsonText, {
     ContentType contentType = ContentType.mixed,
 
+    /// 导入入口所在区：书源类型明确按实际类型分流，判不出
+    /// 才落入口区（contentType 显式指定时以显式为准）。
+    ContentType? importZone,
+
     /// 批量导入（书源仓库第一页约 100 条）传 false：不逐条触发
     /// 分类提取，100 路齐发会拖死导入；分类打开该源时现场提取。
     bool extractCategories = true,
@@ -2682,7 +2830,10 @@ class SourceRegistry {
       final source = LegadoSource(raw);
       if (source.name.isEmpty || source.url.isEmpty) continue;
       final type = contentType == ContentType.mixed
-          ? contentTypeForLegadoSource(source)
+          ? contentTypeForLegadoSource(
+              source,
+              fallback: importZone == ContentType.mixed ? null : importZone,
+            )
           : contentType;
       final id = _nextImportId('${entries.length}');
       final file = File('${dir.path}/$id.json');
@@ -2697,6 +2848,7 @@ class SourceRegistry {
           extra: {
             'path': file.path,
             'contentType': type.key,
+            if (importZone != null) 'importZone': importZone.key,
             'legadoTypeVersion': legadoTypeDetectVersion,
             'hasExplore':
                 source.enabledExplore && source.exploreUrl.trim().isNotEmpty,
@@ -3400,6 +3552,7 @@ class SourceRegistry {
             extra: {
               ...entry.extra,
               'contentType': type.key,
+              'typeManual': true,
               'typeDetectVersion': pyTypeDetectVersion,
               'legadoTypeVersion': legadoTypeDetectVersion,
             }..remove('typeDetected'),

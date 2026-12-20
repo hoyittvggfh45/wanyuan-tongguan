@@ -66,8 +66,11 @@ void main() {
     expect(detectPyContentType(_audioFieldPy), ContentType.audio);
   });
 
-  test('py 自动分类：视频、混站、无标记都不改', () {
-    expect(detectPyContentType(_videoPy), isNull);
+  test('py 自动分类：明确视频判视频，混站、无标记判不出', () {
+    // 判据 v3（2026-12-20 影视区导入小说py没自动分流）：
+    // 纯视频取流字面量是明确视频，在小说区导入也要分流
+    // 进影视区，不能再回 null 靠入口区钉住。
+    expect(detectPyContentType(_videoPy), ContentType.video);
     expect(detectPyContentType(_mixedPy), isNull);
     expect(detectPyContentType('$_novelPy$_comicPy'), isNull);
     expect(detectPyContentType(''), isNull);
@@ -99,7 +102,45 @@ void main() {
   });
 
   test('py 自动分类：大写视频扩展名同样认作视频', () {
-    expect(detectPyContentType('url = "http://x/V.M3U8"'), isNull);
+    expect(detectPyContentType('url = "http://x/V.M3U8"'), ContentType.video);
+  });
+
+  test('py 自动分类：分类前缀单型与 novel 标记不被视频字面量顶掉', () {
+    // 截图同形：分类全「小说·」、源码带 .m3u8 兜底字面量。
+    expect(
+      detectPyContentType(
+        'class Spider:\n'
+        '    def homeContent(self, filter):\n'
+        '        return {"class": [{"type_name": "小说·校园言情"},'
+        ' {"type_name": "小说·都市言情"}]}\n'
+        '    def playerContent(self, flag, id, vipFlags):\n'
+        '        return {"parse": 0, "url": "novel://x",'
+        ' "fallback": "http://x/a.m3u8"}\n',
+      ),
+      ContentType.novel,
+    );
+    expect(
+      detectPyContentType('$_novelPy\n# fallback http://x/a.m3u8\n'),
+      ContentType.novel,
+    );
+    // 多前缀混合源判不出，交导入区落位、分类条分流。
+    expect(
+      detectPyContentType('type_name = "comic·全部"\ntype_name = "novel·全部"'),
+      isNull,
+    );
+    // 落位合并：明确类型优先入口区，判不出落入口区。
+    expect(
+      resolveImportContentType(
+        detected: ContentType.novel,
+        importZone: ContentType.video,
+      ),
+      ContentType.novel,
+    );
+    expect(
+      resolveImportContentType(detected: null, importZone: ContentType.video),
+      ContentType.video,
+    );
+    expect(resolveImportContentType(detected: null), ContentType.mixed);
   });
 
   test('影视列表：小说、漫画、听书 py 不列，视频与综合列', () {

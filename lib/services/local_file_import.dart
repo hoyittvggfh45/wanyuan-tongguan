@@ -332,10 +332,10 @@ class LocalFileImportService {
     List<PickedTextFile> files, {
     void Function(int index, int total, String fileName)? onProgress,
 
-    /// 导入入口所在区（2026-12-20 用户定版「应该要在那个区
-    /// 导入就进那个区」）：小说区导入 py 必须进小说区，入口
-    /// 上下文优先于源码自动判据；漫画/听书/影视区同理。
-    /// 不传（站源管理等无区入口）走自动判据。
+    /// 导入入口所在区（2026-12-20 用户两令合并）：内容
+    /// 类型明确按实际类型自动分流（影视区导入小说 py 进
+    /// 小说区），类型判不出才在哪个区导入就进哪个区。
+    /// 不传（站源管理等无区入口）判不出保持 mixed。
     ContentType? forcedContentType,
   }) async {
     final results = <LocalImportFileResult>[];
@@ -595,7 +595,6 @@ class LocalFileImportService {
     ContentType? forcedContentType,
   }) async {
     final registry = SourceRegistry.instance;
-    final forced = forcedContentType ?? ContentType.mixed;
     switch (kind) {
       case LocalImportKind.py:
         return [
@@ -603,7 +602,7 @@ class LocalFileImportService {
             base,
             text,
             fileBaseName: base,
-            contentType: forced,
+            importZone: forcedContentType,
           ),
         ];
       case LocalImportKind.js:
@@ -614,11 +613,14 @@ class LocalFileImportService {
           await registry.addJsImport(
             analyzed.title.isNotEmpty ? analyzed.title : base,
             text,
-            contentType: forced,
+            importZone: forcedContentType,
           ),
         ];
       case LocalImportKind.jsonLegado:
-        return await registry.addLegadoImport(text, contentType: forced);
+        return await registry.addLegadoImport(
+          text,
+          importZone: forcedContentType,
+        );
       case LocalImportKind.jsonTvbox:
         final parent = await registry.addLocalTvboxConfig(
           text,
@@ -632,7 +634,13 @@ class LocalFileImportService {
         ];
         return [parent, ...children];
       case LocalImportKind.jsonXbpq:
-        return [await registry.addXbpqImport(base, text, contentType: forced)];
+        return [
+          await registry.addXbpqImport(
+            base,
+            text,
+            importZone: forcedContentType,
+          ),
+        ];
       case LocalImportKind.jsonHiker:
         // 海阔规则不进登记表（它在海阔仓库里，条目 id 带 hiker: 前缀），
         // 由 importPickedFiles 里的分支直接落账，不走这里。
