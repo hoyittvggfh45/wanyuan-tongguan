@@ -13,7 +13,11 @@ import '../services/drama_sites.dart';
 import '../services/engine_site_content.dart' show PySiteContentClient;
 import '../services/py_bridge.dart';
 import '../services/source_registry.dart';
-import 'import_job_service.dart' show ImportForegroundBridge, MethodChannelImportForegroundBridge, NoopImportForegroundBridge;
+import 'import_job_service.dart'
+    show
+        ImportForegroundBridge,
+        MethodChannelImportForegroundBridge,
+        NoopImportForegroundBridge;
 import 'whos_crawl_settings.dart';
 import 'whos_crawl_store.dart';
 import 'whos_fetch.dart';
@@ -21,6 +25,7 @@ import 'whos_library_builder.dart';
 import 'whos_parse.dart';
 import 'whos_spider_crawl.dart';
 import 'whos_webview_fetch.dart';
+import 'yk8_crawl.dart';
 
 /// 爬取阶段（弹窗阶段序与本枚举一致）。
 enum WhosCrawlPhase {
@@ -31,6 +36,8 @@ enum WhosCrawlPhase {
   ranking('排行榜'),
   frames('帧探索'),
   topics('专题'),
+  ykStudios('片商'),
+  ykCategories('分类标签'),
   build('落库');
 
   const WhosCrawlPhase(this.label);
@@ -132,6 +139,10 @@ class WhosCrawlState {
 /// 任务本体在本服务里，XP 窗口/设置区只是发起者与订阅者：
 /// 窗口最小化、关窗、切页都不取消任务；只有用户点「取消」
 /// 才停。进度落盘在工作区 JSONL，App 重启后 open 即续跑。
+/// 8k影库取页口：回状态码+正文（404 要与取页失败分开，
+/// 404 记死页跳过、失败不写标记）。测试可注入桩。
+typedef Yk8Fetch = Future<({int? status, String body})?> Function(String url);
+
 class WhosCrawlService {
   WhosCrawlService({
     WhosSourceFetcher? fetcher,
@@ -140,6 +151,7 @@ class WhosCrawlService {
     Future<Directory> Function()? supportDirProvider,
     ImportForegroundBridge? foreground,
     WhosSpiderClientResolver? spiderClientResolver,
+    Yk8Fetch? yk8Fetch,
     this.workerCount = 3,
   }) : _fetcher =
            fetcher ??
@@ -162,6 +174,7 @@ class WhosCrawlService {
        _spiderClientResolver =
            spiderClientResolver ??
            ((siteId) => SourceRegistry.instance.clientFor(siteId)),
+       _yk8FetchOverride = yk8Fetch,
        _foreground = foreground ?? MethodChannelImportForegroundBridge(),
        _activeWorkerCount = workerCount {
     // 重试过程如实进日志框（取不到不许静默重试）。
@@ -182,6 +195,8 @@ class WhosCrawlService {
   /// 蜘蛛层客户端，绝不回退裸抓。测试可注入桩客户端。
   final WhosSpiderClientResolver _spiderClientResolver;
   final ImportForegroundBridge _foreground;
+  final Yk8Fetch? _yk8FetchOverride;
+  Yk8CrawlStore? _yk8Store;
 
   /// 取页并发的构造默认值（单例服务的兜底）；每轮实际路
   /// 数以设置里的并发线程数为准（用户令「要设置线程爬
@@ -242,9 +257,7 @@ class WhosCrawlService {
         '${now.minute.toString().padLeft(2, '0')}:'
         '${now.second.toString().padLeft(2, '0')}';
     final next = [...logLines.value, '$stamp $line'];
-    logLines.value = next.length > 400
-        ? next.sublist(next.length - 400)
-        : next;
+    logLines.value = next.length > 400 ? next.sublist(next.length - 400) : next;
   }
 
   void _setState(WhosCrawlState next) => state.value = next;
@@ -256,11 +269,15 @@ class WhosCrawlService {
     _initialized = true;
     final saveDir = await WhosSavePath.resolveDir();
     final store = await _openStore();
+    final ykStore = await _openYk8Store();
     _setState(
       state.value.copyWith(
         saveDir: saveDir,
-        hasResumableWork: await store.hasWork(),
-        storeSummary: _summaryOf(store),
+        hasResumableWork: await store.hasWork() || await ykStore.hasWork(),
+        storeSummary: [
+          _summaryOf(store),
+          ykStore.summary,
+        ].where((e) => e.isNotEmpty).join('；'),
       ),
     );
   }
@@ -294,6 +311,17 @@ class WhosCrawlService {
   }
 
   /// 已爬到的演员名册（窗口「从索引选」用；没爬过回空）。
+  Future<Yk8CrawlStore> _openYk8Store() async {
+    if (_yk8Store != null) return _yk8Store!;
+    final support = await _supportDirProvider();
+    final store = Yk8CrawlStore(
+      Directory(path.join(support.path, 'yk8_crawl_work')),
+    );
+    await store.open();
+    _yk8Store = store;
+    return store;
+  }
+
   Future<List<WhosActressEntry>> loadRoster() async {
     await ensureInitialized();
     final store = await _openStore();
@@ -305,10 +333,9 @@ class WhosCrawlService {
     if (state.value.running) return;
     final store = await _openStore();
     await store.clearAll();
+    await (await _openYk8Store()).clearAll();
     logLines.value = const [];
-    _setState(
-      state.value.copyWith(hasResumableWork: false, storeSummary: ''),
-    );
+    _setState(state.value.copyWith(hasResumableWork: false, storeSummary: ''));
     _log('已清空断点，下次从头爬。');
   }
 
@@ -443,7 +470,9 @@ class WhosCrawlService {
     // 地址标签按登记真实值：专用引擎才拼站根取页、才打站根；
     // 蜘蛛站的地址在蜘蛛自己手里（登记里的 address 是文件名/
     // jar 路径、不是网址），不许拿 whos 回落地址冒充它的地址。
-    final targetLabel = settings.targetEngine == WhosCrawlEngine.dedicated
+    final targetLabel =
+        settings.targetEngine == WhosCrawlEngine.dedicated ||
+            settings.targetEngine == WhosCrawlEngine.yk8
         ? '${settings.targetSiteName}（$_baseUrl）'
         : '${settings.targetSiteName}'
               '（${WhosCrawlEngine.labelOf(settings.targetEngine)}）';
@@ -451,16 +480,19 @@ class WhosCrawlService {
       '开始爬取（${_modeLabel(settings)}，并发 $_activeWorkerCount 线程），目标站：'
       '$targetLabel，保存到 $saveDir',
     );
-    unawaited(
-      _foreground.start('正在爬取 whos 女优库', title: '正在爬取 whos 女优库'),
-    );
+    final fgTitle = settings.targetEngine == WhosCrawlEngine.yk8
+        ? '正在爬取 8k影库'
+        : '正在爬取 whos 女优库';
+    unawaited(_foreground.start(fgTitle, title: fgTitle));
     _runStartedAt = DateTime.now();
     _foregroundConfirmDone = false;
     try {
       // 引擎分发（2026-12-04 补令）：whos 本站走专用引擎；
       // 其余目标站一律走蜘蛛层（按登记引擎经蜘蛛接口取数），
       // 没有可用引擎的站在 _runSpider 里中文拦下。
-      if (settings.targetEngine == WhosCrawlEngine.dedicated) {
+      if (settings.targetEngine == WhosCrawlEngine.yk8) {
+        await _runYk8(settings, saveDir);
+      } else if (settings.targetEngine == WhosCrawlEngine.dedicated) {
         await _run(settings, store, saveDir);
       } else {
         await _runSpider(settings, store, saveDir);
@@ -480,11 +512,9 @@ class WhosCrawlService {
       unawaited(
         _foreground.stop(
           success: s.runState == WhosCrawlRunState.completed,
-          text: s.runState == WhosCrawlRunState.completed
-              ? 'whos 爬取完成'
-              : 'whos 爬取已停',
-          resultOk: 'whos 爬取完成',
-          resultFail: 'whos 爬取已停',
+          text: s.runState == WhosCrawlRunState.completed ? '爬取完成' : '爬取已停',
+          resultOk: '爬取完成',
+          resultFail: '爬取已停',
         ),
       );
       _pauseRequested = false;
@@ -493,25 +523,31 @@ class WhosCrawlService {
       gate?.complete();
       // 这轮爬完了：把兜底浏览器会话摘掉，不留一个常驻离屏页。
       unawaited(WhosWebViewFetchBridge.instance.dispose());
+      final ykStore = await _openYk8Store();
       _setState(
         state.value.copyWith(
-          hasResumableWork: await store.hasWork(),
-          storeSummary: _summaryOf(store),
+          hasResumableWork: await store.hasWork() || await ykStore.hasWork(),
+          storeSummary: [
+            _summaryOf(store),
+            ykStore.summary,
+          ].where((e) => e.isNotEmpty).join('；'),
           paused: false,
         ),
       );
     }
   }
 
-  String _modeLabel(WhosCrawlSettings s) => switch (s.mode) {
-    WhosCrawlMode.full => '整站全量',
-    WhosCrawlMode.category => '按分类',
-    WhosCrawlMode.actress => '按女优：${s.actressName}',
-  };
+  String _modeLabel(WhosCrawlSettings s) =>
+      s.targetEngine == WhosCrawlEngine.yk8
+      ? '8k影库整站爬取'
+      : switch (s.mode) {
+          WhosCrawlMode.full => '整站全量',
+          WhosCrawlMode.category => '按分类',
+          WhosCrawlMode.actress => '按女优：${s.actressName}',
+        };
 
   String _scopeLabel(WhosCrawlSettings s) => switch (s.mode) {
-    WhosCrawlMode.full =>
-      '整站全量（视频页 ${s.videoStartPage}–${s.videoEndPage}）',
+    WhosCrawlMode.full => '整站全量（视频页 ${s.videoStartPage}–${s.videoEndPage}）',
     WhosCrawlMode.category => '按分类（勾选面）',
     WhosCrawlMode.actress => '按女优：${s.actressName}',
   };
@@ -641,11 +677,7 @@ class WhosCrawlService {
   /// 知道，总数靠 [_phaseGrowTotal] 按实际要取的页逐页
   /// 实算；硬打一个「共 0 项」是假象（2026-12-05 真机报）。
   void _phaseBeginSilent(WhosCrawlPhase phase) {
-    _phaseProgress[phase] = WhosPhaseProgress(
-      phase: phase,
-      done: 0,
-      total: 0,
-    );
+    _phaseProgress[phase] = WhosPhaseProgress(phase: phase, done: 0, total: 0);
     _publishProgress(phase);
   }
 
@@ -736,15 +768,11 @@ class WhosCrawlService {
       }
     }
 
-    await Future.wait([
-      for (var i = 0; i < _activeWorkerCount; i++) worker(),
-    ]);
-    return !_cancelled &&
-        _consecutiveFailures < networkAbortThreshold;
+    await Future.wait([for (var i = 0; i < _activeWorkerCount; i++) worker()]);
+    return !_cancelled && _consecutiveFailures < networkAbortThreshold;
   }
 
-  bool _abortedByNetwork() =>
-      _consecutiveFailures >= networkAbortThreshold;
+  bool _abortedByNetwork() => _consecutiveFailures >= networkAbortThreshold;
 
   void _finishCancelled() {
     _setState(
@@ -782,12 +810,14 @@ class WhosCrawlService {
     // 并入再收工（见 _stopEarly）。
     if (mode == WhosCrawlMode.actress) {
       if (!await _phaseActressPages(settings, store, onlyActress: true)) {
-        { await _stopEarly(store, saveDir, settings); return; }
+        {
+          await _stopEarly(store, saveDir, settings);
+          return;
+        }
       }
       await _mergeLivePass(store, saveDir, settings);
     } else {
-      final wantVideos =
-          mode == WhosCrawlMode.full || settings.catVideoLibrary;
+      final wantVideos = mode == WhosCrawlMode.full || settings.catVideoLibrary;
       if (wantVideos) {
         if (!await _phaseVideos(settings, store)) {
           await _stopEarly(store, saveDir, settings);
@@ -807,7 +837,10 @@ class WhosCrawlService {
         }
         await _mergeLivePass(store, saveDir, settings);
         if (!await _phaseActressPages(settings, store)) {
-          { await _stopEarly(store, saveDir, settings); return; }
+          {
+            await _stopEarly(store, saveDir, settings);
+            return;
+          }
         }
         await _mergeLivePass(store, saveDir, settings);
       }
@@ -904,13 +937,380 @@ class WhosCrawlService {
     }
   }
 
+  // ---------------------------------------------------------------------
+  // 8k影库整站爬取（用户 2026-12-20 令）：与 whos 同窗口
+  // 同口径——后台最小化继续、悬浮进度、真取消、断点续爬；
+  // 不能爬的分类入口剔除勾不到；域名动态重解析；翻墙线
+  // 无梯子中文提示；合并走临时库原子切换不锁读取。
+  // ---------------------------------------------------------------------
+
+  String _ykBase = yk8SeedBaseUrl;
+
+  Future<({int? status, String body})?> _ykFetch(String url) async {
+    final override = _yk8FetchOverride;
+    if (override != null) return override(url);
+    // 直连优先（8k 无盾）；404 如实回状态记死页；其余失败
+    // 再走 whos 多通道兜底（代取/浏览器），全灭回 null
+    // 不写完成标记。
+    try {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 30);
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+          'AppleWebKit/605.1.15',
+        );
+        final resp = await req.close().timeout(const Duration(seconds: 60));
+        final body = await resp.transform(utf8.decoder).join();
+        if (resp.statusCode == 404) return (status: 404, body: '');
+        if (resp.statusCode == 200 && body.length >= 5000) {
+          return (status: 200, body: body);
+        }
+      } finally {
+        client.close(force: true);
+      }
+    } catch (_) {}
+    final fallback = await _fetcher.fetch(url, minLength: 5000);
+    if (fallback != null) return (status: 200, body: fallback);
+    return null;
+  }
+
+  void _finishYkNetworkAbort() {
+    const msg =
+        '8k影库取不到页面：这个站走翻墙线，没开梯子/VPN 时连不上，'
+        '或当前域名已失效。已爬的都存好了，开梯子后点「继续爬取」'
+        '会重解析域名并从断点接着爬。';
+    _setState(
+      state.value.copyWith(runState: WhosCrawlRunState.failed, error: msg),
+    );
+    _log(msg);
+  }
+
+  Future<Yk8MergeResult> _mergeYk8(
+    Yk8CrawlStore store,
+    String saveDir,
+    WhosCrawlSettings settings,
+  ) async {
+    final result = await Yk8LibraryMerger(executorFactory: _executorFactory)
+        .merge(
+          store: store,
+          saveDir: saveDir,
+          scopeLabel: '8k影库整站爬取',
+          isCancelled: () => _cancelled,
+        );
+    if (result.ok) {
+      _log('已并入 8k影库库：${result.summaryZh}（${result.dbPath}）');
+    } else {
+      _log('并入 8k影库库没成（${result.error ?? '未知原因'}），断点保留');
+    }
+    return result;
+  }
+
+  Future<void> _runYk8(WhosCrawlSettings settings, String saveDir) async {
+    _phaseProgress.clear();
+    _runDone = 0;
+    _runTotal = 0;
+    _liveTotal = null;
+    final store = await _openYk8Store();
+    if (!settings.ykActresses &&
+        !settings.ykStudios &&
+        !settings.ykCategories &&
+        !settings.ykDetailPlay) {
+      _setState(
+        state.value.copyWith(
+          runState: WhosCrawlRunState.failed,
+          error: '8k影库范围一项都没勾：至少勾一项再开始。',
+        ),
+      );
+      return;
+    }
+
+    // 域名重解析：上次落盘域名优先、种子兜底，取首页解析
+    // canonical 定当前域名；两处都取不到按翻墙线提示停下。
+    _phaseBeginSilent(WhosCrawlPhase.actressIndex);
+    String? home;
+    final candidates = <String>{
+      if (store.baseUrl.isNotEmpty) store.baseUrl,
+      yk8SeedBaseUrl,
+    };
+    for (final base in candidates) {
+      final r = await _ykFetch('$base/');
+      if (r != null && r.status == 200 && r.body.length >= 5000) {
+        _ykBase = yk8ResolveBaseUrl(r.body) ?? base;
+        home = r.body;
+        break;
+      }
+    }
+    if (home == null) {
+      _finishYkNetworkAbort();
+      return;
+    }
+    if (store.baseUrl != _ykBase) {
+      _log('8k影库当前域名：$_ykBase');
+      store.baseUrl = _ykBase;
+      await store.saveMeta();
+    }
+    _baseUrl = _ykBase;
+
+    // 分类清单：能爬/剔除分开计数，剔除的只记数不进设置面、
+    // 不进爬取任务（用户勾不到）。
+    final allCats = yk8ParseCategories(home);
+    if (allCats.isNotEmpty) {
+      store.categories = allCats;
+      await store.saveMeta();
+    }
+    final crawlableCats = [
+      for (final c in store.categories)
+        if (!c.excluded) c,
+    ];
+    final excludedCount = store.categories.length - crawlableCats.length;
+    final catNames = {for (final c in crawlableCats) c.name}.length;
+    _log(
+      '分类入口 ${store.categories.length} 个：能爬 ${crawlableCats.length} 个'
+      '（归一 $catNames 个分类名），剔除 $excludedCount 个不能爬的入口',
+    );
+
+    Future<bool> stopEarly() async {
+      await _mergeYk8(store, saveDir, settings);
+      if (_cancelled) {
+        _finishCancelled();
+      } else {
+        _finishYkNetworkAbort();
+      }
+      return false;
+    }
+
+    // 索引：女优/片商单页全量。
+    var actresses = await store.loadActresses();
+    var studios = await store.loadStudios();
+    final indexTasks = <String>[
+      if (settings.ykActresses) 'actor',
+      if (settings.ykStudios) 'studio',
+    ];
+    if (indexTasks.isNotEmpty) {
+      _phaseBegin(WhosCrawlPhase.actressIndex, indexTasks.length);
+      final ok = await _runPool(WhosCrawlPhase.actressIndex, indexTasks, (
+        kind,
+      ) async {
+        final r = await _ykFetch('$_ykBase/$kind.html');
+        if (r == null || r.status != 200 || r.body.length < 5000) {
+          return false;
+        }
+        if (kind == 'actor') {
+          final rows = yk8ParseActressIndex(r.body);
+          if (rows.isEmpty) return false;
+          await store.appendActresses(rows);
+          _log('女优索引 ${rows.length} 人');
+        } else {
+          final rows = yk8ParseStudioIndex(r.body);
+          if (rows.isEmpty) return false;
+          await store.appendStudios(rows);
+          _log('片商索引 ${rows.length} 个');
+        }
+        return true;
+      });
+      if (!ok) {
+        await stopEarly();
+        return;
+      }
+      actresses = await store.loadActresses();
+      studios = await store.loadStudios();
+      await _mergeYk8(store, saveDir, settings);
+      if (_cancelled) return _finishCancelled();
+    }
+
+    // 列表：女优/片商/分类三面，页深优先扩页到爬完；
+    // 失败页不写标记、404 记死页跳过。
+    Future<bool> listPhase(
+      WhosCrawlPhase phase,
+      String kind,
+      List<({int id, String name})> owners,
+    ) async {
+      if (owners.isEmpty) return true;
+      _phaseBeginSilent(phase);
+      while (true) {
+        final tasks = <({int page, int id, String name})>[];
+        for (final owner in owners) {
+          final total =
+              store.ownerTotals[Yk8CrawlStore.ownerKey(kind, owner.id)] ?? 1;
+          for (var page = 1; page <= total; page++) {
+            if (!store.pagesDone.contains(
+              Yk8CrawlStore.pageKey(kind, owner.id, page),
+            )) {
+              tasks.add((page: page, id: owner.id, name: owner.name));
+            }
+          }
+        }
+        tasks.sort((a, b) => a.page.compareTo(b.page));
+        if (tasks.isEmpty) return true;
+        _phaseGrowTotal(phase, tasks.length);
+        _log('${phase.label}列表：本轮 ${tasks.length} 页');
+        final ok = await _runPool(phase, tasks, (task) async {
+          final url = kind == 'category'
+              ? '$_ykBase/video/type/${task.id}/${task.page}.html'
+              : '$_ykBase/video/type/$kind/${task.id}/${task.page}.html';
+          final r = await _ykFetch(url);
+          if (r != null && r.status == 404) {
+            await store.markPageDone(kind, task.id, task.page);
+            return true;
+          }
+          if (r == null || r.status != 200 || r.body.length < 5000) {
+            return false;
+          }
+          final total = yk8ParseTotalPages(r.body);
+          if (total != null) {
+            store.ownerTotals[Yk8CrawlStore.ownerKey(kind, task.id)] = total;
+          }
+          final cards = yk8ParseListCards(r.body);
+          for (final w in cards) {
+            if (kind == 'actor') w.actressNames.add(task.name);
+            if (kind == 'studio') w.studioNames.add(task.name);
+            if (kind == 'category') w.tags.add(task.name);
+          }
+          await store.appendWorks(cards);
+          await store.markPageDone(kind, task.id, task.page);
+          return true;
+        });
+        await store.saveMeta();
+        if (!ok) return false;
+      }
+    }
+
+    if (settings.ykActresses) {
+      final ok = await listPhase(WhosCrawlPhase.actressPages, 'actor', [
+        for (final a in actresses) (id: a.id, name: a.name),
+      ]);
+      if (!ok) {
+        await stopEarly();
+        return;
+      }
+      await _mergeYk8(store, saveDir, settings);
+      if (_cancelled) return _finishCancelled();
+    }
+    if (settings.ykStudios) {
+      final ok = await listPhase(WhosCrawlPhase.ykStudios, 'studio', [
+        for (final s in studios) (id: s.id, name: s.name),
+      ]);
+      if (!ok) {
+        await stopEarly();
+        return;
+      }
+      await _mergeYk8(store, saveDir, settings);
+      if (_cancelled) return _finishCancelled();
+    }
+    if (settings.ykCategories) {
+      final ok = await listPhase(WhosCrawlPhase.ykCategories, 'category', [
+        for (final c in crawlableCats) (id: c.typeId, name: c.name),
+      ]);
+      if (!ok) {
+        await stopEarly();
+        return;
+      }
+      await _mergeYk8(store, saveDir, settings);
+      if (_cancelled) return _finishCancelled();
+    }
+
+    // 详情+播放链接：逐 vid，播放页取不到不写完成标记。
+    if (settings.ykDetailPlay) {
+      final works = await store.loadWorks();
+      final vids = [
+        for (final vid in works.keys)
+          if (!store.detailDone.contains(vid) &&
+              !store.detailDead.contains(vid))
+            vid,
+      ]..sort((a, b) => b.compareTo(a));
+      _phaseBegin(WhosCrawlPhase.detail, vids.length);
+      final ok = await _runPool(WhosCrawlPhase.detail, vids, (vid) async {
+        final r = await _ykFetch('$_ykBase/video/info/$vid.html');
+        if (r != null && r.status == 404) {
+          await store.markDetailDead(vid);
+          return true;
+        }
+        if (r == null || r.status != 200 || r.body.length < 5000) {
+          return false;
+        }
+        final d = yk8ParseDetail(r.body);
+        final pr = await _ykFetch('$_ykBase/video/play/$vid.html');
+        if (pr == null || pr.status != 200 || pr.body.length < 5000) {
+          // 详情事实先落暂存，播放没取到不写完成标记下轮重取。
+          await store.appendWorks([
+            Yk8Work(
+              vid: vid,
+              code: d.code,
+              actressNames: {if (d.actress.isNotEmpty) d.actress},
+              studioNames: {if (d.studio.isNotEmpty) d.studio},
+            ),
+          ]);
+          return false;
+        }
+        await store.appendWorks([
+          Yk8Work(
+            vid: vid,
+            code: d.code,
+            actressNames: {if (d.actress.isNotEmpty) d.actress},
+            studioNames: {if (d.studio.isNotEmpty) d.studio},
+            playUrls: yk8ParsePlayUrls(pr.body).toSet(),
+            detailDone: true,
+          ),
+        ]);
+        await store.markDetailDone(vid);
+        return true;
+      });
+      if (!ok) {
+        await stopEarly();
+        return;
+      }
+    }
+
+    _phaseBegin(WhosCrawlPhase.build, 1);
+    final result = await _mergeYk8(store, saveDir, settings);
+    _phaseTick(WhosCrawlPhase.build);
+    if (_cancelled) return _finishCancelled();
+    final report = WhosMergeResult(
+      ok: result.ok,
+      error: result.error,
+      dbPath: result.dbPath,
+      videosAdded: result.videosAdded,
+      videosUpdated: result.videosMerged,
+      actressesAdded: result.actressesAdded,
+      linksAdded: result.linksAdded + result.playLinesAdded + result.tagsAdded,
+    );
+    if (result.ok && _failedTasks > 0) {
+      _setState(
+        state.value.copyWith(
+          runState: WhosCrawlRunState.failed,
+          mergeResult: report,
+          error:
+              '有 $_failedTasks 项没取到（断点保留、没取到的下次自动重取）；'
+              '已取到的部分已并进库：${result.summaryZh}。',
+        ),
+      );
+    } else if (result.ok) {
+      _setState(
+        state.value.copyWith(
+          runState: WhosCrawlRunState.completed,
+          mergeResult: report,
+          message: '8k影库爬取完成，库已更新：${result.summaryZh}。文件在 ${result.dbPath}',
+        ),
+      );
+      _log('全部完成。库文件：${result.dbPath}');
+    } else {
+      _setState(
+        state.value.copyWith(
+          runState: WhosCrawlRunState.failed,
+          error: result.error,
+          mergeResult: report,
+        ),
+      );
+    }
+  }
+
   /// 蜘蛛路径的失败出口：中文原因上屏＋进日志，不许静默。
   void _failSpider(String reason) {
     _setState(
-      state.value.copyWith(
-        runState: WhosCrawlRunState.failed,
-        error: reason,
-      ),
+      state.value.copyWith(runState: WhosCrawlRunState.failed, error: reason),
     );
     _log(reason);
   }
@@ -985,7 +1385,8 @@ class WhosCrawlService {
   Future<bool> _isLivePlayUrl(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
-    final isHls = uri.path.toLowerCase().endsWith('.m3u8') ||
+    final isHls =
+        uri.path.toLowerCase().endsWith('.m3u8') ||
         url.toLowerCase().contains('.m3u8');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8)
@@ -993,9 +1394,9 @@ class WhosCrawlService {
           'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
           '(KHTML, like Gecko) Chrome/120 Mobile Safari/537.36';
     try {
-      final request = await client.getUrl(uri).timeout(
-        const Duration(seconds: 8),
-      );
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 8));
       request.headers.set('Range', 'bytes=0-2047');
       final response = await request.close().timeout(
         const Duration(seconds: 10),
@@ -1385,17 +1786,13 @@ class WhosCrawlService {
       for (var p = settings.videoStartPage; p <= settings.videoEndPage; p++)
         if (!store.videoPagesDone.contains(p)) p,
     ];
-    final totalInRange =
-        settings.videoEndPage - settings.videoStartPage + 1;
+    final totalInRange = settings.videoEndPage - settings.videoStartPage + 1;
     _phaseBegin(WhosCrawlPhase.videos, totalInRange);
     // 范围内已完成的先计进进度（断点复用）。
     final alreadyDone = totalInRange - pages.length;
     if (alreadyDone > 0) _phaseTick(WhosCrawlPhase.videos, alreadyDone);
     return _runPool(WhosCrawlPhase.videos, pages, (page) async {
-      final source = await _fetcher.fetch(
-        _videosUrl(page),
-        minLength: 10000,
-      );
+      final source = await _fetcher.fetch(_videosUrl(page), minLength: 10000);
       if (source == null) {
         _log('视频列表第 $page 页取页失败（${_failureText()}），不落标记，下轮重取');
         return false;
@@ -1421,17 +1818,16 @@ class WhosCrawlService {
     }
     final tasks = codes.toList()..sort();
     return _runPool(WhosCrawlPhase.detail, tasks, (code) async {
-      final source = await _fetcher.fetch(
-        _u('/videos/$code'),
-        minLength: 5000,
-      );
+      final source = await _fetcher.fetch(_u('/videos/$code'), minLength: 5000);
       if (source == null) {
         _log('详情 $code 取页失败（${_failureText()}），不落标记');
         return false;
       }
       final detail = parseDetailPage(source, code: code);
       await store.appendDetail(detail);
-      _log('详情 $code 完成（日期 ${detail.pubdate.isEmpty ? '无' : detail.pubdate}，标签 ${detail.tags.length} 个）');
+      _log(
+        '详情 $code 完成（日期 ${detail.pubdate.isEmpty ? '无' : detail.pubdate}，标签 ${detail.tags.length} 个）',
+      );
       return true;
     });
   }
@@ -1440,10 +1836,7 @@ class WhosCrawlService {
     // 总页数未知时先取第一页探明（第一页本身也是一项任务）。
     if (store.actressIndexTotalPages == null) {
       _phaseBegin(WhosCrawlPhase.actressIndex, 1);
-      final source = await _fetcher.fetch(
-        _u('/actresses'),
-        minLength: 5000,
-      );
+      final source = await _fetcher.fetch(_u('/actresses'), minLength: 5000);
       if (source == null) {
         _log('演员索引第 1 页取页失败（${_failureText()}），整阶段放弃本轮');
         return false;
@@ -1457,12 +1850,11 @@ class WhosCrawlService {
         store.actressIndexTotalPages! - 1,
       );
       _phaseTick(WhosCrawlPhase.actressIndex);
-      _log('演员索引共 ${store.actressIndexTotalPages} 页，第 1 页完成：${entries.length} 人');
-    } else {
-      _phaseBegin(
-        WhosCrawlPhase.actressIndex,
-        store.actressIndexTotalPages!,
+      _log(
+        '演员索引共 ${store.actressIndexTotalPages} 页，第 1 页完成：${entries.length} 人',
       );
+    } else {
+      _phaseBegin(WhosCrawlPhase.actressIndex, store.actressIndexTotalPages!);
       final doneCount = store.actressIndexPagesDone.length;
       if (doneCount > 0) _phaseTick(WhosCrawlPhase.actressIndex, doneCount);
     }
@@ -1473,9 +1865,7 @@ class WhosCrawlService {
     ];
     return _runPool(WhosCrawlPhase.actressIndex, pages, (page) async {
       final source = await _fetcher.fetch(
-        page <= 1
-            ? _u('/actresses')
-            : _u('/actresses/page-$page'),
+        page <= 1 ? _u('/actresses') : _u('/actresses/page-$page'),
         minLength: 5000,
       );
       if (source == null) {
@@ -1557,12 +1947,16 @@ class WhosCrawlService {
           : _u('/actresses/$encoded/page-${task.page}');
       final source = await _fetcher.fetch(url, minLength: 5000);
       if (source == null) {
-        _log('演员页 ${task.name} 第 ${task.page}/${task.pages} 页取页失败（${_failureText()}），不落标记');
+        _log(
+          '演员页 ${task.name} 第 ${task.page}/${task.pages} 页取页失败（${_failureText()}），不落标记',
+        );
         return false;
       }
       final codes = parseActressPageCodes(source);
       await store.appendActressPage(task.name, task.page, codes);
-      _log('演员页 ${task.name} 第 ${task.page}/${task.pages} 页完成：${codes.length} 个番号');
+      _log(
+        '演员页 ${task.name} 第 ${task.page}/${task.pages} 页完成：${codes.length} 个番号',
+      );
       return true;
     });
   }
@@ -1680,10 +2074,7 @@ class WhosCrawlService {
       // 先探第一页拿总页数＋标签清单（第一页本身计一项）。
       var maxPage = store.framesMaxPages[dim.slug];
       if (maxPage == null) {
-        final first = await _fetcher.fetch(
-          _framesUrl(dim, 1),
-          minLength: 5000,
-        );
+        final first = await _fetcher.fetch(_framesUrl(dim, 1), minLength: 5000);
         if (first == null) {
           _consecutiveFailures++;
           _log('帧探索「${dim.label}」第 1 页取页失败（${_failureText()}），本维度本轮跳过');
@@ -1698,7 +2089,9 @@ class WhosCrawlService {
         await store.appendFramesPage(dim.slug, 1, records, tags);
         _phaseGrowTotal(WhosCrawlPhase.frames, maxPage);
         _phaseTick(WhosCrawlPhase.frames);
-        _log('帧探索「${dim.label}」共 $maxPage 页，第 1 页完成：${records.length} 帧，标签 ${tags.length} 个');
+        _log(
+          '帧探索「${dim.label}」共 $maxPage 页，第 1 页完成：${records.length} 帧，标签 ${tags.length} 个',
+        );
       } else {
         _phaseGrowTotal(WhosCrawlPhase.frames, maxPage);
         final doneInDim = store.framesDone
@@ -1714,9 +2107,7 @@ class WhosCrawlService {
       }
       final pages = [
         for (var p = start; p <= end; p++)
-          if (!store.framesDone.contains(
-            WhosCrawlStore.frameKey(dim.slug, p),
-          ))
+          if (!store.framesDone.contains(WhosCrawlStore.frameKey(dim.slug, p)))
             p,
       ];
       final ok = await _runPool(WhosCrawlPhase.frames, pages, (page) async {
@@ -1784,9 +2175,7 @@ class WhosCrawlService {
       }
       final pages = [
         for (var p = start; p <= end; p++)
-          if (!store.topicsDone.contains(
-            WhosCrawlStore.topicKey(cat.slug, p),
-          ))
+          if (!store.topicsDone.contains(WhosCrawlStore.topicKey(cat.slug, p)))
             p,
       ];
       final ok = await _runPool(WhosCrawlPhase.topics, pages, (page) async {
@@ -1847,17 +2236,11 @@ class WhosCrawlService {
     };
   }
 
-  String _videosUrl(int page) => page <= 1
-      ? _u('/videos')
-      : _u('/videos/page-$page');
+  String _videosUrl(int page) =>
+      page <= 1 ? _u('/videos') : _u('/videos/page-$page');
 
-  String _framesUrl(
-    ({String id, String slug, String label}) dim,
-    int page,
-  ) {
-    var url = dim.slug.isEmpty
-        ? _u('/frames')
-        : _u('/frames/type-${dim.slug}');
+  String _framesUrl(({String id, String slug, String label}) dim, int page) {
+    var url = dim.slug.isEmpty ? _u('/frames') : _u('/frames/type-${dim.slug}');
     if (page > 1) url += '/page-$page';
     if (dim.id.isNotEmpty) url += '?dim=${dim.id}';
     return url;

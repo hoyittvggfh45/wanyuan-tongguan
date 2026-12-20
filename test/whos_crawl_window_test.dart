@@ -141,7 +141,7 @@ void main() {
   ) async {
     await pumpWindow(tester);
 
-    expect(find.text('一键爬取 whos 女优库'), findsOneWidget);
+    expect(find.text('一键爬取（whos / 8k影库）'), findsOneWidget);
     expect(find.text('整站全量'), findsOneWidget);
     expect(find.text('按分类'), findsOneWidget);
     expect(find.text('按女优'), findsOneWidget);
@@ -267,12 +267,12 @@ void main() {
     await pumpWindow(tester);
     await tester.tap(find.byKey(const ValueKey('whos-minimize')));
     await tester.pump();
-    expect(find.text('一键爬取 whos 女优库'), findsNothing);
+    expect(find.text('一键爬取（whos / 8k影库）'), findsNothing);
     expect(find.byKey(const ValueKey('whos-mini-bar')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('whos-mini-bar')));
     await tester.pump();
-    expect(find.text('一键爬取 whos 女优库'), findsOneWidget);
+    expect(find.text('一键爬取（whos / 8k影库）'), findsOneWidget);
   });
 
   testWidgets('进行中可暂停/继续：按钮切换、状态行显示已暂停', (tester) async {
@@ -353,7 +353,7 @@ void main() {
     // 关窗：窗口没了，服务还在跑（任务与窗口脱钩）。
     controller.hide();
     await tester.pump();
-    expect(find.text('一键爬取 whos 女优库'), findsNothing);
+    expect(find.text('一键爬取（whos / 8k影库）'), findsNothing);
     expect(service.state.value.running, isTrue);
 
     // 重新打开 → 取消 → 放行挂起的取页 → 服务收工、解锁。

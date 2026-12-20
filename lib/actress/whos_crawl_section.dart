@@ -68,11 +68,12 @@ class _WhosCrawlSectionState extends State<WhosCrawlSection> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('一键爬取 whos', style: textStyle.titleSmall),
+                    Text('一键爬取（whos / 8k影库）', style: textStyle.titleSmall),
                     const SizedBox(height: 2),
                     Text(
-                      '把 whos 全站（影片库、详情、演员、排行、帧、专题）爬进'
-                      '同一个累积库 ${WhosSavePath.dbFileName}，断了能续。',
+                      '把 whos 全站或 8k影库整站（女优、片商、分类、详情播放链接）'
+                      '爬进各自的累积库（${WhosSavePath.dbFileName} / '
+                      '${WhosSavePath.ykDbFileName}，互不覆盖），断了能续。',
                       style: textStyle.bodySmall?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),

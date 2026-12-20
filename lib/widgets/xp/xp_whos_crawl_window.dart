@@ -48,13 +48,19 @@ String whosCrawlEngineOfKind(SourceKind? kind) => switch (kind) {
 /// [whosCrawlEngineOfKind]）。读登记失败时只剩 whos
 /// 本站一项，不挡窗。
 Future<List<WhosCrawlTargetSite>> loadDefaultWhosCrawlTargetSites() async {
-  final sites = <WhosCrawlTargetSite>[WhosCrawlTargetSite.whosDefault];
+  final sites = <WhosCrawlTargetSite>[
+    WhosCrawlTargetSite.whosDefault,
+    WhosCrawlTargetSite.yk8Default,
+  ];
   try {
     final registry = SourceRegistry.instance;
     await registry.load();
     final byId = {for (final e in registry.custom) e.id: e};
     for (final site in visibleVideoZoneSites(registry.custom)) {
-      if (site.id == WhosCrawlTargetSite.whosDefault.id) continue;
+      if (site.id == WhosCrawlTargetSite.whosDefault.id ||
+          site.id == WhosCrawlTargetSite.yk8Default.id) {
+        continue;
+      }
       var base = '';
       // 平行登记行归位（2026-12-18 用户截图 17RIP 被判无
       // 引擎）：可见表是裸 id、真登记在 seed_/jar: 平行行，
@@ -185,10 +191,10 @@ class WhosCrawlWindowHost extends StatelessWidget {
               ? ''
               : ' ${(state.runFraction! * 100).toStringAsFixed(0)}%';
           final label = state.running
-              ? 'whos 爬取中$pct'
+              ? '爬取中$pct'
               : state.runState == WhosCrawlRunState.completed
-              ? 'whos 爬取完成'
-              : 'whos 爬取已停';
+              ? '爬取完成'
+              : '爬取已停';
           return GestureDetector(
             key: const ValueKey('whos-mini-bar'),
             onTap: controller.restore,
@@ -481,7 +487,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               XpTitleBar(
-                title: '一键爬取 whos 女优库',
+                title: '一键爬取（whos / 8k影库）',
                 onMinimize: controller.minimize,
                 onClose: controller.hide,
                 minimizeButtonKey: const ValueKey('whos-minimize'),
@@ -550,29 +556,33 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
                   children: [
                     _buildTargetSiteRow(),
                     const SizedBox(height: 10),
-                    const Text(
-                      '爬取模式',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
+                    if (_selectedTarget.engine == WhosCrawlEngine.yk8)
+                      _buildYk8ScopeChecks()
+                    else ...[
+                      const Text(
+                        '爬取模式',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        _modeChip(WhosCrawlMode.full, '整站全量'),
-                        _modeChip(WhosCrawlMode.category, '按分类'),
-                        _modeChip(WhosCrawlMode.actress, '按女优'),
-                      ],
-                    ),
-                    if (_settings.mode == WhosCrawlMode.category)
-                      _buildCategoryChecks(),
-                    if (_settings.mode == WhosCrawlMode.actress)
-                      _buildActressPicker(),
-                    const SizedBox(height: 10),
-                    _buildPageFields(),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          _modeChip(WhosCrawlMode.full, '整站全量'),
+                          _modeChip(WhosCrawlMode.category, '按分类'),
+                          _modeChip(WhosCrawlMode.actress, '按女优'),
+                        ],
+                      ),
+                      if (_settings.mode == WhosCrawlMode.category)
+                        _buildCategoryChecks(),
+                      if (_settings.mode == WhosCrawlMode.actress)
+                        _buildActressPicker(),
+                      const SizedBox(height: 10),
+                      _buildPageFields(),
+                    ],
                     const SizedBox(height: 10),
                     _buildSavePathRow(),
                   ],
@@ -687,6 +697,68 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
           Text(label, style: const TextStyle(fontSize: 13)),
         ],
       ),
+    );
+  }
+
+  /// 8k影库范围勾选：整站四面。不能爬的分类入口壳里
+  /// 剔除、这里根本不列，用户勾不到。
+  Widget _buildYk8ScopeChecks() {
+    final s = _settings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          '爬取范围（8k影库整站）',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 4,
+          runSpacing: 2,
+          children: [
+            _checkRow('女优（索引＋作品列表）', s.ykActresses, (v) {
+              setState(() => _settings.ykActresses = v);
+            }, key: const ValueKey('yk8-scope-actresses')),
+            _checkRow('片商（索引＋作品列表）', s.ykStudios, (v) {
+              setState(() => _settings.ykStudios = v);
+            }, key: const ValueKey('yk8-scope-studios')),
+            _checkRow('分类（清单＋列表打标签）', s.ykCategories, (v) {
+              setState(() => _settings.ykCategories = v);
+            }, key: const ValueKey('yk8-scope-categories')),
+            _checkRow('详情＋播放链接', s.ykDetailPlay, (v) {
+              setState(() => _settings.ykDetailPlay = v);
+            }, key: const ValueKey('yk8-scope-detail')),
+          ],
+        ),
+        const Text(
+          '不能爬的分类入口已剔除，不会出现在可勾范围里。'
+          '这个站走翻墙线，没开梯子会中文提示并保留断点。'
+          '库文件固定名 8k影库女优库.db，与 whos 库分开、互不覆盖。',
+          style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const Text('并发线程', style: TextStyle(fontSize: 13)),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 76,
+              child: _textField(
+                _threadsCtrl,
+                '3',
+                numeric: true,
+                key: const ValueKey('whos-threads'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Text(
+              '（1–10，同时取页的路数）',
+              style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -955,10 +1027,13 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
           _saveDir.isEmpty ? '正在解析…' : _saveDir,
           style: const TextStyle(fontSize: 12, color: Color(0xFF333333)),
         ),
-        const Text(
-          '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。'
-          '原爬虫、Termux 工具与导入脚本保存的文件都统一存这个路径。',
-          style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        Text(
+          _selectedTarget.engine == WhosCrawlEngine.yk8
+              ? '8k影库库文件就一个：8k影库女优库.db，越爬越全、再爬只并入不覆盖，'
+                    '与 whos 库分开互不覆盖；合并走临时库原子切换，原库留 .bak 可回退。'
+              : '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。'
+                    '原爬虫、Termux 工具与导入脚本保存的文件都统一存这个路径。',
+          style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
         ),
         if (_notice != null) ...[
           const SizedBox(height: 2),
@@ -1110,11 +1185,13 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
   /// 爬取中设置表单收起后的一行摘要：目标站＋模式＋并发数，
   /// 让用户知道这轮在按什么爬，设置本体停下后回来再改。
   Widget _buildRunningSummary() {
-    final modeLabel = switch (_settings.mode) {
-      WhosCrawlMode.full => '整站全量',
-      WhosCrawlMode.category => '按分类',
-      WhosCrawlMode.actress => '按女优',
-    };
+    final modeLabel = _selectedTarget.engine == WhosCrawlEngine.yk8
+        ? '8k影库整站'
+        : switch (_settings.mode) {
+            WhosCrawlMode.full => '整站全量',
+            WhosCrawlMode.category => '按分类',
+            WhosCrawlMode.actress => '按女优',
+          };
     return XpInsetPanel(
       child: Text(
         '正在爬取：${_selectedTarget.name} · $modeLabel · '
