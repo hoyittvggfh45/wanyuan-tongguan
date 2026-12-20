@@ -883,12 +883,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (!oldWidget.active && widget.active) _shuffleOnEnter();
   }
 
-  /// 重新挑一批随机卡（用户 2026-12-18 令：进去就要随机播放，不接上次顺序）。
-  ///
-  /// 走 `manualRefresh`：整页替换、重置游标、新起一轮洗牌随机源，落地缓存也
-  /// 不参与——短剧 provider 本身关了 `resumeFeedCache`，两条一起保证首卡每次
-  /// 都不一样。换一批的同时把页码收回第一张、停掉旧播放器，免得旧卡的声音
-  /// 盖在新卡上。
+  /// 进区后台换一批随机卡（2026-12-20 用户令重启保留不要
+  /// 加载，覆盖此前整页替换口径）：不走 manualRefresh 整页
+  /// 清空转圈，落盘快照先上屏，后台真拉回来尾段洗牌换新批；
+  /// 页码收回第一张、停掉旧播放器免得旧卡声音盖新卡。
   void _shuffleOnEnter() {
     if (!_current.isFeed) return;
     setState(() => _screenIndex = 0);
@@ -897,7 +895,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     unawaited(_loadAdultMix(force: true));
     // 成人档只刷成人随机条目，不拉原始短剧流。
     if (_current.source == DramaChannelSource.adultFeed) return;
-    unawaited(ref.read(dramaProvider.notifier).load(manualRefresh: true));
+    unawaited(ref.read(dramaProvider.notifier).load());
   }
 
   @override

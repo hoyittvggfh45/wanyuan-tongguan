@@ -447,6 +447,45 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _loadFilmSite() async {
     final generation = ++_filmSiteLoadGeneration;
     String? picked;
+    // 重启保留上次内容（2026-12-20 用户截图整页「正在刷新
+    // 内容」令每次重启都要加载能不能保留不要加载）：定根是
+    // 选站要等 18 开关+站点库装载对账（冷启可达 20 秒）全
+    // 跑完才建网格，落盘网格缓存根本没机会上屏。先只读保存
+    // 的站号（SharedPreferences）+落盘旧分类立即定站建网格，
+    // 网格命中落盘缓存第一帧出上次内容、后台静默刷新；下面
+    // 的重对账照跑，选站变了才换站、失败不清空已上屏内容。
+    // 已知成人站名且 18 未开不种子（网格内门禁再复核一遍）。
+    try {
+      final savedFast = await currentVideoZoneSiteId();
+      if (!mounted || generation != _filmSiteLoadGeneration) return;
+      if (savedFast != null &&
+          savedFast.isNotEmpty &&
+          savedFast != _filmSiteId) {
+        final knownName =
+            SourceRegistry.instance.customById(savedFast)?.name ??
+            dramaSiteNameOrNull(savedFast) ??
+            '';
+        if (MidnightGate.activated.value ||
+            !MidnightGate.isAdultName(knownName)) {
+          final staleFast = await SectionRefreshGate.instance.staleCategories(
+            SectionRefreshGate.categoriesKey(scope: 'film', siteId: savedFast),
+          );
+          if (!mounted || generation != _filmSiteLoadGeneration) return;
+          setState(() {
+            _filmSiteId = savedFast;
+            _filmSiteLoading = false;
+            if (staleFast != null && staleFast.isNotEmpty) {
+              _filmCategories = staleFast;
+              _filmCategoriesSiteId = savedFast;
+              final firstReal = staleFast
+                  .where((c) => c.id != 'all')
+                  .firstOrNull;
+              _filmCategoryId = (firstReal ?? staleFast.first).id;
+            }
+          });
+        }
+      }
+    } catch (_) {}
     try {
       // 冷启竞态（2026-12-15 全区检查）：选站前先等 18 开关
       // 读盘（未加载时 activated=false，站表整表空）与站点库
@@ -507,6 +546,11 @@ class _HomePageState extends ConsumerState<HomePage> {
         SectionRefreshGate.categoriesKey(scope: 'film', siteId: picked),
       );
       if (!mounted || generation != _filmSiteLoadGeneration) return;
+    }
+    // 重对账失败/选不出站时不清空快速种子已上屏的上次内容。
+    if (picked == null && _filmSiteId != null) {
+      setState(() => _filmSiteLoading = false);
+      return;
     }
     setState(() {
       _filmSiteId = picked;

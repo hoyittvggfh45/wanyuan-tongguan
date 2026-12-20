@@ -587,6 +587,49 @@ void main() {
     await cache.close();
   });
 
+  test('短剧区重启保留：落盘快照先上屏不转圈，后台刷新换新批', () async {
+    // 2026-12-20 用户令每次重启进入短剧/点播区都加载、保留
+    // 不要加载：dramaProvider 同款 shuffle+resume 配置下，网络
+    // 未回时 state 已是上次内容。
+    HomeFeedCache.hiveReady = true;
+    final cache = HomeFeedCache();
+    final tab = HomeNotifier.tabs.indexOf('短剧');
+    await cache.save(tab, [_item('last-1'), _item('last-2')], hasMore: true);
+    final releaseNetwork = Completer<void>();
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        initialTabIndex: tab,
+        shuffleOnLoad: true,
+        feedCache: cache,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              await releaseNetwork.future;
+              return HomepagePage(
+                items: [_item('fresh-1')],
+                nextOffset: null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final loading = container.read(provider.notifier).load();
+    expect(
+      container.read(provider).items.map((item) => item.id),
+      containsAll(['last-1', 'last-2']),
+    );
+    releaseNetwork.complete();
+    await loading;
+    expect(
+      container.read(provider).items.map((item) => item.id),
+      contains('fresh-1'),
+    );
+    await cache.close();
+  });
+
   test('翻页失败置 error 而不是只置 hasMore（footer 重试的判定输入）', () async {
     // P1 回归：曾只置 hasMore=false，流尾会谎报「已显示全部内容」。
     // 页面 footer 的重试分支判定是 error != null && items.isNotEmpty。
