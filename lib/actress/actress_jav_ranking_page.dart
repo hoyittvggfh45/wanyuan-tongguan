@@ -9,6 +9,7 @@ import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
 import 'actress_detail_page.dart';
+import 'actress_json_fallback.dart';
 import 'daily_ranking.dart';
 import 'actress_film_ranking_page.dart';
 import 'actress_models.dart';
@@ -19,7 +20,16 @@ import 'actress_library_db.dart';
 /// 搜索女优/番号/标题 + 八页签（女优榜/作品榜/我的收藏/我的关注/
 /// 我的爱看/我的播放列表/推荐/数据画像）。数据全接现行在线女优库
 /// 与壳内收藏/关注/历史/书架，点卡站内详情、播放走库内真实线路，
-/// 不跳外站、不编造热度。
+/// 不跳外站、不编造热度。点女优卡页内下钻（2026-12-20 用户令
+/// 「女优榜单能不能别跳转页面」）：顶部搜索与八页签不变，只换
+/// 下方内容为该女优作品，面包屑/系统返回先退回榜单。榜单前
+/// 1000 人（同日令「榜单前1000部」），每日随机候选池 3000 人。
+/// 榜单展示上限（女优榜前 1000 人、作品榜前 1000 部）。
+const javRankingLimit = 1000;
+
+/// 每日随机候选池（人气前 3000 人里当日抽换前 1000）。
+const javRankingPoolLimit = 3000;
+
 const javRankingTabs = [
   '女优榜',
   '作品榜',
@@ -35,7 +45,7 @@ const javRankingTabs = [
 /// 剔占位名与男优，简繁同名只出一张（取作品多者）。
 List<ActressPerson> buildActressTop100(
   List<ActressPerson> persons, {
-  int limit = 100,
+  int limit = javRankingLimit,
 }) {
   final byKey = <String, ActressPerson>{};
   for (final person in persons) {
@@ -57,7 +67,7 @@ List<ActressPerson> buildActressTop100(
 List<ActressPerson> buildActressRecommend(
   List<ActressPerson> ranked, {
   required Set<String> excludeNameKeys,
-  int limit = 60,
+  int limit = javRankingLimit,
   DateTime? day,
 }) {
   final pool = ranked
@@ -81,7 +91,7 @@ List<ActressPerson> buildActressRecommend(
 /// 取前 [limit] 名，名次即当日顺序（同日稳定、次日更换）。
 List<ActressPerson> buildActressDailyTop(
   List<ActressPerson> pool, {
-  int limit = 100,
+  int limit = javRankingLimit,
   DateTime? day,
 }) {
   return dailyShuffled(
@@ -143,6 +153,7 @@ class JavRankingPage extends StatefulWidget {
     required this.database,
     this.personsLoader,
     this.today,
+    this.detailFallback,
   });
 
   final AppRepository repository;
@@ -155,6 +166,10 @@ class JavRankingPage extends StatefulWidget {
   /// 测试注入：当日日期（每日随机种子）；不传用本地今天。
   final DateTime? today;
 
+  /// 测试注入：页内下钻详情的兜底；不传详情页自建。
+  @visibleForTesting
+  final ActressJsonFallback? detailFallback;
+
   @override
   State<JavRankingPage> createState() => _JavRankingPageState();
 }
@@ -164,6 +179,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
   var _loading = true;
   var _persons = <ActressPerson>[];
   final _search = TextEditingController();
+
+  /// 页内下钻栈（点女优卡不跳页）：栈顶作品占下方内容区，
+  /// 顶部搜索与页签常驻不变，面包屑/系统返回逐级退回榜单。
+  final _drill = <ActressPerson>[];
 
   @override
   void initState() {
@@ -189,7 +208,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
     }
     if (!mounted) return;
     setState(() {
-      _persons = buildActressTop100(persons, limit: 500);
+      _persons = buildActressTop100(persons, limit: javRankingPoolLimit);
       _loading = false;
     });
   }
@@ -216,16 +235,13 @@ class _JavRankingPageState extends State<JavRankingPage> {
 
   void _openPerson(ActressPerson person) {
     if (person.localId == 0) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ActressDetailPage(
-          localId: person.localId,
-          repository: widget.repository,
-          store: widget.store,
-          database: widget.database,
-        ),
-      ),
-    );
+    if (_drill.isNotEmpty && _drill.last.localId == person.localId) return;
+    setState(() => _drill.add(person));
+  }
+
+  void _closeDrill() {
+    if (_drill.isEmpty) return;
+    setState(() => _drill.removeLast());
   }
 
   void _openByName(String name, int localId) {
@@ -263,52 +279,103 @@ class _JavRankingPageState extends State<JavRankingPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('日本女优榜单')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: TextField(
-              key: const ValueKey('jav-ranking-search'),
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              onSubmitted: _submitSearch,
-              decoration: InputDecoration(
-                hintText: '搜索女优 / 番号 / 标题',
-                prefixIcon: const Icon(Icons.search),
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
+    return PopScope(
+      canPop: _drill.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeDrill();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('日本女优榜单')),
+        body: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: TextField(
+                key: const ValueKey('jav-ranking-search'),
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: _submitSearch,
+                decoration: InputDecoration(
+                  hintText: '搜索女优 / 番号 / 标题',
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                  ),
                 ),
               ),
             ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                for (var i = 0; i < javRankingTabs.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      key: ValueKey('jav-ranking-tab-$i'),
-                      label: Text(javRankingTabs[i]),
-                      selected: _tab == i,
-                      onSelected: (_) => setState(() => _tab = i),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  for (var i = 0; i < javRankingTabs.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        key: ValueKey('jav-ranking-tab-$i'),
+                        label: Text(javRankingTabs[i]),
+                        selected: _tab == i,
+                        onSelected: (_) => setState(() {
+                          _tab = i;
+                          _drill.clear();
+                        }),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
+            ),
+            if (_drill.isNotEmpty) _breadcrumb(),
+            Expanded(child: _body()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 面包屑：榜单页签 > 当前女优，点返回退一级回榜单，
+  /// 顶部搜索与页签全程不变（照 folder 页内下钻口径）。
+  Widget _breadcrumb() {
+    final person = _drill.last;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+      child: Row(
+        children: [
+          IconButton(
+            key: const ValueKey('jav-ranking-drill-back'),
+            tooltip: '返回榜单',
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: _closeDrill,
+          ),
+          Expanded(
+            child: Text(
+              '${javRankingTabs[_tab]} > ${person.displayName}',
+              key: const ValueKey('jav-ranking-breadcrumb'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),
-          Expanded(child: _body()),
         ],
       ),
     );
   }
 
   Widget _body() {
+    if (_drill.isNotEmpty) {
+      final person = _drill.last;
+      return ActressDetailPage(
+        key: ValueKey('jav-ranking-drill-${person.localId}'),
+        localId: person.localId,
+        repository: widget.repository,
+        store: widget.store,
+        database: widget.database,
+        fallback: widget.detailFallback,
+        embedded: true,
+        onClose: _closeDrill,
+      );
+    }
     if (_loading && _tab != 1) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -347,7 +414,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
         return _profileTab();
       default:
         return _personGrid(
-          _filtered.take(100).toList(),
+          _filtered.take(javRankingLimit).toList(),
           emptyText: '暂无女优榜数据（先导入数据库）',
           ranked: true,
         );
@@ -450,10 +517,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _favTab() {
-    final favs = ActressFavStore.instance.records();
+    final favs = ActressFavStore.instance
+        .records()
+        .take(javRankingLimit)
+        .toList();
     final shelf = ShelfStore.instance
         .records()
         .where((r) => r.item.kind == 'film' || r.item.kind == 'video')
+        .take(javRankingLimit)
         .toList();
     if (favs.isEmpty && shelf.isEmpty) {
       return const Center(child: Text('暂无收藏（女优详情点星标、作品点追剧）'));
@@ -486,7 +557,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _followTab() {
-    final targets = FollowStore.instance.records();
+    final targets = FollowStore.instance
+        .records()
+        .take(javRankingLimit)
+        .toList();
     if (targets.isEmpty) {
       return const Center(child: Text('暂无关注（女优详情关注后在这里）'));
     }
@@ -512,13 +586,16 @@ class _JavRankingPageState extends State<JavRankingPage> {
         .where((e) => e['kind'] == 'film' || e['kind'] == 'video' || playlist)
         .toList();
     final shelf = ShelfStore.instance.records();
-    final items = playlist
-        ? [
-            for (final r in shelf)
-              {'title': r.item.title, 'author': r.item.author},
-            ...history,
-          ]
-        : history;
+    final items =
+        (playlist
+                ? [
+                    for (final r in shelf)
+                      {'title': r.item.title, 'author': r.item.author},
+                    ...history,
+                  ]
+                : history)
+            .take(javRankingLimit)
+            .toList();
     if (items.isEmpty) {
       return Center(child: Text(playlist ? '播放列表为空' : '暂无爱看记录'));
     }

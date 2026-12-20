@@ -1,8 +1,14 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/actress/actress_adapter_store.dart';
+import 'package:fqapp/actress/actress_database.dart';
+import 'package:fqapp/actress/actress_json_fallback.dart';
 import 'package:fqapp/actress/actress_jav_ranking_page.dart';
 import 'package:fqapp/actress/actress_film_ranking_page.dart';
 import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/daily_ranking.dart';
+
+import 'actress_fixtures.dart';
 
 void main() {
   test('女优榜简繁同名只出一张剔占位与男优', () {
@@ -48,7 +54,7 @@ void main() {
 
   test('每日随机同日稳定次日换序换人', () {
     final pool = [
-      for (var i = 0; i < 200; i++)
+      for (var i = 0; i < 2000; i++)
         ActressPerson(displayName: '女优$i', worksCount: 1000 - i),
     ];
     final day1 = DateTime(2026, 12, 20);
@@ -58,7 +64,7 @@ void main() {
     final c = buildActressDailyTop(pool, day: day2);
     // 同日稳定：输入顺序不同结果一致，名次即当日顺序。
     expect(a.map((p) => p.displayName), b.map((p) => p.displayName));
-    expect(a.length, 100);
+    expect(a.length, 1000);
     // 次日更换：顺序不同且入榜成员有换。
     expect(c.map((p) => p.displayName), isNot(a.map((p) => p.displayName)));
     expect(
@@ -74,7 +80,7 @@ void main() {
 
   test('作品榜与推荐每日随机同日稳定次日换', () {
     final films = [
-      for (var i = 0; i < 200; i++)
+      for (var i = 0; i < 2000; i++)
         FilmRankEntry(
           vodId: '$i',
           code: 'ABC-${100 + i}',
@@ -86,6 +92,7 @@ void main() {
     final day1 = DateTime(2026, 12, 20);
     final day2 = DateTime(2026, 12, 21);
     final f1 = buildFilmDailyTop(films, day: day1);
+    expect(f1.length, 1000);
     expect(
       buildFilmDailyTop(films, day: day1).map((e) => e.code),
       f1.map((e) => e.code),
@@ -126,5 +133,60 @@ void main() {
     );
     // recommended 组仍在前。
     expect(r1.take(5).every((p) => p.recommended), isTrue);
+  });
+
+  testWidgets('点女优卡页内下钻不跳页面包屑返回页签不变', (tester) async {
+    final db = MemoryActressDatabase();
+    final person = await db.upsertRosterPerson(
+      const RosterPerson(
+        source: ActressRosterSourceId.chaoliu,
+        sourceId: 'hatano',
+        name: '波多野結衣',
+        sex: 'female',
+      ),
+    );
+    await db.upsertWorks(person!.localId, [
+      const RosterFilm(code: 'MIDA-817', title: '下钻作品一', category: '有码'),
+    ]);
+    final store = LocalStore();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JavRankingPage(
+          repository: FixtureRepository(),
+          store: store,
+          database: db,
+          detailFallback: ActressJsonFallback(),
+          personsLoader: () async => [
+            ActressPerson(
+              localId: person.localId,
+              displayName: '波多野結衣',
+              worksCount: 2950,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('jav-rank-person-0')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('jav-rank-person-0')));
+    await tester.pumpAndSettle();
+    // 页内下钻：面包屑与作品出现，顶部页签仍在、没推新路由。
+    expect(
+      find.byKey(const ValueKey('jav-ranking-breadcrumb')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('女优榜 > 波多野結衣'), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
+    expect(find.textContaining('MIDA-817'), findsWidgets);
+    expect(find.byType(BackButton), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('jav-ranking-drill-back')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('jav-ranking-breadcrumb')), findsNothing);
+    expect(find.byKey(const ValueKey('jav-rank-person-0')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 61));
   });
 }

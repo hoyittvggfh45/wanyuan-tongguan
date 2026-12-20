@@ -43,7 +43,7 @@ class FilmRankEntry {
 /// 组装影片榜前 [limit] 部（纯函数，供测试与页面共用）。
 ///
 /// 排序依据（2026-12-12 用户令「按照影片火热度或者评分来排
-/// 前100部」；核库结论：导入库 videos 表没有影片评分/播放量/
+/// 前1000部」；核库结论：导入库 videos 表没有影片评分/播放量/
 /// 收藏数字段，不编造）：
 /// 1. 库内榜单优先：导入库自带 video_ranking 表（vod_id +
 ///    rank_no，库方给的热度序，约 50 条）按表内顺序在前；
@@ -57,7 +57,7 @@ class FilmRankEntry {
 List<FilmRankEntry> buildFilmRanking({
   required List<FilmLibraryEntry> ranked,
   required List<({ActressPerson person, List<ActressWork> works})> candidates,
-  int limit = 100,
+  int limit = 1000,
   int perActressCap = 3,
 }) {
   final entries = <FilmRankEntry>[];
@@ -124,7 +124,7 @@ List<FilmRankEntry> buildFilmRanking({
 /// 取前 [limit] 部，名次即当日顺序（同日稳定、次日更换）。
 List<FilmRankEntry> buildFilmDailyTop(
   List<FilmRankEntry> pool, {
-  int limit = 100,
+  int limit = 1000,
   DateTime? day,
 }) {
   return dailyShuffled(
@@ -136,7 +136,7 @@ List<FilmRankEntry> buildFilmDailyTop(
 }
 
 /// 影片榜（2026-12-12 用户令：原「排行榜」改影片榜，按影片
-/// 火热度排前 100 部，不再排女优）。取数与排序依据见
+/// 火热度排前 1000 部，不再排女优）。取数与排序依据见
 /// [buildFilmRanking]；点卡进标准作品详情页（库内榜单条目
 /// 走本地入口、人气补齐条目走番号入口）。
 class FilmRankingPage extends StatefulWidget {
@@ -183,7 +183,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
     final loader = widget.rankedLoader;
     if (loader != null) return loader();
     final service = FilmLibraryService(database: widget.database);
-    return service.listLibraryFilms(rankedOnly: true, offset: 0, limit: 100);
+    return service.listLibraryFilms(rankedOnly: true, offset: 0, limit: 1000);
   }
 
   Future<void> _load() async {
@@ -199,7 +199,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
     }
     var candidates =
         const <({ActressPerson person, List<ActressWork> works})>[];
-    if (ranked.length < 100) {
+    if (ranked.length < 1000) {
       try {
         final persons = await widget.database.allPersonsForRanking(
           sex: ActressSexFilter.all,
@@ -212,34 +212,37 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 )
                 .toList()
               ..sort(compareActressRank);
-        // 每日随机：人气前 200 池按日期种子抽 60 位组候选，
-        // 同日稳定、次日换人，作品榜成员随之更换。
+        // 每日随机：人气前 2000 池按日期种子抽 400 位组候选
+        // （榜单前 1000 部，候选池同步扩），同日稳定、次日
+        // 换人，作品榜成员随之更换。取作品分批并行防串行慢。
         final picked = dailyShuffled(
-          top.take(200).toList(),
+          top.take(2000).toList(),
           keyOf: (person) => actressNameKey(person.displayName),
           salt: 'film-candidates',
           day: widget.today,
-        ).take(60).toList();
-        candidates = [
-          for (final person in picked)
-            (
-              person: person,
-              works: await widget.database.worksForPerson(
-                person.localId,
-                offset: 0,
-                limit: 8,
-              ),
-            ),
-        ];
+        ).take(400).toList();
+        final loaded = <({ActressPerson person, List<ActressWork> works})>[];
+        for (var start = 0; start < picked.length; start += 20) {
+          final batch = picked.skip(start).take(20);
+          loaded.addAll(
+            await Future.wait([
+              for (final person in batch)
+                widget.database
+                    .worksForPerson(person.localId, offset: 0, limit: 12)
+                    .then((works) => (person: person, works: works)),
+            ]),
+          );
+        }
+        candidates = loaded;
       } catch (_) {
         candidates = const [];
       }
     }
     if (!mounted || generation != _generation) return;
     setState(() {
-      // 候选池组 300 部，当日榜从池里每日随机抽前 100。
+      // 候选池组 3000 部，当日榜从池里每日随机抽前 1000。
       _entries = buildFilmDailyTop(
-        buildFilmRanking(ranked: ranked, candidates: candidates, limit: 300),
+        buildFilmRanking(ranked: ranked, candidates: candidates, limit: 3000),
         day: widget.today,
       );
       _loading = false;
@@ -277,7 +280,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
           child: Row(
             children: [
               Text(
-                '每日随机前 100 部',
+                '每日随机前 1000 部',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
