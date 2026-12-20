@@ -27,6 +27,10 @@ import 'original_site_content.dart';
 import 'shell_proxy_url.dart';
 import 'yeguo_content.dart';
 
+/// 分类名是不是女优/演员类（女优头像格、筛选头像行共用判定）。
+bool isActressCategoryName(String name) =>
+    RegExp(r'女优|女優|演员|演員|actress|model', caseSensitive: false).hasMatch(name);
+
 class DramaSiteItem {
   final String id;
   final String title;
@@ -59,12 +63,15 @@ class DramaSiteItem {
   /// 女优 folder 卡判定：目录卡 + 分类声明女优（女优/女優/演员/
   /// actress/model）。这类卡封面为空时壳按标题（女优名）走头像
   /// 候选链补图，不停在首字占位。
-  bool get isActressFolder =>
+  bool get isActressFolder => isActressFolderIn('');
+
+  /// 女优 folder 判定（带所在分类名）：条目自己没声明 type_name
+  /// 时靠分类名认（8k影库「演员大全」分类下条目 category 常为空，
+  /// 只认条目字段头像补图不触发、只剩首字占位，2026-12-20
+  /// 用户问「演员的头像呢」）。
+  bool isActressFolderIn(String categoryName) =>
       kind == 'folder' &&
-      RegExp(
-        r'女优|女優|演员|演員|actress|model',
-        caseSensitive: false,
-      ).hasMatch(category);
+      (isActressCategoryName(category) || isActressCategoryName(categoryName));
 
   const DramaSiteItem({
     required this.id,

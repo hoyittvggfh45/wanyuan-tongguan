@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../actress/actress_avatar.dart' show ActressAvatarImage;
 import '../../hiker/haikuo_site_client.dart';
 import '../../models/media_item.dart';
 import '../../services/backend_transport.dart';
@@ -126,6 +127,157 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   bool _gateBlocked = false;
   List<XbpqFilterGroup> _filterGroups = [];
   Map<String, String> _filters = {};
+
+  /// folder 页内下钻（2026-12-20 用户令）：演员大全点头像不跳
+  /// 新页面，本页内切换成她的作品列表，带返回上一级/面包屑。
+  /// [_ancestors] 存每一级快照（条目/页码/筛选），返回直接还原
+  /// 不重新拉；[_drillId] 为空表示在分类根层。
+  final List<_DrillFrame> _ancestors = [];
+  String? _drillId;
+  String _drillTitle = '';
+
+  String get _effectiveCategoryId => _drillId ?? widget.categoryId;
+  bool get _drilled => _drillId != null;
+
+  void _onItemTap(DramaSiteItem item) {
+    // 通用 folder（女优/分类目录卡）页内下钻；网盘文件夹条目
+    // kind 为空不进这里，照旧走 openDramaSiteItem 的 rooted 页。
+    if (item.isFolder) {
+      _drillInto(item);
+      return;
+    }
+    openDramaSiteItem(
+      context,
+      widget.siteId,
+      item,
+      categoryName: _categoryName,
+    );
+  }
+
+  void _drillInto(DramaSiteItem item) {
+    setState(() {
+      _ancestors.add(
+        _DrillFrame(
+          drillId: _drillId,
+          title: _drilled ? _drillTitle : _categoryName,
+          items: _items,
+          page: _page,
+          hasMore: _hasMore,
+          seenIds: Set.of(_seenIds),
+          filters: _filters,
+          filterGroups: _filterGroups,
+        ),
+      );
+      _drillId = item.drillId;
+      _drillTitle = item.title;
+      _items = [];
+      _seenIds.clear();
+      _page = 1;
+      _hasMore = false;
+      _error = null;
+      _refreshError = null;
+      _filters = {};
+      _filterGroups = [];
+      _prefetchedPage = null;
+      _prefetchedForPage = 0;
+    });
+    _loadFirst();
+  }
+
+  /// 回到第 [index] 级祖先（面包屑点按/返回上一级共用）：
+  /// 还原该级快照，其上层级丢弃，不重新拉网络。
+  void _drillBackTo(int index) {
+    if (index < 0 || index >= _ancestors.length) return;
+    final frame = _ancestors[index];
+    setState(() {
+      _ancestors.removeRange(index, _ancestors.length);
+      _drillId = frame.drillId;
+      _drillTitle = frame.drillId == null ? '' : frame.title;
+      _items = frame.items;
+      _seenIds
+        ..clear()
+        ..addAll(frame.seenIds);
+      _page = frame.page;
+      _hasMore = frame.hasMore;
+      _filters = frame.filters;
+      _filterGroups = frame.filterGroups;
+      _loading = false;
+      _error = null;
+      _refreshError = null;
+      _prefetchedPage = null;
+      _prefetchedForPage = 0;
+    });
+    // 作废在途请求，晚回来的下钻层结果不许覆盖还原的列表。
+    _loadGen++;
+  }
+
+  /// 下钻面包屑：返回上一级钮 + 路径（分类名 › … › 当前），
+  /// 祖先可点回跳。系统返回键同样先退一级不退页（PopScope）。
+  Widget _breadcrumbBar() {
+    final labels = [for (final f in _ancestors) f.title, _drillTitle];
+    return Padding(
+      key: const ValueKey('drill-breadcrumb'),
+      padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 8),
+      child: Row(
+        children: [
+          PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) _drillBackTo(_ancestors.length - 1);
+            },
+            child: const SizedBox.shrink(),
+          ),
+          TextButton.icon(
+            key: const ValueKey('drill-back'),
+            onPressed: () => _drillBackTo(_ancestors.length - 1),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('返回上一级'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var i = 0; i < labels.length; i++) ...[
+                    if (i > 0)
+                      Text(
+                        ' › ',
+                        style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                      ),
+                    GestureDetector(
+                      key: ValueKey('drill-crumb-$i'),
+                      onTap: i < _ancestors.length
+                          ? () => _drillBackTo(i)
+                          : null,
+                      child: Text(
+                        labels[i],
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: i == labels.length - 1
+                              ? Colors.white
+                              : moyiMutedOnDark,
+                          fontWeight: i == labels.length - 1
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   /// 本网格卡片的 kind：短剧站 'video'（下标「短剧」），影视站
   /// 'film'（下标「影视」）。站名先问登记表（jar/py 内置站），再问
@@ -339,6 +491,37 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
+                        // 女优筛选行带头像：规则给了图用图，没给按名
+                        // 走头像候选链（与女优头像格同一口径），
+                        // 不再只有一排纯文字名字。
+                        avatar:
+                            isActressCategoryName(group.key) &&
+                                option.name != '全部'
+                            ? ClipOval(
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: ActressAvatarImage(
+                                    name: option.name,
+                                    candidates: option.cover.isEmpty
+                                        ? const []
+                                        : [option.cover],
+                                    placeholder: ColoredBox(
+                                      color: const Color(0xFF1E2030),
+                                      child: Center(
+                                        child: Text(
+                                          option.name.characters.first,
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : null,
                         label: Text(option.name),
                         selected: (_filters[group.key] ?? '') == option.value,
                         onSelected: (_) {
@@ -366,7 +549,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final client = _client;
     if (client == null || !_hasMore || _prefetchedForPage == nextPage) return;
     _prefetchedForPage = nextPage;
-    _catalog(client, widget.categoryId, nextPage)
+    _catalog(client, _effectiveCategoryId, nextPage)
         .then((page) {
           if (mounted && _page + 1 == nextPage) {
             _prefetchedPage = page;
@@ -431,6 +614,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _filterGroups = [];
       _filters = {};
       _items = [];
+      _ancestors.clear();
+      _drillId = null;
+      _drillTitle = '';
       _resolvedCategoryName = null;
       _seedFromMemory();
       unawaited(_ensureCategoryName());
@@ -480,7 +666,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 分类 / 换筛选各记各的。没给区名（浏览页）返回 null 不节流。
   String? get _sectionCacheKey {
     final scope = widget.sectionCacheScope;
-    if (scope == null) return null;
+    // 下钻层不进 24 小时分类缓存：键只认分类根层，女优作品
+    // 列表写进去会污染分类首屏。
+    if (scope == null || _drilled) return null;
     final filters = _filters.entries
         .where((e) => e.value.isNotEmpty)
         .map((e) => '${e.key}=${e.value}')
@@ -582,8 +770,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _prefetchedPage = null;
       _prefetchedForPage = 0;
       _filterGroups =
-          _xbpqOf(client)?.filterGroups(widget.categoryId) ??
-          _haikuoOf(client)?.filterGroups(widget.categoryId) ??
+          _xbpqOf(client)?.filterGroups(_effectiveCategoryId) ??
+          _haikuoOf(client)?.filterGroups(_effectiveCategoryId) ??
           <XbpqFilterGroup>[];
     });
     // 24 小时内新鲜缓存：不出网络请求（2026-12-14 用户令），
@@ -607,7 +795,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       }
     });
     try {
-      final page = await _catalog(client, widget.categoryId, 1);
+      final page = await _catalog(client, _effectiveCategoryId, 1);
       if (!mounted || gen != _loadGen) return;
       // 后台刷新回空不许把旧内容冲掉（站方瞬时空回包）：
       // 有旧内容且新页空，保留旧内容明示。
@@ -690,10 +878,10 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _loadMoreFailed = false;
     });
     final gen = _loadGen;
-    final categoryId = widget.categoryId;
+    final categoryId = _effectiveCategoryId;
     try {
       final page = await _catalog(client, categoryId, _page + 1);
-      if (!mounted || gen != _loadGen || categoryId != widget.categoryId) {
+      if (!mounted || gen != _loadGen || categoryId != _effectiveCategoryId) {
         return;
       }
       final fresh = _dedupe(page.items);
@@ -755,7 +943,15 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   Widget build(BuildContext context) {
     // 整页转圈只给首次无缓存：有旧内容时后台刷新不挡屏。
     if (_loading && _items.isEmpty) {
-      return const SliverToBoxAdapter(child: HomeFeedLoading());
+      if (!_drilled) {
+        return const SliverToBoxAdapter(child: HomeFeedLoading());
+      }
+      return SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(child: _breadcrumbBar()),
+          const SliverToBoxAdapter(child: HomeFeedLoading()),
+        ],
+      );
     }
     if (_gateBlocked) {
       return SliverToBoxAdapter(
@@ -773,6 +969,21 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       );
     }
     if (_error != null && _items.isEmpty) {
+      if (_drilled) {
+        return SliverMainAxisGroup(
+          slivers: [
+            SliverToBoxAdapter(child: _breadcrumbBar()),
+            SliverToBoxAdapter(
+              child: HomeFeedError(
+                headline: '故事还在路上',
+                message: _errorIsTimeout ? '加载超时，请重试。' : '暂时无法加载该站点，稍后再试一次。',
+                detail: _error!,
+                onRetry: () => _loadFirst(manual: true),
+              ),
+            ),
+          ],
+        );
+      }
       return SliverToBoxAdapter(
         child: HomeFeedError(
           headline: '故事还在路上',
@@ -787,6 +998,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (_items.isEmpty) {
       return SliverMainAxisGroup(
         slivers: [
+          if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
           if (widget.showFilterBar && _filterGroups.isNotEmpty)
             SliverToBoxAdapter(child: _filterBar()),
           SliverToBoxAdapter(
@@ -818,6 +1030,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (mixed) {
       return SliverMainAxisGroup(
         slivers: [
+          if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
           if (widget.showFilterBar && _filterGroups.isNotEmpty)
             SliverToBoxAdapter(child: _filterBar()),
           ..._refreshNoticeSlivers(),
@@ -842,6 +1055,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     };
     return SliverMainAxisGroup(
       slivers: [
+        if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
         if (widget.showFilterBar && _filterGroups.isNotEmpty)
           SliverToBoxAdapter(child: _filterBar()),
         ..._refreshNoticeSlivers(),
@@ -869,7 +1083,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                     kind: cardKind,
                     coverHeaders: item.picHeaders,
                     categoryLabel: item.category,
-                    actressAvatarName: item.isActressFolder ? item.title : '',
+                    actressAvatarName: item.isActressFolderIn(_categoryName)
+                        ? item.title
+                        : '',
                   ),
                   coverWidth: cardWidth,
                   previewId: 'site:${widget.siteId}:${item.id}',
@@ -887,12 +1103,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                                   keyHex: source.keyHex,
                                 );
                         },
-                  onTap: () => openDramaSiteItem(
-                    context,
-                    widget.siteId,
-                    item,
-                    categoryName: _categoryName,
-                  ),
+                  onTap: () => _onItemTap(item),
                 );
               },
               childCount: visibleItems.length,
@@ -1003,12 +1214,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                     ),
                     child: _MixedBannerCard(
                       item: block.items[index],
-                      onTap: () => openDramaSiteItem(
-                        context,
-                        widget.siteId,
-                        block.items[index],
-                        categoryName: _categoryName,
-                      ),
+                      onTap: () => _onItemTap(block.items[index]),
                     ),
                   ),
                   childCount: block.items.length,
@@ -1048,7 +1254,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                         kind: cardKind,
                         coverHeaders: item.picHeaders,
                         categoryLabel: item.category,
-                        actressAvatarName: item.isActressFolder
+                        actressAvatarName: item.isActressFolderIn(_categoryName)
                             ? item.title
                             : '',
                       ),
@@ -1068,12 +1274,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                                       keyHex: source.keyHex,
                                     );
                             },
-                      onTap: () => openDramaSiteItem(
-                        context,
-                        widget.siteId,
-                        item,
-                        categoryName: _categoryName,
-                      ),
+                      onTap: () => _onItemTap(item),
                     );
                   },
                   childCount: block.items.length,
@@ -1096,12 +1297,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => _MixedRowCard(
                     item: block.items[index],
-                    onTap: () => openDramaSiteItem(
-                      context,
-                      widget.siteId,
-                      block.items[index],
-                      categoryName: _categoryName,
-                    ),
+                    onTap: () => _onItemTap(block.items[index]),
                   ),
                   childCount: block.items.length,
                 ),
@@ -1116,12 +1312,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => _MixedTextRow(
                     item: block.items[index],
-                    onTap: () => openDramaSiteItem(
-                      context,
-                      widget.siteId,
-                      block.items[index],
-                      categoryName: _categoryName,
-                    ),
+                    onTap: () => _onItemTap(block.items[index]),
                   ),
                   childCount: block.items.length,
                 ),
@@ -1132,6 +1323,30 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     }
     return slivers;
   }
+}
+
+/// 下钻祖先层快照：返回时整层还原，不重新拉网络。
+class _DrillFrame {
+  const _DrillFrame({
+    required this.drillId,
+    required this.title,
+    required this.items,
+    required this.page,
+    required this.hasMore,
+    required this.seenIds,
+    required this.filters,
+    required this.filterGroups,
+  });
+
+  /// 该层下钻 id；null 为分类根层。
+  final String? drillId;
+  final String title;
+  final List<DramaSiteItem> items;
+  final int page;
+  final bool hasMore;
+  final Set<String> seenIds;
+  final Map<String, String> filters;
+  final List<XbpqFilterGroup> filterGroups;
 }
 
 /// 混排 banner 卡:通栏 16:9,封面铺满,标题压在底部渐变上。

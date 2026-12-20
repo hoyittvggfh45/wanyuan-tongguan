@@ -167,10 +167,14 @@ String xbpqFillTemplate(
 }
 
 class XbpqFilterOption {
-  const XbpqFilterOption(this.name, this.value);
+  const XbpqFilterOption(this.name, this.value, {this.cover = ''});
 
   final String name;
   final String value;
+
+  /// 选项头像/封面（女优筛选行带头像）：规则给 pic/cover/avatar
+  /// 任一即可，缺失为空，筛选行按名补头像候选链。
+  final String cover;
 }
 
 class XbpqFilterGroup {
@@ -198,7 +202,12 @@ List<XbpqFilterGroup> xbpqParseFilters(
     for (final option in values) {
       if (option is! Map) continue;
       options.add(
-        XbpqFilterOption('${option['n'] ?? ''}', '${option['v'] ?? ''}'),
+        XbpqFilterOption(
+          '${option['n'] ?? ''}',
+          '${option['v'] ?? ''}',
+          cover:
+              '${option['pic'] ?? option['cover'] ?? option['avatar'] ?? option['img'] ?? ''}',
+        ),
       );
     }
     if (options.length > 1) groups.add(XbpqFilterGroup(key, options));

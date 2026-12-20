@@ -1703,31 +1703,31 @@ class _ActressListPageState extends State<ActressListPage> {
                 children: [
                   AvPill(
                     key: const ValueKey('actress-sex-all'),
-            label: '全部',
-            selected: _sex == ActressSexFilter.all,
-            onTap: () => _setSex(ActressSexFilter.all),
-          ),
-          const SizedBox(width: 8),
-          AvPill(
-            key: const ValueKey('actress-sex-female'),
-            label: '女优',
-            selected: _sex == ActressSexFilter.female,
-            onTap: () => _setSex(ActressSexFilter.female),
-          ),
-          const SizedBox(width: 8),
-          AvPill(
-            key: const ValueKey('actress-sex-male'),
-            label: '男优',
-            selected: _sex == ActressSexFilter.male,
-            onTap: () => _setSex(ActressSexFilter.male),
-          ),
-          const SizedBox(width: 8),
-          AvPill(
-            key: const ValueKey('actress-sex-domestic-female'),
-            label: '国产女优',
-            selected: _sex == ActressSexFilter.domesticFemale,
-            onTap: () => _setSex(ActressSexFilter.domesticFemale),
-          ),
+                    label: '全部',
+                    selected: _sex == ActressSexFilter.all,
+                    onTap: () => _setSex(ActressSexFilter.all),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-female'),
+                    label: '女优',
+                    selected: _sex == ActressSexFilter.female,
+                    onTap: () => _setSex(ActressSexFilter.female),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-male'),
+                    label: '男优',
+                    selected: _sex == ActressSexFilter.male,
+                    onTap: () => _setSex(ActressSexFilter.male),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-domestic-female'),
+                    label: '国产女优',
+                    selected: _sex == ActressSexFilter.domesticFemale,
+                    onTap: () => _setSex(ActressSexFilter.domesticFemale),
+                  ),
                   const SizedBox(width: 8),
                   AvPill(
                     key: const ValueKey('actress-sex-censored-female'),
@@ -1842,104 +1842,99 @@ class _ActressListPageState extends State<ActressListPage> {
               ),
         body: Stack(
           children: [
-            // 名单与作品同页切换（IndexedStack 保活名单）：
-            // 关作品回原名单、滚动位置与筛选状态不丢。不能用
-            // Visibility 保活覆盖——不可见层会挡住上层点击。
-            IndexedStack(
-              index: inlineWorks == null ? 0 : 1,
-              children: [
-                _withPageBackground(
-                  Column(
-                    children: [
-                      if (!widget.showTitle) _buildEmbeddedToolbar(colors),
-                      // 胶片轮播带（2026-12-08 用户令）：分类/导航行
-                      // （_buildSexFilterRow）正上方，与影视区同一组件；
-                      // 未导入数据库整条隐藏只给空态引导（下面细条）。
-                      if (!_noLibraryDb) _buildFilmStrip(),
-                      // 2026-11-22 用户令「把演员那一栏所有全部放最顶部」：全部/
-                      // 女优/男优 + 排序这一排提到最顶，紧跟工具栏；原先它压在
-                      // 绑定行、库瓦片、搜索框下面，要往下翻才够得着。
-                      _buildSexFilterRow(),
-                      // 2026-11-21 用户令：同步/叠加/现爬不再在顶栏排一排横幅，
-                      // 全部收进右上角 ⚙️ 设置弹窗（弹窗里的“同步爬取”小窗可
-                      // 随手收回，见 _openSettingsSheet）。
-                      if (widget.showTitle)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-                          child: _buildSearchField(),
-                        ),
-                      // 名单页分类片行（「三册全部/中文字幕/…」整排）
-                      // 已于 2026-12-02 按用户令整栏摘除：名单恒全量。
-                      // 分类作品页改由演员库首页/详情页直达；站源作品
-                      // 模式自己的分类行（下面那排）是作品翻页、不在此列。
-                      // 「标签」维度已于 2026-11-29 整维撤除（详情页自
-                      // 身的标签片不动）。
-                      if (_siteWorksMode && _siteCategories.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (final category in _siteCategories) ...[
-                                  AvPill(
-                                    key: ValueKey(
-                                      'site-category-${category.id}',
-                                    ),
-                                    label: category.name,
-                                    selected: _siteWorksCategory == category.id,
-                                    onTap: () =>
-                                        _setSiteWorksCategory(category.id),
-                                  ),
-                                  const SizedBox(width: 8),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      // 本地库未导入（2026-11-28 用户令）：导入引导降成名
-                      // 单上方一条细条，不再整页只剩导入按钮——名单直接出
-                      // JavDB 合并段（见 _buildList 的未导入分支）。
-                      if (_noLibraryDb) _buildNoDbStrip(colors),
-                      // 后台导入中（2026-11-25）：离开设置弹窗也看得见进度，
-                      // 旧库照常能看能播；点取消就停（旧库不动）。
-                      if (_sqlImportRunning)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                          child: Row(
-                            children: [
-                              const SizedBox.square(
-                                dimension: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
+            // 点头像不跳页、顶部分类不变（2026-12-20 用户令）：
+            // 工具栏/胶卷带/性别分类行常驻，只换下方名单↔作品
+            // （IndexedStack 保活名单，关作品回原名单滚动不丢）。
+            _withPageBackground(
+              Column(
+                children: [
+                  if (!widget.showTitle) _buildEmbeddedToolbar(colors),
+                  // 胶片轮播带（2026-12-08 用户令）：分类/导航行
+                  // （_buildSexFilterRow）正上方，与影视区同一组件；
+                  // 未导入数据库整条隐藏只给空态引导（下面细条）。
+                  if (!_noLibraryDb) _buildFilmStrip(),
+                  // 2026-11-22 用户令「把演员那一栏所有全部放最顶部」：全部/
+                  // 女优/男优 + 排序这一排提到最顶，紧跟工具栏；原先它压在
+                  // 绑定行、库瓦片、搜索框下面，要往下翻才够得着。
+                  _buildSexFilterRow(),
+                  // 2026-11-21 用户令：同步/叠加/现爬不再在顶栏排一排横幅，
+                  // 全部收进右上角 ⚙️ 设置弹窗（弹窗里的“同步爬取”小窗可
+                  // 随手收回，见 _openSettingsSheet）。
+                  if (widget.showTitle)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                      child: _buildSearchField(),
+                    ),
+                  // 名单页分类片行（「三册全部/中文字幕/…」整排）
+                  // 已于 2026-12-02 按用户令整栏摘除：名单恒全量。
+                  // 分类作品页改由演员库首页/详情页直达；站源作品
+                  // 模式自己的分类行（下面那排）是作品翻页、不在此列。
+                  // 「标签」维度已于 2026-11-29 整维撤除（详情页自
+                  // 身的标签片不动）。
+                  if (_siteWorksMode && _siteCategories.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final category in _siteCategories) ...[
+                              AvPill(
+                                key: ValueKey('site-category-${category.id}'),
+                                label: category.name,
+                                selected: _siteWorksCategory == category.id,
+                                onTap: () => _setSiteWorksCategory(category.id),
                               ),
                               const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _sqlImportProgress == null
-                                      ? '正在后台导入数据库…（旧库照常能看能播）'
-                                      : '正在后台导入数据库…已导入 '
-                                            '${_sqlImportProgress!.statements} 条'
-                                            '（${(_sqlImportProgress!.fraction * 100).toStringAsFixed(0)}%）',
-                                  style: TextStyle(
-                                    color: AvStyle.warm,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                              TextButton(
-                                style: TextButton.styleFrom(
-                                  foregroundColor: AvStyle.accent,
-                                ),
-                                onPressed: _cancelSqlImport,
-                                child: const Text('取消'),
-                              ),
                             ],
-                          ),
+                          ],
                         ),
-                      Expanded(
-                        child: Stack(
+                      ),
+                    ),
+                  // 本地库未导入（2026-11-28 用户令）：导入引导降成名
+                  // 单上方一条细条，不再整页只剩导入按钮——名单直接出
+                  // JavDB 合并段（见 _buildList 的未导入分支）。
+                  if (_noLibraryDb) _buildNoDbStrip(colors),
+                  // 后台导入中（2026-11-25）：离开设置弹窗也看得见进度，
+                  // 旧库照常能看能播；点取消就停（旧库不动）。
+                  if (_sqlImportRunning)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      child: Row(
+                        children: [
+                          const SizedBox.square(
+                            dimension: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _sqlImportProgress == null
+                                  ? '正在后台导入数据库…（旧库照常能看能播）'
+                                  : '正在后台导入数据库…已导入 '
+                                        '${_sqlImportProgress!.statements} 条'
+                                        '（${(_sqlImportProgress!.fraction * 100).toStringAsFixed(0)}%）',
+                              style: TextStyle(
+                                color: AvStyle.warm,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: AvStyle.accent,
+                            ),
+                            onPressed: _cancelSqlImport,
+                            child: const Text('取消'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Expanded(
+                    child: IndexedStack(
+                      index: inlineWorks == null ? 0 : 1,
+                      children: [
+                        Stack(
                           children: [
                             _buildList(colors),
                             // 2026-11-24 切换不重载：筛选切换时旧列表留着当底，
@@ -1953,12 +1948,12 @@ class _ActressListPageState extends State<ActressListPage> {
                               ),
                           ],
                         ),
-                      ),
-                    ],
+                        inlineWorks ?? const SizedBox.shrink(),
+                      ],
+                    ),
                   ),
-                ),
-                inlineWorks ?? const SizedBox.shrink(),
-              ],
+                ],
+              ),
             ),
             // 一键爬取 XP 窗口宿主（窗口/最小化小条挂这里，任务
             // 本体在 WhosCrawlService 里、与窗口显隐脱钩）。

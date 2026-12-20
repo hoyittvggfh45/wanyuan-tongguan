@@ -75,6 +75,102 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
   /// 记住它，翻页接着同一真分类取，不回 'all'。
   String? _effectiveCategoryId;
 
+  /// folder 页内下钻（2026-12-20 用户令，通用所有源）：目录卡
+  /// 点开本页内换列表、顶部分类不变，带返回上一级/面包屑，
+  /// 不跳新页面。与点播网格同一口径。
+  final List<
+    ({
+      String? drillId,
+      String title,
+      List<DramaSiteItem> items,
+      int page,
+      bool hasMore,
+      Set<String> seenIds,
+    })
+  >
+  _ancestors = [];
+  String? _drillId;
+  String _drillTitle = '';
+  bool get _drilled => _drillId != null;
+
+  void _drillInto(DramaSiteItem item) {
+    setState(() {
+      _ancestors.add((
+        drillId: _drillId,
+        title: _drilled ? _drillTitle : '分类',
+        items: _items,
+        page: _page,
+        hasMore: _hasMore,
+        seenIds: Set.of(_seenIds),
+      ));
+      _drillId = item.drillId;
+      _drillTitle = item.title;
+      _items = [];
+      _seenIds.clear();
+      _page = 1;
+      _hasMore = false;
+      _error = null;
+    });
+    unawaited(_loadFirst(manual: true));
+  }
+
+  void _drillBack() {
+    if (_ancestors.isEmpty) return;
+    final frame = _ancestors.removeLast();
+    setState(() {
+      _drillId = frame.drillId;
+      _drillTitle = frame.drillId == null ? '' : frame.title;
+      _items = frame.items;
+      _seenIds
+        ..clear()
+        ..addAll(frame.seenIds);
+      _page = frame.page;
+      _hasMore = frame.hasMore;
+      _loading = false;
+      _error = null;
+    });
+  }
+
+  Widget _breadcrumbBar() {
+    final labels = [for (final f in _ancestors) f.title, _drillTitle];
+    return Padding(
+      key: const ValueKey('reading-drill-breadcrumb'),
+      padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 8),
+      child: Row(
+        children: [
+          PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) _drillBack();
+            },
+            child: const SizedBox.shrink(),
+          ),
+          TextButton.icon(
+            key: const ValueKey('reading-drill-back'),
+            onPressed: _drillBack,
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('返回上一级'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              labels.join(' › '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   bool _searchOnly = false;
   bool _searching = false;
   bool _searched = false;
@@ -109,6 +205,9 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     if (oldWidget.siteId != widget.siteId ||
         oldWidget.categoryId != widget.categoryId) {
       _effectiveCategoryId = null;
+      _ancestors.clear();
+      _drillId = null;
+      _drillTitle = '';
       unawaited(_loadFirst());
     }
   }
@@ -128,7 +227,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     DramaSiteContentClient client,
     int page,
   ) async {
-    final categoryId = _effectiveCategoryId ?? widget.categoryId;
+    final categoryId = _drillId ?? _effectiveCategoryId ?? widget.categoryId;
     if (page != 1 || (categoryId != 'all' && categoryId.isNotEmpty)) {
       return client
           .catalog(categoryId, page)
@@ -184,7 +283,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     // 24 小时内新鲜不拉网络，过期后台真拉、失败保留旧内容；
     // 首次无缓存才整页加载态。
     SectionGridSnapshot? cached;
-    if (_items.isEmpty) {
+    if (_items.isEmpty && !_drilled) {
       cached = await SectionRefreshGate.instance.staleGrid(_sectionCacheKey);
       if (!mounted) return;
       if (cached != null && cached.items.isNotEmpty) {
@@ -256,14 +355,17 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
         _hasMore = page.hasMore;
         _loading = false;
       });
-      // 真加载成功落盘并（重新）计时，空回包内部不存。
-      unawaited(
-        SectionRefreshGate.instance.saveGrid(
-          _sectionCacheKey,
-          page.items,
-          hasMore: page.hasMore,
-        ),
-      );
+      // 真加载成功落盘并（重新）计时，空回包内部不存；下钻层
+      // 不写分类缓存，免污染分类首屏。
+      if (!_drilled) {
+        unawaited(
+          SectionRefreshGate.instance.saveGrid(
+            _sectionCacheKey,
+            page.items,
+            hasMore: page.hasMore,
+          ),
+        );
+      }
     } on TimeoutException {
       if (!mounted) return;
       setState(() {
@@ -489,7 +591,15 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
   @override
   Widget build(BuildContext context) {
     if (_loading && _items.isEmpty) {
-      return const SliverToBoxAdapter(child: HomeFeedLoading());
+      if (!_drilled) {
+        return const SliverToBoxAdapter(child: HomeFeedLoading());
+      }
+      return SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(child: _breadcrumbBar()),
+          const SliverToBoxAdapter(child: HomeFeedLoading()),
+        ],
+      );
     }
     if (_searchOnly && _items.isEmpty) {
       return SliverMainAxisGroup(
@@ -545,6 +655,7 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
     final scaler = MediaQuery.textScalerOf(context);
     return SliverMainAxisGroup(
       slivers: [
+        if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
         if (_searchOnly) SliverToBoxAdapter(child: _searchHeader(context)),
         // 卡宽按 sliver 实际拿到的横向约束算，不信调用方传的
         // gridWidth：格子真实宽度由约束决定（视口宽 - 两侧
@@ -588,6 +699,10 @@ class _ReadingSiteGridState extends State<ReadingSiteGrid> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('这本书条目不完整，换一本试试')),
                         );
+                        return;
+                      }
+                      if (item.isFolder) {
+                        _drillInto(item);
                         return;
                       }
                       openDramaSiteItem(
