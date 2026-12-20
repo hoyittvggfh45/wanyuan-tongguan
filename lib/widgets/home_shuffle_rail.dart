@@ -15,6 +15,7 @@ import '../services/drama_site_content.dart';
 import '../services/midnight_gate.dart';
 import '../services/site_id_utils.dart';
 import '../services/source_registry.dart';
+import 'home/home_cell_blocks.dart' show HomeBlockMore;
 import 'home/home_shelf.dart' show HomeSectionHeader;
 import 'series_detail/moyi_detail_theme.dart';
 
@@ -34,12 +35,16 @@ class HomeShuffleFilmRail extends StatefulWidget {
   const HomeShuffleFilmRail({
     super.key,
     this.onOpen,
+    this.onMore,
     this.loader,
     this.limit = 12,
     this.loadTimeout = const Duration(seconds: 12),
   });
 
   final void Function(MediaItem item)? onOpen;
+
+  /// 「更多」入口（标题行右边）：不传时进推荐全量网格页。
+  final VoidCallback? onMore;
 
   /// 预览/测试注入假数据：不为空时不走网络。
   final Future<List<MediaItem>> Function()? loader;
@@ -55,8 +60,14 @@ class HomeShuffleFilmRail extends StatefulWidget {
   /// 上次成功取到的条目（进程内缓存）：重进首页先出缓存再后台刷新。
   static var cache = const <MediaItem>[];
 
+  /// 缓存所属轮换（半日种子）：跨轮缓存不复用，换新一批。
+  static int? cacheRotation;
+
   @visibleForTesting
-  static void clearCacheForTest() => cache = const [];
+  static void clearCacheForTest() {
+    cache = const [];
+    cacheRotation = null;
+  }
 
   @override
   State<HomeShuffleFilmRail> createState() => _HomeShuffleFilmRailState();
@@ -70,7 +81,9 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
   @override
   void initState() {
     super.initState();
-    if (HomeShuffleFilmRail.cache.isNotEmpty) {
+    if (HomeShuffleFilmRail.cache.isNotEmpty &&
+        HomeShuffleFilmRail.cacheRotation ==
+            homeRecommendRotationSeed(DateTime.now())) {
       // 退出网盘登录后重进首页：缓存里该盘刮削卡先摘掉，
       // 不等刷新回来才消失（登录了才推荐、没登录不推荐）。
       final loggedIn = {
@@ -106,6 +119,9 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
         if (items.isNotEmpty) {
           _items = items;
           HomeShuffleFilmRail.cache = items;
+          HomeShuffleFilmRail.cacheRotation = homeRecommendRotationSeed(
+            DateTime.now(),
+          );
           _failed = false;
         } else if (_items.isEmpty) {
           // 真空（无候选站/全站无内容）：整块隐藏，不留空标题。
@@ -139,7 +155,13 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const HomeSectionHeader(title: '随机推荐'),
+          HomeSectionHeader(
+            title: '推荐',
+            action: HomeBlockMore(
+              key: const ValueKey('home-recommend-more'),
+              onTap: widget.onMore ?? () => _openMore(context),
+            ),
+          ),
           if (_failed && _items.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
@@ -236,6 +258,115 @@ class _HomeShuffleFilmRailState extends State<HomeShuffleFilmRail> {
       ),
     );
   }
+
+  void _openMore(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => _HomeRecommendMorePage(
+          onOpen: widget.onOpen,
+          loader: widget.loader,
+        ),
+      ),
+    );
+  }
+}
+
+/// 推荐全量页（2026-12-20 用户令标题行右边「更多」）：同取数口径
+/// 扩到 60 条网格，点卡走站内详情与轨道同路。
+class _HomeRecommendMorePage extends StatefulWidget {
+  const _HomeRecommendMorePage({this.onOpen, this.loader});
+
+  final void Function(MediaItem item)? onOpen;
+  final Future<List<MediaItem>> Function()? loader;
+
+  @override
+  State<_HomeRecommendMorePage> createState() => _HomeRecommendMorePageState();
+}
+
+class _HomeRecommendMorePageState extends State<_HomeRecommendMorePage> {
+  var _loading = true;
+  var _items = const <MediaItem>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final items =
+          await (widget.loader != null
+                  ? widget.loader!()
+                  : loadShuffleFilmItems(limit: 60))
+              .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _items = items;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('推荐')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          : _items.isEmpty
+          ? const Center(child: Text('暂时没取到推荐'))
+          : GridView.builder(
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 10,
+                childAspectRatio: 0.52,
+              ),
+              itemCount: _items.length,
+              itemBuilder: (context, index) {
+                final item = _items[index];
+                return InkWell(
+                  key: ValueKey('home-recommend-more-${item.id}'),
+                  onTap: widget.onOpen == null
+                      ? null
+                      : () => widget.onOpen!(item),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: item.cover.isEmpty
+                              ? Container(color: moyiDarkCardFill)
+                              : Image.network(
+                                  item.cover,
+                                  fit: BoxFit.cover,
+                                  width: double.infinity,
+                                  errorBuilder: (_, _, _) =>
+                                      Container(color: moyiDarkCardFill),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13, height: 1.35),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+    );
+  }
 }
 
 /// 首页随机影视候选站（纯函数，供测试）：内置、市场与自导
@@ -276,7 +407,13 @@ List<SourceEntry> homeShuffleCandidateEntries(
   return out;
 }
 
-/// 取「随机推荐」的影片：成人站 + 随机影视站，混排打散。
+/// 首页推荐轮换种子（纯函数，供测试）：一天两轮，上午（0-11 时）
+/// 与下午（12-23 时）各一种子，半日内稳定、次轮换新。
+int homeRecommendRotationSeed(DateTime now) =>
+    (now.year * 10000 + now.month * 100 + now.day) * 2 +
+    (now.hour >= 12 ? 1 : 0);
+
+/// 取「推荐」的影片：成人站 + 随机影视站，混排打散。
 ///
 /// 站与条目都随机会让每次进首页不一样，靠的是 [random]（测试可注入固定种子）。
 Future<List<MediaItem>> loadShuffleFilmItems({
@@ -286,7 +423,9 @@ Future<List<MediaItem>> loadShuffleFilmItems({
   Duration stationTimeout = const Duration(seconds: 8),
   Duration overallTimeout = const Duration(seconds: 10),
 }) async {
-  final rng = random ?? Random();
+  // 每日轮换两次（2026-12-20 用户令）：上午/下午各一轮，半日内
+  // 种子稳定、选站与混排顺序不变，跨午/跨日自动换一批。
+  final rng = random ?? Random(homeRecommendRotationSeed(DateTime.now()));
   await MidnightGate.ensureLoaded();
   try {
     await SourceRegistry.instance.load().timeout(const Duration(seconds: 8));

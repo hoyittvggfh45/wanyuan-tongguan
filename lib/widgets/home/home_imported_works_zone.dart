@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import '../../actress/actress_adapter_repository.dart';
 import '../../actress/actress_adapter_store.dart';
 import '../../actress/actress_database.dart';
+import '../../actress/actress_list_page.dart' show ActressListPage;
 import '../../actress/javdb_view.dart' show openActressWorkDrama;
 import '../../actress/whos_fallback.dart' show whosLocalToDrama;
 import '../../actress/whos_local_library.dart';
 import '../../models/media_item.dart';
 import '../../services/midnight_gate.dart';
 import '../film_strip/film_strip_preview.dart' show FilmStripSource;
+import 'home_cell_blocks.dart' show HomeBlockMore;
 import 'home_media_card.dart';
 import 'home_shelf.dart';
 
@@ -25,6 +27,7 @@ class HomeImportedWorksZone extends StatefulWidget {
     required this.gridWidth,
     this.library,
     this.loader,
+    this.onMore,
   });
 
   final double gridWidth;
@@ -34,6 +37,9 @@ class HomeImportedWorksZone extends StatefulWidget {
 
   /// 注入取数（页测用）：为空时读导入库总流第一页。
   final Future<List<WhosLocalWork>> Function()? loader;
+
+  /// 「更多」入口（标题行右边）：不传时进演员库全量页。
+  final VoidCallback? onMore;
 
   @override
   State<HomeImportedWorksZone> createState() => _HomeImportedWorksZoneState();
@@ -149,6 +155,18 @@ class _HomeImportedWorksZoneState extends State<HomeImportedWorksZone> {
 
   Future<void> _open(WhosLocalWork work) => openHomeImportedWork(context, work);
 
+  void _openMore(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ActressListPage(
+          repository: XiuxianAppRepository.shared,
+          store: LocalStore.instance,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!MidnightGate.activated.value || _works.isEmpty) {
@@ -160,10 +178,14 @@ class _HomeImportedWorksZoneState extends State<HomeImportedWorksZone> {
     final scaler = MediaQuery.textScalerOf(context);
     return SliverMainAxisGroup(
       slivers: [
-        const SliverToBoxAdapter(
+        SliverToBoxAdapter(
           child: HomeSectionHeader(
-            key: Key('home-imported-works-header'),
-            title: '导入库',
+            key: const Key('home-imported-works-header'),
+            title: '演员库',
+            action: HomeBlockMore(
+              key: const ValueKey('home-actress-more'),
+              onTap: widget.onMore ?? () => _openMore(context),
+            ),
           ),
         ),
         SliverPadding(
