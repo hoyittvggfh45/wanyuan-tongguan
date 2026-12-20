@@ -129,7 +129,14 @@ class _Line {
     future = () async {
       try {
         final found = await resolver?.call();
-        if (found != null) target = found;
+        if (found != null) {
+          target = found;
+        } else if (identical(resolveFuture, future)) {
+          // 探空不许把空结果永久缓存（2026-12-20 互通换
+          // 链定根）：本地库线播死后在线搜线要能真重搜，
+          // 此前空期约恒回 null，在线线永远切不过去。
+          resolveFuture = null;
+        }
         return found;
       } catch (_) {
         // 失败不许把拒绝期约永久缓存：一次超时/被墙后，
@@ -2725,13 +2732,15 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           attempts.add(line);
         }
       }
-      // ④ 此前查找失败的线队尾重试（resolve 会真重搜），
-      // 再接后补线现解（本地优先下后补线此前没后台拉，
-      // 播死换线到这里才现拉，不提前白跑）。
+      // ④ 此前查找失败/探空的线队尾重试（resolve 会真重
+      // 搜，探空期约已不缓存），再接后补线现解（本地优先
+      // 下后补线此前没后台拉，播死换线到这里才现拉，不提
+      // 前白跑）。本地数据库线全死时在线搜索线靠这一步切
+      // 过去（2026-12-20 用户令演员库库链失效在线搜索同
+      // 番号线路一样要能切换播放）。
       for (final line in [..._lines, ..._lateLines]) {
         if (_autoTried.contains(line.id)) continue;
         if (attempts.any((row) => row.id == line.id)) continue;
-        if (line.status == _LineStatus.empty) continue;
         if (line.target != null || line.resolver != null) {
           attempts.add(line);
         }
