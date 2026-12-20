@@ -1090,6 +1090,85 @@ test('作者免签到：面板显已签exempt、签到不写记录不发群卡',
     m.payload.text?.includes('今日签到')).length, 0);
 });
 
+test('积分兑换保活天数：24分一天扣余额顺延到期防重复保活期内放行', async () => {
+  const { env } = await makeEnv();
+  const sent = [];
+  let now = 1_700_000_000; // 北京时间 2023-11-15
+  const deps = { fetch: makeFetch({ sent }), now: () => now };
+  const user = { id: 42, first_name: '小明' };
+  // 存量记录无 balance：按累计积分 100 起算可兑换。
+  env.TG_AUTH.map.set('checkin:42', JSON.stringify({
+    day: '2023-11-14', streak: 3, gained: 16, points: 100,
+    total_days: 5, last_at: now - 86400, name: '小明',
+  }));
+  let initData = await makeInitData('test-bot-token', user, now);
+  // 面板显余额/可兑换天数/档位。
+  let panel = await (await handleRequest(
+    req('/api/panel', { initData }), env, deps)).json();
+  const startBalance = panel.checkin.balance;
+  assert.ok(startBalance >= 100);
+  assert.equal(panel.checkin.exchange.points_per_day, 24);
+  assert.equal(panel.checkin.exchange.max_days,
+    Math.floor(startBalance / 24));
+  assert.equal(panel.checkin.signed_today, false);
+  // 兑 1 天扣 24，累计积分不动，到期=今天，保活期内放行。
+  let res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData, days: 1, request_id: 'r1' }), env, deps)).json();
+  assert.equal(res.ok, true);
+  assert.equal(res.exchange.cost, 24);
+  assert.equal(res.exchange.balance, startBalance - 24);
+  assert.equal(res.exchange.keepalive_until, '2023-11-15');
+  assert.equal(res.exchange.keepalive_days_left, 1);
+  assert.equal(res.checkin.signed_today, true);
+  assert.equal(res.checkin.keepalive_active, true);
+  assert.equal(res.checkin.points, panel.checkin.points);
+  // 同 request_id 重放不重复扣分不顺延。
+  res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData, days: 1, request_id: 'r1' }), env, deps)).json();
+  assert.equal(res.exchange.already, true);
+  assert.equal(res.exchange.balance, startBalance - 24);
+  assert.equal(res.exchange.keepalive_until, '2023-11-15');
+  // 再兑 1 天从到期日顺延到明天。
+  res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData, days: 1, request_id: 'r2' }), env, deps)).json();
+  assert.equal(res.exchange.balance, startBalance - 48);
+  assert.equal(res.exchange.keepalive_until, '2023-11-16');
+  assert.equal(res.exchange.keepalive_days_left, 2);
+  // 余额不足兑 7 天拒，不扣分。
+  res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData, days: 7, request_id: 'r3' }), env, deps)).json();
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'insufficient_points');
+  assert.equal(res.balance, startBalance - 48);
+  // 非档位天数拒。
+  res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData, days: 2, request_id: 'r4' }), env, deps)).json();
+  assert.equal(res.reason, 'bad_days');
+  // 次日没签到，保活覆盖期内面板仍显已签放行；签到加分进余额
+  // 且不丢保活到期/流水。
+  now += 24 * 3600;
+  initData = await makeInitData('test-bot-token', user, now);
+  panel = await (await handleRequest(
+    req('/api/panel', { initData }), env, deps)).json();
+  assert.equal(panel.checkin.signed_today, true);
+  assert.equal(panel.checkin.keepalive_days_left, 1);
+  res = await (await handleRequest(
+    req('/api/checkin', { initData }), env, deps)).json();
+  assert.equal(res.checkin.balance, startBalance - 48 + res.checkin.gained);
+  assert.equal(res.checkin.keepalive_until, '2023-11-16');
+  const rec = JSON.parse(env.TG_AUTH.map.get('checkin:42'));
+  assert.equal(rec.exchanges.length, 2);
+  // 作者兑换回 exempt 不写记录不扣分。
+  const authorData = await makeInitData('test-bot-token',
+    { id: 8670231448, first_name: '作者' }, now);
+  res = await (await handleRequest(req('/api/checkin-exchange',
+    { initData: authorData, days: 30, request_id: 'a1' }),
+    env, deps)).json();
+  assert.equal(res.ok, true);
+  assert.equal(res.exchange.exempt, true);
+  assert.equal(env.TG_AUTH.map.has('checkin:8670231448'), false);
+});
+
 test('签到保活 ID：未绑定注册 ID 续满 24 小时，过期不复活，退群不签', async () => {
   const { env } = await makeEnv();
   const sent = [];

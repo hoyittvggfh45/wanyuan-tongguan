@@ -28,6 +28,10 @@
 //   POST /api/panel  {initData}          → 面板数据（initData HMAC 验签）
 //   POST /api/reg    {initData}          → 面板内要注册 ID
 //   POST /api/checkin {initData}         → 面板签到保活（连签/积分/等级/榜）
+//   POST /api/checkin-exchange {initData,days,request_id}
+//        → 面板积分兑换保活天数（24积分=1天，档位1/7/30天）
+//   POST /api/app-checkin-exchange {device_id,credential,days,request_id}
+//        → app内积分兑换保活天数（同口径）
 //   POST /api/app-checkin {device_id,credential} → app 内自动签到
 //        （打开软件自动签，验凭证+绑定对账+实时查群，走同一签到主路）
 //   POST /api/feedback {initData,text,version?} → 面板个人中心反馈
@@ -64,7 +68,12 @@
 //   preset:pool    → {exp, ids:{<ID>:0|tg_id|-1}, assigned:{<ID>:exp}}
 //                    预设注册 ID 池 300000 个分片存 preset:meta+preset:shard:<n>；注册时
 //                    随机抽一个私发本人，用过作废不重复，未发放不可抢。
-//   checkin:<tg_id> → {day, streak, points, total_days, last_at, name}
+//   checkin:<tg_id> → {day, streak, points, balance, keepalive_until,
+//                    exchanges, total_days, last_at, name}
+//                    points=累计积分（等级/榜），balance=可兑换余额
+//                    （存量无balance按points起算），keepalive_until
+//                    =兑换保活覆盖到的最后一天（含），覆盖期内
+//                    signed_today恒true不盖签到门。
 //                    每日签到保活（2026-12-14 用户令）：当天没签到
 //                    软件盖提示页去群里签到，签完才进界面；每人每天
 //                    只写一次，重复签到读缓存回执不重写不重发群。
@@ -1482,6 +1491,51 @@ export function checkinPointsFor(streak) {
   return 10 + Math.min(streak, 10) * 2;
 }
 
+// 签到积分兑换保活天数（2026-12-20 用户令「新增签到积分兑换
+// 保活天数」「24积分兑换一天」）：24 积分 = 1 天保活，档位
+// 1/7/30 天（24/168/720 分，无折扣明示）。兑换扣可兑换余额
+// balance，累计积分 points 不动（等级/积分榜不因兑换掉档）；
+// 保活到期日 keepalive_until 顺延，覆盖期内不签到也放行进
+// 界面；退群照常锁，兑换不绕群成员校验、不复活过期 ID。
+// 防重复兑换：客户端带 request_id，流水 exchanges 留最近
+// 20 笔，同 request_id 重放回原结果不重复扣分。
+export const CHECKIN_EXCHANGE_POINTS_PER_DAY = 24;
+export const CHECKIN_EXCHANGE_PACKS = [1, 7, 30];
+
+function checkinBalance(rec) {
+  if (!rec) return 0;
+  return Math.max(0, rec.balance ?? rec.points ?? 0);
+}
+
+function checkinAddDays(day, n) {
+  const t = Date.parse(`${day}T00:00:00Z`) + n * 24 * 3600 * 1000;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+function keepaliveDaysLeft(rec, today) {
+  const until = rec?.keepalive_until ?? '';
+  if (!until || until < today) return 0;
+  return Math.round(
+    (Date.parse(`${until}T00:00:00Z`) -
+      Date.parse(`${today}T00:00:00Z`)) / 86400000) + 1;
+}
+
+function exchangeView(rec, today) {
+  const balance = checkinBalance(rec);
+  return {
+    balance,
+    keepalive_until: rec?.keepalive_until ?? null,
+    keepalive_days_left: keepaliveDaysLeft(rec, today),
+    exchange: {
+      points_per_day: CHECKIN_EXCHANGE_POINTS_PER_DAY,
+      packs: CHECKIN_EXCHANGE_PACKS.map((days) => ({
+        days, cost: days * CHECKIN_EXCHANGE_POINTS_PER_DAY,
+      })),
+      max_days: Math.floor(balance / CHECKIN_EXCHANGE_POINTS_PER_DAY),
+    },
+  };
+}
+
 function checkinAchievement(rec) {
   if (rec.streak >= 30) return '🔥 连签 30 天';
   if (rec.streak >= 7) return '🔥 连签一周';
@@ -1511,16 +1565,19 @@ async function checkinStatus(env, tgId, now) {
   const today = checkinDay(now());
   const rec = await checkinRecord(env, tgId);
   const exempt = checkinExempt(tgId);
-  const signedToday = exempt || rec?.day === today;
+  const keepaliveActive = keepaliveDaysLeft(rec, today) > 0;
+  const signedToday = exempt || rec?.day === today || keepaliveActive;
   const streakAlive = rec && checkinStreakAliveDay(rec.day, today);
   return {
     day: today,
     signed_today: signedToday,
     exempt,
+    keepalive_active: keepaliveActive,
     streak: streakAlive ? (rec.streak ?? 0) : 0,
     points: rec?.points ?? 0,
     total_days: rec?.total_days ?? 0,
     level: checkinLevel(rec?.points ?? 0),
+    ...exchangeView(rec, today),
   };
 }
 
@@ -1830,6 +1887,7 @@ async function doCheckin(env, fetchImpl, now, user,
       points: prev?.points ?? 0, total_days: prev?.total_days ?? 0,
       level: checkinLevel(prev?.points ?? 0),
       achievement: '作者免签到', rank: null, keepalive: 'exempt',
+      ...exchangeView(prev, today),
     };
   }
   let perKv = checkinCache.get(env.TG_AUTH);
@@ -1849,7 +1907,7 @@ async function doCheckin(env, fetchImpl, now, user,
       points: prev.points ?? 0, total_days: prev.total_days ?? 1,
       level: checkinLevel(prev.points ?? 0),
       achievement: checkinAchievement(prev), rank: view.rank,
-      keepalive: 'already',
+      keepalive: 'already', ...exchangeView(prev, today),
     };
     if (!perKv) { perKv = new Map(); checkinCache.set(env.TG_AUTH, perKv); }
     perKv.set(String(tgId), card);
@@ -1866,6 +1924,9 @@ async function doCheckin(env, fetchImpl, now, user,
     streak,
     gained,
     points: (prev?.points ?? 0) + gained,
+    balance: checkinBalance(prev) + gained,
+    keepalive_until: prev?.keepalive_until ?? null,
+    exchanges: prev?.exchanges ?? [],
     total_days: (prev?.total_days ?? 0) + 1,
     makeup,
     last_at: now(),
@@ -1882,6 +1943,7 @@ async function doCheckin(env, fetchImpl, now, user,
     points: rec.points, total_days: rec.total_days,
     level: checkinLevel(rec.points),
     achievement: checkinAchievement(rec), rank, keepalive,
+    ...exchangeView(rec, today),
   };
   if (!perKv) { perKv = new Map(); checkinCache.set(env.TG_AUTH, perKv); }
   perKv.set(String(tgId), card);
@@ -1901,6 +1963,68 @@ async function doCheckin(env, fetchImpl, now, user,
     }, { waitUntil, delay }).catch(() => false);
   }
   return card;
+}
+
+// 积分兑换保活天数主路：面板与 app 共用。实时查群（退群不
+// 许兑换保活），作者免签到直接回 exempt 不扣分不写记录。
+async function doCheckinExchange(env, fetchImpl, now, user, body,
+  { member: prefetched = null } = {}) {
+  const tgId = user.id;
+  const today = checkinDay(now());
+  const days = Number(body?.days);
+  if (!CHECKIN_EXCHANGE_PACKS.includes(days)) {
+    return { error: 'bad_days' };
+  }
+  const requestId = String(body?.request_id ?? '').slice(0, 64);
+  if (checkinExempt(tgId)) {
+    const prev = await checkinRecord(env, tgId);
+    return { ok: true, exempt: true, days: 0, cost: 0,
+      ...exchangeView(prev, today) };
+  }
+  const member = prefetched ?? await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { error: 'lookup_failed' };
+  if (!member.inGroup) return { error: 'not_member' };
+  const prev = await checkinRecord(env, tgId);
+  const exchanges = Array.isArray(prev?.exchanges) ? prev.exchanges : [];
+  if (requestId) {
+    const dup = exchanges.find((e) => e.request_id === requestId);
+    if (dup) {
+      return { ok: true, already: true, days: dup.days, cost: dup.cost,
+        ...exchangeView(prev, today) };
+    }
+  }
+  const cost = days * CHECKIN_EXCHANGE_POINTS_PER_DAY;
+  const balance = checkinBalance(prev);
+  if (balance < cost) {
+    return { error: 'insufficient_points', balance, cost,
+      ...exchangeView(prev, today) };
+  }
+  // 到期顺延：覆盖期未过从到期日往后加，已过/没兑换过从
+  // 今天起算（今天没签到兑换完今天也放行）。
+  const base = (prev?.keepalive_until ?? '') >= today
+    ? prev.keepalive_until : checkinAddDays(today, -1);
+  const until = checkinAddDays(base, days);
+  const rec = {
+    day: prev?.day ?? '',
+    streak: prev?.streak ?? 0,
+    gained: prev?.gained ?? 0,
+    points: prev?.points ?? 0,
+    balance: balance - cost,
+    keepalive_until: until,
+    exchanges: [...exchanges, {
+      request_id: requestId, days, cost, at: now(), until,
+    }].slice(-20),
+    total_days: prev?.total_days ?? 0,
+    makeup: prev?.makeup ?? false,
+    last_at: prev?.last_at ?? 0,
+    name: userNameOf(user, prev?.name || ''),
+  };
+  if (!await safePut(env, `checkin:${tgId}`, JSON.stringify(rec))) {
+    return { error: 'quota_exceeded' };
+  }
+  await keepaliveOnCheckin(env, tgId, now);
+  return { ok: true, already: false, days, cost,
+    ...exchangeView(rec, today) };
 }
 
 /// 现有未过期注册 ID 复用判定：分片池（现行 30 万池）→旧单
@@ -2767,6 +2891,9 @@ async function addPoints(env, tgId, name, amount) {
     streak: prev?.streak ?? 0,
     gained: prev?.gained ?? 0,
     points: Math.max(0, (prev?.points ?? 0) + amount),
+    balance: Math.max(0, checkinBalance(prev) + amount),
+    keepalive_until: prev?.keepalive_until ?? null,
+    exchanges: prev?.exchanges ?? [],
     total_days: prev?.total_days ?? 0,
     makeup: prev?.makeup ?? false,
     last_at: prev?.last_at ?? 0,
@@ -4439,6 +4566,31 @@ async function appCheckin(env, fetchImpl, now, body) {
   return { ok: true, checkin: card };
 }
 
+// app 内积分兑换保活天数：验凭证+绑定对账+实时查群后走兑换
+// 主路（24 积分=1 天），与面板兑换同账同流水防重复。
+async function appCheckinExchange(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) {
+    return { ok: false, reason: 'bad_credential' };
+  }
+  const payload = await verifyCredential(
+    env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) {
+    return { ok: false, reason: 'unbound' };
+  }
+  const prev = await checkinRecord(env, tgId);
+  const member = await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const r = await doCheckinExchange(env, fetchImpl, now,
+    { id: tgId, first_name: member.user?.first_name || prev?.name || '' },
+    body, { member });
+  if (r.error) return { ok: false, reason: r.error, ...r };
+  return { ok: true, exchange: r };
+}
+
 // 源检测统一日志（2026-12-19 用户令）：壳跑完检测把统一日志
 // 发机器人，服务端落 detect:log（最近 20 份）并私发管理员
 // 分片全文，助手经 /api/detect-log-list（管理员 token）或
@@ -4742,6 +4894,9 @@ async function handleRequestInner(request, env, deps = {}) {
   if (url.pathname === '/api/app-checkin') {
     return json(await appCheckin(env, fetchImpl, now, body));
   }
+  if (url.pathname === '/api/app-checkin-exchange') {
+    return json(await appCheckinExchange(env, fetchImpl, now, body));
+  }
   if (url.pathname === '/api/detect-log') {
     return json(await detectLogSubmit(env, fetchImpl, now, body));
   }
@@ -4980,7 +5135,9 @@ async function handleRequestInner(request, env, deps = {}) {
     return json(await feedbackListView(env, body));
   }
   if (url.pathname === '/api/panel' || url.pathname === '/api/reg' ||
-      url.pathname === '/api/checkin' || url.pathname === '/api/feedback' ||
+      url.pathname === '/api/checkin' ||
+      url.pathname === '/api/checkin-exchange' ||
+      url.pathname === '/api/feedback' ||
       url.pathname === '/api/feedback-list' ||
       url.pathname === '/api/task' || url.pathname === '/api/quiz' ||
       url.pathname === '/api/download-personal' ||
@@ -5005,6 +5162,14 @@ async function handleRequestInner(request, env, deps = {}) {
       if (card.error) return json({ ok: false, reason: card.error });
       const view = await checkinBoardView(env, user.id);
       return json({ ok: true, checkin: card, board: view.top });
+    }
+    if (url.pathname === '/api/checkin-exchange') {
+      // 面板积分兑换保活天数：initData 验签 + 兑换主路实时
+      // 查群，24 积分=1 天，request_id 防重复扣分。
+      const r = await doCheckinExchange(env, fetchImpl, now, user, body);
+      if (r.error) return json({ ok: false, reason: r.error, ...r });
+      const status = await checkinStatus(env, user.id, now);
+      return json({ ok: true, exchange: r, checkin: status });
     }
     if (url.pathname === '/api/feedback-list') {
       // 管理员本人面板只读拉清单，非管理员一律拒。
@@ -5137,7 +5302,7 @@ async function handleRequestInner(request, env, deps = {}) {
       boundActivationId = await ensureActivationId(env, user.id,
         boundDeviceId);
     }
-    const ckNow = await checkinStatus(env, user.id, now);
+    let ckNow = await checkinStatus(env, user.id, now);
     const stats = {
       points: ckNow.points,
       streak: ckNow.streak,
@@ -5148,6 +5313,11 @@ async function handleRequestInner(request, env, deps = {}) {
       invite_count: prof.invite_count ?? 0,
     };
     const badgeRes = await badgesView(env, user, prof, stats);
+    // 徽章奖励刚加分：刷新签到状态，面板余额/可兑换天数不滞后。
+    if (badgeRes.gained > 0) {
+      ckNow = await checkinStatus(env, user.id, now);
+      stats.points = ckNow.points;
+    }
     const lines = await probeLines(env, fetchImpl, now, release);
     const today = checkinDay(now());
     return json({
@@ -6112,9 +6282,21 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="row"><span>🏅 等级</span><b id="ck-level">-</b></div>
       <div class="row"><span>🔥 连续签到</span><b id="ck-streak">-</b></div>
       <div class="row"><span>⭐ 签到积分</span><b id="ck-points">-</b></div>
+      <div class="row"><span>🪙 可兑换积分</span><b id="ck-balance">-</b></div>
+      <div class="row"><span>🛡 保活到期</span><b id="ck-keepalive">-</b></div>
       <div class="row"><span>📆 累计签到</span><b id="ck-total">-</b></div>
       <div class="row"><span>🏆 积分榜</span><b id="ck-rank">-</b></div>
       <button class="btn" id="checkin-btn" onclick="doCheckin()">今日签到</button>
+      <div class="muted" style="margin-top:10px">
+        积分兑换保活天数：24 积分 = 1 天，兑换后保活期内不用
+        每天签到也能进软件，到期顺延。当前积分可兑换
+        <b id="ck-maxdays">0</b> 天。
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="ck-ex-1" onclick="doExchange(1)">兑 1 天 · 24 分</button>
+        <button class="btn" id="ck-ex-7" onclick="doExchange(7)">兑 7 天 · 168 分</button>
+        <button class="btn" id="ck-ex-30" onclick="doExchange(30)">兑 30 天 · 720 分</button>
+      </div>
       <div class="muted" id="ck-hint" style="margin-top:8px">
         每天签到保活鉴权 ID：没签到软件会提示去鸿蒙群签到，
         签完才能进界面；签到完成战绩卡发到鸿蒙群显示，60 秒自动消失。
@@ -6872,13 +7054,28 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function renderCheckin(ck, board) {
     if (!ck) return;
-    document.getElementById('ck-state').textContent =
-      ck.signed_today ? '今天已签到 ✅' : '今天还没签到';
+    document.getElementById('ck-state').textContent = ck.exempt
+      ? '作者免签到 ✅'
+      : ck.keepalive_active ? '保活期内 ✅（不用签到）'
+      : ck.signed_today ? '今天已签到 ✅' : '今天还没签到';
     document.getElementById('ck-level').textContent = ck.level || '-';
     document.getElementById('ck-streak').textContent =
       (ck.streak || 0) + ' 天';
     document.getElementById('ck-points').textContent =
       (ck.points || 0) + ' 分';
+    var balance = ck.balance != null ? ck.balance : (ck.points || 0);
+    document.getElementById('ck-balance').textContent = balance + ' 分';
+    document.getElementById('ck-keepalive').textContent = ck.exempt
+      ? '作者免签到'
+      : ck.keepalive_until
+        ? ck.keepalive_until + '（剩 ' + (ck.keepalive_days_left || 0) + ' 天）'
+        : '还没兑换';
+    document.getElementById('ck-maxdays').textContent =
+      Math.floor(balance / 24);
+    [1, 7, 30].forEach(function (d) {
+      var b = document.getElementById('ck-ex-' + d);
+      if (b) b.disabled = !!ck.exempt || balance < d * 24;
+    });
     document.getElementById('ck-total').textContent =
       (ck.total_days || 0) + ' 天';
     document.getElementById('ck-rank').textContent =
@@ -7049,7 +7246,11 @@ export const PANEL_HTML = `<!DOCTYPE html>
         document.getElementById('g-checkin').textContent = '● 已签到';
         document.getElementById('g-checkin').classList.add('ok');
         renderCheckin({ signed_today: true, streak: c.streak,
-          points: c.points, total_days: c.total_days, level: c.level,
+          points: c.points, balance: c.balance,
+          keepalive_until: c.keepalive_until,
+          keepalive_days_left: c.keepalive_days_left,
+          exempt: c.exempt,
+          total_days: c.total_days, level: c.level,
           rank: c.rank }, d.board);
         if (panelData) {
           panelData.checkin.signed_today = true;
@@ -7073,6 +7274,36 @@ export const PANEL_HTML = `<!DOCTYPE html>
       btn.textContent = '今日签到';
       document.getElementById('ck-hint').textContent =
         '连不上鉴权服务器，确认网络后点「今日签到」重试。';
+    });
+  }
+  var exchanging = false;
+  function doExchange(days) {
+    if (exchanging) return;
+    exchanging = true;
+    var hint = document.getElementById('ck-hint');
+    hint.textContent = '兑换中…请稍等';
+    post('/api/checkin-exchange', { initData: initData, days: days,
+      request_id: 'panel-' + Date.now() + '-' +
+        Math.random().toString(36).slice(2, 10) }).then(function (d) {
+      exchanging = false;
+      if (d.ok && d.checkin) {
+        renderCheckin(d.checkin, null);
+        hint.textContent = '兑换成功：保活到期顺延到 ' +
+          d.exchange.keepalive_until + '（剩 ' +
+          d.exchange.keepalive_days_left + ' 天），扣 ' +
+          d.exchange.cost + ' 分，余额 ' + d.exchange.balance + ' 分。';
+      } else {
+        hint.textContent =
+          d.reason === 'insufficient_points'
+            ? '积分不够：兑 ' + days + ' 天要 ' + (days * 24) +
+              ' 分，当前余额 ' + (d.balance || 0) + ' 分。'
+          : d.reason === 'not_member' ? '不在鸿蒙群内，进群后再兑换。'
+          : d.reason === 'quota_exceeded' ? '服务器今日额度满了，明早 8 点恢复后再兑换。'
+          : '兑换没成功，稍后再点一次。';
+      }
+    }).catch(function () {
+      exchanging = false;
+      hint.textContent = '连不上鉴权服务器，确认网络后重试兑换。';
     });
   }
   function confirmRebind() {

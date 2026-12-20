@@ -101,6 +101,78 @@ class TgGroupAuth {
   /// 状态文案显正在签/已签连签积分/失败原因，签到页与鉴权
   /// 状态页共用。失败限次重试后放行不锁人，手动面板兜底。
   final ValueNotifier<String?> checkinStatusText = ValueNotifier(null);
+
+  /// 签到积分兑换保活天数（2026-12-20 用户令「新增签到积分
+  /// 兑换保活天数」「24积分兑换一天」）：服务端回执带可兑换
+  /// 余额/保活到期/剩余天数，我的页显积分与可兑换天数并给
+  /// 兑换入口；作者免签到 exempt 不兑换。字段缺失（旧服务端）
+  /// 恒 null，我的页不显兑换行不误导。
+  final ValueNotifier<
+    ({int balance, String? keepaliveUntil, int daysLeft, bool exempt})?
+  >
+  checkinExchangeInfo = ValueNotifier(null);
+
+  void _applyExchangeInfo(Map ck) {
+    final balance = (ck['balance'] as num?)?.toInt();
+    if (balance == null) return;
+    checkinExchangeInfo.value = (
+      balance: balance,
+      keepaliveUntil: ck['keepalive_until']?.toString(),
+      daysLeft: (ck['keepalive_days_left'] as num?)?.toInt() ?? 0,
+      exempt: ck['exempt'] == true,
+    );
+  }
+
+  /// 积分兑换保活天数：24 积分=1 天，档位 1/7/30 天，带
+  /// request_id 防重复扣分；成功更新余额/到期并撤签到门。
+  /// 回 null 成功，否则回人话失败原因。
+  Future<String?> exchangeKeepalive(int days) async {
+    final prefs = await SharedPreferences.getInstance();
+    final credential = _credentialRaw ?? prefs.getString(_kCredential);
+    if (credential == null || credential.isEmpty) return '还没绑定，先手动绑定后再兑换';
+    final res = await _post(
+      '/api/app-checkin-exchange',
+      {
+        'device_id': await deviceId(),
+        'credential': credential,
+        'days': days,
+        'request_id': 'app-${DateTime.now().microsecondsSinceEpoch}-$days',
+      },
+      continueReasons: const {
+        'bad_credential',
+        'unbound',
+        'not_member',
+        'insufficient_points',
+        'bad_days',
+        'quota_exceeded',
+        'lookup_failed',
+      },
+    );
+    final ex = res?['exchange'];
+    if (res?['ok'] == true && ex is Map) {
+      _applyExchangeInfo(ex);
+      if (ex['exempt'] == true) {
+        checkinStatusText.value = '作者免签到';
+        return null;
+      }
+      await prefs.setString(_kCheckinSignedDay, checkinToday());
+      checkinGate.value = false;
+      _checkinPending = false;
+      final until = ex['keepalive_until']?.toString() ?? '';
+      final left = (ex['keepalive_days_left'] as num?)?.toInt() ?? 0;
+      checkinStatusText.value = '保活期内 · 到期 $until（剩 $left 天）';
+      return null;
+    }
+    return switch ('${res?['reason'] ?? ''}') {
+      'insufficient_points' =>
+        '积分不够：兑 $days 天要 ${days * 24} 分，当前余额 ${res?['balance'] ?? 0} 分',
+      'not_member' => '不在鸿蒙群内，进群后再兑换',
+      'unbound' || 'bad_credential' => '绑定记录对不上，手动重新绑定后再兑换',
+      'quota_exceeded' => '服务器今日额度满，稍后再兑换',
+      _ => '兑换失败（网络/服务器忙），再点一次或去机器人面板兑换',
+    };
+  }
+
   Future<bool>? _autoCheckinInFlight;
   Timer? _autoCheckinRetryTimer;
   DateTime? _autoCheckinLastFailAt;
@@ -296,6 +368,7 @@ class TgGroupAuth {
     if (ck is! Map) return;
     final signed = ck['signed_today'];
     if (signed is! bool) return;
+    _applyExchangeInfo(ck);
     _checkinPending = false;
     final prefs = await SharedPreferences.getInstance();
     if (signed) {
@@ -305,8 +378,10 @@ class TgGroupAuth {
       final points = (ck['points'] as num?)?.toInt() ?? 0;
       checkinStatusText.value = ck['exempt'] == true
           ? '作者免签到'
+          : ck['keepalive_active'] == true
+          ? '保活期内 · 到期 ${ck['keepalive_until']}（剩 ${ck['keepalive_days_left']} 天）'
           : '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
-              '${points > 0 ? ' · 积分 $points' : ''}';
+                '${points > 0 ? ' · 积分 $points' : ''}';
     } else if (prefs.getString(_kCheckinSignedDay) == checkinToday()) {
       // 本机今天已确认签过（服务端数据抖动/换路读不到记录）：
       // 不重复盖页锁人，明天再按服务端判定。
@@ -373,6 +448,7 @@ class TgGroupAuth {
         checkinGate.value = false;
         _checkinPending = false;
         _autoCheckinLastFailAt = null;
+        _applyExchangeInfo(ck);
         final streak = (ck['streak'] as num?)?.toInt() ?? 0;
         final gained = (ck['gained'] as num?)?.toInt() ?? 0;
         final points = (ck['points'] as num?)?.toInt() ?? 0;

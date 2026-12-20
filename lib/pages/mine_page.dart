@@ -196,6 +196,22 @@ class MineCheckinTile extends StatefulWidget {
 
 class _MineCheckinTileState extends State<MineCheckinTile> {
   bool _busy = false;
+  bool _exchanging = false;
+  String? _exchangeHint;
+
+  Future<void> _exchange(int days) async {
+    if (_exchanging) return;
+    setState(() {
+      _exchanging = true;
+      _exchangeHint = '兑换中…';
+    });
+    final err = await TgGroupAuth.instance.exchangeKeepalive(days);
+    if (!mounted) return;
+    setState(() {
+      _exchanging = false;
+      _exchangeHint = err ?? '兑换成功，保活到期已顺延';
+    });
+  }
 
   Future<void> _signNow() async {
     if (_busy) return;
@@ -222,20 +238,75 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
         return Card(
           key: const ValueKey('mine-checkin-tile'),
           margin: const EdgeInsets.symmetric(horizontal: 12),
-          child: ListTile(
-            leading: const Text('📅', style: TextStyle(fontSize: 24)),
-            title: const Text('手动签到'),
-            subtitle: Text(status ?? '点「立即签到」手动签到保活'),
-            trailing: FilledButton(
-              onPressed: _busy || signed ? null : _signNow,
-              child: Text(
-                _busy
-                    ? '签到中…'
-                    : signed
-                    ? '今日已签'
-                    : '立即签到',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Text('📅', style: TextStyle(fontSize: 24)),
+                title: const Text('手动签到'),
+                subtitle: Text(status ?? '点「立即签到」手动签到保活'),
+                trailing: FilledButton(
+                  onPressed: _busy || signed ? null : _signNow,
+                  child: Text(
+                    _busy
+                        ? '签到中…'
+                        : signed
+                        ? '今日已签'
+                        : '立即签到',
+                  ),
+                ),
               ),
-            ),
+              ValueListenableBuilder<
+                ({
+                  int balance,
+                  String? keepaliveUntil,
+                  int daysLeft,
+                  bool exempt,
+                })?
+              >(
+                valueListenable: auth.checkinExchangeInfo,
+                builder: (context, info, _) {
+                  if (info == null) return const SizedBox.shrink();
+                  final maxDays = info.balance ~/ 24;
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          info.exempt
+                              ? '作者免签到，不用兑换保活'
+                              : '可兑换积分 ${info.balance} 分 · '
+                                    '24 积分兑换 1 天保活 · '
+                                    '当前可兑换 $maxDays 天'
+                                    '${info.keepaliveUntil != null && info.daysLeft > 0 ? ' · 保活到期 ${info.keepaliveUntil}（剩 ${info.daysLeft} 天）' : ''}',
+                        ),
+                        if (!info.exempt) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              for (final d in const [1, 7, 30])
+                                OutlinedButton(
+                                  onPressed:
+                                      _exchanging || info.balance < d * 24
+                                      ? null
+                                      : () => _exchange(d),
+                                  child: Text('兑 $d 天 · ${d * 24} 分'),
+                                ),
+                            ],
+                          ),
+                        ],
+                        if (_exchangeHint != null) ...[
+                          const SizedBox(height: 6),
+                          Text(_exchangeHint!),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         );
       },
