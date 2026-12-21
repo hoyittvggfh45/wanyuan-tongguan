@@ -17,6 +17,7 @@ import 'import_failure_record.dart';
 import 'import_memory_pragmas.dart';
 import 'live_sources.dart';
 import 'public_folder.dart';
+import 'site_id_utils.dart';
 import 'site_library_bundle.dart';
 import 'site_library_hot_files.dart';
 import 'sql_text_stream.dart';
@@ -254,6 +255,8 @@ List<SiteLibraryRosterEntry> parseSiteLibraryRoster(String text) {
     if (raw is! Map) continue;
     final id = '${raw['id'] ?? raw['canon_id'] ?? raw['canonId'] ?? ''}'.trim();
     if (id.isEmpty) continue;
+    // 失效删除站不进名单（旧热套名单带回来也不复活）。
+    if (isRemovedDeadBuiltinSiteId(id)) continue;
     final adultRaw = raw['adult'] ?? raw['is_adult'] ?? raw['isAdult'];
     out.add(
       SiteLibraryRosterEntry(
@@ -298,6 +301,7 @@ List<SiteLibraryStation> parseBundledRosterStations(String text) {
         .trim();
     final siteId = '${raw['siteId'] ?? raw['site_id'] ?? canonId}'.trim();
     if (siteId.isEmpty) continue;
+    if (isRemovedDeadBuiltinSiteId(canonId)) continue;
     final kind = '${raw['kind'] ?? ''}';
     final adultRaw = raw['adult'] ?? raw['is_adult'] ?? raw['isAdult'];
     String? jarAssetId;

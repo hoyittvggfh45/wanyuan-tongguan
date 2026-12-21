@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,7 @@ import 'actress_magnet_library.dart';
 import 'actress_spreadsheet.dart';
 import 'actress_sql_import.dart';
 import 'actress_table_update.dart';
+import 'import_job_service.dart' show ImportKeepAlive;
 
 /// 演员库数据库任务控制器（应用级常驻，2026-11-25 用户令：
 /// 导入能离开页面在后台慢慢导）。
@@ -24,10 +26,14 @@ import 'actress_table_update.dart';
 /// 判断要不要重读列表；导完的结果通过 [consumeImportNotice]
 /// 一次性消费（活着的页面立刻弹提示，没活着的页面下次打开补弹）。
 ///
-/// 诚实边界：这是「应用内后台」——App 进程活着时切页面没问题；
-/// 系统把 App 整个杀掉（鸿蒙 NEXT + 卓易通杀后台严）导入会
-/// 中断，但中断是安全的：导入写的是临时库，旧库完好无损，
-/// 重新导即可。本控制器不承诺进程被杀还能续导。
+/// 后台保活（2026-12-21 用户令：数据库导入时后台切换软件
+/// 界面到其他界面导入会失败）：本控制器此前只有应用内后台、
+/// 没有原生承载，切到别的 App/锁屏就被容器暂停或杀掉。本批
+/// 全部任务（认库/.sql 导入/直导/磁力/表格/导出）统一经
+/// [ImportKeepAlive] 引用计数持有原生前台服务＋唤醒锁，与
+/// 统一导入口共用同一计数，段间不停服务。系统仍强杀进程时
+/// 中断是安全的：导入写的是临时库，旧库完好无损，重新导
+/// 即可；本控制器不承诺进程被杀还能续导。
 class ActressDbTaskController extends ChangeNotifier {
   ActressDbTaskController();
 
@@ -48,6 +54,18 @@ class ActressDbTaskController extends ChangeNotifier {
       (dbPath) => SqfliteMagnetLibraryStore.openPath(dbPath);
   Future<void> Function(ActressDbImportMeta meta) saveMeta =
       saveActressDbImportMeta;
+
+  /// 前台保活计数（生产共用 ImportKeepAlive.shared，测试可
+  /// 注入假桥计数版断言 acquire/release 配平）。
+  ImportKeepAlive keepAlive = ImportKeepAlive.shared;
+
+  void _fgAcquire(String text) => unawaited(keepAlive.acquire(text));
+
+  void _fgUpdate(String text, double fraction) =>
+      unawaited(keepAlive.update(text, fraction));
+
+  void _fgRelease({required bool success, required String text}) =>
+      unawaited(keepAlive.release(success: success, text: text));
 
   // ---------------------------------------------------------------------
   // .sql 导入状态
@@ -146,6 +164,7 @@ class ActressDbTaskController extends ChangeNotifier {
     detectRunning = true;
     detectFraction = null;
     notifyListeners();
+    _fgAcquire('正在识别数据库文件…');
     var lastReportedPercent = -1;
     try {
       return await detectActressDbFileKind(
@@ -156,12 +175,16 @@ class ActressDbTaskController extends ChangeNotifier {
           lastReportedPercent = percent;
           detectFraction = fraction;
           notifyListeners();
+          _fgUpdate('正在识别数据库文件…$percent%', fraction);
         },
       );
     } finally {
       detectRunning = false;
       detectFraction = null;
       notifyListeners();
+      // 认库只是分段流程的一段：释放只减计数，页面拷贝段/
+      // 后续导入段还持有时服务不停（见 ImportKeepAlive）。
+      _fgRelease(success: true, text: '数据库文件识别完成');
     }
   }
 
@@ -195,6 +218,7 @@ class ActressDbTaskController extends ChangeNotifier {
     sqlImportSourceName = path.basename(sqlPath);
     _sqlCancelRequested = false;
     notifyListeners();
+    _fgAcquire('正在导入数据库：$sqlImportSourceName');
     // 转存暂存（见 stagedSqlPath 说明）：转存失败（空间不够等）
     // 不拦导入，退回原路径照常导、失败口径不变。
     var effectiveSqlPath = sqlPath;
@@ -226,6 +250,10 @@ class ActressDbTaskController extends ChangeNotifier {
       onProgress: (progress) {
         sqlImportProgress = progress;
         notifyListeners();
+        _fgUpdate(
+          '${progress.phase}…已处理 ${progress.statements} 条',
+          progress.fraction,
+        );
       },
       isCancelled: () => _sqlCancelRequested,
     );
@@ -295,6 +323,10 @@ class ActressDbTaskController extends ChangeNotifier {
       }
     }
     notifyListeners();
+    _fgRelease(
+      success: result.ok,
+      text: result.ok ? '数据库导入完成' : '数据库导入失败',
+    );
     return result;
   }
 
@@ -318,6 +350,7 @@ class ActressDbTaskController extends ChangeNotifier {
     sqlImportSourceName = path.basename(sourcePath);
     _sqlCancelRequested = false;
     notifyListeners();
+    _fgAcquire('正在导入数据库：$sqlImportSourceName');
     // 转存暂存：与 SQL 路同理（源文件不受缓存清理影响），
     // 转存失败不拦导入、退回原路径。
     var effectivePath = sourcePath;
@@ -349,6 +382,10 @@ class ActressDbTaskController extends ChangeNotifier {
       onProgress: (progress) {
         sqlImportProgress = progress;
         notifyListeners();
+        _fgUpdate(
+          '${progress.phase}…已处理 ${progress.statements} 条',
+          progress.fraction,
+        );
       },
       isCancelled: () => _sqlCancelRequested,
     );
@@ -409,6 +446,10 @@ class ActressDbTaskController extends ChangeNotifier {
       }
     }
     notifyListeners();
+    _fgRelease(
+      success: result.ok,
+      text: result.ok ? '数据库导入完成' : '数据库导入失败',
+    );
     return result;
   }
 
@@ -543,6 +584,7 @@ class ActressDbTaskController extends ChangeNotifier {
     tableUpdateResult = null;
     _tableCancelRequested = false;
     notifyListeners();
+    _fgAcquire('正在用表格更新数据库：${path.basename(filePath)}');
     ActressTableUpdateResult result;
     ActressTableStore? store;
     try {
@@ -564,6 +606,10 @@ class ActressDbTaskController extends ChangeNotifier {
             tableUpdateDone = done;
             tableUpdateTotal = total;
             notifyListeners();
+            _fgUpdate(
+              '正在用表格更新数据库…$done/$total',
+              total <= 0 ? 0 : done / total,
+            );
           },
           isCancelled: () => _tableCancelRequested,
         );
@@ -584,6 +630,10 @@ class ActressDbTaskController extends ChangeNotifier {
     tableUpdateResult = result;
     if (result.ok) dataGeneration++;
     notifyListeners();
+    _fgRelease(
+      success: result.ok,
+      text: result.ok ? '数据库更新完成' : '数据库更新失败',
+    );
     return result;
   }
 
@@ -612,6 +662,7 @@ class ActressDbTaskController extends ChangeNotifier {
     magnetImportError = null;
     _magnetCancelRequested = false;
     notifyListeners();
+    _fgAcquire('正在导入磁力分类库：${path.basename(sqlPath)}');
     final name = magnetLibraryNameOfFile(sqlPath);
     final sourceName = path.basename(sqlPath);
     final stagingPath = path.join(path.dirname(dbPath), '.magnet-staging.db');
@@ -631,6 +682,10 @@ class ActressDbTaskController extends ChangeNotifier {
           onProgress: (progress) {
             magnetImportProgress = progress;
             notifyListeners();
+            _fgUpdate(
+              '${progress.phase}…已处理 ${progress.statements} 条',
+              progress.fraction,
+            );
           },
           isCancelled: () => _magnetCancelRequested,
         );
@@ -675,6 +730,10 @@ class ActressDbTaskController extends ChangeNotifier {
     }
     magnetImportResult = result;
     magnetImportError = result.ok ? null : result.error;
+    _fgRelease(
+      success: result.ok,
+      text: result.ok ? '磁力分类库导入完成' : '磁力分类库导入失败',
+    );
     if (result.ok) {
       dataGeneration++;
       if (onMerged != null) {
@@ -715,6 +774,7 @@ class ActressDbTaskController extends ChangeNotifier {
     exportResult = null;
     _exportCancelRequested = false;
     notifyListeners();
+    _fgAcquire('正在导出数据库…');
     ActressExportResult result;
     try {
       final dbFile = File(dbPath);
@@ -776,6 +836,10 @@ class ActressDbTaskController extends ChangeNotifier {
     exportRunning = false;
     exportResult = result;
     notifyListeners();
+    _fgRelease(
+      success: result.ok,
+      text: result.ok ? '数据库导出完成' : '数据库导出失败',
+    );
     return result;
   }
 
@@ -814,6 +878,7 @@ class ActressDbTaskController extends ChangeNotifier {
     exportDone = done;
     exportTotal = total;
     notifyListeners();
+    _fgUpdate('正在导出数据库…$done/$total', total <= 0 ? 0 : done / total);
   }
 
   void cancelExport() {

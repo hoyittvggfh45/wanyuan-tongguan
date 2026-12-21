@@ -1,5 +1,5 @@
 // 红果真接口探针：目录（签名 landpage）→详情（签名 video_detail）→
-// 取流（网页播放页，失败退 360p 直链）→首分片验播。
+// 取流（官方签名阶梯优先，失败退网页播放页/360p 直链）→首分片验播。
 //
 // 默认跳过，只跑真网时显式跑：
 //   flutter test test/hgtv_live_probe_test.dart --run-skipped

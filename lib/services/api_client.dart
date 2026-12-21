@@ -756,6 +756,15 @@ class ApiClient {
     };
   }
 
+  /// 番茄短剧/漫剧取流默认预算：官方签名阶梯（anon→v5→model-a→
+  /// model-c→tab-b）最长约 45 秒，调用方没给超时时不能落回全局
+  /// 20 秒把慢成功的官方取流掐断、误判失败去走网页兜底
+  /// （2026-12-21 用户问「番茄呢」核查：original 适配、内联播放、
+  /// 下载器三处 content 调用都没带 dramaPlayTimeout）。
+  /// 小说/听书是单发签名请求，保持全局默认。
+  static Duration? contentTimeout(String tab, Duration? timeout) =>
+      timeout ?? ((tab == '短剧' || tab == '漫剧') ? dramaPlayTimeout : null);
+
   Future<Map<String, dynamic>> content(
     String itemId, {
     String tab = '小说',
@@ -765,7 +774,7 @@ class ApiClient {
   }) async {
     final r = await _get(
       _contentUrl(itemId, tab: tab, toneId: toneId, mode: mode),
-      timeout: timeout,
+      timeout: contentTimeout(tab, timeout),
     );
     return _decodeAsync(r);
   }
@@ -1843,11 +1852,11 @@ class ApiClient {
             // 数字型 `cell_id` 在 JSON 里是 double，会被精度截断成上游认不出的值，
             // 必须取 `cell_id_str`。
             tabCellId ??= _firstStringField(raw, 'cell_id_str');
-            final candidate = raw['next_offset'];
-            if (candidate is num &&
-                candidate.toInt() > offset &&
-                (nextOffset == null || candidate.toInt() > nextOffset)) {
-              nextOffset = candidate.toInt();
+            final candidate = _nextOffsetOf(raw['next_offset']);
+            if (candidate != null &&
+                candidate > offset &&
+                (nextOffset == null || candidate > nextOffset)) {
+              nextOffset = candidate;
             }
             final candidateSession = raw['session_id'];
             if (candidateSession is String && candidateSession.isNotEmpty) {
@@ -1944,9 +1953,9 @@ class ApiClient {
         String? nextSessionId;
         final data = payload['data'];
         if (data is Map) {
-          final candidate = data['next_offset'];
-          if (candidate is num && candidate.toInt() > offset) {
-            nextOffset = candidate.toInt();
+          final candidate = _nextOffsetOf(data['next_offset']);
+          if (candidate != null && candidate > offset) {
+            nextOffset = candidate;
           }
           final candidateSession = data['session_id'];
           if (candidateSession is String && candidateSession.isNotEmpty) {
@@ -2024,9 +2033,9 @@ class ApiClient {
         String? cellIdStr;
         final data = payload['data'];
         if (data is Map) {
-          final candidate = data['next_offset'];
-          if (candidate is num && candidate.toInt() > offset) {
-            nextOffset = candidate.toInt();
+          final candidate = _nextOffsetOf(data['next_offset']);
+          if (candidate != null && candidate > offset) {
+            nextOffset = candidate;
           }
           final candidateSession = data['session_id'];
           if (candidateSession is String && candidateSession.isNotEmpty) {
@@ -2225,6 +2234,14 @@ class ApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// 翻页游标宽松解析：上游 next_offset 有时是字符串数字，只认
+/// num 会把游标丢掉、翻页判到底（2026-12-21 番茄短剧翻页）。
+int? _nextOffsetOf(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
 }
 
 /// 递归找第一个非空的字符串字段。官方 feed 的 cell id 藏在深层 cell 里，且

@@ -372,7 +372,11 @@ class NvkuEntryCache {
                 );
               }
             }
-            final persons = decoded['persons'];
+            // v3 前名单 worksCount 数全部关联作品（含无播放
+            // 链接），与详情不一致，整份作废重查有链接口径。
+            final persons = (decoded['v'] as num? ?? 0) >= 3
+                ? decoded['persons']
+                : null;
             if (persons is Map<String, dynamic>) {
               for (final entry in persons.entries) {
                 _persons.putIfAbsent(
@@ -442,7 +446,7 @@ class NvkuEntryCache {
 
           await file.writeAsString(
             jsonEncode({
-              'v': 2,
+              'v': 3,
               'works': {
                 for (final entry in _works.entries)
                   entry.key: entry.value.toJson(),

@@ -19,6 +19,7 @@ import 'backend_transport.dart';
 import 'builtin_site_modules.dart';
 import 'drama_playback.dart';
 import 'drama_sites.dart';
+import 'episode_source_cache.dart';
 import 'local_media_proxy.dart';
 import 'hgtv_content.dart';
 import 'hongguo_route_sync.dart';
@@ -108,6 +109,69 @@ class DramaSiteEpisode {
     required this.title,
     this.seriesId = '',
   });
+}
+
+/// 红果官方签名取流注入点：入参是分集数字 vid，出参与站源取流同形。
+/// 生产默认走核心短剧取流阶梯（见 [loadHongguoOfficialSignedPlaySource]），
+/// 测试注入假实现核对顺序，不打真网。
+typedef HongguoOfficialPlayLoader =
+    Future<DramaPlaySource> Function(String videoId);
+
+/// 红果官方签名取流：核心 `/api/v1/videos/<vid>?mode=stream` 落到
+/// Rust 官方阶梯 anon → v5 → model-a → model-c → tab-b，请求带
+/// X-Gorgon/X-Khronos/X-Argus/X-Ladon/X-Helios/X-Medusa 签名信封，
+/// 回包带清晰度档位与 CENC key_hex。此前红果/HGTV/镜像 Dart 客户端
+/// 只走网页播放页与匿名 fallback-play-info，详情虽已走签名
+/// video_detail，取流却没按官方签名方式（2026-12-21 用户问
+/// 「红果的修复有没有按照官方取流方式签名那种」定根）。
+Future<DramaPlaySource> loadHongguoOfficialSignedPlaySource(
+  String videoId,
+) async {
+  final response = await ApiClient.instance.content(
+    videoId,
+    tab: '短剧',
+    mode: 'stream',
+    timeout: ApiClient.dramaPlayTimeout,
+  );
+  final source = EpisodeSource.fromResponse(response);
+  return DramaPlaySource(
+    url: source.url,
+    keyHex: source.keyHex,
+    variants: [
+      for (final variant in source.variants)
+        DramaPlayVariant(
+          name: variant.name,
+          url: variant.url,
+          keyHex: variant.keyHex,
+          height: variant.height,
+        ),
+    ],
+    headers: source.headers,
+    subs: source.subs,
+    originalUrl: source.originalUrl,
+    forceMpv: source.forceMpv,
+  );
+}
+
+/// 先试官方签名取流，拿不到回 null 让调用方退网页线兜底。
+/// 只有数字 vid 能进官方阶梯；网页详情的 v1_ 令牌 vid 不是官方
+/// video_id，直接跳过走网页 fallback-play-info，不拿令牌撞签名门。
+/// [loader] 为空且 [enabled] 为真时用生产默认实现；注入了 mock
+/// http 的单测默认不启用，避免单测误打核心真网。
+Future<DramaPlaySource?> tryHongguoOfficialSignedPlaySource(
+  DramaSiteEpisode episode, {
+  HongguoOfficialPlayLoader? loader,
+  required bool enabled,
+}) async {
+  if (!enabled || !RegExp(r'^\d+$').hasMatch(episode.videoId)) return null;
+  try {
+    final source = await (loader ?? loadHongguoOfficialSignedPlaySource)(
+      episode.videoId,
+    );
+    return source.url.trim().isEmpty ? null : source;
+  } catch (_) {
+    return null;
+  }
 }
 
 class DramaSiteDetail {
@@ -637,20 +701,31 @@ List<DramaSiteItem> parseHongguoSearchApi(String body) {
 }
 
 /// 红果镜像：与红果共用 hongguoduanju.com 网页端，分类与卡片取自
-/// 分类页，详情取自详情页的 router 数据，播放走备用接口加 360p 直链，
-/// 再以原始播放流程的播放源形状交回播放页，不另起播放器。
+/// 分类页，详情取自详情页的 router 数据；播放先走官方签名取流
+/// 阶梯，拿不到才退网页备用接口加 360p 直链，再以原始播放流程的
+/// 播放源形状交回播放页，不另起播放器。
 class HgtvMirrorContentClient implements DramaSiteContentClient {
   static const baseUrl = 'https://hongguoduanju.com';
 
   final http.Client _client;
+  final HongguoOfficialPlayLoader? _officialPlayLoader;
+  final bool _officialPlayEnabled;
 
-  HgtvMirrorContentClient([http.Client? client])
-    : _client = client ?? http.Client();
+  HgtvMirrorContentClient([
+    http.Client? client,
+    HongguoOfficialPlayLoader? officialPlayLoader,
+  ]) : _client = client ?? http.Client(),
+       _officialPlayLoader = officialPlayLoader,
+       _officialPlayEnabled = officialPlayLoader != null || client == null;
 
+  // 与红果本体同分类（2026-12-21 所有红果修复）：镜像此前
+  // 缺全部/动漫，parseCategories 还把 comic 滤掉。
   static const fallbackCategories = [
+    DramaSiteCategory('all', '全部'),
     DramaSiteCategory('real-drama', '真人剧'),
     DramaSiteCategory('comic-drama', '漫剧'),
     DramaSiteCategory('ai-drama', 'AI剧'),
+    DramaSiteCategory('comic', '动漫'),
   ];
 
   static List<DramaSiteCategory> parseCategories(String body) {
@@ -665,7 +740,7 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
         '',
       );
       final name = _unescape(match.group(2) ?? '');
-      if (id.isEmpty || name.isEmpty || seen.contains(id) || id == 'comic') {
+      if (id.isEmpty || name.isEmpty || seen.contains(id)) {
         continue;
       }
       seen.add(id);
@@ -806,21 +881,39 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
 
   @override
   Future<List<DramaSiteCategory>> categories() async {
-    final response = await _client.get(
-      Uri.parse('$baseUrl/category'),
-      headers: {'Referer': '$baseUrl/', 'User-Agent': userAgent},
-    );
-    if (response.statusCode != 200) {
-      throw StateError('红果镜像分类 HTTP ${response.statusCode}');
-    }
-    return parseCategories(response.body);
+    try {
+      final response = await _client.get(
+        Uri.parse('$baseUrl/category'),
+        headers: {'Referer': '$baseUrl/', 'User-Agent': userAgent},
+      );
+      if (response.statusCode == 200) {
+        final parsed = parseCategories(response.body);
+        // 页内分类缺全部/动漫时按本体口径补齐，不让分类条缩水。
+        final ids = parsed.map((c) => c.id).toSet();
+        return [
+          for (final c in fallbackCategories)
+            if (!ids.contains(c.id)) c,
+          ...parsed,
+        ]..sort((a, b) {
+          int rank(String id) =>
+              fallbackCategories.indexWhere((c) => c.id == id);
+          final ra = rank(a.id), rb = rank(b.id);
+          return (ra < 0 ? 99 : ra).compareTo(rb < 0 ? 99 : rb);
+        });
+      }
+    } catch (_) {}
+    return fallbackCategories;
   }
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    final safePage = page < 1 ? 1 : page;
+    // 全部走首页推荐流（与红果本体同口径），不是真人剧。
     final url = categoryId.isEmpty
         ? '$baseUrl/rank/hot-drama'
-        : '$baseUrl/category/$categoryId?page=${page < 1 ? 1 : page}';
+        : categoryId == 'all'
+        ? '$baseUrl/category?tab=1&sort_type=1${safePage > 1 ? '&page=$safePage' : ''}'
+        : '$baseUrl/category/$categoryId?page=$safePage';
     final response = await _client.get(
       Uri.parse(url),
       headers: {'Referer': '$baseUrl/', 'User-Agent': userAgent},
@@ -836,11 +929,17 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
   }
 
   @override
-  Future<DramaSiteDetail> detail(String seriesId) async {
+  Future<DramaSiteDetail> detail(
+    String seriesId, {
+    bool allowFull = true,
+  }) async {
     // 与红果本体同病：网页详情只下发前 accessible_episode_cnt
     // 集（实测 5 集），只走网页路第 6 集起无集可选。签名 App
     // 全集 vid 表与网页详情并行合并，全集定选集、网页补简介
-    // 扩展；任一路挂另一路顶上，都挂才报错。
+    // 扩展；任一路挂另一路顶上，都挂才报错。allowFull=false
+    // 是 HGTV 网页兜底专用：HGTV 详情失败回镜像、镜像再问
+    // HGTV 全集会无限递归（2026-12-21 HGTV 一起修复定根，
+    // 单测挂死 OOM），兜底路只取网页详情不回头。
     Future<DramaSiteDetail?> webFuture() async {
       try {
         final response = await _client
@@ -868,7 +967,10 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
       }
     }
 
-    final results = await Future.wait([webFuture(), fullFuture()]);
+    final results = await Future.wait([
+      webFuture(),
+      if (allowFull) fullFuture() else Future<DramaSiteDetail?>.value(),
+    ]);
     final web = results[0];
     final full = results[1];
     if (full != null &&
@@ -891,6 +993,14 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async {
+    // 官方签名取流优先：数字 vid 先走核心签名阶梯，网页匿名
+    // fallback-play-info 只作兜底（2026-12-21 用户令按官方签名取流）。
+    final official = await tryHongguoOfficialSignedPlaySource(
+      episode,
+      loader: _officialPlayLoader,
+      enabled: _officialPlayEnabled,
+    );
+    if (official != null) return official;
     final direct360 = '$baseUrl/video/public/${episode.videoId}/360p.mp4';
     try {
       final response = await _client.post(
@@ -1096,19 +1206,33 @@ class HongguoRankPageData {
 }
 
 /// 红果网页端：与红果镜像同域名同详情页，但分类页取 router 数据的
-/// recommendList，不取卡片 HTML；播放取播放页 video_player_info 的
-/// 地址列表，取不到才退 360p 直链。App 签名线不在此，网页线能播就进。
+/// recommendList，不取卡片 HTML；播放先走官方签名取流阶梯，拿不到
+/// 才退播放页 video_player_info、网页备用接口与 360p 直链兜底。
 class HongguoContentClient implements DramaSiteContentClient {
   static const baseUrl = HgtvMirrorContentClient.baseUrl;
 
   final http.Client _client;
+  final HongguoOfficialPlayLoader? _officialPlayLoader;
+  final bool _officialPlayEnabled;
 
   /// 搜索联想的匿名会话 id：hongguoTV `ContentRepository` 是进程内随机
   /// UUID，这里同口径、每客户端实例一个，不入库、不关联账号。
   final String _suggestionWebId;
 
-  HongguoContentClient([http.Client? client])
+  HongguoContentClient([
+    http.Client? client,
+    HongguoOfficialPlayLoader? officialPlayLoader,
+  ]) : _client = client ?? http.Client(),
+       _officialPlayLoader = officialPlayLoader,
+       _officialPlayEnabled = officialPlayLoader != null || client == null,
+       _suggestionWebId = _newWebId();
+
+  /// 只走网页线：番茄官方取流已失败后的红果兜底专用，不在兜底预算里
+  /// 把官方签名阶梯再走一遍挤掉网页正片。
+  HongguoContentClient.webOnly([http.Client? client])
     : _client = client ?? http.Client(),
+      _officialPlayLoader = null,
+      _officialPlayEnabled = false,
       _suggestionWebId = _newWebId();
 
   static String _newWebId() {
@@ -1589,6 +1713,14 @@ class HongguoContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async {
+    // 官方签名取流优先：数字 vid 先走核心签名阶梯（anon/v5/model/
+    // tab 全带签名信封），网页播放页与匿名备用接口只作兜底。
+    final official = await tryHongguoOfficialSignedPlaySource(
+      episode,
+      loader: _officialPlayLoader,
+      enabled: _officialPlayEnabled,
+    );
+    if (official != null) return official;
     final direct360 = '$baseUrl/video/public/${episode.videoId}/360p.mp4';
     if (episode.seriesId.isNotEmpty) {
       try {

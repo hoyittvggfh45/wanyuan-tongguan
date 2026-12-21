@@ -48,10 +48,40 @@ Future<int> ensureVideoDbIndexes(String filePath) async {
   }
 }
 
-/// 名单汇总表签名版本：v3 起作品数按同名去重
-/// （COUNT(DISTINCT vod_id)），与名单回退现算同一口径；
-/// v2 是按 cate_id 求和，同名多行会重复计。
-const actressRollupSignatureVersion = 'v3';
+/// 名单汇总表签名版本：v4 起作品数只数有播放链接且未被
+/// 硬线排除的作品，与详情 countWorks 同一口径（2026-12-21
+/// 用户报列表约 4743 部、进详情共 3045 部：列表旧口径把
+/// 无链接作品也数了）。v3 按同名去重数全部关联作品，v2
+/// 按 cate_id 求和。签名另带 videos/video_play_urls 行数，
+/// 只补播放链接时也重建，不留旧数。
+const actressRollupSignatureVersion = 'v4';
+
+/// 有播放链接才显示的可见作品谓词（汇总表/导入重建共用，
+/// 与 actress_database 的 actressHasPlayLinkSql +
+/// actressWorkExclusionSql 同口径）：video_play_urls 任一行
+/// 非空（磁力行也算），完整库另认 m3u8_url/vod_play_url
+/// 列；type_name 硬线排除与详情一致。按实际表/列拼，缺表
+/// 缺列不引用。
+String actressVisibleWorkSql({
+  String alias = 'v',
+  required bool hasPlayUrlsTable,
+  required Set<String> videoColumns,
+}) {
+  final parts = <String>[
+    if (hasPlayUrlsTable)
+      'EXISTS (SELECT 1 FROM video_play_urls pu '
+          'WHERE pu.vod_id = $alias.vod_id '
+          "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+    if (videoColumns.contains('m3u8_url'))
+      "TRIM(COALESCE($alias.m3u8_url, '')) <> ''",
+    if (videoColumns.contains('vod_play_url'))
+      "TRIM(COALESCE($alias.vod_play_url, '')) <> ''",
+  ];
+  final playable = parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+  if (!videoColumns.contains('type_name')) return playable;
+  return "($playable AND ($alias.type_name IS NULL "
+      "OR $alias.type_name NOT IN ('少女萝莉')))";
+}
 
 /// 已自愈过的文件戳（路径 → 大小|修改毫秒）：同一文件没变
 /// 就不再开写连接探一遍。进程内缓存，换库文件戳必变。
@@ -141,13 +171,19 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
     // 一起拖住。改成先探现有索引/表列/主键：已有的不发、
     // 表列不存在的不发、主键前缀已覆盖的不建，只补真缺的。
     await _ensureFastPathIndexes(db, names);
+    final hasPlayUrls = names.contains('video_play_urls');
     final counts = await db.rawQuery(
       'SELECT (SELECT COUNT(*) FROM actresses) AS a, '
-      '(SELECT COUNT(*) FROM video_actress) AS v',
+      '(SELECT COUNT(*) FROM video_actress) AS v, '
+      '(SELECT COUNT(*) FROM videos) AS w, '
+      '${hasPlayUrls ? '(SELECT COUNT(*) FROM video_play_urls)' : '0'} AS p',
     );
     final aCount = (counts.first['a'] as num?)?.toInt() ?? 0;
     final vCount = (counts.first['v'] as num?)?.toInt() ?? 0;
-    final signature = '$actressRollupSignatureVersion:$aCount/$vCount';
+    final wCount = (counts.first['w'] as num?)?.toInt() ?? 0;
+    final pCount = (counts.first['p'] as num?)?.toInt() ?? 0;
+    final signature =
+        '$actressRollupSignatureVersion:$aCount/$vCount/$wCount/$pCount';
     // 汇总表已在就不发建表语句：签名命中路全程零写入，
     // 不与并发读查询抢写锁（加载慢定根同上）。
     if (!names.contains('actress_rollup')) {
@@ -188,9 +224,10 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
       (r) => (r['name']?.toString() ?? '') == 'sex',
     );
     final videoCols = await db.rawQuery('PRAGMA table_info(videos)');
-    final hasPubdate = videoCols.any(
-      (r) => (r['name']?.toString() ?? '') == 'vod_pubdate',
-    );
+    final videoColNames = {
+      for (final r in videoCols) r['name']?.toString() ?? '',
+    };
+    final hasPubdate = videoColNames.contains('vod_pubdate');
     var withoutRowid = false;
     try {
       final ddlRows = await db.rawQuery(
@@ -208,9 +245,16 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
               "THEN 'male' ELSE '' END"
         : "''";
     final dateExpr = hasPubdate ? "COALESCE(MAX(v.vod_pubdate), '')" : "''";
-    final dateJoin = hasPubdate
-        ? 'LEFT JOIN videos v ON v.vod_id = va.vod_id '
-        : '';
+    // 作品数与详情同一口径：只连有播放链接的可见作品，
+    // COUNT(DISTINCT v.vod_id) 无链接/被排除/关联指向缺失
+    // 作品都不数（旧口径 COUNT(DISTINCT va.vod_id) 全数，
+    // 列表比详情多出一截无链接作品）。
+    final visibleSql = actressVisibleWorkSql(
+      hasPlayUrlsTable: hasPlayUrls,
+      videoColumns: videoColNames,
+    );
+    final dateJoin =
+        'LEFT JOIN videos v ON v.vod_id = va.vod_id AND $visibleSql ';
     await db.transaction((txn) async {
       await txn.execute('DROP TABLE IF EXISTS actress_rollup_new');
       await txn.execute(
@@ -228,7 +272,7 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
         'SELECT a.name, $firstRowid, '
         "COALESCE(MAX(CASE WHEN a.avatar LIKE '%://%/%' "
         "AND a.avatar NOT LIKE '%/' THEN a.avatar END), ''), "
-        'COUNT(DISTINCT va.vod_id), '
+        'COUNT(DISTINCT v.vod_id), '
         '$sexExpr, '
         '$dateExpr '
         'FROM actresses a '

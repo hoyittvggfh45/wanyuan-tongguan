@@ -15,27 +15,104 @@ MediaItem feedItem(String id, String title) => MediaItem(
 );
 
 void main() {
-  test('番茄短剧分类：没有导航分类，只给全部', () async {
+  test('番茄短剧分类：全部推荐看剧漫剧齐全', () async {
     final client = OriginalContentClient();
     final categories = await client.categories();
-    expect(categories.map((c) => c.id), ['all']);
-    expect(categories.single.name, '全部');
+    expect(categories.map((c) => c.id), ['all', 'recommend', 'watch', 'manju']);
+    expect(categories.map((c) => c.name), ['全部', '推荐', '看剧', '漫剧']);
+  });
+
+  test('番茄短剧分类：各分类走自己的流且游标互不串', () async {
+    final calls = <String>[];
+    final client = OriginalContentClient(
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            calls.add('$tabType/$tabIndex/$offset/${sessionId ?? ''}');
+            return HomepagePage(
+              items: [feedItem('s$tabType-$offset', '剧')],
+              nextOffset: offset + 10,
+              sessionId: 'sess$tabType',
+            );
+          },
+    );
+    await client.catalog('recommend', 1);
+    await client.catalog('manju', 1);
+    await client.catalog('recommend', 2);
+    await client.catalog('watch', 1);
+    expect(calls, ['16/7/0/', '24/4/0/', '16/7/10/sess16', '8/2/0/']);
+  });
+
+  test('番茄短剧翻页：上游不回游标也续页，整页重复才到底', () async {
+    final offsets = <int>[];
+    final client = OriginalContentClient(
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            offsets.add(offset);
+            if (offset == 0) {
+              return HomepagePage(
+                items: [feedItem('s1', '剧一'), feedItem('s2', '剧二')],
+                nextOffset: null,
+                sessionId: null,
+              );
+            }
+            if (offset == 2) {
+              return HomepagePage(
+                items: [feedItem('s3', '剧三')],
+                nextOffset: null,
+                sessionId: null,
+              );
+            }
+            return HomepagePage(
+              items: [feedItem('s3', '剧三')],
+              nextOffset: null,
+              sessionId: null,
+            );
+          },
+    );
+    final first = await client.catalog('all', 1);
+    expect(first.hasMore, isTrue);
+    final second = await client.catalog('all', 2);
+    expect(second.items.map((e) => e.id), ['s3']);
+    expect(second.hasMore, isTrue);
+    final third = await client.catalog('all', 3);
+    expect(third.hasMore, isFalse);
+    expect(offsets, [0, 2, 3]);
   });
 
   test('番茄短剧目录：按游标顺序翻页，到流尾回空页不再请求', () async {
     final calls = <String>[];
     final client = OriginalContentClient(
-      homepageLoader: ({int offset = 0, String? sessionId}) async {
-        calls.add('$offset/${sessionId ?? ''}');
-        if (offset == 0) {
-          return HomepagePage(
-            items: [feedItem('s1', '剧一'), feedItem('s2', '剧二')],
-            nextOffset: 20,
-            sessionId: 's1',
-          );
-        }
-        return const HomepagePage(items: [], nextOffset: null, sessionId: null);
-      },
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            calls.add('$offset/${sessionId ?? ''}');
+            if (offset == 0) {
+              return HomepagePage(
+                items: [feedItem('s1', '剧一'), feedItem('s2', '剧二')],
+                nextOffset: 20,
+                sessionId: 's1',
+              );
+            }
+            return const HomepagePage(
+              items: [],
+              nextOffset: null,
+              sessionId: null,
+            );
+          },
     );
     final first = await client.catalog('all', 1);
     expect(first.items.map((item) => item.id), ['s1', 's2']);
@@ -50,13 +127,19 @@ void main() {
 
   test('番茄短剧目录：跳页不回错页数据', () async {
     final client = OriginalContentClient(
-      homepageLoader: ({int offset = 0, String? sessionId}) async {
-        return HomepagePage(
-          items: [feedItem('s1', '剧一')],
-          nextOffset: 20,
-          sessionId: 's1',
-        );
-      },
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            return HomepagePage(
+              items: [feedItem('s1', '剧一')],
+              nextOffset: 20,
+              sessionId: 's1',
+            );
+          },
     );
     await client.catalog('all', 1);
     expect(() => client.catalog('all', 3), throwsStateError);
@@ -78,10 +161,7 @@ void main() {
     expect(detail.title, '剧名');
     expect(detail.cover, 'cover.jpg');
     expect(detail.synopsis, '简介');
-    expect(
-      detail.episodes.map((e) => e.videoId),
-      ['\u0001c1', '\u0001c2'],
-    );
+    expect(detail.episodes.map((e) => e.videoId), ['\u0001c1', '\u0001c2']);
     expect(detail.episodes.map((e) => e.title), ['第1集', '第2集']);
   });
 
@@ -129,5 +209,4 @@ void main() {
       throwsStateError,
     );
   });
-
 }

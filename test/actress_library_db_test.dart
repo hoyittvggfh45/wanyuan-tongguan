@@ -251,7 +251,7 @@ void main() {
       expect(result['ok'], isFalse);
     });
 
-    test('actresses：计数走 index_categories、按计数倒序', () async {
+    test('actresses：计数只数有播放链接作品、按计数倒序', () async {
       final db = _FakeDb();
       final service = _service(db);
       final result = await service.handle({'op': 'actresses', 'page': 1});
@@ -262,7 +262,9 @@ void main() {
       final call = db.calls.firstWhere(
         (c) => c.$1.contains('FROM actresses a'),
       );
-      expect(call.$1, contains("category_type = 'actress'"));
+      expect(call.$1, contains('COUNT(DISTINCT v.vod_id)'));
+      expect(call.$1, contains("TRIM(COALESCE(pu.play_url, '')) <> ''"));
+      expect(call.$1, isNot(contains('index_categories')));
       expect(call.$1, contains('cnt DESC'));
     });
 

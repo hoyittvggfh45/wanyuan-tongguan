@@ -502,6 +502,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         switch (action) {
           case 'playPause':
             unawaited(toggle());
+          case 'play':
+            if (!wantPlay) unawaited(resume());
+          case 'pause':
+            if (wantPlay) unawaited(pause());
           case 'prev':
             unawaited(openChapter(index - 1));
           case 'next':

@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:fqapp/services/drama_playback.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 
 void main() {
-  test('红果镜像分类解析：分类链接取 id 与名，空时用兜底三类', () {
+  test('红果镜像分类解析：分类链接取 id 与名，空时用兜底五类', () {
     final parsed = HgtvMirrorContentClient.parseCategories(
       '<a href="/category/real-drama" class="pc-content-type"><span>真人剧</span></a>'
       '<a href="/category/comic-drama" class="pc-content-type"><span>漫剧</span></a>',
@@ -17,7 +18,7 @@ void main() {
       HgtvMirrorContentClient.parseCategories('<html></html>')
           .map((c) => c.id)
           .toList(),
-      ['real-drama', 'comic-drama', 'ai-drama'],
+      ['all', 'real-drama', 'comic-drama', 'ai-drama', 'comic'],
     );
   });
 
@@ -172,6 +173,66 @@ void main() {
       ),
       throwsStateError,
     );
+  });
+
+  test('红果取流：数字 vid 先走官方签名阶梯，不碰网页匿名接口', () async {
+    var webRequests = 0;
+    String? officialVid;
+    final client = HongguoContentClient(
+      MockClient((_) async {
+        webRequests++;
+        return http.Response('<html></html>', 200);
+      }),
+      (videoId) async {
+        officialVid = videoId;
+        return const DramaPlaySource(
+          url: 'https://example.test/official.mp4',
+          keyHex: '0123456789abcdef0123456789abcdef',
+          variants: [
+            DramaPlayVariant(
+              name: '720P',
+              url: 'https://example.test/official-720.mp4',
+              height: 720,
+            ),
+          ],
+        );
+      },
+    );
+    final source = await client.playSource(
+      const DramaSiteEpisode(videoId: '123456', title: '第1集', seriesId: '99'),
+    );
+    expect(officialVid, '123456');
+    expect(webRequests, 0);
+    expect(source.url, 'https://example.test/official.mp4');
+    expect(source.keyHex, '0123456789abcdef0123456789abcdef');
+    expect(source.variants.single.height, 720);
+  });
+
+  test('红果镜像取流：官方签名失败退网页备用接口，令牌 vid 不撞官方门', () async {
+    var officialCalls = 0;
+    final mirror = HgtvMirrorContentClient(
+      MockClient((request) async {
+        expect(request.url.path, contains('fallback-play-info'));
+        return http.Response(
+          '{"main_url":"https://example.test/web-full.mp4"}',
+          200,
+        );
+      }),
+      (_) async {
+        officialCalls++;
+        throw StateError('official empty');
+      },
+    );
+    final numeric = await mirror.playSource(
+      const DramaSiteEpisode(videoId: '123456', title: '第1集'),
+    );
+    expect(numeric.url, 'https://example.test/web-full.mp4');
+    expect(officialCalls, 1);
+    final token = await mirror.playSource(
+      const DramaSiteEpisode(videoId: 'v1_OrVn8y1MeME', title: '第1集'),
+    );
+    expect(token.url, 'https://example.test/web-full.mp4');
+    expect(officialCalls, 1, reason: 'v1_ 令牌不是官方数字 vid，不应再试官方');
   });
 
   test('饭果列表与详情解析：搜索结果成卡片，详情分集直链成播放地址', () {

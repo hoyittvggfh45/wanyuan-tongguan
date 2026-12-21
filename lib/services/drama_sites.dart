@@ -119,7 +119,7 @@ List<DramaSite> _buildModuleSites() {
 List<DramaSite> _extraDramaSites = const [];
 
 /// 短剧站裸 id：`dramaSites` 表头 19 站（番茄/红果/HGTV/各果站）
-/// 与名字里不带「短剧」/「漫剧」的纯短剧站（AI淫航、幻影AI、
+/// 与名字里不带「短剧」/「漫剧」的纯短剧站（幻影AI、
 /// AI不用钱：全部分类都是 AI 成人短剧/漫剧，见各站 py 的 classes）。
 /// 短剧区与影视区的分区共用这一个判据，不各写一套。
 const shortDramaSiteIds = <String>{
@@ -127,10 +127,8 @@ const shortDramaSiteIds = <String>{
   'hongguo',
   'hgtv',
   'hgtvmirror',
-  'huangdou',
   'huangju',
   'yeguo',
-  'yaguo',
   'maoguo',
   'fanguo',
   'guanguo',
@@ -141,14 +139,11 @@ const shortDramaSiteIds = <String>{
   'wangguo',
   'faguo',
   'wuguo',
-  'huangdou_yh',
-  'aiyinhang',
   'sexaix',
   'xandaskday',
   'youguo',
   'manman',
   'liguo',
-  'ningguo',
 };
 
 /// 该站是不是短剧站：裸 id 在短剧集里，或显示名带「短剧」/「漫剧」。

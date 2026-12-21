@@ -12,6 +12,8 @@ import '../services/sql_text_stream.dart';
 import 'actress_generic_db.dart';
 import 'actress_models.dart' show preferLoadableAvatar;
 import 'actress_library_version.dart';
+import 'video_db_normalize.dart'
+    show actressRollupSignatureVersion, actressVisibleWorkSql;
 
 /// 女优库 .sql 导入（2026-11-25 用户令）：把女优库.db 改成 .sql 后，
 /// 从演员库设置里选 .sql / .sql.gz 文件导回手机，导完直接当主库用。
@@ -1128,19 +1130,27 @@ class ActressSqlImporter {
   static Future<void> rebuildRollup(SqlImportExecutor executor) =>
       _buildImportedRollup(executor);
 
-  static Future<void> _buildImportedRollup(
-    SqlImportExecutor executor,
-  ) async {
+  static Future<void> _buildImportedRollup(SqlImportExecutor executor) async {
+    final tableRows = await executor.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    );
+    final tableNames = {for (final r in tableRows) r['name']?.toString() ?? ''};
+    final hasPlayUrls = tableNames.contains('video_play_urls');
     final sourceCounts = await executor.query(
       'SELECT (SELECT COUNT(*) FROM actresses) AS a, '
-      '(SELECT COUNT(*) FROM video_actress) AS v',
+      '(SELECT COUNT(*) FROM video_actress) AS v, '
+      '(SELECT COUNT(*) FROM videos) AS w, '
+      '${hasPlayUrls ? '(SELECT COUNT(*) FROM video_play_urls)' : '0'} AS p',
     );
     final aCount = (sourceCounts.first['a'] as num?)?.toInt() ?? 0;
     final vCount = (sourceCounts.first['v'] as num?)?.toInt() ?? 0;
-    // 汇总表版本 v2：2026-11-24 头像归并改只接受能加载的地址后，
-    // 旧版汇总表里已存的裸域名头像必须重建一次才掉；版本号写进
-    // 签名，读侧/再导入时认得出（与旧重建同一口径）。
-    final signature = 'v3:$aCount/$vCount';
+    final wCount = (sourceCounts.first['w'] as num?)?.toInt() ?? 0;
+    final pCount = (sourceCounts.first['p'] as num?)?.toInt() ?? 0;
+    // 汇总表 v4：作品数只数有播放链接的可见作品，与详情
+    // countWorks 同口径；签名带 videos/video_play_urls 行数，
+    // 只补链接也重建。版本号写进签名，旧汇总表认得出要重建。
+    final signature =
+        '$actressRollupSignatureVersion:$aCount/$vCount/$wCount/$pCount';
 
     await executor.execute(
       'CREATE TABLE IF NOT EXISTS actress_rollup ('
@@ -1176,25 +1186,32 @@ class ActressSqlImporter {
     // 不许为了凑日期去引用不存在的列把整张汇总表建废）。探
     // 不出列信息时按有列处理（老口径）。
     var hasPubdate = true;
+    var videoColNames = <String>{};
     try {
       final videoCols = await executor.query('PRAGMA table_info(videos)');
-      final names = {
+      videoColNames = {
         for (final r in videoCols)
           if (r['name'] != null) r['name'].toString().toLowerCase(),
       };
-      if (names.isNotEmpty) hasPubdate = names.contains('vod_pubdate');
+      if (videoColNames.isNotEmpty) {
+        hasPubdate = videoColNames.contains('vod_pubdate');
+      }
     } catch (_) {
       // 探不出就按老口径走，下面的查询失败由收尾落库的吞错兜底。
     }
     // v3 口径：按名字 COUNT(DISTINCT vod_id)，同名多行不
     // 重复计（与名单回退现算、开库自愈同一口径）；v2 按
     // cate_id 求和会把同名人的同一作品数几遍。
+    final visibleSql = actressVisibleWorkSql(
+      hasPlayUrlsTable: hasPlayUrls,
+      videoColumns: videoColNames,
+    );
     final perName = await executor.query(
-      'SELECT a.name AS name, COUNT(DISTINCT va.vod_id) AS n, '
+      'SELECT a.name AS name, COUNT(DISTINCT v.vod_id) AS n, '
       "${hasPubdate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
       'FROM actresses a '
       'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
-      "${hasPubdate ? 'LEFT JOIN videos v ON v.vod_id = va.vod_id ' : ''}"
+      'LEFT JOIN videos v ON v.vod_id = va.vod_id AND $visibleSql '
       'GROUP BY a.name',
     );
     final works = <String, int>{};

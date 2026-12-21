@@ -8,82 +8,123 @@ import 'episode_source_cache.dart';
 /// 番茄短剧（original）的蜘蛛客户端适配：把原生番茄接口包成
 /// DramaSiteContentClient，让导出、浏览、网格走同一套口径。
 ///
-/// 原生侧没有分类导航：分类只给“全部”（与浏览页“没分类只留全部”
-/// 的回退一致）。目录按首页短剧流（tab_type=8）的游标顺序翻页；
+/// 分类与随包登记表一致：全部/推荐/看剧/漫剧。全部与看剧走
+/// 看剧流（tab_type=8），推荐走视频流（16），漫剧走动态漫流（24）；
+/// 此前只回“全部”，分类条被这一颗占位冲掉（2026-12-21 用户报
+/// 番茄短剧分类和翻页呢）。目录按各分类自己的游标顺序翻页；
 /// 详情走短剧目录，取流走短剧 content（stream）。
 /// 导出模型每条只记一个地址：详情多集时记第一集可播地址。
 class OriginalContentClient extends DramaSiteContentClient {
   OriginalContentClient({
-    Future<HomepagePage> Function({int offset, String? sessionId})?
+    Future<HomepagePage> Function({
+      int tabType,
+      int tabIndex,
+      int offset,
+      String? sessionId,
+    })?
     homepageLoader,
     Future<List<List<Chapter>>> Function(String seriesId)? directoryLoader,
     Future<Map<String, dynamic>> Function(String seriesId)? detailLoader,
     Future<Map<String, dynamic>> Function(String itemId)? contentLoader,
   }) : _homepageLoader =
            homepageLoader ??
-           (({int offset = 0, String? sessionId}) =>
-               ApiClient.instance.homepagePage(
-                 tabType: 8,
-                 offset: offset,
-                 sessionId: sessionId,
-                 // 短剧在顶栏是下标 2（HomeNotifier.tabs）：只带 tab_type
-                 // 时后端补 tab_index=0，等于永远要推荐流的区块；短剧页
-                 // 的看剧频道一直带 2，这里对齐它。
-                 tabIndex: 2,
-               )),
+           (({
+             int tabType = 8,
+             int tabIndex = 2,
+             int offset = 0,
+             String? sessionId,
+           }) => ApiClient.instance.homepagePage(
+             tabType: tabType,
+             offset: offset,
+             sessionId: sessionId,
+             // 只带 tab_type 时后端补 tab_index=0，等于永远要
+             // 推荐流的区块；下标按 HomeNotifier.tabs 对齐各频道。
+             tabIndex: tabIndex,
+           )),
        _directoryLoader =
            directoryLoader ??
            ((seriesId) =>
                ApiClient.instance.directoryChapters(seriesId, tab: '短剧')),
        _detailLoader =
-           detailLoader ??
-           ((seriesId) => ApiClient.instance.detail(seriesId)),
+           detailLoader ?? ((seriesId) => ApiClient.instance.detail(seriesId)),
        _contentLoader =
            contentLoader ??
            ((itemId) =>
                ApiClient.instance.content(itemId, tab: '短剧', mode: 'stream'));
 
-  final Future<HomepagePage> Function({int offset, String? sessionId})
+  final Future<HomepagePage> Function({
+    int tabType,
+    int tabIndex,
+    int offset,
+    String? sessionId,
+  })
   _homepageLoader;
   final Future<List<List<Chapter>>> Function(String seriesId) _directoryLoader;
   final Future<Map<String, dynamic>> Function(String seriesId) _detailLoader;
   final Future<Map<String, dynamic>> Function(String itemId) _contentLoader;
 
-  /// 顺序翻页游标：导出与网格都是按页顺序调 catalog，页码→游标
-  /// 用这组状态串起来；页码倒退或重进时从头开始。
-  int _lastPage = 0;
-  int? _nextOffset;
-  String? _sessionId;
-  bool _exhausted = false;
+  /// 顺序翻页游标按分类各记一份：切分类/预取下一页互不串游标；
+  /// 页码倒退或重进该分类时从头开始。
+  final Map<String, _OriginalFeedCursor> _cursors = {};
+
+  static const _categoryTabs = <String, ({int tabType, int tabIndex})>{
+    'all': (tabType: 8, tabIndex: 2),
+    'recommend': (tabType: 16, tabIndex: 7),
+    'watch': (tabType: 8, tabIndex: 2),
+    'manju': (tabType: 24, tabIndex: 4),
+  };
 
   @override
   Future<List<DramaSiteCategory>> categories() async {
-    return const [DramaSiteCategory('all', '全部')];
+    return const [
+      DramaSiteCategory('all', '全部'),
+      DramaSiteCategory('recommend', '推荐'),
+      DramaSiteCategory('watch', '看剧'),
+      DramaSiteCategory('manju', '漫剧'),
+    ];
   }
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    final tab = _categoryTabs[categoryId] ?? _categoryTabs['all']!;
+    final cursor = _cursors.putIfAbsent(categoryId, _OriginalFeedCursor.new);
     if (page <= 1) {
-      _lastPage = 0;
-      _nextOffset = null;
-      _sessionId = null;
-      _exhausted = false;
-    } else if (_exhausted || page != _lastPage + 1) {
+      cursor.reset();
+    } else if (cursor.exhausted || page != cursor.lastPage + 1) {
       // 已到流尾，或调用方跳页（短剧流是游标不是页码，跳页拿不到
       // 对应页）：直接回空页，让调用方按“无更多”收尾，不回错页数据。
-      if (_exhausted) {
+      if (cursor.exhausted) {
         return const DramaSiteCatalogPage(items: [], hasMore: false);
       }
       throw StateError('番茄短剧流只支持顺序翻页');
     }
+    final offset = cursor.nextOffset ?? 0;
     final feed = await _homepageLoader(
-      offset: _nextOffset ?? 0,
-      sessionId: _sessionId,
+      tabType: tab.tabType,
+      tabIndex: tab.tabIndex,
+      offset: offset,
+      sessionId: cursor.sessionId,
     );
-    _lastPage = page;
-    _nextOffset = feed.nextOffset;
-    _sessionId = feed.sessionId;
-    _exhausted = feed.nextOffset == null;
+    cursor.lastPage = page;
+    cursor.sessionId = feed.sessionId ?? cursor.sessionId;
+    // 上游有时只回卡片不回 next_offset（或回不前进的游标）：旧口径
+    // 直接判到底，网格没有「加载更多」、滑到底也不续。只要本页有
+    // 新卡就按已取条数推进 offset 继续翻；下一页回空或整页重复
+    // 才判到底，不会无限翻同一页。
+    final fresh = [
+      for (final item in feed.items)
+        if (item.id.isEmpty || cursor.seenIds.add(item.id)) item,
+    ];
+    final upstreamNext = feed.nextOffset;
+    if (feed.items.isEmpty || fresh.isEmpty) {
+      cursor.exhausted = true;
+      cursor.nextOffset = null;
+    } else {
+      cursor.exhausted = false;
+      cursor.nextOffset = upstreamNext != null && upstreamNext > offset
+          ? upstreamNext
+          : offset + feed.items.length;
+    }
     return DramaSiteCatalogPage(
       items: [
         for (final item in feed.items)
@@ -94,7 +135,7 @@ class OriginalContentClient extends DramaSiteContentClient {
             remark: item.ep,
           ),
       ],
-      hasMore: !_exhausted,
+      hasMore: !cursor.exhausted,
     );
   }
 
@@ -175,5 +216,21 @@ class OriginalContentClient extends DramaSiteContentClient {
           ),
       ],
     );
+  }
+}
+
+class _OriginalFeedCursor {
+  int lastPage = 0;
+  int? nextOffset;
+  String? sessionId;
+  bool exhausted = false;
+  final Set<String> seenIds = <String>{};
+
+  void reset() {
+    lastPage = 0;
+    nextOffset = null;
+    sessionId = null;
+    exhausted = false;
+    seenIds.clear();
   }
 }

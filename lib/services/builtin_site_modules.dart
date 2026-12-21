@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/tg_group_auth.dart';
 import 'app_log.dart';
+import 'site_id_utils.dart';
 import '../security/hardening.dart';
 
 /// 内置站点模块层（2026-12-07 用户令，2026-12-08 改「真删」）：
@@ -538,7 +539,11 @@ class BuiltinSiteModules {
     final out = <String, BuiltinSiteModule>{};
     for (final raw in rawList) {
       final module = _moduleFromRaw(raw);
-      if (module != null) out[module.id] = module;
+      // 失效删除站不进模块表：随包清单已删行，旧快照/热套/外部
+      // 包带回来也拦下（2026-12-21 用户令失效的删除不带进去）。
+      if (module != null && !isRemovedDeadBuiltinSiteId(module.id)) {
+        out[module.id] = module;
+      }
     }
     if (out.isEmpty) {
       throw const FormatException('没有找到站点模块（缺 id / name）');

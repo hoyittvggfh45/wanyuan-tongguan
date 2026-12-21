@@ -541,6 +541,16 @@ List<SourceEntry> buildSqlSiteEntries(
     // 音乐全删（2026-12-18 用户再报没删）：站点库里的音乐站
     // 不建登记行，热更新站点库带回来也不复活。
     if (station.contentType == 'music') continue;
+    // 失效删除站（2026-12-21 用户令）：随包站点库 sql 里还有
+    // 旧行（签名库不改），内置区不建登记行；插件区是用户装的
+    // 合集，不受闸。
+    if (effectiveZone != 'plugin' &&
+        (isRemovedDeadBuiltinSiteId(station.canonId) ||
+            isRemovedDeadBuiltinSiteId(
+              adultSiteIdForUnifiedId(station.siteId),
+            ))) {
+      continue;
+    }
     final rawType = station.contentType;
     // content_type 缺失时按站点库 zone 归位（novel/comic/audio/
     // video），旧口径一律落 video，缺类型的书源会串进影视区。
@@ -928,6 +938,18 @@ class SourceRegistry {
     if (BuiltinSiteModules.isLoaded) {
       final before = _custom.length;
       for (final id in BuiltinSiteModules.uninstalledIds) {
+        _tombstoneParallelRows(id);
+      }
+      if (_custom.length != before) {
+        await _persist();
+      }
+    }
+    // 失效删除站存量清理（2026-12-21 用户令）：老版本登记的
+    // seed/jar/sql 平行行真摘并记墓碑，重启/对账不复活；插件
+    // 区与用户自导同名行不动（_tombstoneParallelRows 同口径）。
+    {
+      final before = _custom.length;
+      for (final id in removedDeadBuiltinSiteIds) {
         _tombstoneParallelRows(id);
       }
       if (_custom.length != before) {
@@ -1472,7 +1494,35 @@ class SourceRegistry {
   /// 这条登记行是不是某个已卸载内置模块的平行表示（seed_/jar:/sql
   /// 行与裸行同站多形）。归一 id、seedId、sqlCanon 任一命中已卸载
   /// 模块即算。模块表未装载时 isUninstalled 恒假，行为与旧版一致。
+  /// 失效删除站的内置平行行（2026-12-21 用户令失效的删除不带
+  /// 进去）：存量登记行/旧热套带回来的 seed/jar/sql 行整站不
+  /// 露脸不可达；插件区与用户自导同名行不受闸。
+  bool _isRemovedDeadBuiltinRow(SourceEntry entry) {
+    if (siteZoneOfEntry(entry) == 'plugin') return false;
+    final isParallelForm =
+        entry.extra['sqlManaged'] == true ||
+        entry.extra['seedId'] != null ||
+        entry.extra['builtin'] == true ||
+        entry.id.startsWith('seed_') ||
+        entry.id.startsWith('jar:');
+    if (!isParallelForm && siteZoneOfEntry(entry) != 'builtin') {
+      return false;
+    }
+    if (isRemovedDeadBuiltinSiteId(adultSiteIdForUnifiedId(entry.id))) {
+      return true;
+    }
+    final seedId = entry.extra['seedId'];
+    if (seedId is String && isRemovedDeadBuiltinSiteId(seedId)) return true;
+    final sqlCanon = entry.extra['sqlCanon'];
+    if (sqlCanon is String && isRemovedDeadBuiltinSiteId(sqlCanon)) {
+      return true;
+    }
+    return false;
+  }
+
   bool _isUninstalledBuiltinRow(SourceEntry entry) {
+    // 失效删除站同已卸载口径：平行行不露脸、对账不重建。
+    if (_isRemovedDeadBuiltinRow(entry)) return true;
     // 插件区行与内置区隔开：内置模块卸载不连累插件同站。
     if (siteZoneOfEntry(entry) == 'plugin') return false;
     if (BuiltinSiteModules.isUninstalled(adultSiteIdForUnifiedId(entry.id))) {

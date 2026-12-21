@@ -121,6 +121,7 @@ class _ListenModePageState extends State<ListenModePage>
     unawaited(AudioPreferences.instance.load());
     NativePlayer.setRemoteCommandHandler(
       onAction: _handleRemoteAction,
+      onSeek: (position) => unawaited(_player?.seek(position)),
       onBecomingNoisy: _handleBecomingNoisy,
     );
     unawaited(_startWithResume());
@@ -204,6 +205,10 @@ class _ListenModePageState extends State<ListenModePage>
     switch (action) {
       case 'playPause':
         unawaited(_togglePlay());
+      case 'play':
+        if (!(_player?.playWhenReady ?? false)) unawaited(_togglePlay());
+      case 'pause':
+        if (_player?.playWhenReady ?? false) unawaited(_togglePlay());
       case 'prev':
         if (_index > 0) unawaited(_step(-1));
       case 'next':

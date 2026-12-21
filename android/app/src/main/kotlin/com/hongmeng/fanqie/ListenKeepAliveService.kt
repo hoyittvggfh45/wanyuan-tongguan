@@ -180,14 +180,21 @@ class ListenKeepAliveService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // 锁屏媒体卡（用户2026-12-21报我们的壳没有息屏暂停播放按钮）：
+            // 旧渠道 IMPORTANCE_LOW 在华为/卓易通容器锁屏上被当静默通知藏掉，
+            // 且渠道建好后重要性/锁屏可见性改不动，只能换新渠道 id 重建：
+            // DEFAULT 重要性但无声无震，锁屏公开，媒体卡才露暂停/上下章。
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
             if (manager.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     getString(R.string.listen_channel_name),
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = getString(R.string.listen_channel_name)
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 manager.createNotificationChannel(channel)
@@ -281,9 +288,14 @@ class ListenKeepAliveService : Service() {
             .setContentIntent(contentPendingIntent)
             .setOngoing(playing)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setForegroundServiceBehavior(
+                NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             // 媒体通知样式：折叠态直接露出控制，并进系统媒体卡片/锁屏媒体控制。
             // 普通通知在 Android 12+ 会把动作按钮藏在展开态里，且不进媒体区。
             .setStyle(
@@ -308,7 +320,7 @@ class ListenKeepAliveService : Service() {
                 android.R.drawable.ic_media_previous,
                 getString(R.string.listen_prev),
                 prevIntent
-            ).build()
+            ).setShowsUserInterface(false).build()
         )
 
         // 播放 / 暂停
@@ -325,7 +337,7 @@ class ListenKeepAliveService : Service() {
                 playPauseIcon,
                 playPauseText,
                 playPauseIntent
-            ).build()
+            ).setShowsUserInterface(false).build()
         )
 
         // 下一章 / 下一集
@@ -340,7 +352,7 @@ class ListenKeepAliveService : Service() {
                 android.R.drawable.ic_media_next,
                 getString(R.string.listen_next),
                 nextIntent
-            ).build()
+            ).setShowsUserInterface(false).build()
         )
 
         // 关闭：暂停并撤掉常驻通知。播放中通知是 ongoing，没有这个按钮用户划不掉它。
@@ -444,10 +456,22 @@ class ListenKeepAliveService : Service() {
     private fun ensureMediaSession(): MediaSessionCompat {
         mediaSession?.let { return it }
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
+        // 不声明这两个标志，华为等 OEM 锁屏/耳机不把会话当媒体会话路由，
+        // 息屏就看不到暂停播放按钮（用户2026-12-21报我们的壳没有）。
+        @Suppress("DEPRECATION")
+        session.setFlags(
+            MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
+                MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+        )
         session.setCallback(object : MediaSessionCompat.Callback() {
-            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
+            // 锁屏发的是明确 play/pause，不是切换：共用 playPause 切换会在
+            // 状态已同步时把暂停按成播放。分开下发，Dart 侧按意图幂等处理。
+            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY)
 
-            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
+            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PAUSE)
+
+            override fun onSeekTo(pos: Long) =
+                NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_SEEK, pos)
 
             override fun onSkipToPrevious() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
 
@@ -472,6 +496,10 @@ class ListenKeepAliveService : Service() {
         val session = ensureMediaSession()
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, currentTitle)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, currentEpisode)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, currentEpisode)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentEpisode)
             .putLong(
                 MediaMetadataCompat.METADATA_KEY_DURATION,
@@ -481,20 +509,28 @@ class ListenKeepAliveService : Service() {
         // `METADATA_KEY_ALBUM_ART`）。通知的 setLargeIcon 与它是同一张 Bitmap。
         coverCache.value?.let {
             metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
+            metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
+            metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, it)
+        }
+        if (currentCoverUrl.isNotBlank()) {
+            metadata.putString(
+                MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI,
+                currentCoverUrl
+            )
+            metadata.putString(
+                MediaMetadataCompat.METADATA_KEY_ART_URI,
+                currentCoverUrl
+            )
         }
         session.setMetadata(metadata.build())
-        // NOTE: ACTION_SEEK_TO is deliberately NOT advertised. The session
-        // previously claimed it without an onSeekTo override, so the system
-        // media card offered a seek bar whose drags went nowhere. Real seek
-        // forwarding needs a Dart-side receiver first: the method channel
-        // only carries a String action and no handler has a 'seek' case, so
-        // a Kotlin-side onSeekTo today would be silently dropped. Re-add
-        // the flag together with onSeekTo + a Dart seek handler, not alone.
+        // ACTION_SEEK_TO 与 onSeekTo + Dart seek 处理同批落地：锁屏媒体卡
+        // 进度条拖动真跳位置，不再是拖了没反应的摆设。
         val actions = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SEEK_TO or
             PlaybackStateCompat.ACTION_STOP
         val state = if (playing) {
             PlaybackStateCompat.STATE_PLAYING
@@ -815,7 +851,8 @@ class ListenKeepAliveService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "listen_playback"
+        const val CHANNEL_ID = "listen_playback_v2"
+        private const val LEGACY_CHANNEL_ID = "listen_playback"
         const val NOTIFICATION_ID = 47
 
         const val EXTRA_TITLE = "title"
@@ -848,6 +885,9 @@ class ListenKeepAliveService : Service() {
 
         /** Dart 侧 `_handleRemoteAction` 认识的动作名；通知按钮与媒体会话共用一份。 */
         private const val ACTION_NAME_PLAY_PAUSE = "playPause"
+        private const val ACTION_NAME_PLAY = "play"
+        private const val ACTION_NAME_PAUSE = "pause"
+        private const val ACTION_NAME_SEEK = "seek"
         private const val ACTION_NAME_PREV = "prev"
         private const val ACTION_NAME_NEXT = "next"
         private const val ACTION_NAME_STOP = "stop"

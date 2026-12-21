@@ -131,7 +131,7 @@ void main() {
     final sqlRows = registry.custom
         .where((entry) => entry.extra['sqlManaged'] == true)
         .toList();
-    expect(sqlRows, hasLength(561), reason: '可建登记行的站点数');
+    expect(sqlRows, hasLength(552), reason: '可建登记行的站点数（失效 7 站 9 行已删）');
     final dialog = videoZoneSiteEntries(
       registry.custom,
       isBuiltinEnabled: (_) => true,
@@ -143,12 +143,12 @@ void main() {
 
     // ── 打开层：逐区至少一站真打开到取内容入口 ─────────
     // 影视（py 站）：客户端内层是 py 客户端、代码文件在盘。
-    final yaguo = registry.customById('seed_yaguo');
+    final yaguo = registry.customById('seed_aiduanju');
     expect(yaguo, isNotNull);
     final yaguoPath = yaguo!.extra['path'] as String;
     expect(yaguoPath, isNotEmpty);
     expect(File(yaguoPath).existsSync(), isTrue, reason: 'py 代码文件应已由直读落盘');
-    final videoClient = await registry.clientFor('seed_yaguo');
+    final videoClient = await registry.clientFor('seed_aiduanju');
     expect(videoClient, isNotNull, reason: '影视 py 站应能打开');
     expect(
       (videoClient as SiteHealthTrackingClient).inner,

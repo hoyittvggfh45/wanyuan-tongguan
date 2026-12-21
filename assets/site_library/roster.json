@@ -66,15 +66,6 @@
    "kind": "pyImport"
   },
   {
-   "id": "aidj",
-   "siteId": "seed_aidj",
-   "name": "🔞AI短剧AV",
-   "zone": "video",
-   "adult": true,
-   "sort": 9,
-   "kind": "pyImport"
-  },
-  {
    "id": "aiduanju",
    "siteId": "seed_aiduanju",
    "name": "🔞AI短剧网",
@@ -90,15 +81,6 @@
    "zone": "video",
    "adult": true,
    "sort": 11,
-   "kind": "pyImport"
-  },
-  {
-   "id": "aiyinhang",
-   "siteId": "seed_aiyinhang",
-   "name": "🔞AI淫航",
-   "zone": "video",
-   "adult": true,
-   "sort": 12,
    "kind": "pyImport"
   },
   {
@@ -225,15 +207,6 @@
    "zone": "video",
    "adult": true,
    "sort": 28,
-   "kind": "pyImport"
-  },
-  {
-   "id": "duanjuone",
-   "siteId": "seed_duanjuone",
-   "name": "🔞短剧one",
-   "zone": "video",
-   "adult": true,
-   "sort": 30,
    "kind": "pyImport"
   },
   {
@@ -837,15 +810,6 @@
    "zone": "video",
    "adult": true,
    "sort": 105,
-   "kind": "pyImport"
-  },
-  {
-   "id": "yaguo",
-   "siteId": "seed_yaguo",
-   "name": "芽果",
-   "zone": "video",
-   "adult": false,
-   "sort": 106,
    "kind": "pyImport"
   },
   {
@@ -1773,15 +1737,6 @@
    "zone": "video",
    "adult": true,
    "sort": 211,
-   "kind": "pyImport"
-  },
-  {
-   "id": "ningguo",
-   "siteId": "seed_ningguo",
-   "name": "🔞柠果",
-   "zone": "video",
-   "adult": true,
-   "sort": 212,
    "kind": "pyImport"
   },
   {
@@ -2727,15 +2682,6 @@
    "zone": "video",
    "adult": true,
    "sort": 317,
-   "kind": "jarImport"
-  },
-  {
-   "id": "huangdou",
-   "siteId": "jar:zakatv:ZakaHuangdou",
-   "name": "🔞黄豆短剧",
-   "zone": "video",
-   "adult": true,
-   "sort": 318,
    "kind": "jarImport"
   },
   {
@@ -4044,15 +3990,6 @@
    "kind": "jarImport"
   },
   {
-   "id": "duanjuone",
-   "siteId": "jar:zakatv:ZakaDuanjuone",
-   "name": "🔞短剧one",
-   "zone": "video",
-   "adult": true,
-   "sort": 467,
-   "kind": "jarImport"
-  },
-  {
    "id": "fuchou",
    "siteId": "jar:zakatv:ZakaFuchou",
    "name": "🔞妇愁者联盟",
@@ -4674,15 +4611,6 @@
    "kind": "jarImport"
   },
   {
-   "id": "yaguo",
-   "siteId": "jar:zakatv:ZakaYaguo",
-   "name": "芽果",
-   "zone": "video",
-   "adult": false,
-   "sort": 545,
-   "kind": "jarImport"
-  },
-  {
    "id": "yiren",
    "siteId": "jar:zakatv:ZakaYiren",
    "name": "🔞伊人AV",
@@ -4743,15 +4671,6 @@
    "zone": "video",
    "adult": true,
    "sort": 552,
-   "kind": "jarImport"
-  },
-  {
-   "id": "aiyinhang",
-   "siteId": "jar:zakatv:ZakaAiyinhang",
-   "name": "🔞AI淫航",
-   "zone": "video",
-   "adult": true,
-   "sort": 553,
    "kind": "jarImport"
   },
   {
@@ -5160,39 +5079,12 @@
    "kind": "nativeGate"
   },
   {
-   "id": "yaguo",
-   "siteId": "yaguo",
-   "name": "芽果",
-   "zone": "drama",
-   "adult": false,
-   "sort": 598,
-   "kind": "nativeGate"
-  },
-  {
    "id": "niuguo",
    "siteId": "niuguo",
    "name": "牛果",
    "zone": "drama",
    "adult": false,
    "sort": 599,
-   "kind": "nativeGate"
-  },
-  {
-   "id": "huangdou",
-   "siteId": "huangdou",
-   "name": "黄豆",
-   "zone": "drama",
-   "adult": false,
-   "sort": 600,
-   "kind": "nativeGate"
-  },
-  {
-   "id": "huangdou_yh",
-   "siteId": "huangdou_yh",
-   "name": "黄豆短剧",
-   "zone": "drama",
-   "adult": false,
-   "sort": 601,
    "kind": "nativeGate"
   },
   {

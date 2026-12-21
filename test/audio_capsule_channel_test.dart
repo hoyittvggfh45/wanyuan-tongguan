@@ -76,4 +76,32 @@ void main() {
     await NativePlayer.hideAudioCapsule();
     await NativePlayer.updateAudioCapsule(title: 't', episode: 'e');
   });
+
+  test('lock screen play/pause/seek dispatch to remote handler', () async {
+    final actions = <String>[];
+    final seeks = <Duration>[];
+    NativePlayer.setRemoteCommandHandler(
+      onAction: actions.add,
+      onSeek: seeks.add,
+    );
+    addTearDown(NativePlayer.clearRemoteCommandHandler);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Future<void> send(Map<String, Object?> args) async {
+      await messenger.handlePlatformMessage(
+        'fqapp/native_player',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onNotificationAction', args),
+        ),
+        (_) {},
+      );
+    }
+
+    await send({'action': 'pause'});
+    await send({'action': 'play'});
+    await send({'action': 'next'});
+    await send({'action': 'seek', 'positionMs': 90500});
+    expect(actions, ['pause', 'play', 'next']);
+    expect(seeks, [const Duration(milliseconds: 90500)]);
+  });
 }

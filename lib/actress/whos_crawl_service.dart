@@ -17,6 +17,7 @@ import 'actress_db_source.dart';
 import 'import_job_service.dart'
     show
         ImportForegroundBridge,
+        ImportKeepAlive,
         MethodChannelImportForegroundBridge,
         NoopImportForegroundBridge;
 import 'whos_crawl_settings.dart';
@@ -178,7 +179,9 @@ class WhosCrawlService {
            ((siteId) => SourceRegistry.instance.clientFor(siteId)),
        _yk8FetchOverride = yk8Fetch,
        _ykImportedDbPathOverride = ykImportedDbPath,
-       _foreground = foreground ?? MethodChannelImportForegroundBridge(),
+       _keepAlive = foreground == null
+           ? ImportKeepAlive.shared
+           : ImportKeepAlive(foreground),
        _activeWorkerCount = workerCount {
     // 重试过程如实进日志框（取不到不许静默重试）。
     final f = _fetcher;
@@ -197,7 +200,7 @@ class WhosCrawlService {
   /// 蜘蛛站取数口（引擎补令）：目标站是蜘蛛登记时经它拿
   /// 蜘蛛层客户端，绝不回退裸抓。测试可注入桩客户端。
   final WhosSpiderClientResolver _spiderClientResolver;
-  final ImportForegroundBridge _foreground;
+  final ImportKeepAlive _keepAlive;
   final Yk8Fetch? _yk8FetchOverride;
 
   /// 8k 合并目标导入区库路径（测试注入；生产走
@@ -402,7 +405,7 @@ class WhosCrawlService {
   Future<void> _confirmForegroundAlive() async {
     try {
       if (!state.value.running) return;
-      final alive = await _foreground.confirmRunning();
+      final alive = await _keepAlive.confirmRunning();
       if (!alive && state.value.running) {
         _log(
           '后台保活没能启动：最小化或切换到别的 App 时，系统可能'
@@ -490,7 +493,7 @@ class WhosCrawlService {
     final fgTitle = settings.targetEngine == WhosCrawlEngine.yk8
         ? '正在爬取 8k影库'
         : '正在爬取 whos 女优库';
-    unawaited(_foreground.start(fgTitle, title: fgTitle));
+    unawaited(_keepAlive.acquire(fgTitle, title: fgTitle));
     _runStartedAt = DateTime.now();
     _foregroundConfirmDone = false;
     try {
@@ -517,7 +520,7 @@ class WhosCrawlService {
     } finally {
       final s = state.value;
       unawaited(
-        _foreground.stop(
+        _keepAlive.release(
           success: s.runState == WhosCrawlRunState.completed,
           text: s.runState == WhosCrawlRunState.completed ? '爬取完成' : '爬取已停',
           resultOk: '爬取完成',
@@ -727,7 +730,7 @@ class WhosCrawlService {
     final s = state.value;
     if (s.runTotal > 0) {
       unawaited(
-        _foreground.update(
+        _keepAlive.update(
           'whos ${current.label} ${s.runDone}/${s.runTotal}',
           s.runFraction ?? 0,
         ),
