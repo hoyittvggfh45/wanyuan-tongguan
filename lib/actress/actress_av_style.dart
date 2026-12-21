@@ -176,6 +176,7 @@ class AvWorkCard extends StatelessWidget {
     required this.code,
     required this.date,
     required this.onTap,
+    this.sourceLabel = '',
     this.hasResource = false,
     this.hasSubtitle = false,
     this.hasHd = false,
@@ -191,6 +192,11 @@ class AvWorkCard extends StatelessWidget {
   final String code;
   final String date;
   final VoidCallback onTap;
+
+  /// 站点来源（标题下番号行尾，2026-12-21 用户令）：在线卡
+  /// 标在线那个站点名，本地数据库卡标库里 play_from 的站点
+  /// （黄色仓库/8k影库等，多来源连显）；空不显、不编造。
+  final String sourceLabel;
   final bool hasResource;
   final bool hasSubtitle;
 
@@ -350,6 +356,21 @@ class AvWorkCard extends StatelessWidget {
                 const Text(
                   '高清',
                   style: TextStyle(color: AvStyle.blue, fontSize: 11),
+                ),
+              ],
+              if (sourceLabel.trim().isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    sourceLabel.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AvStyle.blue,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ],
             ],

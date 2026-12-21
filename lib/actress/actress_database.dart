@@ -3164,10 +3164,44 @@ class SqfliteActressDatabase implements ActressDatabase {
           'LIMIT ? OFFSET ?',
           slimArgs,
         );
+        // 瘦身库站点列不存在：本页作品的站点来源从播放地址表
+        // play_from 批量补（列表卡标题标那个站点，多来源全带）。
+        final fromsById = <String, List<String>>{};
+        if (slimRows.isNotEmpty) {
+          final ids = [
+            for (final row in slimRows) row['code_key']?.toString() ?? '',
+          ];
+          try {
+            final urlRows = await db.rawQuery(
+              'SELECT vod_id, play_from FROM video_play_urls '
+              'WHERE vod_id IN (${_placeholders(ids.length)}) '
+              "AND play_url LIKE 'http%' "
+              'ORDER BY play_from ASC, play_url ASC',
+              ids,
+            );
+            for (final row in urlRows) {
+              final from = row['play_from']?.toString().trim() ?? '';
+              if (from.isEmpty) continue;
+              final list = fromsById.putIfAbsent(
+                row['vod_id']?.toString() ?? '',
+                () => [],
+              );
+              if (!list.contains(from)) list.add(from);
+            }
+          } catch (_) {
+            // 来源补不到不挡作品列表，卡片不显来源。
+          }
+        }
         return [
           for (final row in slimRows)
             videoLibraryWorkFromRow(row, personId).copyWith(
               id: stableTextHash(row['code_key']?.toString() ?? ''),
+              site:
+                  (fromsById[row['code_key']?.toString() ?? ''] ??
+                          const <String>[])
+                      .firstOrNull ??
+                  '',
+              sites: fromsById[row['code_key']?.toString() ?? ''] ?? const [],
             ),
         ];
       }

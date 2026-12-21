@@ -332,6 +332,8 @@ class ActressOnlineSourceViewState extends State<ActressOnlineSourceView> {
       title: card.title,
       code: widget.source.id == 'av123' ? av123CodeOf(card.pageUrl) : '',
       date: '',
+      // 在线卡标在线那个站点。
+      sourceLabel: widget.source.label,
       duration: card.duration,
       busy: _busyUrl == card.pageUrl,
       onTap: () => unawaited(_playCard(card)),

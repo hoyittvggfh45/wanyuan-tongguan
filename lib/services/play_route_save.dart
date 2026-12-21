@@ -117,6 +117,20 @@ String dbPlaySourceDisplayName(String playFrom) {
   return raw;
 }
 
+/// 数据库多条播放线路的站点来源展示串（列表卡标题处用，
+/// 2026-12-21 用户令「视频列表标题这里也添加站点来源，本地
+/// 数据库就标那个站点的」）：逐个 play_from 映射展示名、去重
+/// 保序、多来源以「 · 」连，空回空不编造。
+String dbPlaySourceLabels(Iterable<String> playFroms) {
+  final seen = <String>{};
+  final labels = <String>[];
+  for (final from in playFroms) {
+    final label = dbPlaySourceDisplayName(from);
+    if (label.isNotEmpty && seen.add(label)) labels.add(label);
+  }
+  return labels.join(' · ');
+}
+
 /// 详情页线路真实来源标注（2026-12-14 用户令：「来自网盘就
 /// 显示网盘来自本地就是本地来自在线就是在线」）：网盘显具体
 /// 网盘名、本地显「本地」、在线显站点名（没站点名才退线路

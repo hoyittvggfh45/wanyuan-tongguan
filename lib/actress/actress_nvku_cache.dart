@@ -508,6 +508,7 @@ Map<String, Object?> dramaToCacheJson(Drama drama, {bool shallow = false}) {
     'releaseStatus': drama.releaseStatus,
     'kind': drama.kind,
     'folderId': drama.folderId,
+    'sourceLabel': drama.sourceLabel,
     'peers': shallow
         ? const []
         : [
@@ -537,6 +538,7 @@ Drama dramaFromCacheJson(Map<String, dynamic> json) {
     releaseStatus: json['releaseStatus']?.toString() ?? '',
     kind: json['kind']?.toString() ?? 'video',
     folderId: json['folderId']?.toString() ?? '',
+    sourceLabel: json['sourceLabel']?.toString() ?? '',
     peers: [
       for (final peer in (json['peers'] as List?) ?? const [])
         if (peer is Map) dramaFromCacheJson(peer.cast<String, dynamic>()),

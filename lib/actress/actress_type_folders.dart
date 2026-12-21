@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../services/play_route_save.dart' show dbPlaySourceLabels;
+import 'actress_av_style.dart' show AvStyle;
 import 'actress_film_library.dart';
 import 'actress_neon.dart';
 
@@ -201,6 +203,22 @@ class ActressFolderVideoCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: Neon.text, fontSize: 12, height: 1.3),
           ),
+          // 本地数据库卡标题下标那个站点（play_from 展示名）。
+          if (dbPlaySourceLabels(
+            entry.sites.isNotEmpty ? entry.sites : [entry.site],
+          ).isNotEmpty)
+            Text(
+              dbPlaySourceLabels(
+                entry.sites.isNotEmpty ? entry.sites : [entry.site],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AvStyle.blue,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
         ],
       ),
     );

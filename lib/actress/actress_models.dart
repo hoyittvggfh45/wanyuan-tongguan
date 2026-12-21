@@ -1085,6 +1085,7 @@ class ActressWork {
     required this.codeKey,
     required this.titleKey,
     this.site = '',
+    this.sites = const [],
     this.codeDisplay = '',
     this.title = '',
     this.date = '',
@@ -1104,6 +1105,10 @@ class ActressWork {
   /// 'missav' 或跨站发现的命中站 id）：去重键的一部分。
   /// 旧库行（建表 v2 及以前）没有该列，读出来为空。
   final String site;
+
+  /// 全部播放线路站点来源标记（play_from 去重全集，列表卡
+  /// 标题标来源用）；空时退 [site] 单值。
+  final List<String> sites;
 
   final String codeDisplay;
   final String title;
@@ -1141,6 +1146,7 @@ class ActressWork {
     String? codeKey,
     String? titleKey,
     String? site,
+    List<String>? sites,
     String? codeDisplay,
     String? title,
     String? date,
@@ -1155,6 +1161,7 @@ class ActressWork {
     codeKey: codeKey ?? this.codeKey,
     titleKey: titleKey ?? this.titleKey,
     site: site ?? this.site,
+    sites: sites ?? this.sites,
     codeDisplay: codeDisplay ?? this.codeDisplay,
     title: title ?? this.title,
     date: date ?? this.date,

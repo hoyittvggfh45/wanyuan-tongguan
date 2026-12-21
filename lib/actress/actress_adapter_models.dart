@@ -81,6 +81,7 @@ class Drama {
     this.releaseStatus = '',
     this.kind = 'video',
     this.folderId = '',
+    this.sourceLabel = '',
     this.peers = const [],
   }) : vipStatus = vip;
   final String id;
@@ -103,6 +104,11 @@ class Drama {
   /// [folderId] 作为 category 参数再次请求目录实现下钻（层级不限）。
   final String kind;
   final String folderId;
+
+  /// 列表卡站点来源展示名（2026-12-21 用户令）：本地数据库
+  /// 条目标库里 play_from 的站点（黄色仓库/8k影库等），在线
+  /// 条目可留空由页面按站点表解析 source 的站名。空不显。
+  final String sourceLabel;
   bool get isFolder => kind == 'folder';
   bool get isAction => kind == 'action';
   bool get isTagFolder => isFolder && folderId.startsWith('tag:');

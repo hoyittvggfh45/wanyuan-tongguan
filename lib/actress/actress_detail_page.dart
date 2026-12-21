@@ -21,6 +21,7 @@ import 'actress_library_db.dart';
 import 'actress_work_detail_page.dart';
 import 'actress_adapter_store.dart';
 import '../services/actress_fav_store.dart';
+import '../services/play_route_save.dart' show dbPlaySourceLabels;
 import '../cloud_drive/mp_auto_offline.dart';
 import '../services/fav_dashboard.dart' show ActressFav;
 
@@ -989,6 +990,9 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                             title: work.displayTitle,
                             code: work.codeDisplay,
                             date: work.date,
+                            sourceLabel: dbPlaySourceLabels(
+                              work.sites.isNotEmpty ? work.sites : [work.site],
+                            ),
                             hasHd: work.category.contains('高清'),
                             onTap: () => _playWork(work),
                           );

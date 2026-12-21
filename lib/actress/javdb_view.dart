@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/play_route_save.dart' show dbPlaySourceLabels;
 import 'actress_adapter_repository.dart';
 import 'actress_crosssite_probe.dart';
 import 'actress_adapter_store.dart';
@@ -168,6 +169,7 @@ Drama javdbMovieToDrama(JavdbMovie movie) {
     title: movie.title.isNotEmpty ? movie.title : movie.number,
     cover: movie.poster,
     onlineDate: movie.releaseDate,
+    sourceLabel: 'JavDB',
     tags: [if (movie.number.isNotEmpty) movie.number],
   );
 }
@@ -479,6 +481,9 @@ class _JavdbActorPageState extends State<JavdbActorPage> {
             title: work.displayTitle,
             code: work.codeDisplay.isNotEmpty ? work.codeDisplay : work.codeKey,
             date: work.date,
+            sourceLabel: dbPlaySourceLabels(
+              work.sites.isNotEmpty ? work.sites : [work.site],
+            ),
             onTap: () => _openLocalWork(work),
           );
         }
@@ -525,15 +530,30 @@ class _JavdbActorPageState extends State<JavdbActorPage> {
                   color: AvStyle.text,
                 ),
               ),
-              Text(
-                movie.number,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AvStyle.accent,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                ),
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      movie.number,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AvStyle.accent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Text(
+                    'JavDB',
+                    style: TextStyle(
+                      color: AvStyle.blue,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
               if (movie.releaseDate.isNotEmpty)
                 Text(

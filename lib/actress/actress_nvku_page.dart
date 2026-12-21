@@ -998,6 +998,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       category: drama.category,
       kind: 'folder',
       folderId: drama.id,
+      sourceLabel: drama.sourceLabel,
     );
   }
 
@@ -1099,6 +1100,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           cover: item.displayCover,
           category: item.category,
           description: item.rawPlay,
+          // 挂载本地数据库卡标那个库（条目无逐条 play_from）。
+          sourceLabel: row.entry.name,
         );
         if (_isShown(drama)) continue;
         _mountedById[key] = row;
@@ -1141,6 +1144,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           cover: record.cover,
           category: '磁力入库',
           description: record.magnet,
+          sourceLabel: '磁力入库',
         );
         if (_isShown(drama)) continue;
         dramas.add(drama);
@@ -2434,6 +2438,32 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (mounted) setState(() {});
   }
 
+  /// 列表卡站点来源（2026-12-21 用户令）：本地数据库条目用
+  /// 自带 sourceLabel（库里 play_from 的站点）；在线条目按
+  /// source 查站点表站名（MissAV/JavDB 等已知 id 直标），
+  /// 本地兜底无来源标记时不拿站 id 冒充、不显。
+  String _cardSourceLabel(Drama drama) {
+    if (drama.sourceLabel.trim().isNotEmpty) return drama.sourceLabel.trim();
+    if (isWhosLocalDrama(drama)) return '';
+    const known = {
+      'seed_missav': 'MissAV',
+      'missav': 'MissAV',
+      'javdb': 'JavDB',
+      'nvku': 'nvku',
+      'whos': "who's",
+      'mounted': '本地数据库',
+      'magnet-import': '磁力入库',
+    };
+    final hit = known[drama.source];
+    if (hit != null) return hit;
+    for (final site in widget.store.visibleSources) {
+      if (site.id == drama.source || site.coreSlotId == drama.source) {
+        return site.name.replaceFirst('🔞', '').trim();
+      }
+    }
+    return '';
+  }
+
   /// 作品卡（2026-11-26 照 AvPlay 列表项摆法）：竖版封面 +
   /// 标题一行 + 番号酒红（本地库兜底来的带绿字「有资源」、
   /// 分类带字幕的带橙字「字幕」）+ 日期灰字。列表卡照截图
@@ -2472,6 +2502,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       title: title,
       code: code,
       date: drama.onlineDate,
+      sourceLabel: _cardSourceLabel(drama),
       hasResource: isWhosLocalDrama(drama),
       hasSubtitle:
           drama.category.contains('字幕') ||

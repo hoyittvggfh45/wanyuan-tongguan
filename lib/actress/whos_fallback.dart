@@ -1,3 +1,4 @@
+import '../services/play_route_save.dart' show dbPlaySourceLabels;
 import 'actress_adapter_models.dart';
 import 'whos_local_library.dart';
 
@@ -47,6 +48,8 @@ Drama whosLocalToDrama(WhosLocalWork work, {String source = whosSourceId}) {
     category: work.brand.isEmpty ? '' : whosBrandLabel(work.brand),
     onlineDate: work.year,
     tags: [if (code.isNotEmpty) code, if (work.area.isNotEmpty) work.area],
+    // 本地数据库卡标库里那个站点（play_from 展示名，多来源连显）。
+    sourceLabel: dbPlaySourceLabels(work.playFroms),
   );
 }
 

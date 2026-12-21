@@ -2449,7 +2449,7 @@ function installNotice(tag) {
     return {
       resign: false,
       lines: [
-        '✅ 已装 149/150 的直接覆盖安装本版，不用卸载，书架/历史/收藏/已装站点/网盘登录态数据保留。',
+        '✅ 已装 149-152 的直接覆盖安装本版，不用卸载，书架/历史/收藏/已装站点/网盘登录态数据保留。',
         '⚠ 还在 148 及以前旧版的：149 起换了签名，须先卸载旧版再装本版（卸载清数据，装前先导出备份到 MYTV/db，装后导回）。',
         '鉴权全手动：装完打开软件，在面板复制鉴权 ID，回软件粘贴点验证绑定（一号一台）；不会自动注册、不会自动填 ID。',
         '点下面按钮直接下载安装包。',
@@ -6757,9 +6757,18 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function goDownload() {
     if (!dlUrl) return;
+    // 2026-12-21 用户令「弹这个」：点下载直接弹系统文件下载框，
+    // 不先弹长说明弹窗。TG 内 openLink 交系统浏览器下载；
+    // 普通浏览器用 a[download] 触发下载框，失败再新窗口兜底。
     var t = getTg();
-    if (t && t.openLink) t.openLink(dlUrl);
-    else window.open(dlUrl, '_blank');
+    if (t && t.openLink) { t.openLink(dlUrl); return; }
+    var a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = '';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   }
   function showDownloadModal(title, body, url) {
     dlUrl = url || '';
@@ -6793,12 +6802,15 @@ export const PANEL_HTML = `<!DOCTYPE html>
         showDownloadModal('下载最新版', why, '');
         return;
       }
-      var lines = ['鸿蒙视界最新版 ' + d.tag +
-        (d.apk.size ? '（' + fmtSize(d.apk.size) + '）' : '')];
-      (d.notice || []).forEach(function (x) { lines.push(x); });
-      if (d.notes) lines.push('', '更新要点：', d.notes);
-      lines.push('', '下载链接：', d.apk.url);
-      showDownloadModal('下载最新版 ' + d.tag, lines.join('\\n'), d.apk.url);
+      // 直接弹文件下载框下载 153 安装包；弹窗只留短兜底
+      // （没弹出时复制链接/再点下载），不再塞长更新说明。
+      dlUrl = d.apk.url;
+      goDownload();
+      showDownloadModal('下载最新版 ' + d.tag,
+        '已弹出文件下载框，下载鸿蒙视界 ' + d.tag +
+        (d.apk.size ? '（' + fmtSize(d.apk.size) + '）' : '') +
+        '。可覆盖旧版不用卸载。没弹出就点下面「下载安装包」或复制链接。' +
+        '\\n\\n下载地址：\\n' + d.apk.url, d.apk.url);
     }).catch(function () {
       btn.disabled = false;
       showDownloadModal('下载最新版',

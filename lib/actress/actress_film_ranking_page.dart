@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/play_route_save.dart' show dbPlaySourceLabels;
 import 'actress_av_style.dart';
 import 'actress_database.dart';
 import 'daily_ranking.dart';
@@ -18,6 +19,7 @@ class FilmRankEntry {
     required this.title,
     this.coverUrl = '',
     this.actressLabel = '',
+    this.sourceLabel = '',
     required this.heatLabel,
     required this.fromLibraryRanking,
   });
@@ -31,6 +33,9 @@ class FilmRankEntry {
   final String title;
   final String coverUrl;
   final String actressLabel;
+
+  /// 站点来源展示名（本地库 play_from），标题下副行带上。
+  final String sourceLabel;
 
   /// 热度标注：库内榜单条目显「库内榜单」，人气补齐条目显
   /// 「热度 N」（女优人气分，见 [buildFilmRanking]）。
@@ -77,6 +82,9 @@ List<FilmRankEntry> buildFilmRanking({
         title: film.displayTitle,
         coverUrl: film.coverUrl,
         actressLabel: film.actress,
+        sourceLabel: dbPlaySourceLabels(
+          film.sites.isNotEmpty ? film.sites : [film.site],
+        ),
         heatLabel: '库内榜单',
         fromLibraryRanking: true,
       ),
@@ -111,6 +119,9 @@ List<FilmRankEntry> buildFilmRanking({
           title: work.displayTitle,
           coverUrl: work.coverUrl,
           actressLabel: person.displayName,
+          sourceLabel: dbPlaySourceLabels(
+            work.sites.isNotEmpty ? work.sites : [work.site],
+          ),
           heatLabel: '热度 ${actressRankScore(person)}',
           fromLibraryRanking: false,
         ),
@@ -393,6 +404,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 [
                   if (entry.code.isNotEmpty) entry.code,
                   if (entry.actressLabel.isNotEmpty) entry.actressLabel,
+                  if (entry.sourceLabel.isNotEmpty) entry.sourceLabel,
                   entry.heatLabel,
                 ].join(' · '),
                 maxLines: 1,

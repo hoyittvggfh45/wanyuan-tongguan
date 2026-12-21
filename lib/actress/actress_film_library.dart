@@ -120,6 +120,7 @@ class FilmLibraryEntry {
     this.code = '',
     this.category = '',
     this.site = '',
+    this.sites = const [],
     this.date = '',
     this.remarks = '',
     this.typeName = '',
@@ -135,6 +136,10 @@ class FilmLibraryEntry {
   final String code;
   final String category;
   final String site;
+
+  /// 全部播放线路的站点来源标记（play_from 去重全集，列表
+  /// 卡标题标来源用）；[site] 仍是第一条，旧口径不变。
+  final List<String> sites;
   final String date;
   final String remarks;
   final String typeName;
@@ -2198,8 +2203,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       ids,
     );
     final firstById = <String, Map<String, Object?>>{};
+    final fromsById = <String, List<String>>{};
     for (final row in urlRows) {
       firstById.putIfAbsent(row['vod_id'].toString(), () => row);
+      final from = row['play_from']?.toString().trim() ?? '';
+      if (from.isNotEmpty) {
+        final list = fromsById.putIfAbsent(row['vod_id'].toString(), () => []);
+        if (!list.contains(from)) list.add(from);
+      }
     }
     return [
       for (final row in rows)
@@ -2213,6 +2224,8 @@ class FilmLibraryService implements FilmDbFallbackProvider {
               firstById[row['vod_id']?.toString() ?? '']?['play_from']
                   ?.toString() ??
               '',
+          'vod_play_froms':
+              fromsById[row['vod_id']?.toString() ?? ''] ?? const <String>[],
         },
     ];
   }
@@ -2262,6 +2275,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       code: filmSlugCode(text('vod_id')),
       category: _categoryOf(row),
       site: text('vod_play_from'),
+      sites: switch (row['vod_play_froms']) {
+        final List list => [for (final v in list) v.toString()],
+        _ => [if (text('vod_play_from').isNotEmpty) text('vod_play_from')],
+      },
       date: text('vod_pubdate'),
       remarks: text('vod_remarks'),
       typeName: text('type_name'),

@@ -23,6 +23,7 @@ class WhosLocalWork {
     this.brand = '',
     this.area = '',
     this.year = '',
+    this.playFroms = const [],
   });
 
   final String id;
@@ -33,6 +34,11 @@ class WhosLocalWork {
   final String brand;
   final String area;
   final String year;
+
+  /// 库里播放线路的站点来源标记（video_play_urls.play_from
+  /// 去重全集，2026-12-21 用户令列表标题标站点来源）；资产/
+  /// JSON 模式无逐条来源时为空，卡片不显不编造。
+  final List<String> playFroms;
 
   bool get playable =>
       playUrl.startsWith('http://') || playUrl.startsWith('https://');
@@ -375,6 +381,9 @@ class WhosLocalLibrary {
       brand: WhosLocalWork.brandOfCode(code),
       area: '',
       year: year,
+      playFroms: entry.sites.isNotEmpty
+          ? entry.sites
+          : [if (entry.site.isNotEmpty) entry.site],
     );
   }
 
@@ -390,6 +399,7 @@ class WhosLocalLibrary {
       brand: WhosLocalWork.brandOfCode(code),
       area: entry.vodArea,
       year: entry.vodYear,
+      playFroms: [if (entry.vodPlayFrom.isNotEmpty) entry.vodPlayFrom],
     );
   }
 
@@ -865,6 +875,7 @@ class WhosLocalLibrary {
           ),
           area: (map['vod_area'] ?? map['area'] ?? '').toString(),
           year: (map['vod_year'] ?? map['year'] ?? '').toString(),
+          playFroms: [if (playFrom.isNotEmpty) playFrom],
         ),
       );
     }
