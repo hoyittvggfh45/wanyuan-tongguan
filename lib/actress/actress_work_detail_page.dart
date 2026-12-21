@@ -602,6 +602,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   String? _playError;
   final _autoTried = <String>{};
   var _watchReported = false;
+  var _browseReported = false;
   var _generation = 0;
 
   bool get _isOnlineEntry => widget.onlineCard != null;
@@ -3053,8 +3054,30 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 整页背景图：本片剧照优先、海报回落。
   String get _backdropUrl => _stills.isNotEmpty ? _stills.first : _poster;
 
+  /// 浏览量上报（2026-12-21 用户令 app 排行榜按用户播放浏览量
+  /// 排）：进详情且番号/女优已落定只报一次 kind=browse，与真
+  /// 出画的播放上报分开计，榜单按播放+浏览合计排。build 里
+  /// 守卫调用，报过/数据没齐直接返回，不挡界面。
+  void _maybeReportBrowse() {
+    if (_browseReported || _code.isEmpty || _cast.isEmpty) return;
+    _browseReported = true;
+    unawaited(
+      TgGroupAuth.instance
+          .reportWatch(
+            kind: 'browse',
+            actresses: [
+              for (final person in _cast)
+                {'name': person.name, 'avatar': person.avatar},
+            ],
+            work: {'code': _code, 'title': _title, 'cover': _poster},
+          )
+          .catchError((_) => false),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    _maybeReportBrowse();
     final backdrop = _backdropUrl;
     return PopScope(
       canPop: !widget.embedded && _inlineActressName == null,

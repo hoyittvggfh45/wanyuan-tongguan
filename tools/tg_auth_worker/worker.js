@@ -3414,8 +3414,17 @@ async function feedbackReply(env, fetchImpl, now, user, chatId, payload,
 /// KEYBOARD_ACTIONS 精确分流走对应命令同路。「🏠 打开面板」是
 /// web_app 按键，点开直接进面板带身份，不发消息。群里不发
 /// reply keyboard（会给全群换键盘），群菜单仍走内联按钮。
+/// zaka 每日补给（2026-12-21 用户发邀请链接令「这个」）：全员点
+/// 按钮打开 zaka 聊天，链接带作者邀请参数 start=ref_gyDBe5Cq，
+/// 输入框预填 /checkin，点一次发送即领取每日补给。机器人感知不到
+/// 全员打开 zaka 聊天、也不能替全员发消息，预填点发送是全员
+/// 可行口径；作者本人另有每天 12 点会话自动签到。
+export const ZAKA_CHECKIN_URL =
+  'https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&text=%2Fcheckin';
+
 const KEYBOARD_ACTIONS = {
   '📅 每日签到': 'checkin',
+  '🎁 领取zaka每日补给': 'zaka',
   '📝 注册': 'reg',
   '🐞 反馈问题': 'feedback',
   '📦 软件下载': 'download',
@@ -3431,7 +3440,7 @@ function replyKeyboard(env) {
       [{ text: '🐞 反馈问题' }, { text: '📦 软件下载' }],
       [{ text: '🏠 打开面板', web_app: { url: panelUrlOf(env) } },
         { text: '📊 鉴权状态' }],
-      [{ text: '📖 使用说明' }],
+      [{ text: '📖 使用说明' }, { text: '🎁 领取zaka每日补给' }],
     ],
     resize_keyboard: true,
     is_persistent: true,
@@ -3454,6 +3463,9 @@ function groupKeyboard(env) {
       { text: '🐞 反馈问题', callback_data: 'feedback' },
       { text: '使用说明', callback_data: 'help' },
     ],
+    [
+      { text: '🎁 领取zaka每日补给', url: ZAKA_CHECKIN_URL },
+    ],
   ] };
 }
 
@@ -3463,7 +3475,8 @@ const MENU_TEXT =
   '点「直接注册」注册 ID 私发本人；每天签到保活鉴权 ID，' +
   '没签到软件提示去群里签到。\n' +
   '老版本鉴权进不去的装最新版，面板手动复制 ID 回软件粘贴绑定。\n' +
-  '有问题发 /feedback 加说明（可带截图），@wodepachon_bot 收进 bug 清单改善。';
+  '有问题发 /feedback 加说明（可带截图），@wodepachon_bot 收进 bug 清单改善。\n' +
+  '点「🎁 领取zaka每日补给」打开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给。';
 
 const HELP_TEXT =
   '使用说明：\n' +
@@ -3473,6 +3486,7 @@ const HELP_TEXT =
   '4. 验证通过正常使用；没验证软件 2 分钟后自动退出。\n' +
   '5. 每天打开面板点「签到保活」签到：没签到软件会提示去群里签到，签完才能进界面，签到完成战绩卡发群里。\n' +
   '6. 有问题发 /feedback 加文字说明（可发截图、写版本号），收进 bug 清单排队改善；面板个人中心也能反馈。\n' +
+  '7. 点底部「🎁 领取zaka每日补给」打开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给（首次打开先点开始）。\n' +
   '面板里还能看绑定状态、观看排行和最新版软件下载。';
 
 /// 私聊回复统一带底部按键键盘（一条消息只能带一种 reply_markup，
@@ -3586,6 +3600,36 @@ async function latestDownloadAsset(env, fetchImpl, now) {
     release?.apk ?? null;
   if (!release?.tag || !asset?.url) return null;
   return { release, asset };
+}
+
+/// 机器人自动发安装包（2026-12-21 用户令「登入tg发安装包」
+/// 「机器人自动登入tg发安装包」）：91MB 包超 Bot API 上传/URL
+/// 上限，作者登入 TG 账号把整包发给机器人私聊，机器人存
+/// file_id（apk:file）；之后面板点下载/机器人点下载，机器人
+/// 用 file_id 自动私发安装包文件到本人，TG 内置下载不跳
+/// 浏览器。存档包名与最新版资产名不一致不发旧包，回面板
+/// 链接兜底。
+async function storedApkFile(env) {
+  try {
+    const raw = await safeGet(env, 'apk:file');
+    const rec = raw ? JSON.parse(raw) : null;
+    return rec?.file_id && rec?.file_name ? rec : null;
+  } catch (_) { return null; }
+}
+async function sendApkDocument(env, fetchImpl, now, tgId) {
+  const got = await latestDownloadAsset(env, fetchImpl, now);
+  if (!got) return { sent: false, got: null };
+  const rec = await storedApkFile(env);
+  if (!rec || rec.file_name !== got.asset.name) {
+    return { sent: false, got };
+  }
+  const res = await tgApi(env, 'sendDocument', {
+    chat_id: tgId,
+    document: rec.file_id,
+    caption: `鸿蒙视界 ${got.release.tag} 安装包，点文件用 TG 内置下载，` +
+      '可覆盖旧版不用卸载。',
+  }, fetchImpl);
+  return { sent: !!res?.ok, got };
 }
 
 /// 机器人下载引导（2026-12-18 用户令覆盖私发口径）：不用弹窗
@@ -3870,6 +3914,22 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       '✅ 鉴权 ID 已保活，回软件即可进界面。');
     return true;
   }
+  if (action === 'zaka') {
+    // 私聊底部按键点进来：回一条带内联 url 按钮的消息，点按钮
+    // 打开 zaka 聊天（邀请链接+预填 /checkin），点发送领取。
+    // 群里走 groupKeyboard 直达 url 按钮，不经这里。
+    await tgApi(env, 'sendMessage', {
+      chat_id: chatId,
+      text: '🎁 领取 zaka 每日补给\n' +
+        '点下面按钮打开 zaka 聊天，输入框已预填 /checkin，' +
+        '点一次发送就能领取每日补给。首次打开先点「开始」再发送。',
+      reply_markup: { inline_keyboard: [[{
+        text: '🎁 打开zaka领取每日补给',
+        url: ZAKA_CHECKIN_URL,
+      }]] },
+    }, fetchImpl);
+    return true;
+  }
   if (action === 'feedback') {
     // 点反馈按钮：记 pending，下一条私聊文字/截图按反馈收；
     // 群里点则私发提示（反馈内容不发群里）。
@@ -3942,7 +4002,8 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
         ]] },
       }, fetchImpl);
     } else {
-      await sendDownloadPanelGuide(env, fetchImpl, now, tgId);
+      const r = await sendApkDocument(env, fetchImpl, now, tgId);
+      if (!r.sent) await sendDownloadPanelGuide(env, fetchImpl, now, tgId);
     }
     return true;
   }
@@ -4606,12 +4667,17 @@ export function applyWatchReport(board, body, at) {
     const u = clean(v, 2000);
     return /^https?:\/\//i.test(u) ? u : '';
   };
+  // 播放浏览量（2026-12-21 用户令 app 排行榜按用户播放浏览量排）：
+  // kind=play 真出画计播放 count，kind=browse 进详情计浏览
+  // browse_count，榜单按两者合计排；旧客户端不带 kind 按播放。
+  const browse = body.kind === 'browse';
   const cast = Array.isArray(body.actresses) ? body.actresses.slice(0, 8) : [];
   for (const c of cast) {
     const name = clean(c?.name ?? c, 60);
     if (!name) continue;
     const prev = b.actresses[name] || { name, avatar: '', count: 0, last_at: 0 };
-    prev.count = (prev.count || 0) + 1;
+    if (browse) prev.browse_count = (prev.browse_count || 0) + 1;
+    else prev.count = (prev.count || 0) + 1;
     prev.last_at = at;
     const avatar = httpUrl(c?.avatar);
     if (avatar) prev.avatar = avatar;
@@ -4624,7 +4690,8 @@ export function applyWatchReport(board, body, at) {
   if (key) {
     const prev = b.works[key] || { code, title, cover: '', actresses: [],
       play_url: '', play_from: '', headers: {}, count: 0, last_at: 0 };
-    prev.count = (prev.count || 0) + 1;
+    if (browse) prev.browse_count = (prev.browse_count || 0) + 1;
+    else prev.count = (prev.count || 0) + 1;
     prev.last_at = at;
     if (title) prev.title = title;
     if (code) prev.code = code;
@@ -4632,7 +4699,7 @@ export function applyWatchReport(board, body, at) {
     if (cover) prev.cover = cover;
     const names = cast.map((c) => clean(c?.name ?? c, 60)).filter(Boolean);
     if (names.length) prev.actresses = names;
-    const playUrl = httpUrl(work.play_url);
+    const playUrl = browse ? '' : httpUrl(work.play_url);
     if (playUrl) {
       prev.play_url = playUrl;
       prev.play_from = clean(work.play_from, 60);
@@ -4650,7 +4717,8 @@ export function applyWatchReport(board, body, at) {
   }
   for (const field of ['actresses', 'works']) {
     const rows = Object.values(b[field])
-      .sort((x, y) => (y.count - x.count) || (y.last_at - x.last_at));
+      .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+        (y.last_at - x.last_at));
     if (rows.length > WATCH_BOARD_CAP) {
       b[field] = Object.fromEntries(rows.slice(0, WATCH_BOARD_CAP)
         .map((r) => [field === 'actresses' ? r.name : (r.code || r.title), r]));
@@ -4658,10 +4726,14 @@ export function applyWatchReport(board, body, at) {
   }
   return b;
 }
+function watchTotal(row) {
+  return (row?.count || 0) + (row?.browse_count || 0);
+}
 export function watchRankView(board, limit = 100) {
   const b = board && typeof board === 'object' ? board : {};
   const sort = (obj) => Object.values(obj || {})
-    .sort((x, y) => (y.count - x.count) || (y.last_at - x.last_at));
+    .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+      (y.last_at - x.last_at));
   const fill = (real, seed, keyOf) => {
     const seen = new Set(real.map(keyOf));
     return real.concat(seed.filter((r) => !seen.has(keyOf(r))))
@@ -4673,11 +4745,33 @@ export function watchRankView(board, limit = 100) {
       (r) => r.code || r.title),
   };
 }
+export function watchRankAppView(board, limit = 1000) {
+  const b = board && typeof board === 'object' ? board : {};
+  const n = Math.max(1, Math.min(Number(limit) || 1000, 1000));
+  const sort = (obj) => Object.values(obj || {})
+    .filter((r) => watchTotal(r) > 0)
+    .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+      ((y.last_at || 0) - (x.last_at || 0)))
+    .slice(0, n);
+  return {
+    actresses: sort(b.actresses).map((r) => ({
+      name: r.name || '', avatar: r.avatar || '',
+      play_count: r.count || 0, browse_count: r.browse_count || 0,
+      total: watchTotal(r), last_at: r.last_at || 0,
+    })),
+    works: sort(b.works).map((r) => ({
+      code: r.code || '', title: r.title || '', cover: r.cover || '',
+      actresses: Array.isArray(r.actresses) ? r.actresses : [],
+      play_count: r.count || 0, browse_count: r.browse_count || 0,
+      total: watchTotal(r), last_at: r.last_at || 0,
+    })),
+  };
+}
 async function watchBoard(env) {
   try { return JSON.parse(await safeGet(env, 'watch:board') || '{}'); }
   catch (_) { return {}; }
 }
-async function watchReportSubmit(env, fetchImpl, now, body) {
+async function verifyBoundMember(env, fetchImpl, now, body) {
   if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
   const payload = await verifyCredential(env, body.credential, body.device_id, now);
   if (!payload) return { ok: false, reason: 'bad_credential' };
@@ -4686,11 +4780,22 @@ async function watchReportSubmit(env, fetchImpl, now, body) {
   const member = await checkMember(env, payload.tg_id, fetchImpl, { cachePositive: true });
   if (!member.ok) return { ok: false, reason: 'lookup_failed' };
   if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  return { ok: true };
+}
+async function watchReportSubmit(env, fetchImpl, now, body) {
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return gate;
   const board = applyWatchReport(await watchBoard(env), body, now());
   if (!await safePut(env, 'watch:board', JSON.stringify(board))) {
     return { ok: false, reason: 'quota_exceeded' };
   }
   return { ok: true };
+}
+
+async function watchRankSubmit(env, fetchImpl, now, body) {
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return gate;
+  return { ok: true, ...watchRankAppView(await watchBoard(env), body.limit) };
 }
 
 async function detectLogSubmit(env, fetchImpl, now, body) {
@@ -4995,6 +5100,9 @@ async function handleRequestInner(request, env, deps = {}) {
   }
   if (url.pathname === '/api/watch-report') {
     return json(await watchReportSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/watch-rank') {
+    return json(await watchRankSubmit(env, fetchImpl, now, body));
   }
   if (url.pathname === '/api/detect-log') {
     return json(await detectLogSubmit(env, fetchImpl, now, body));
@@ -5310,11 +5418,13 @@ async function handleRequestInner(request, env, deps = {}) {
         { cachePositive: true });
       if (!member.ok) return json({ ok: false, reason: 'lookup_failed' });
       if (!member.inGroup) return json({ ok: false, reason: 'not_member' });
-      const got = await latestDownloadAsset(env, fetchImpl, now);
+      const sentDoc = await sendApkDocument(env, fetchImpl, now, user.id);
+      const got = sentDoc.got;
       if (!got) return json({ ok: false, reason: 'no_release' }, 503);
       const notice = installNotice(got.release.tag);
       return json({
         ok: true,
+        sent: sentDoc.sent,
         tag: got.release.tag,
         apk: { name: got.asset.name, size: got.asset.size ?? null,
           url: got.asset.url },
@@ -5672,6 +5782,22 @@ async function handleRequestInner(request, env, deps = {}) {
     const photoFileId = Array.isArray(msg.photo) && msg.photo.length
       ? msg.photo[msg.photo.length - 1].file_id : '';
     const caption = typeof msg.caption === 'string' ? msg.caption.trim() : '';
+    // 作者登入 TG 发整包给机器人：存 file_id 供机器人自动私发。
+    if (msg.document?.file_id &&
+        /\.apk$/i.test(msg.document.file_name || '') &&
+        ['8670231448','8766992921'].includes(String(tgId))) {
+      await safePut(benv, 'apk:file', JSON.stringify({
+        file_id: msg.document.file_id,
+        file_name: msg.document.file_name,
+        size: msg.document.file_size ?? null, at: now(),
+      }));
+      await tgApi(benv, 'sendMessage', {
+        chat_id: chatId,
+        text: `安装包已存档 ${msg.document.file_name}，` +
+          '以后面板/机器人点下载自动私发此文件。',
+      }, fetchImpl);
+      return json({ ok: true, apk_stored: msg.document.file_name });
+    }
     if (command === '/bugs') {
       if (String(tgId) === FEEDBACK_ADMIN_ID) {
         const n = Number(text.split(/\s+/)[1]) || 20;
@@ -5795,6 +5921,8 @@ async function handleRequestInner(request, env, deps = {}) {
       await handleBotAction(benv, fetchImpl, now, 'mydev', tgId, chatId, msg.from);
     } else if (command === '/download' || text.includes('下载')) {
       await handleBotAction(benv, fetchImpl, now, 'download', tgId, chatId, msg.from);
+    } else if (command === '/zaka' || text.includes('zaka')) {
+      await handleBotAction(benv, fetchImpl, now, 'zaka', tgId, chatId, msg.from);
     } else if (command === '/checkin' || text.includes('签到')) {
       await handleBotAction(benv, fetchImpl, now, 'checkin', tgId, chatId, msg.from);
     } else if (command === '/reg' || text.includes('注册')) {
@@ -6135,6 +6263,18 @@ export const PANEL_HTML = `<!DOCTYPE html>
         </div>
         <a class="btn small" href="https://t.me/+Id3ju1lRw14xMDA1"
           onclick="return openTgLink(this.href)">打开</a>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">🎁 zaka 每日补给</div>
+      <div class="app-row">
+        <div class="app-ic">🎁</div>
+        <div style="flex:1;min-width:0">
+          <div class="app-name">领取zaka每日补给<span class="tag">每天</span></div>
+          <div class="app-desc">点开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给</div>
+        </div>
+        <a class="btn small" href="https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&amp;text=%2Fcheckin"
+          onclick="return openTgLink(this.href)">领取</a>
       </div>
     </div>
     <div class="card">
@@ -6757,11 +6897,20 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function goDownload() {
     if (!dlUrl) return;
-    // 2026-12-21 用户令「弹这个」：点下载直接弹系统文件下载框，
-    // 不先弹长说明弹窗。TG 内 openLink 交系统浏览器下载；
-    // 普通浏览器用 a[download] 触发下载框，失败再新窗口兜底。
+    // 2026-12-21 用户令「可以使用tg内置浏览器下载吗不跳浏览器」：
+    // TG 内优先 WebApp.downloadFile 走 TG 内置下载弹框，不 openLink
+    // 跳系统浏览器；老 TG 无 downloadFile 时在当前 WebView 内导航
+    // 到安装包地址由 TG 内置浏览器接管下载，仍不跳外部浏览器。
+    // 普通浏览器用 a[download] 触发下载框。
     var t = getTg();
-    if (t && t.openLink) { t.openLink(dlUrl); return; }
+    if (t && t.downloadFile) {
+      var name = dlUrl.split('/').pop().split('?')[0] || 'hongmeng.apk';
+      try {
+        t.downloadFile({ url: dlUrl, file_name: name }, function () {});
+        return;
+      } catch (e) {}
+    }
+    if (t) { window.location.href = dlUrl; return; }
     var a = document.createElement('a');
     a.href = dlUrl;
     a.download = '';
@@ -6805,9 +6954,11 @@ export const PANEL_HTML = `<!DOCTYPE html>
       // 直接弹文件下载框下载 153 安装包；弹窗只留短兜底
       // （没弹出时复制链接/再点下载），不再塞长更新说明。
       dlUrl = d.apk.url;
-      goDownload();
+      if (!d.sent) goDownload();
       showDownloadModal('下载最新版 ' + d.tag,
-        '已弹出文件下载框，下载鸿蒙视界 ' + d.tag +
+        (d.sent
+          ? '安装包已由机器人自动发到本私聊，关掉面板点文件用 TG 内置下载，不跳浏览器，鸿蒙视界 '
+          : '已用 TG 内置下载弹出文件下载框，不跳浏览器，下载鸿蒙视界 ') + d.tag +
         (d.apk.size ? '（' + fmtSize(d.apk.size) + '）' : '') +
         '。可覆盖旧版不用卸载。没弹出就点下面「下载安装包」或复制链接。' +
         '\\n\\n下载地址：\\n' + d.apk.url, d.apk.url);

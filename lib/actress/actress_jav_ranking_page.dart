@@ -15,6 +15,7 @@ import 'actress_film_ranking_page.dart';
 import 'actress_models.dart';
 import 'actress_work_detail_page.dart';
 import 'actress_library_db.dart';
+import 'watch_rank.dart';
 
 /// 日本女优榜单（2026-12-20 用户录屏令「我也要建一个这样的」）：
 /// 搜索女优/番号/标题 + 八页签（女优榜/作品榜/我的收藏/我的关注/
@@ -26,6 +27,9 @@ import 'actress_library_db.dart';
 /// 滚动，下方只换该女优作品网格（不塞整页女优详情），
 /// 面包屑/系统返回先退回榜单。榜单前
 /// 1000 人（同日令「榜单前1000部」），每日随机候选池 3000 人。
+/// 2026-12-21 用户令 app 排行榜按用户播放浏览量排：女优榜/
+/// 作品榜拉服务端全用户聚合（真出画计播放、进详情计浏览）
+/// 按合计倒序，有量者在前显次数；拉不到/没数据回退每日随机。
 /// 榜单展示上限（女优榜前 1000 人、作品榜前 1000 部）。
 const javRankingLimit = 1000;
 
@@ -156,6 +160,8 @@ class JavRankingPage extends StatefulWidget {
     this.personsLoader,
     this.today,
     this.detailFallback,
+    this.watchRankLoader,
+    this.embedded = false,
   });
 
   final AppRepository repository;
@@ -172,6 +178,14 @@ class JavRankingPage extends StatefulWidget {
   @visibleForTesting
   final ActressJsonFallback? detailFallback;
 
+  /// 测试注入：播放浏览聚合榜取数；不传拉服务端聚合。
+  final Future<WatchRankData> Function()? watchRankLoader;
+
+  /// 内嵌演员库当前页时不套 Scaffold/AppBar（2026-12-21
+  /// 用户令点击榜单不跳转页面）：演员库顶部搜索与入口行
+  /// 常驻，下方只换榜单内容。
+  final bool embedded;
+
   @override
   State<JavRankingPage> createState() => _JavRankingPageState();
 }
@@ -180,6 +194,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   var _tab = 0;
   var _loading = true;
   var _persons = <ActressPerson>[];
+  var _watchRank = WatchRankData();
   final _search = TextEditingController();
 
   /// 页内下钻栈（点女优卡不跳页）：栈顶作品占下方内容区，
@@ -201,6 +216,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   Future<void> _load() async {
     setState(() => _loading = true);
     var persons = <ActressPerson>[];
+    var watchRank = WatchRankData();
     try {
       persons =
           await (widget.personsLoader?.call() ??
@@ -208,19 +224,41 @@ class _JavRankingPageState extends State<JavRankingPage> {
     } catch (_) {
       persons = [];
     }
+    try {
+      watchRank =
+          await (widget.watchRankLoader?.call() ?? fetchWatchRankData());
+    } catch (_) {
+      watchRank = WatchRankData();
+    }
     if (!mounted) return;
+    // 候选池人气前 3000；池外但真有播放浏览量的女优也进池，
+    // 不让真实热度被作品数池挡在榜外。
+    final rankedAll = buildActressTop100(persons, limit: persons.length);
+    final pool = rankedAll.take(javRankingPoolLimit).toList();
+    if (watchRank.actressTotalByNameKey.isNotEmpty) {
+      pool.addAll(
+        rankedAll
+            .skip(javRankingPoolLimit)
+            .where((p) => watchRank.actressTotal(p.displayName) > 0),
+      );
+    }
     setState(() {
-      _persons = buildActressTop100(persons, limit: javRankingPoolLimit);
+      _persons = pool;
+      _watchRank = watchRank;
       _loading = false;
     });
   }
 
-  /// 当日随机序的候选池（同日稳定、次日更换）。
-  List<ActressPerson> get _dailyPool => dailyShuffled(
-    _persons,
-    keyOf: (p) => actressNameKey(p.displayName),
-    salt: 'actress',
-    day: widget.today,
+  /// 榜单序：有播放浏览聚合时按合计倒序（同量/无量保持每日
+  /// 随机序），没数据就是每日随机序（同日稳定、次日更换）。
+  List<ActressPerson> get _dailyPool => sortActressesByWatchRank(
+    dailyShuffled(
+      _persons,
+      keyOf: (p) => actressNameKey(p.displayName),
+      salt: 'actress',
+      day: widget.today,
+    ),
+    _watchRank,
   );
 
   List<ActressPerson> get _filtered {
@@ -281,58 +319,61 @@ class _JavRankingPageState extends State<JavRankingPage> {
 
   @override
   Widget build(BuildContext context) {
+    final content = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: TextField(
+            key: const ValueKey('jav-ranking-search'),
+            controller: _search,
+            onChanged: (_) => setState(() {}),
+            onSubmitted: _submitSearch,
+            decoration: InputDecoration(
+              hintText: '搜索女优 / 番号 / 标题',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+              ),
+            ),
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              for (var i = 0; i < javRankingTabs.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    key: ValueKey('jav-ranking-tab-$i'),
+                    label: Text(javRankingTabs[i]),
+                    selected: _tab == i,
+                    onSelected: (_) => setState(() {
+                      _tab = i;
+                      _drill.clear();
+                    }),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (_drill.isNotEmpty) _breadcrumb(),
+        Expanded(child: _body()),
+      ],
+    );
     return PopScope(
       canPop: _drill.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _closeDrill();
       },
-      child: Scaffold(
-        appBar: AppBar(title: const Text('日本女优榜单')),
-        body: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-              child: TextField(
-                key: const ValueKey('jav-ranking-search'),
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                onSubmitted: _submitSearch,
-                decoration: InputDecoration(
-                  hintText: '搜索女优 / 番号 / 标题',
-                  prefixIcon: const Icon(Icons.search),
-                  isDense: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                ),
-              ),
+      child: widget.embedded
+          ? content
+          : Scaffold(
+              appBar: AppBar(title: const Text('日本女优榜单')),
+              body: content,
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  for (var i = 0; i < javRankingTabs.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        key: ValueKey('jav-ranking-tab-$i'),
-                        label: Text(javRankingTabs[i]),
-                        selected: _tab == i,
-                        onSelected: (_) => setState(() {
-                          _tab = i;
-                          _drill.clear();
-                        }),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            if (_drill.isNotEmpty) _breadcrumb(),
-            Expanded(child: _body()),
-          ],
-        ),
-      ),
     );
   }
 
@@ -401,6 +442,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           database: widget.database,
           embedded: true,
           today: widget.today,
+          watchRankLoader: widget.watchRankLoader,
         );
       case 2:
         return _favTab();
@@ -427,10 +469,24 @@ class _JavRankingPageState extends State<JavRankingPage> {
       case 7:
         return _profileTab();
       default:
-        return _personGrid(
+        final grid = _personGrid(
           _filtered.take(javRankingLimit).toList(),
           emptyText: '暂无女优榜数据（先导入数据库）',
           ranked: true,
+        );
+        if (_watchRank.actressTotalByNameKey.isEmpty) return grid;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(12, 4, 12, 0),
+              child: Text(
+                '按用户播放浏览量排',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            Expanded(child: grid),
+          ],
         );
     }
   }
@@ -517,7 +573,12 @@ class _JavRankingPageState extends State<JavRankingPage> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               Text(
-                '约 ${person.displayWorks} 部',
+                ranked && _watchRank.actressTotal(person.displayName) > 0
+                    ? '播放浏览 ${_watchRank.actressTotal(person.displayName)} 次'
+                          ' · 约 ${person.displayWorks} 部'
+                    : '约 ${person.displayWorks} 部',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 11,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

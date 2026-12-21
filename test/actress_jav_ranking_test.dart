@@ -242,4 +242,44 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 61));
   });
+
+  testWidgets('内嵌演员库当前页不套Scaffold点榜单不跳页', (tester) async {
+    final store = LocalStore();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              const Text('演员库顶部常驻'),
+              Expanded(
+                child: JavRankingPage(
+                  embedded: true,
+                  repository: FixtureRepository(),
+                  store: store,
+                  database: MemoryActressDatabase(),
+                  personsLoader: () async => [
+                    const ActressPerson(
+                      localId: 7,
+                      displayName: '波多野結衣',
+                      worksCount: 2950,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 当前页下方显示榜单头像网格，顶部常驻、无榜单自带
+    // AppBar 返回行，不推新页面。
+    expect(find.text('演员库顶部常驻'), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-rank-person-0')), findsOneWidget);
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.byType(BackButton), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 61));
+  });
 }

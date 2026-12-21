@@ -10,6 +10,7 @@ import 'actress_models.dart';
 import 'actress_work_detail_page.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
+import 'watch_rank.dart';
 
 /// 影片榜一条：名次由列表顺序定，本类只带卡片要显的字段。
 class FilmRankEntry {
@@ -146,6 +147,66 @@ List<FilmRankEntry> buildFilmDailyTop(
   ).take(limit).toList();
 }
 
+/// 作品榜按用户播放浏览量排（2026-12-21 用户令，纯函数）：
+/// 服务端聚合里有量的作品在前按播放+浏览合计倒序（池里同
+/// 番号条目复用其库内信息只换热度标注，池外作品用聚合带回
+/// 的标题/封面/女优组卡、点开走番号入口）；无量条目保持入参
+/// 每日随机序补满。没聚合数据原样截取，等于每日随机榜。
+List<FilmRankEntry> buildFilmWatchTop(
+  List<FilmRankEntry> pool,
+  WatchRankData rank, {
+  int limit = 1000,
+}) {
+  if (rank.works.isEmpty) return pool.take(limit).toList();
+  final poolByCode = <String, FilmRankEntry>{
+    for (final entry in pool)
+      if (watchCodeKey(entry.code).isNotEmpty) watchCodeKey(entry.code): entry,
+  };
+  final counted = [...rank.works]..sort((a, b) => b.total.compareTo(a.total));
+  final entries = <FilmRankEntry>[];
+  final seen = <String>{};
+  for (final work in counted) {
+    if (entries.length >= limit) break;
+    final key = watchCodeKey(work.code);
+    if (key.isEmpty || !seen.add(key)) continue;
+    final heat = '播放浏览 ${work.total} 次';
+    final pooled = poolByCode[key];
+    entries.add(
+      pooled == null
+          ? FilmRankEntry(
+              vodId: '',
+              code: work.code.toUpperCase(),
+              title: work.title.isNotEmpty ? work.title : work.code,
+              coverUrl: work.cover,
+              actressLabel: work.actresses.join(' / '),
+              heatLabel: heat,
+              fromLibraryRanking: false,
+            )
+          : FilmRankEntry(
+              vodId: pooled.vodId,
+              code: pooled.code,
+              title: pooled.title,
+              coverUrl: pooled.coverUrl.isNotEmpty
+                  ? pooled.coverUrl
+                  : work.cover,
+              actressLabel: pooled.actressLabel.isNotEmpty
+                  ? pooled.actressLabel
+                  : work.actresses.join(' / '),
+              sourceLabel: pooled.sourceLabel,
+              heatLabel: heat,
+              fromLibraryRanking: pooled.fromLibraryRanking,
+            ),
+    );
+  }
+  for (final entry in pool) {
+    if (entries.length >= limit) break;
+    final key = watchCodeKey(entry.code);
+    if (key.isNotEmpty && !seen.add(key)) continue;
+    entries.add(entry);
+  }
+  return entries;
+}
+
 /// 影片榜（2026-12-12 用户令：原「排行榜」改影片榜，按影片
 /// 火热度排前 1000 部，不再排女优）。取数与排序依据见
 /// [buildFilmRanking]；点卡进标准作品详情页（库内榜单条目
@@ -159,6 +220,7 @@ class FilmRankingPage extends StatefulWidget {
     this.rankedLoader,
     this.embedded = false,
     this.today,
+    this.watchRankLoader,
   });
 
   final AppRepository repository;
@@ -175,14 +237,23 @@ class FilmRankingPage extends StatefulWidget {
   /// 测试注入：当日日期（每日随机种子）；不传用本地今天。
   final DateTime? today;
 
+  /// 测试注入：播放浏览聚合榜取数；不传拉服务端聚合。
+  final Future<WatchRankData> Function()? watchRankLoader;
+
   @override
   State<FilmRankingPage> createState() => _FilmRankingPageState();
 }
 
 class _FilmRankingPageState extends State<FilmRankingPage> {
   var _entries = <FilmRankEntry>[];
+  var _watchRanked = false;
   var _loading = true;
   var _generation = 0;
+
+  /// 作品榜点卡当前页详情（2026-12-21 用户令作品也不
+  /// 跳转）：内嵌时不推路由，详情盖在榜单网格上方，
+  /// 返回只回作品榜。
+  Widget? _inlineDetail;
 
   @override
   void initState() {
@@ -249,34 +320,61 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
         candidates = const [];
       }
     }
+    var watchRank = WatchRankData();
+    try {
+      watchRank =
+          await (widget.watchRankLoader?.call() ?? fetchWatchRankData());
+    } catch (_) {
+      watchRank = WatchRankData();
+    }
     if (!mounted || generation != _generation) return;
     setState(() {
-      // 候选池组 3000 部，当日榜从池里每日随机抽前 1000。
-      _entries = buildFilmDailyTop(
+      // 候选池组 3000 部：有播放浏览聚合按量排（池外有量作品
+      // 也进榜），没数据当日榜从池里每日随机抽前 1000。
+      final pool = buildFilmDailyTop(
         buildFilmRanking(ranked: ranked, candidates: candidates, limit: 3000),
+        limit: 3000,
         day: widget.today,
       );
+      _entries = buildFilmWatchTop(pool, watchRank);
+      _watchRanked = watchRank.works.isNotEmpty;
       _loading = false;
     });
   }
 
   void _openEntry(FilmRankEntry entry) {
+    Widget detail({required bool embedded}) =>
+        entry.fromLibraryRanking && entry.vodId.isNotEmpty
+        ? ActressWorkDetailPage.local(
+            key: ValueKey('film-ranking-inline-${entry.vodId}'),
+            vodId: entry.vodId,
+            fallback: ActressLibraryDbFallback.shared,
+            repository: widget.repository,
+            embedded: embedded,
+            onClose: embedded
+                ? () => setState(() => _inlineDetail = null)
+                : null,
+          )
+        : ActressWorkDetailPage.byCode(
+            key: ValueKey('film-ranking-inline-${entry.code}'),
+            code: entry.code,
+            title: entry.title,
+            poster: entry.coverUrl,
+            fallback: ActressLibraryDbFallback.shared,
+            repository: widget.repository,
+            embedded: embedded,
+            onClose: embedded
+                ? () => setState(() => _inlineDetail = null)
+                : null,
+          );
+    if (widget.embedded) {
+      setState(() => _inlineDetail = detail(embedded: true));
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: 'detail'),
-        builder: (_) => entry.fromLibraryRanking && entry.vodId.isNotEmpty
-            ? ActressWorkDetailPage.local(
-                vodId: entry.vodId,
-                fallback: ActressLibraryDbFallback.shared,
-                repository: widget.repository,
-              )
-            : ActressWorkDetailPage.byCode(
-                code: entry.code,
-                title: entry.title,
-                poster: entry.coverUrl,
-                fallback: ActressLibraryDbFallback.shared,
-                repository: widget.repository,
-              ),
+        builder: (_) => detail(embedded: false),
       ),
     );
   }
@@ -291,7 +389,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
           child: Row(
             children: [
               Text(
-                '每日随机前 1000 部',
+                _watchRanked ? '按用户播放浏览量排' : '每日随机前 1000 部',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
@@ -301,7 +399,9 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
               const Spacer(),
               Flexible(
                 child: Text(
-                  '每日随机更换 · 库内榜单与女优人气池抽选',
+                  _watchRanked
+                      ? '播放+浏览合计 · 无量作品每日随机补位'
+                      : '每日随机更换 · 库内榜单与女优人气池抽选',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
@@ -317,7 +417,15 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
         Expanded(child: _buildBody(colors)),
       ],
     );
-    if (widget.embedded) return body;
+    if (widget.embedded) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(offstage: _inlineDetail != null, child: body),
+          if (_inlineDetail != null) _inlineDetail!,
+        ],
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Row(

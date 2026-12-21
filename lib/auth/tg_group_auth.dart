@@ -291,15 +291,7 @@ class TgGroupAuth {
     return res?['ok'] == true;
   }
 
-  /// 观看排行上报（2026-12-20 用户令：机器人面板站点大厅改为
-  /// 用户观看某某女优某某作品来排行，面板支持播放器播放）：
-  /// 女优作品真出画后带绑定凭证上报女优/作品/库内播放线路，
-  /// 面板按观看次数排行、点作品用库内线路在面板播放器直接播。
-  /// 未绑定/失败静默回 false，不挡播放。
-  Future<bool> reportWatch({
-    required List<Map<String, String>> actresses,
-    required Map<String, dynamic> work,
-  }) async {
+  Future<String?> _boundCredential() async {
     var credential = _credentialRaw;
     if (credential == null || credential.isEmpty) {
       try {
@@ -307,18 +299,50 @@ class TgGroupAuth {
         credential = prefs.getString(_kCredential);
       } catch (_) {}
     }
-    if (credential == null || credential.isEmpty) return false;
+    return (credential == null || credential.isEmpty) ? null : credential;
+  }
+
+  /// 观看排行上报（2026-12-20 用户令：机器人面板站点大厅改为
+  /// 用户观看某某女优某某作品来排行，面板支持播放器播放）：
+  /// 女优作品真出画后带绑定凭证上报女优/作品/库内播放线路，
+  /// 面板按观看次数排行、点作品用库内线路在面板播放器直接播。
+  /// 2026-12-21 用户令 app 排行榜按用户播放浏览量排：kind=play
+  /// 真出画计播放、kind=browse 进详情计浏览，服务端聚合后
+  /// app 女优榜/作品榜按播放+浏览合计排。未绑定/失败静默回
+  /// false，不挡播放与浏览。
+  Future<bool> reportWatch({
+    required List<Map<String, String>> actresses,
+    required Map<String, dynamic> work,
+    String kind = 'play',
+  }) async {
+    final credential = await _boundCredential();
+    if (credential == null) return false;
     final res = await _post(
       '/api/watch-report',
       {
         'device_id': await deviceId(),
         'credential': credential,
+        'kind': kind,
         'actresses': actresses,
         'work': work,
       },
       continueReasons: const {'bad_credential', 'unbound', 'not_member'},
     );
     return res?['ok'] == true;
+  }
+
+  /// 拉全用户播放浏览聚合榜（app 排行榜排序用）：只回女优/作品
+  /// 聚合次数，不带播放线路、不显示任何用户。未绑定/拉不到回
+  /// null，榜单页回退每日随机。
+  Future<Map<String, dynamic>?> fetchWatchRank({int limit = 1000}) async {
+    final credential = await _boundCredential();
+    if (credential == null) return null;
+    final res = await _post(
+      '/api/watch-rank',
+      {'device_id': await deviceId(), 'credential': credential, 'limit': limit},
+      continueReasons: const {'bad_credential', 'unbound', 'not_member'},
+    );
+    return res?['ok'] == true ? res : null;
   }
 
   /// 自动化观影云端任务（段德收磁力/面板/RSS/番号/同步）：

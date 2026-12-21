@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView } from './worker.js';
+import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView, watchRankAppView, ZAKA_CHECKIN_URL } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -2373,7 +2373,8 @@ test('面板下载弹窗 150 覆盖提示：149直接覆盖/旧版卸载/手动�
   // 面板点下载直接弹文件下载框（2026-12-21 用户令「弹这个」），
   // 不先弹长更新说明；短兜底弹窗带下载地址。
   const html = await (await handleRequest(get('/panel'), env, {})).text();
-  assert.ok(html.includes('已弹出文件下载框'));
+  assert.ok(html.includes('TG 内置下载'));
+  assert.ok(html.includes('downloadFile'));
   assert.ok(html.includes('a.download'));
   assert.ok(!html.includes("lines.push('', '更新要点：', d.notes)"));
 });
@@ -2799,6 +2800,69 @@ test('观看排行：上报女优作品按次数排行带库内线路', () => {
   assert.ok(!PANEL_HTML.includes('取源'), '取源已删');
   assert.ok(!PANEL_HTML.includes('fetchSource'));
   assert.ok(PANEL_HTML.includes('mp-library'), '自动化观影演员库在');
+});
+
+test('播放浏览量：浏览单独计app榜只回聚合不带线路种子', () => {
+  let board = {};
+  const play = { actresses: [{ name: '波多野結衣' }],
+    work: { code: 'IPX-001', title: '作品一',
+      play_url: 'https://cdn/x.m3u8', headers: { Referer: 'https://ref/' } } };
+  board = applyWatchReport(board, play, 100);
+  board = applyWatchReport(board, { kind: 'browse',
+    actresses: [{ name: '波多野結衣' }, { name: '三上悠亜' }],
+    work: { code: 'IPX-001', title: '作品一',
+      play_url: 'https://evil/y.m3u8' } }, 200);
+  board = applyWatchReport(board, { kind: 'browse',
+    actresses: [{ name: '三上悠亜' }],
+    work: { code: 'SSIS-002', title: '作品二' } }, 300);
+  const app = watchRankAppView(board);
+  // 两人合计同为 2，最近有量者在前。
+  assert.equal(app.actresses[0].name, '三上悠亜');
+  assert.equal(app.actresses[1].name, '波多野結衣');
+  assert.deepEqual(
+    [app.actresses[1].play_count, app.actresses[1].browse_count,
+      app.actresses[1].total], [1, 1, 2]);
+  assert.equal(app.works[0].code, 'IPX-001');
+  assert.equal(app.works[0].total, 2);
+  assert.equal('play_url' in app.works[0], false, 'app榜不带播放线路');
+  assert.equal('headers' in app.works[0], false, 'app榜不带请求头');
+  assert.equal(app.actresses.length, 2, '种子不进app榜冒充播放量');
+  // 浏览上报不覆盖真播成的线路，面板仍能播。
+  assert.equal(watchRankView(board).works[0].play_url,
+    'https://cdn/x.m3u8');
   assert.ok(PANEL_HTML.includes("page === 'mp' ? 'mp-library' : 'site-list'"),
     '播放器卡搬到当前页');
+});
+
+test('zaka每日补给：菜单按钮邀请链接预填/checkin', async () => {
+  assert.equal(ZAKA_CHECKIN_URL,
+    'https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&text=%2Fcheckin');
+  assert.ok(PANEL_HTML.includes('领取zaka每日补给'), '面板有领取按钮');
+  assert.ok(PANEL_HTML.includes(
+    'https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&amp;text=%2Fcheckin'),
+    '面板按钮带邀请参数并预填/checkin');
+  const { env } = await makeEnv();
+  const sent = [];
+  const deps = { fetch: makeFetch({ sent }), now: () => 1_700_000_000 };
+  const priv = (text) => hook({
+    message: { text, from: { id: 42, first_name: '小明' },
+      chat: { id: 42, type: 'private' } },
+  });
+  // 私聊底部键盘带领取按键。
+  await handleRequest(priv('/menu'), env, deps);
+  const keys = sent.at(-1).payload.reply_markup.keyboard.flat();
+  assert.ok(keys.some((b) => b.text === '🎁 领取zaka每日补给'),
+    '私聊菜单有领取zaka每日补给按键');
+  // 点按键回内联 url 按钮，邀请链接+预填 /checkin。
+  await handleRequest(priv('🎁 领取zaka每日补给'), env, deps);
+  const last = sent.filter((x) => x.url.endsWith('/sendMessage')).at(-1);
+  assert.match(last.payload.text, /预填 \/checkin/);
+  const btn = last.payload.reply_markup.inline_keyboard.flat()[0];
+  assert.equal(btn.url, ZAKA_CHECKIN_URL);
+  // /zaka 命令同路。
+  await handleRequest(priv('/zaka'), env, deps);
+  const last2 = sent.filter((x) => x.url.endsWith('/sendMessage')).at(-1);
+  assert.equal(
+    last2.payload.reply_markup.inline_keyboard.flat()[0].url,
+    ZAKA_CHECKIN_URL);
 });

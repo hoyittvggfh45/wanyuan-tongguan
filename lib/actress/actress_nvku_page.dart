@@ -382,6 +382,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 点到才建（建时才读挂载登记、开库），建好后常驻。
   var _localDbVisited = false;
 
+  /// 女优榜单页签同理（2026-12-21 用户令点击榜单不跳转
+  /// 页面）：第一次点到才建，建好后常驻当前页下方。
+  var _rankingVisited = false;
+
   /// 女优名单页报上来的左上角信息（2026-11-29 版式令）：
   /// 「演员库/人数 + 地球站点筛选」摆进本页搜索框那一行的
   /// 左侧，只在女优 tab 显示；名单页没建/已销毁时为空。
@@ -1567,8 +1571,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       final detail = await widget.repository.detail(drama);
       if (!mounted) return;
       if (detail.episodes.isEmpty) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('这条暂时没有可播地址')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('这条暂时没有可播地址')));
         return;
       }
       await pushPlayer<void>(
@@ -1804,6 +1809,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                         ? _actressTab()
                         : const SizedBox.shrink(),
                     _localDbVisited ? _localDbTab() : const SizedBox.shrink(),
+                    _rankingVisited ? _rankingTab() : const SizedBox.shrink(),
                   ],
                 ),
               ),
@@ -1819,6 +1825,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     setState(() {
       if (index == 1) _actressTabVisited = true;
       if (index == 2) _localDbVisited = true;
+      if (index == 3) _rankingVisited = true;
       _tab = index;
     });
   }
@@ -2054,7 +2061,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             keyName: 'nvku-entrance-film-ranking',
             iconSlot: iconOf(Icons.emoji_events_outlined),
             label: '女优榜单',
-            onTap: _openFilmRanking,
+            onTap: () => _selectTab(3),
           ),
           const SizedBox(width: 8),
           item(
@@ -2119,18 +2126,18 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     }
   }
 
-  /// 影片榜页（影片火热度前 100 部）：入口行奖杯件推页
-  /// （2026-12-12 用户令，原排行榜改影片榜）。
-  void _openFilmRanking() {
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => JavRankingPage(
-          repository: widget.repository,
-          store: widget.store,
-          database: widget.database ?? SqfliteActressDatabase.instance,
-        ),
-      ),
+  /// 女优榜单本页内切换（2026-12-21 用户令「点击榜单还
+  /// 跳转页面显示头像」）：不再推新页，榜单以内嵌形态当
+  /// 页签摆进 IndexedStack，点入口只切下方内容，演员库
+  /// 顶部搜索与入口行常驻；榜内点女优/头像/作品同样当前
+  /// 页显示不跳转（JavRankingPage 页内下钻）。
+  Widget _rankingTab() {
+    return JavRankingPage(
+      key: ValueKey('nvku-ranking-$_dbEpoch'),
+      embedded: true,
+      repository: widget.repository,
+      store: widget.store,
+      database: widget.database ?? SqfliteActressDatabase.instance,
     );
   }
 
