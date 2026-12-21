@@ -96,38 +96,52 @@ extension _ReaderPageIdeas on _ReaderPageState {
           borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
         ),
         clipBehavior: Clip.antiAlias,
-        builder: (context) => FractionallySizedBox(
-          // Match the supplied official screenshot, keeping the paragraph visible
-          // above the comments. Note: 2026-09-11-reader-paragraph-bubble.md.
-          heightFactor: 0.69,
-          child: ReaderIdeasSheet(
-            ideas: ideaSnapshot,
-            preset: _effectivePreset,
-            // Each bubble opens only that paragraph's comments.
-            initialParaIndex: focusParaIndex,
-            loadComments: (paragraph, cursor) async {
-              final resolver = widget.commentResolver;
-              if (resolver != null) {
-                return resolver(chapter.itemId, paragraph, cursor);
-              }
-              return _defaultComments(
-                chapter,
-                paragraph,
-                ideaSnapshot.itemVersion,
-                cursor,
-              );
-            },
-            // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
-            // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-            replyLoader: replyLoader,
-            // 本树没有上游那种已缓存的 bookDetail：作者账号现取现填，
-            // 面板空串起步、拿到后由 _loadAuthor 补徽标。
-            loadAuthorId: replyLoader == null
-                ? null
-                : () async =>
-                      (await ApiClient.instance.bookDetail(widget.bookId))
-                          .author
-                          .id,
+        builder: (context) => RawSystemInsets(
+          child: FractionallySizedBox(
+            // Match the supplied official screenshot, keeping the paragraph visible
+            // above the comments. Note: 2026-09-11-reader-paragraph-bubble.md.
+            heightFactor: 0.69,
+            child: ReaderIdeasSheet(
+              ideas: ideaSnapshot,
+              preset: _effectivePreset,
+              hideImages: _preferences.hideParagraphCommentImagesFor(
+                _effectivePreset,
+              ),
+              onHideImagesChanged: (hide) {
+                _previewPreferences(
+                  _preferences.copyWith(
+                    paragraphCommentImageMode: hide
+                        ? ReaderParagraphCommentImageMode.hide
+                        : ReaderParagraphCommentImageMode.show,
+                  ),
+                );
+                unawaited(_savePreferences());
+              },
+              // Each bubble opens only that paragraph's comments.
+              initialParaIndex: focusParaIndex,
+              loadComments: (paragraph, cursor) async {
+                final resolver = widget.commentResolver;
+                if (resolver != null) {
+                  return resolver(chapter.itemId, paragraph, cursor);
+                }
+                return _defaultComments(
+                  chapter,
+                  paragraph,
+                  ideaSnapshot.itemVersion,
+                  cursor,
+                );
+              },
+              // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
+              // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
+              replyLoader: replyLoader,
+              // 本树没有上游那种已缓存的 bookDetail：作者账号现取现填，
+              // 面板空串起步、拿到后由 _loadAuthor 补徽标。
+              loadAuthorId: replyLoader == null
+                  ? null
+                  : () async => (await ApiClient.instance.bookDetail(
+                      widget.bookId,
+                    )).author.id,
+            ),
           ),
         ),
       );

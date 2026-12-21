@@ -78,7 +78,11 @@ extension _ReaderPageBuild on _ReaderPageState {
     );
   }
 
-  Widget _buildReaderSurface(BuildContext context) {
+  Widget _buildReaderSurface(BuildContext context) =>
+      // 沉浸阅读面看真实系统 inset，不吃稳定地板（上游 635fa93）。
+      RawSystemInsets(child: _buildReaderSurfaceRaw(context));
+
+  Widget _buildReaderSurfaceRaw(BuildContext context) {
     final preset = _effectivePreset;
     final windowPadding = MediaQuery.paddingOf(context);
     final overlayStyle = preset.isDark
@@ -368,6 +372,17 @@ extension _ReaderPageBuild on _ReaderPageState {
           onDirectory: _showDirectory,
           onNight: _toggleNightTheme,
           onAppearance: _showAppearanceSettings,
+          pageIndex: _currentReaderPageIndex(_chapterLayout?.pages.length ?? 1),
+          pageCount: _chapterLayout?.pages.length ?? 1,
+          pageEnabled:
+              (_chapterLayout?.pages.length ?? 1) > 1 &&
+              !_loading &&
+              _progressReady,
+          pageGeneration: _loadGeneration,
+          onPageSeekStart: _startChapterPagePreview,
+          onPageSeek: _onChapterPageSliderChanged,
+          onPageSeekEnd: _commitChapterPage,
+          onPageSeekCancel: _cancelChapterPagePreview,
         ),
       ],
     );

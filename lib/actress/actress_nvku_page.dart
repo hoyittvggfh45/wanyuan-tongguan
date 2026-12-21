@@ -26,6 +26,7 @@ import 'actress_models.dart';
 import 'actress_nvku_cache.dart';
 import 'actress_py_bridge.dart' show ActressPyBridge;
 import 'actress_jav_ranking_page.dart';
+import 'actress_javbus_web.dart' show isDirtyActressTag;
 import 'javdb_actress_merge.dart';
 import 'actress_json_fallback.dart' show normalizeActressJsonName;
 import 'missav_categories.dart';
@@ -68,7 +69,10 @@ import 'whos_local_library.dart';
 /// 以数据库为本体（本地库作品是作品流主体），MissAV 作为
 /// 第三家合并源补进对应分类（本地翻完接 MissAV 在线同类
 /// 作品、番号去重），JavDB 对应段保留在无码流出与时间轴
-/// 分类上；「标签」维度整维撤除（入口与筛选面都不留）；
+/// 分类上；「标签」维度当时整维撤除（入口与筛选面都不
+/// 留），2026-12-21 用户再令把数据库标签更新到首页分类
+/// 里的「类型」上：点类型当前页摆标签、点标签当前页出
+/// 视频列表卡片不跳转（见 _genreTagPills）；
 /// 顶部「当前库：…」标识行不再显示；分类胶囊不带计数。
 /// 此前分类点不动列表的根因也在这里修掉：旧框架里库分类
 /// （main:/brand:）先问在线 who's 目录，蜘蛛对不认识的分
@@ -152,7 +156,7 @@ class ActressNvkuPage extends StatefulWidget {
   /// 挂载汇总取数（测试注入口）：缺省走
   /// [fetchMountedWorks]（真挂载登记表）。
   final Future<List<({MountedLibraryEntry entry, MountedLibraryItem item})>>
-  Function({MissavCategory? missavCategory, String query})?
+  Function({MissavCategory? missavCategory, String categoryName, String query})?
   mountedWorksLoader;
 
   /// 在线数据库自动加载（2026-12-15 用户令：不用导入）：
@@ -204,6 +208,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _onlineDbAutoFailed = false;
 
   var _category = 'missav:release';
+
+  /// 「类型」类别的数据库标签（2026-12-21 用户令「演员库
+  /// 首页那些分类里有个类别把标签更新上去」「点击标签类
+  /// 别是视频列表卡片不跳转页面」）：点类型当前页摆库里
+  /// 标签（脏标签清洗、按作品数倒序），点标签当前页出该
+  /// 标签的视频列表卡片、不推新页；库里没标签才回落原
+  /// MissAV 在线类型索引。[_genreTag] 空 = 还没选标签。
+  var _genreTags = const <(String, int)>[];
+  var _genreTagsLoaded = false;
+  Future<void>? _genreTagsLoading;
+  var _genreTag = '';
+
+  bool get _isGenresCategory =>
+      _category == 'missav:genres' && _query.isEmpty && _drillId == null;
+
   var _works = <Drama>[];
   var _page = 1;
   var _hasMore = true;
@@ -272,14 +291,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       <String, ({MountedLibraryEntry entry, MountedLibraryItem item})>{};
 
   /// 当前分类的尾段链种类：只在默认浏览态（无搜词）挂，
-  /// 搜索态维持主流原样。索引型分类（类型/发行商）本地
-  /// 恒空，整段挂 MissAV 在线索引（missavIndex）；下钻态
-  /// （已点进某个索引条目）不挂尾段、下钻流自成主流。
+  /// 搜索态维持主流原样。索引型分类（发行商）本地恒空，
+  /// 整段挂 MissAV 在线索引（missavIndex）；「类型」自
+  /// 2026-12-21 起先摆数据库标签、点标签当前页出卡，库
+  /// 里没标签才回落在线类型索引；下钻态（已点进某个索引
+  /// 条目）不挂尾段、下钻流自成主流。
   _TailKind get _tailKind {
     if (_query.isNotEmpty) return _TailKind.none;
     if (_drillId != null) return _TailKind.none;
     final category = missavCategoryOf(_category);
     if (category == null) return _TailKind.none;
+    if (category.tid == 'genres') {
+      return _genreTagsLoaded && _genreTags.isEmpty && _genreTag.isEmpty
+          ? _TailKind.missavIndex
+          : _TailKind.none;
+    }
     if (kMissavIndexTids.contains(category.tid)) {
       return _TailKind.missavIndex;
     }
@@ -309,6 +335,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 一个（绑 MYTV/db 的库）；[_ownsFilmService] 为真时退出关掉。
   FilmLibraryService? _filmService;
   var _ownsFilmService = false;
+  Future<void>? _filmLibraryLoading;
+  var _filmLibraryOpened = false;
 
   /// 当前库文件指纹（路径 + mtime + 大小，见 [NvkuEntryCache.dbStamp]）：
   /// 文件夹/标签/分类缓存的 key 成分，库文件一变就自然失效、重查。
@@ -348,7 +376,14 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     );
     // v2:148补丁1首屏接MissAV在线段,旧缓存纯本地首屏须失效,否则存量机永远只见本地库
     // v3:尾段取数失败曾被当取空整链判死并落盘(tailDone=true),存量缓存须失效重取在线段
-    return _worksScope = 'v3|$_dbStamp|$_mountsStamp';
+    // v4:库分类(main:)首屏曾被挂载段整库混排污染(国产视频混日本有码),存量缓存须失效重取
+    // v5:人妻斩/一本道/东京热等厂商分类本地段曾恒空、首屏
+    // 缓存只有在线段(2026-12-21用户令分开显示本地在线都要),
+    // 厂商证据本地取数上线后存量缓存须失效重取本地+在线
+    // v6:「类型」类别改摆数据库标签(2026-12-21用户令把
+    // 标签更新上去/点标签当前页出卡),旧缓存里存的是在线
+    // 类型索引文件夹,存量缓存须失效重取
+    return _worksScope = 'v6|$_dbStamp|$_mountsStamp';
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
@@ -356,6 +391,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 否则下次打开命中空缓存、重试也绕不出去。
   void _persistWorksScreen() {
     if (_drillId != null) return;
+    // 「类型」标签态不落首屏缓存：缓存 key 没有选中标签，
+    // 落了会把某标签的卡串给没选标签/别的标签。
+    if (_isGenresCategory) return;
     if (_works.isEmpty) return;
     NvkuEntryCache.putWorksFirstPage(
       _category,
@@ -617,7 +655,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Future<void> _boot({bool refresh = false}) async {
     // 手动刷新（下拉刷新、顶栏刷新钮）才清会话缓存、重查全部；
     // 平常进库走缓存（见 [NvkuEntryCache]），第二次进不再全量重查。
-    if (refresh) NvkuEntryCache.clear();
+    if (refresh) {
+      NvkuEntryCache.clear();
+      // 库可能已换：影视库重开、类型标签重读（选中标签
+      // 保留，取数时按新库重筛）。
+      _filmLibraryOpened = false;
+      _filmLibraryLoading = null;
+      _genreTagsLoaded = false;
+      _genreTagsLoading = null;
+      _genreTags = const [];
+    }
     // 作品首屏先行（2026-11-29 用户令「最新上架要自动加载」）：
     // 此前首屏作品串行排在收藏、影视库开库、分类取数之后——
     // 分类首入要走蜘蛛取分类（真机上慢），作品请求迟迟发不
@@ -633,6 +680,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 影视库随后开（库名标题要用）；库打不开时这里直接
     // 回空，不挡已出的作品列表。
     await _loadFilmLibrary();
+    // 类型标签随后读（不挡首屏）：点「类型」时直接摆，
+    // 没读完点进去取数路会等它（见 _ensureGenreTags）。
+    unawaited(_ensureGenreTags());
     await _loadCategories();
   }
 
@@ -797,13 +847,47 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 令整行删除，库名不再有展示面，指纹逻辑保留。类型文件
   /// 夹视图已随底部「分类」页签撤下，2026-11-26 用户令，
   /// 本方法不再加载文件夹。）
-  Future<void> _loadFilmLibrary() async {
-    final service = _filmService;
-    if (service == null) return;
-    final result = await service.open();
-    // 开库后记下库文件指纹：文件夹/标签/分类缓存的 key 成分，库文件
-    // 一变（同步写库、用户换文件）缓存就自然失效、重查。
-    _dbStamp = NvkuEntryCache.dbStamp(result.dbPath);
+  Future<void> _loadFilmLibrary() {
+    if (_filmLibraryOpened) return Future.value();
+    return _filmLibraryLoading ??= () async {
+      final service = _filmService;
+      if (service == null) {
+        _filmLibraryOpened = true;
+        return;
+      }
+      final result = await service.open();
+      // 开库后记下库文件指纹：文件夹/标签/分类缓存的 key 成分，库文件
+      // 一变（同步写库、用户换文件）缓存就自然失效、重查。
+      _dbStamp = NvkuEntryCache.dbStamp(result.dbPath);
+      _filmLibraryOpened = true;
+    }();
+  }
+
+  /// 读数据库标签给「类型」类别（2026-12-21 用户令）：
+  /// 走影视库 tags()（瘦身库 videos.tags 行内列聚合 /
+  /// video_tag 表，同一口径），脏标签（日期码/时长/纯长
+  /// 数字）清洗掉、按作品数倒序只摆前 120 个。读不到回
+  /// 空清单并记已读——「类型」据此回落 MissAV 在线索引，
+  /// 不留白页。换库刷新时 _boot(refresh) 清标记重读。
+  Future<void> _ensureGenreTags() {
+    if (_genreTagsLoaded) return Future.value();
+    return _genreTagsLoading ??= () async {
+      try {
+        await _loadFilmLibrary();
+        final service = _filmService;
+        final result = service == null
+            ? (key: '', values: const <(String, int)>[])
+            : await service.tags();
+        _genreTags = [
+          for (final tag in result.values)
+            if (tag.$1.trim().isNotEmpty && !isDirtyActressTag(tag.$1)) tag,
+        ].take(120).toList();
+      } catch (_) {
+        _genreTags = const [];
+      }
+      _genreTagsLoaded = true;
+      if (mounted && _isGenresCategory) setState(() {});
+    }();
   }
 
   /// 主流作品的番号登记（JavDB 合并段去重用）。
@@ -1078,23 +1162,39 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 重复出）。取不到/没挂载就静默跳过，不挡主流。
   Future<void> _appendMounted(int generation) async {
     if (_drillId != null) return;
+    // 「类型」标签页只出带该标签的库内作品，挂载段不混。
+    if (_isGenresCategory) return;
+    // 库分类（main:国产视频等黄色仓库 8 子分类）挂载段必须
+    // 按分类名对账：此前只传 MissAV 分类、库分类时传 null
+    // 整库混排，东岛影集日本有码作品整批混进「国产视频」
+    // （2026-12-21 用户截图令）。搜索态在库分类里同筛。
+    final mainName = _category.startsWith('main:')
+        ? _category.substring('main:'.length).trim()
+        : '';
     try {
       final loader = widget.mountedWorksLoader;
       final rows = loader != null
           ? await loader(
               missavCategory: missavCategoryOf(_category),
+              categoryName: mainName,
               query: _query,
             )
-          : _query.isNotEmpty
-          ? await fetchMountedWorks(query: _query, perMountLimit: 30)
           : await fetchMountedWorks(
               missavCategory: missavCategoryOf(_category),
+              categoryName: mainName,
+              query: _query,
               perMountLimit: 30,
             );
       if (!mounted || generation != _generation || rows.isEmpty) return;
       final dramas = <Drama>[];
       for (final row in rows) {
         final item = row.item;
+        // 页面侧守卫（与取数对账双保险）：库分类里挂载条目
+        // 分类对不上账的不摆，取数层漏过滤也不混类。
+        if (mainName.isNotEmpty &&
+            !hsckDbCategoryMatches(mainName, item.category)) {
+          continue;
+        }
         final key = '${row.entry.path}|${item.rowKey}';
         final drama = Drama(
           id: item.code.isNotEmpty ? item.code : key,
@@ -1128,6 +1228,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 并入可播。
   Future<void> _appendMagnetImports(int generation) async {
     if (_drillId != null) return;
+    // 磁力入库条目没有分类归属：库分类（main:）里不混排，
+    // 免得日本番号磁力混进「国产视频」同类污染；总流/搜索
+    // 照常混排。「类型」标签页同理不混。
+    if (_category.startsWith('main:') || _isGenresCategory) return;
     try {
       final store = MagnetImportStore.instance;
       await store.ensureLoaded();
@@ -1282,51 +1386,58 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       // 撤）——分页状态（尾段段/页/尽、已摆番号）连行一
       // 起恢复，往下翻从断点续；强刷走顶栏/下拉刷新
       // （_boot(refresh: true) 全清后重取）。下钻态不走
-      // 缓存（key 里没有下钻 id，混了会串列表）。
+      // 缓存（key 里没有下钻 id，混了会串列表）；「类型」
+      // 标签态同理不走（key 里没有选中标签，且旧缓存里
+      // 存的是在线类型索引文件夹）。
       if (_drillId == null) {
+        // 落盘缓存加载照常等（只绕「类型」的缓存读写）：
+        // 不等的话落盘份迟到会把旧首屏塞回内存、串到后
+        // 面的分类。
         await NvkuEntryCache.ensureDiskLoaded();
-        final scope = await _cacheScope();
-        if (!mounted || generation != _generation) return;
-        final cached = NvkuEntryCache.worksFirstPage(
-          _category,
-          _query,
-          scope: scope,
-        );
-        if (cached != null && cached.rows.isNotEmpty) {
-          _shownCodes
-            ..clear()
-            ..addAll(cached.shownCodes);
-          if (cached.shownCodes.isEmpty) _registerCodes(cached.rows);
-          _tailStage = cached.tailStage;
-          _tailPage = cached.tailPage;
-          _tailDone = cached.tailDone;
-          _primaryDone = cached.primaryDone;
-          _rebuildMountedLookup(cached.rows);
-          setState(() {
-            _works = cached.rows;
-            _page = 2;
-            _hasMore = cached.hasMore;
-            _loading = false;
-            // 2026-11-25 防卡死：reset 是代际唯一入口，
-            // 在这里清翻页标志（旧代际翻页回来顶掉时新分
-            // 类滑到底不被假标志挡住）。
-            _loadingMore = false;
-          });
-          // 缓存首屏尾段从未出过货（段0页1且未尽：上次首
-          // 屏在线段取数失败/没轮到）：恢复后补接一批，否
-          // 则本地主流翻不完、在线段永远轮不到（失败落盘
-          // 后重开也不重试的定根）。接上后回写缓存。
-          if (_mergeEligible &&
-              !_tailDone &&
-              _tailStage == 0 &&
-              _tailPage == 1) {
-            unawaited(() async {
-              await _appendTail(generation, firstBatch: true);
-              if (!mounted || generation != _generation) return;
-              _persistWorksScreen();
-            }());
+        if (!_isGenresCategory) {
+          final scope = await _cacheScope();
+          if (!mounted || generation != _generation) return;
+          final cached = NvkuEntryCache.worksFirstPage(
+            _category,
+            _query,
+            scope: scope,
+          );
+          if (cached != null && cached.rows.isNotEmpty) {
+            _shownCodes
+              ..clear()
+              ..addAll(cached.shownCodes);
+            if (cached.shownCodes.isEmpty) _registerCodes(cached.rows);
+            _tailStage = cached.tailStage;
+            _tailPage = cached.tailPage;
+            _tailDone = cached.tailDone;
+            _primaryDone = cached.primaryDone;
+            _rebuildMountedLookup(cached.rows);
+            setState(() {
+              _works = cached.rows;
+              _page = 2;
+              _hasMore = cached.hasMore;
+              _loading = false;
+              // 2026-11-25 防卡死：reset 是代际唯一入口，
+              // 在这里清翻页标志（旧代际翻页回来顶掉时新分
+              // 类滑到底不被假标志挡住）。
+              _loadingMore = false;
+            });
+            // 缓存首屏尾段从未出过货（段0页1且未尽：上次首
+            // 屏在线段取数失败/没轮到）：恢复后补接一批，否
+            // 则本地主流翻不完、在线段永远轮不到（失败落盘
+            // 后重开也不重试的定根）。接上后回写缓存。
+            if (_mergeEligible &&
+                !_tailDone &&
+                _tailStage == 0 &&
+                _tailPage == 1) {
+              unawaited(() async {
+                await _appendTail(generation, firstBatch: true);
+                if (!mounted || generation != _generation) return;
+                _persistWorksScreen();
+              }());
+            }
+            return;
           }
-          return;
         }
       }
       setState(() {
@@ -1421,6 +1532,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         return const [];
       }
     }
+    // 「类型」类别（2026-12-21 用户令）：先摆数据库标签，
+    // 没选标签主流回空（标签胶囊在当前页摆，见
+    // _genreTagPills）；选了标签当前页按标签出视频卡，
+    // 不跳转、不挂在线尾段。库里没标签主流也回空，尾段
+    // 回落 MissAV 在线类型索引（见 _tailKind）。
+    if (_isGenresCategory) {
+      await _ensureGenreTags();
+      if (_genreTags.isEmpty || _genreTag.isEmpty) return const [];
+      return _fetchGenreTagPage(page);
+    }
     // 搜索态维持原有取数（在线目录搜索优先；抛错才落本地
     // 兜底，回空就是回空），MissAV 框架不参与搜索。
     if (_query.isNotEmpty) {
@@ -1449,6 +1570,44 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return _fetchLocalPage(page);
   }
 
+  /// 「类型」选定标签取一页（2026-12-21 用户令）：走影视
+  /// 库 listFilms 的 videoTag 筛（瘦身库行内标签整段匹
+  /// 配、完整库 video_tag 表，有播放链接才出同口径），
+  /// 条目转本地库卡形态摆当前页网格，点卡走统一详情。
+  Future<List<Drama>> _fetchGenreTagPage(int page) async {
+    try {
+      await _loadFilmLibrary();
+      final service = _filmService;
+      if (service == null) return const [];
+      final entries = await service.listFilms(
+        videoTag: _genreTag,
+        offset: (page - 1) * _pageSize,
+        limit: _pageSize,
+      );
+      return [
+        for (final entry in entries)
+          whosLocalToDrama(
+            WhosLocalWork(
+              id: entry.vodId,
+              title: entry.title,
+              cover: entry.coverUrl,
+              playUrl: entry.playUrl,
+              code: entry.code,
+              brand: WhosLocalWork.brandOfCode(entry.code),
+              year: entry.date.length >= 4 ? entry.date.substring(0, 4) : '',
+              playFroms: entry.sites.isNotEmpty
+                  ? entry.sites
+                  : [if (entry.site.isNotEmpty) entry.site],
+            ),
+            source: nvkuSourceId,
+          ),
+      ];
+    } catch (_) {
+      if (mounted && !_offline) setState(() => _offline = true);
+      return const [];
+    }
+  }
+
   /// 本地主体取一页：按当前 MissAV 分类把映射口径翻成本地
   /// 查询——时间轴分类（最近更新/新作上市）走库内总流
   /// （发行日期倒序）、热门分类走本地排行榜、其余分类走
@@ -1466,6 +1625,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       var localCategory = '';
       var videoCategories = const <String>[];
       var brands = const <String>[];
+      var titleKeywords = const <String>[];
       if (_category.startsWith('main:')) {
         // 黄色仓库库分类：按库分类名直筛（搜索态同筛）。
         videoCategories = [_category.substring('main:'.length)];
@@ -1477,13 +1637,28 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         localCategory = whosLocalRankCategory;
       } else {
         videoCategories = _mapping.mainsFor(category.tid);
-        brands = _mapping.brandsFor(category.tid);
-        if (videoCategories.isEmpty && brands.isEmpty) return const [];
+        // 厂商证据并入（2026-12-21 分类数据库批）：一本道/
+        // Caribbeancom/东京热这类日期码厂商主分类与厂牌
+        // facets 都映射不上，库里（素人桶名下也一样）明明
+        // 有上千部却取不出来；番号前缀+标题厂商名证据与
+        // 映射 OR，本地先行不再整页空等在线尾段。
+        final evidence = missavMakerEvidence(category.tid);
+        brands = {
+          ..._mapping.brandsFor(category.tid),
+          ...evidence.brands,
+        }.toList();
+        titleKeywords = evidence.titleKeywords;
+        if (videoCategories.isEmpty &&
+            brands.isEmpty &&
+            titleKeywords.isEmpty) {
+          return const [];
+        }
       }
       final rows = await library.pageAsync(
         category: localCategory,
         videoCategories: videoCategories,
         brands: brands,
+        titleKeywords: titleKeywords,
         query: _query,
         page: page,
         pageSize: _pageSize,
@@ -1559,8 +1734,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     } catch (_) {
       // 打开链抛错要诚实提示，不许点了没反应（12.90）。
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这部暂时打不开，请重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这部暂时打不开，请重试')));
     }
   }
 
@@ -1585,8 +1761,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这条暂时取不到播放地址')));
     }
   }
 
@@ -1607,18 +1784,36 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       _query = next;
       _drillId = null;
       _drillName = '';
+      _genreTag = '';
     });
     unawaited(_loadWorks(reset: true));
   }
 
   void _pickCategory(String id) {
-    if (_category == id && _drillId == null) return;
+    if (_category == id && _drillId == null) {
+      // 已在「类型」且选了标签：再点类型回标签名录。
+      if (id == 'missav:genres' && _genreTag.isNotEmpty) {
+        _pickGenreTag('');
+      }
+      return;
+    }
     setState(() {
       _category = id;
       _drillId = null;
       _drillName = '';
+      _genreTag = '';
     });
     // 切分类网格回顶（固定区不动）。
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    unawaited(_loadWorks(reset: true));
+  }
+
+  /// 点「类型」里的标签（2026-12-21 用户令）：当前页出
+  /// 该标签的视频列表卡片，不跳转页面；点「全部标签」
+  /// 回标签名录。标签胶囊留在列表上方，可直接换标签。
+  void _pickGenreTag(String tag) {
+    if (_genreTag == tag) return;
+    setState(() => _genreTag = tag);
     if (_scroll.hasClients) _scroll.jumpTo(0);
     unawaited(_loadWorks(reset: true));
   }
@@ -2239,9 +2434,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               // 滚动、可见卡静音预览播放，点卡进详情页内播。数据取
               // 首页作品池（导入库合并流）每小时轮换一批；搜索/下钻
               // 态不摆，未导入/无作品整条隐藏只给下方空态。
-              if (_query.isEmpty && _drillId == null) _homeFilmStrip(),
-              // 首页只有分类胶囊 + 作品（「标签」维度已于
-              // 2026-11-29 整维撤除，入口与筛选面都不留）。
+              // 「类型」标签页不摆胶卷带：标签名录/标签卡
+              // 列表就是本页主体，不重复摆一排。
+              if (_query.isEmpty && _drillId == null && !_isGenresCategory)
+                _homeFilmStrip(),
+              // 首页分类胶囊 + 作品；「类型」类别自
+              // 2026-12-21 起摆数据库标签（见 _genreTagPills）。
               // 2026-11-22 用户令「分类不是卡片」：分类改成一条横向胶囊
               // 标签，置顶放在作品前面（原来是排在作品下面的两列卡片
               // 网格，既占地方又不像分类）。
@@ -2293,10 +2491,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                   _query.isEmpty
                       ? (_drillId != null
                             ? _drillName
+                            : _isGenresCategory && _genreTag.isNotEmpty
+                            ? _genreTag
                             : _currentCategoryLabel())
                       : '“$_query”的搜索结果',
                   _query.isEmpty ? _worksSubtitle : '',
                 ),
+                // 「类型」数据库标签名录（当前页摆、点标签
+                // 当前页出卡不跳转，2026-12-21 用户令）。
+                if (_isGenresCategory && _genreTags.isNotEmpty)
+                  _genreTagPills(),
                 if (_loading)
                   Padding(
                     padding: EdgeInsets.symmetric(vertical: 40),
@@ -2308,7 +2512,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),
                     child: Center(
-                      child: _query.isEmpty
+                      child:
+                          _isGenresCategory &&
+                              _genreTags.isNotEmpty &&
+                              _genreTag.isEmpty
+                          ? Text(
+                              '点上面的标签看视频',
+                              key: const ValueKey('nvku-genre-tag-hint'),
+                              style: TextStyle(color: AvStyle.dim),
+                            )
+                          : _query.isEmpty
                           ? _emptyCategoryNote()
                           : Text(
                               '没有找到“$_query”',
@@ -2345,7 +2558,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 真没有才出空态；旧文案「本地库里没有「X」的作品，
     // 在线也暂时没取到」在本地为空但在线还没试完时是误导
     // （正是用户点名删的），不再用。
-    final text = category == null
+    final text = _isGenresCategory && _genreTag.isNotEmpty
+        ? '「$_genreTag」暂时没有取到作品，可以点重试再试一次'
+        : category == null
         ? '暂时取不到作品，可以点重试再试一次'
         : hasLocal
         ? '本地库里有这个分类的作品，但这次没取出来，可以点重试再试一次'
@@ -2390,11 +2605,43 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 作品区副标题：热门分类按榜单顺序，无码流出标 MissAV
   /// 段，其余按发行日期。
   String get _worksSubtitle {
+    if (_isGenresCategory && _genreTags.isNotEmpty) return '数据库标签';
     final category = missavCategoryOf(_category);
     if (category == null) return '按发行日期';
     if (kMissavHotTids.contains(category.tid)) return '榜单顺序';
     if (category.tid == 'uncensored-leak') return 'MissAV 无码流出';
     return '按发行日期';
+  }
+
+  /// 「类型」数据库标签名录（2026-12-21 用户令）：当前页
+  /// 摆标签胶囊带作品数，点标签当前页下方出该标签的视
+  /// 频列表卡片、不跳转页面；胶囊留在卡列表上方，点
+  /// 「全部标签」回名录、可直接换标签。
+  Widget _genreTagPills() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          AvPill(
+            key: const ValueKey('nvku-genre-tag-all'),
+            label: '全部标签',
+            selected: _genreTag.isEmpty,
+            compact: true,
+            onTap: () => _pickGenreTag(''),
+          ),
+          for (final tag in _genreTags)
+            AvPill(
+              key: ValueKey('nvku-genre-tag-${tag.$1}'),
+              label: '${tag.$1} · ${tag.$2}',
+              selected: _genreTag == tag.$1,
+              compact: true,
+              onTap: () => _pickGenreTag(tag.$1),
+            ),
+        ],
+      ),
+    );
   }
 
   /// 分类胶囊条（首页共用）：横向滚动的一排浅色胶囊

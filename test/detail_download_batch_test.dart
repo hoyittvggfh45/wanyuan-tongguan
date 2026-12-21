@@ -55,6 +55,9 @@ void main() {
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('detail_download_all')));
+    await tester.pumpAndSettle();
+    // 整本下载先弹确认弹窗（上游 4e4fad2），确认后才启动批次。
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
     // 用 pump 而不是 settle：要在批次进行时读到总量。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));

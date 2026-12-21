@@ -726,7 +726,14 @@ class ActressLibraryDbFallback {
         "WHEN a.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END"
         ', cnt DESC, a.name ASC '
         'LIMIT ?',
-        [if (tables.contains('videos') && tables.contains('video_actress')) ..._exclusionArgs, ...nameClause.args, raw, '${_escapeLike(raw)}%', want],
+        [
+          if (tables.contains('videos') && tables.contains('video_actress'))
+            ..._exclusionArgs,
+          ...nameClause.args,
+          raw,
+          '${_escapeLike(raw)}%',
+          want,
+        ],
       );
       final merged = <Map<String, dynamic>>[];
       final byKey = <String, Map<String, dynamic>>{};
@@ -1531,7 +1538,15 @@ class ActressLibraryDbFallback {
         if (value.toString().trim().isNotEmpty)
           value.toString().trim().toLowerCase(),
     ];
-    if (mains.isEmpty && brands.isEmpty) {
+    // 厂商标题证据（2026-12-21 分类数据库批）：日期码厂商
+    // （一本道/Caribbeancom/东京热）标题或番号带厂商名即
+    // 归属，与主分类/厂牌 OR，口径见 missavMakerEvidence。
+    final titleKeywords = <String>[
+      for (final value in (params['titleKeywords'] as List? ?? const []))
+        if (value.toString().trim().isNotEmpty)
+          value.toString().trim().toLowerCase(),
+    ];
+    if (mains.isEmpty && brands.isEmpty && titleKeywords.isEmpty) {
       return {'ok': true, 'items': const []};
     }
     final branches = <String>[];
@@ -1553,6 +1568,15 @@ class ActressLibraryDbFallback {
         '(${List.filled(brands.length, "v.vod_id LIKE ? ESCAPE '\\\\'").join(' OR ')})',
       );
       args.addAll([for (final brand in brands) '${_escapeLike(brand)}-%']);
+    }
+    if (titleKeywords.isNotEmpty) {
+      branches.add(
+        '(${List.filled(titleKeywords.length, "(LOWER(v.title) LIKE ? ESCAPE '\\\\' OR LOWER(v.vod_id) LIKE ? ESCAPE '\\\\')").join(' OR ')})',
+      );
+      for (final keyword in titleKeywords) {
+        final like = '%${_escapeLike(keyword)}%';
+        args.addAll([like, like]);
+      }
     }
     if (branches.isEmpty) return {'ok': true, 'items': const []};
     final page = _page(params);

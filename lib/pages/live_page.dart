@@ -1764,7 +1764,7 @@ class _LivePageState extends State<LivePage> {
       key: const ValueKey('live-touch-controls'),
       fit: StackFit.expand,
       children: [
-        // 顶栏：频道号+名，右收藏/睡眠/旋转/全屏。
+        // 顶栏：频道号+名，右收藏/睡眠/旋转（全屏只留底栏一个）。
         Align(
           alignment: Alignment.topCenter,
           child: DecoratedBox(
@@ -1824,12 +1824,6 @@ class _LivePageState extends State<LivePage> {
                     key: const ValueKey('live-control-rotate'),
                     icon: Icons.screen_rotation_alt_rounded,
                     tooltip: '旋转与全屏',
-                    onPressed: () => unawaited(_openFullscreen()),
-                  ),
-                  _controlIcon(
-                    key: const ValueKey('live-control-fullscreen-top'),
-                    icon: Icons.fullscreen_rounded,
-                    tooltip: '全屏',
                     onPressed: () => unawaited(_openFullscreen()),
                   ),
                 ],

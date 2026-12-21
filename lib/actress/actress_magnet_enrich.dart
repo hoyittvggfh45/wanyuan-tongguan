@@ -534,12 +534,11 @@ Future<List<String>> localMagnetUrlsForCode(
   }
 }
 
-/// 【整搬裁决 #8：P2P 不搬】火蚁版磁力点播有 P2P 直连第一
-/// 路（MagnetP2pCoordinator + magnet_engine_* 宿主件）；凡人
-/// 2026-11-27 已取消 P2P 引擎，故启动器只剩 115 离线链一路：
-/// 网关在就走 MagnetOfflinePlayFlow，网关不在回中文失败，
-/// 不留引擎假入口。原 magnetEngineReady /
-/// productionMagnetClient 两件随引擎一并摘除。
+/// 磁力点播两路（2026-12-21 用户令推翻旧裁决 #8：去段德
+/// 那边下载 APK 看别人怎么播放磁力、我们的数据库有磁力也
+/// 要能播放）：第一路本机 P2P 边下边播（MagnetP2pEngine，
+/// 详情页先试），本启动器是第二路 115 离线链回落；引擎不
+/// 在/连不上才落到这里。
 
 enum MagnetLineOutcomeKind { drive, failed }
 
@@ -567,9 +566,8 @@ class MagnetLineOutcome {
   final String message;
 }
 
-/// 磁力点播启动器（详情页磁力行点播的唯一入口）：只走 115
-/// 离线链（凡人口径，见文件头裁决 #8 注记）；网关没接上回
-/// 中文失败原因，不许默默失败。
+/// 磁力点播启动器（115 回落路）：网关没接上回中文失败原
+/// 因，不许默默失败。
 class MagnetLineLauncher {
   MagnetLineLauncher({required this.gateway});
 

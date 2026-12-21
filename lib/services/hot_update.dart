@@ -141,6 +141,18 @@ class HotUpdateState {
       ? (progressReceived * 100 ~/ progressTotal).clamp(0, 100)
       : null;
 
+  /// 热更新已覆盖到的最高目标版号（在跑/已下载待重启/仓库
+  /// 最新三者取大）：整包更新路由判定用，覆盖到最新整包即
+  /// 整包内容走热更新、不用安装（2026-12-21 用户令）。
+  int get coveredTargetVersionCode {
+    var covered = currentTargetVersionCode;
+    if (nextTargetVersionCode > covered) covered = nextTargetVersionCode;
+    if (latestTargetVersionCode > covered) {
+      covered = latestTargetVersionCode;
+    }
+    return covered;
+  }
+
   HotUpdateState copyWith({
     HotUpdatePhase? phase,
     int? currentPatch,
@@ -1457,24 +1469,22 @@ class HotUpdateService {
 
   bool get isAvailable => _gateway.isAvailable;
 
-  /// 版本展示口径：同基线补丁显 基线·补丁N；跨基线热更后
-  /// 版本号认目标版，如基线 149 吃到目标 150 补丁1 显
-  /// 2026.12.150·补丁1（基线 2026.12.149），用户看得到
-  /// 已通过热更新升到新版，不必整包升级。
+  /// 版本展示口径（2026-12-21 用户令补丁不改整包版本号）：
+  /// 恒显已装整包基线版·补丁N。补丁范围 target 只是适用
+  /// 上界/排序键，吃到目标 153 的补丁不等于装了 153 整包，
+  /// 没装整包前绝不显示 153。targetVersion 参数保留兼容
+  /// 调用方，展示不再认它。
   static String versionLabel(
     String baseVersion,
     int? patch, {
     String targetVersion = '',
   }) {
     if (patch == null) return baseVersion;
-    if (targetVersion.isNotEmpty && targetVersion != baseVersion) {
-      return '$targetVersion·补丁$patch（基线 $baseVersion）';
-    }
     return '$baseVersion·补丁$patch';
   }
 
-  /// 有效版本号（目标版优先）：热更到新版后更新判定/鉴权
-  /// 版本门认它，不再拿基线版号反复提示整包升级。
+  /// 补丁目标版（仅补丁排序/适用范围内部用）：不是已装
+  /// 整包版本号，展示与更新判定认已装包版号。
   String get effectiveTargetVersion => state.value.currentTargetVersion;
   int get effectiveTargetVersionCode => state.value.currentTargetVersionCode;
 

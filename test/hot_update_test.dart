@@ -227,14 +227,15 @@ void main() {
   test('版本展示带补丁号', () {
     expect(HotUpdateService.versionLabel('2026.12.134', null), '2026.12.134');
     expect(HotUpdateService.versionLabel('2026.12.134', 3), '2026.12.134·补丁3');
-    // 跨基线热更后版本号认目标版，基线只作注记。
+    // 补丁不改整包版本号（2026-12-21 用户令）：吃到目标
+    // 153 的补丁、没装 153 整包，仍显已装基线 152·补丁N。
     expect(
       HotUpdateService.versionLabel(
-        '2026.12.149',
-        1,
-        targetVersion: '2026.12.150',
+        '2026.12.152',
+        27,
+        targetVersion: '2026.12.153',
       ),
-      '2026.12.150·补丁1（基线 2026.12.149）',
+      '2026.12.152·补丁27',
     );
   });
 

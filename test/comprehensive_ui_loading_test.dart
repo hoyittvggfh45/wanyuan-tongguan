@@ -72,6 +72,10 @@ void main() {
         expect(find.byType(ChapterCacheSheet), findsNothing);
         await tester.tap(find.byKey(const Key('detail_download_all')));
         await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('detail_download_confirm_submit')),
+        );
+        await tester.pumpAndSettle();
         final start = scenario.resume ?? 0;
         expect(await cache.cachedChapterIds('book'), {
           for (var index = start; index < scenario.chapters; index++)

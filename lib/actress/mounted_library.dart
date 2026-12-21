@@ -1379,11 +1379,16 @@ class MountedLibraryReader {
 /// 总流/搜索/关联三处共用。逐库打开、取一页、关库；单
 /// 库失败跳过不挡其他库。[missavCategory] 非空时逐库对
 /// 账：该库自己的分类名归一化后与 MissAV 分类的可匹配
-/// 名对得上的才取（查询用库原生名）；[query] 非空时按
-/// 标题/番号关键词取。
+/// 名对得上的才取（查询用库原生名）；[categoryName] 非
+/// 空时按库分类名对账（黄色仓库 8 子分类，见
+/// [hsckDbCategoryMatchNames]，优先于 [missavCategory]）
+/// ——点「国产视频」时挂载段不带分类名整库混排，日本
+/// 有码作品混进国产（2026-12-21 用户截图令）；[query]
+/// 非空时按标题/番号关键词取（与分类对账同筛）。
 Future<List<({MountedLibraryEntry entry, MountedLibraryItem item})>>
 fetchMountedWorks({
   MissavCategory? missavCategory,
+  String categoryName = '',
   String query = '',
   int perMountLimit = 30,
 }) async {
@@ -1401,10 +1406,12 @@ fetchMountedWorks({
       final reader = opened.reader!;
       try {
         var rows = <MountedLibraryItem>[];
-        if (missavCategory == null) {
+        if (missavCategory == null && categoryName.trim().isEmpty) {
           rows = await reader.items(limit: perMountLimit, query: query);
         } else {
-          final matchNames = missavMatchNames(missavCategory).toSet();
+          final matchNames = categoryName.trim().isNotEmpty
+              ? hsckDbCategoryMatchNames(categoryName)
+              : missavMatchNames(missavCategory!).toSet();
           final ownCategories = await reader.categories();
           for (final own in ownCategories) {
             if (!matchNames.contains(normalizeAvCategoryName(own.name))) {

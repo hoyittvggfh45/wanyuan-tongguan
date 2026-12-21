@@ -6,8 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/film_strip/hourly_rotation.dart';
-import '../widgets/home/home_media_card.dart' show StoryCover;
-import '../models/media_item.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/xp/xp_whos_crawl_window.dart';
 import 'actress_av_style.dart';
@@ -44,6 +42,7 @@ import 'actress_adapter_store.dart';
 import 'actress_adapter_player.dart';
 import 'actress_adapter_http.dart';
 import 'actress_roster_sources.dart';
+import 'actress_widgets.dart' show AmateurRotatingCover;
 
 /// 女优库浏览页：人物列表 + 搜索/性别筛选/排序 + 同步横幅。
 ///
@@ -207,14 +206,6 @@ class _ActressListPageState extends State<ActressListPage> {
   Timer? _searchDebounce;
 
   var _persons = <ActressPerson>[];
-
-  /// 素人头像轮换封面池（2026-12-21 用户令）：素人没有真人
-  /// 头像，名单卡改从素人作品里随机抽最多 5000 张视频封面
-  /// 轮换显示。只在素人进名单时异步取一次，取不到/失败仍
-  /// 显示「素」占位，不堵名单首屏。
-  var _amateurCoverUrls = const <String>[];
-  int? _amateurCoverPersonId;
-  int? _amateurCoverLoadingFor;
 
   /// 女优界面轮播头像卡（2026-12-09 用户令）：头像+女优名+
   /// 作品数，不再摆作品封面（演员库首页作品胶卷不变、照旧
@@ -670,7 +661,6 @@ class _ActressListPageState extends State<ActressListPage> {
     });
     // 本地名单走缓存恢复也要同步 JavDB 合并段（不查库不等于
     // 不合并，JavDB 段是独立一路）。
-    _ensureAmateurCovers(entry.persons);
     _syncJavdbMerge();
     return true;
   }
@@ -1232,44 +1222,6 @@ class _ActressListPageState extends State<ActressListPage> {
     return kept;
   }
 
-  void _ensureAmateurCovers(List<ActressPerson> persons) {
-    ActressPerson? amateur;
-    for (final person in persons) {
-      if (person.displayName.trim() == '素人') {
-        amateur = person;
-        break;
-      }
-    }
-    if (amateur == null) return;
-    final personId = amateur.localId;
-    if (_amateurCoverPersonId == personId ||
-        _amateurCoverLoadingFor == personId) {
-      return;
-    }
-    _amateurCoverLoadingFor = personId;
-    unawaited(() async {
-      try {
-        final covers = await _db.randomWorkCoverUrlsForPerson(
-          personId,
-          limit: 5000,
-        );
-        if (!mounted || _amateurCoverLoadingFor != personId) return;
-        setState(() {
-          _amateurCoverPersonId = personId;
-          _amateurCoverUrls = covers;
-          _amateurCoverLoadingFor = null;
-        });
-      } catch (_) {
-        if (!mounted || _amateurCoverLoadingFor != personId) return;
-        setState(() {
-          _amateurCoverPersonId = personId;
-          _amateurCoverUrls = const [];
-          _amateurCoverLoadingFor = null;
-        });
-      }
-    }());
-  }
-
   Future<void> _loadPage({bool reset = false}) async {
     // 只有作品的站源（nvku）：作品网格 + 站点分类翻页。
     if (_siteWorksMode) {
@@ -1333,7 +1285,6 @@ class _ActressListPageState extends State<ActressListPage> {
           _loading = false;
           _refreshing = false;
         });
-        _ensureAmateurCovers(persons);
         _storePageCache(persons, raw.length >= _pageSize, _rawOffset);
         // 本地名单到位后同步 JavDB 合并段（够格重拉第一段、
         // 不够格清段），两段在同一张名单里接续出卡。
@@ -1376,7 +1327,6 @@ class _ActressListPageState extends State<ActressListPage> {
         _hasMore = raw.length >= _pageSize;
         _loadingMore = false;
       });
-      _ensureAmateurCovers(_persons);
     } catch (e) {
       if (!mounted || generation != _generation) return;
       setState(() => _loadingMore = false);
@@ -1623,7 +1573,6 @@ class _ActressListPageState extends State<ActressListPage> {
       final target = cached.scrollOffset.clamp(0.0, max).toDouble();
       if (target > 0) _scrollController.jumpTo(target);
     });
-    _ensureAmateurCovers(cached.persons);
     _syncJavdbMerge();
     _syncMissavMerge();
     return true;
@@ -1634,9 +1583,6 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 已选的标签（同库内容更新，标签筛选本身还有效）。
   void _clearListCaches() {
     _pageCache.clear();
-    _amateurCoverUrls = const [];
-    _amateurCoverPersonId = null;
-    _amateurCoverLoadingFor = null;
     // 库内容变了（同步/现爬/叠加完成、手动重读）：女优库首页
     // 的进库会话缓存（文件夹/标签/分类/作品第一页）也作废，下次
     // 进库重查，不显示旧数据（2026-11-24 进库不重载）。
@@ -2533,9 +2479,7 @@ class _ActressListPageState extends State<ActressListPage> {
           return _ActressGridCard(
             key: ValueKey('actress-person-${person.localId}'),
             person: person,
-            rotatingCoverUrls: person.displayName.trim() == '素人'
-                ? _amateurCoverUrls
-                : const [],
+            database: _db,
             onTap: () => _openPerson(person),
           );
         }
@@ -2644,9 +2588,7 @@ class _ActressListPageState extends State<ActressListPage> {
                 return _ActressGridCard(
                   key: ValueKey('actress-person-${person.localId}'),
                   person: person,
-                  rotatingCoverUrls: person.displayName.trim() == '素人'
-                      ? _amateurCoverUrls
-                      : const [],
+                  database: _db,
                   onTap: () => _openPerson(person),
                 );
               },
@@ -2671,15 +2613,16 @@ class _ActressGridCard extends StatelessWidget {
     super.key,
     required this.person,
     required this.onTap,
-    this.rotatingCoverUrls = const [],
+    required this.database,
   });
 
   final ActressPerson person;
   final VoidCallback onTap;
 
-  /// 素人专用：随机作品封面池，非空时头像区轮换显示封面，
-  /// 不走女优头像成功账（不把作品封面记成素人固定头像）。
-  final List<String> rotatingCoverUrls;
+  /// 素人头像轮换取数（共享组件 AmateurRotatingCover）：
+  /// 素人卡头像区轮换显示作品封面，不走女优头像成功账
+  /// （不把作品封面记成素人固定头像）。
+  final ActressDatabase database;
 
   @override
   Widget build(BuildContext context) {
@@ -2704,8 +2647,21 @@ class _ActressGridCard extends StatelessWidget {
                 // 地址打不开时按名换 JavDB/潮流同人头像，
                 // jdbstatic 加密图也解得出；全失败回落名字
                 // 首字（旧版 Image.network 失败只剩空白）。
-                child: rotatingCoverUrls.isNotEmpty
-                    ? _RotatingCoverImage(coverUrls: rotatingCoverUrls)
+                child: person.displayName.trim() == '素人'
+                    ? AmateurRotatingCover(
+                        database: database,
+                        personId: person.localId,
+                        placeholder: Center(
+                          child: Text(
+                            '素',
+                            style: TextStyle(
+                              color: AvStyle.dim,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      )
                     : ActressAvatarImage(
                         name: person.displayName,
                         candidates: [person.avatarUrl],
@@ -2745,71 +2701,6 @@ class _ActressGridCard extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// 素人头像轮换图：封面池已由数据库随机抽好（最多 5000
-/// 张），这里每 3 秒顺序换下一张、到尾回头；走作品封面
-/// 组件（http/proxy/data 都能出图），不走女优头像链。
-class _RotatingCoverImage extends StatefulWidget {
-  const _RotatingCoverImage({required this.coverUrls});
-
-  final List<String> coverUrls;
-
-  @override
-  State<_RotatingCoverImage> createState() => _RotatingCoverImageState();
-}
-
-class _RotatingCoverImageState extends State<_RotatingCoverImage> {
-  Timer? _timer;
-  var _index = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _startTimer();
-  }
-
-  @override
-  void didUpdateWidget(_RotatingCoverImage old) {
-    super.didUpdateWidget(old);
-    if (!identical(old.coverUrls, widget.coverUrls)) {
-      _index = 0;
-      _startTimer();
-    }
-  }
-
-  void _startTimer() {
-    _timer?.cancel();
-    if (widget.coverUrls.length < 2) return;
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (!mounted) return;
-      setState(() => _index = (_index + 1) % widget.coverUrls.length);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cover = widget.coverUrls[_index % widget.coverUrls.length];
-    return StoryCover(
-      key: const ValueKey('actress-amateur-rotating-cover'),
-      item: MediaItem(
-        id: 'amateur-cover-$_index',
-        title: '素人',
-        cover: cover,
-        author: '',
-        badge: '',
-        ep: '',
-        kind: 'film',
-      ),
-      cacheWidth: 320,
     );
   }
 }

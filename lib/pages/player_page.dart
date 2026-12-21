@@ -2705,7 +2705,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Completion must persist even when there is no next episode or a
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
-        unawaited(_persistProgress());
+        unawaited(_persistProgress(completed: true));
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {
@@ -2763,7 +2763,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// （`br3/p0.java:47` -> `video/d.java:56-58`）。
   // Note: 已看标记曾挂首帧，2026-09-27 对齐官方保存点 —
   // 见 .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
-  Future<void> _persistProgress({bool markWatched = true}) {
+  Future<void> _persistProgress({
+    bool markWatched = true,
+    bool completed = false,
+  }) {
     final player = _player;
     final index = _activeIndex;
     if (player == null || index == null || !_hasDisplayed) {
@@ -2772,7 +2775,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (markWatched) unawaited(_markWatched(index));
     // Capture identity and progress before any await. All writes (including a
     // new episode's history entry) share this queue to preserve their order.
-    final history = _historyEntry(index, player);
+    final history = _historyEntry(index, player, completed: completed);
     // 云端续播上报（best-effort，不阻塞本机落盘）：登录组 30 秒节流，
     // 未登录静默丢弃。
     unawaited(_reportCloudProgress(index, history));

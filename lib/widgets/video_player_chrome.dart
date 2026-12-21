@@ -28,6 +28,7 @@ import '../services/short_series_font_scale.dart';
 import '../services/subtitle_online.dart';
 import '../models/playlet_comment.dart';
 import 'home/home_design.dart';
+import 'system_insets_scope.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'player/playlet_clear_screen_button.dart';
 import 'player/playlet_danmaku_layer.dart';
@@ -2834,13 +2835,17 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final scaledScaler = TextScaler.linear(
       outerScaler.scale(14) * ShortSeriesFontScale.scale / 14,
     );
+    // 全屏沉浸看真实系统 inset，不吃稳定地板（上游 635fa93）。
+    final media = (_fullScreen && !_routeCovered)
+        ? StableSystemInsetsScope.rawMediaQueryOf(context)
+        : MediaQuery.of(context);
     return PopScope(
       canPop: !_panelOpen && !_fullScreen,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop && (_panelOpen || _fullScreen)) unawaited(_back());
       },
       child: MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: scaledScaler),
+        data: media.copyWith(textScaler: scaledScaler),
         child: Scaffold(
           backgroundColor: Colors.black,
           body: LayoutBuilder(

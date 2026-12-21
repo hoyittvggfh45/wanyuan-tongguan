@@ -78,6 +78,38 @@ void main() {
       expect({for (final w in rows) w.code}, {'SSIS-001', 'SSIS-002'});
     });
 
+    test('厂商标题证据：日期码作品按标题厂商名命中', () async {
+      // 一本道/Caribbeancom 作品番号是日期码、厂牌筛不到，
+      // 标题带厂商名即归属（素人桶作品同口径）。
+      final lib = WhosLocalLibrary.fromWorks([
+        WhosLocalWork(
+          id: '041323_001',
+          title: '1Pondo 一本道 041323_001 真白あむ',
+          cover: 'https://example.test/a.jpg',
+          playUrl: 'https://example.test/a.m3u8',
+          code: '041323_001',
+          brand: '',
+        ),
+        WhosLocalWork(
+          id: '022716-106',
+          title: '[Caribbeancom-022716_106]カリビアンコム',
+          cover: 'https://example.test/b.jpg',
+          playUrl: 'https://example.test/b.m3u8',
+          code: '022716-106',
+          brand: '',
+        ),
+        work('SSIS-001'),
+      ]);
+      final pondo = await lib.pageAsync(
+        videoCategories: ['日本无码'],
+        titleKeywords: ['一本道', '1pondo'],
+      );
+      expect(pondo.map((w) => w.id), ['041323_001']);
+      final carib = await lib.pageAsync(titleKeywords: ['caribbeancom']);
+      expect(carib.map((w) => w.id), ['022716-106']);
+      expect(await lib.countForAsync(titleKeywords: ['一本道']), 1);
+    });
+
     test('主分类与厂牌都给：闸不开，仍按厂牌筛', () async {
       final rows = await library.pageAsync(
         videoCategories: ['国产'],
@@ -99,11 +131,7 @@ void main() {
             'IPX-001||标题二||https://example.test/i1.jpg||https://example.test/i1.m3u8',
             'GANA-001||标题三||https://example.test/g1.jpg||https://example.test/g1.m3u8',
           ],
-          mapLines: const [
-            'SSIS-001||女优甲',
-            'IPX-001||女优甲',
-            'GANA-001||女优乙',
-          ],
+          mapLines: const ['SSIS-001||女优甲', 'IPX-001||女优甲', 'GANA-001||女优乙'],
         ),
       );
     });

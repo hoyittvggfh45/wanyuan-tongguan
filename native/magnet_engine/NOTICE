@@ -1,0 +1,8 @@
+鸿蒙视界磁力边下边播引擎
+
+本引擎由两部分组成：
+1. 本仓自研的 C ABI 外壳与本机 HTTP 流服务（native/magnet_engine/main.go）；
+2. 第三方库 github.com/anacrolix/torrent v1.53.3（Mozilla Public License 2.0），
+   MPL-2.0 全文见同目录 LICENSE，库源码 https://github.com/anacrolix/torrent 。
+
+本引擎仅提供 BitTorrent 传输与本地流服务，不内置、不索引、不提供任何内容。

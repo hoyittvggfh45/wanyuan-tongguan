@@ -80,18 +80,26 @@ String _fieldOf(String html, List<String> labels) {
   return '';
 }
 
-/// 链接组字段（类别/演员）：标签后到段落结束之间的全部
-/// 链接文案，去重保序。
+/// 链接组字段（类别）：只认信息块表头形态「類別:」后到
+/// 段落结束之间的 /genre/ 链接文案，去重保序。裸找「類別」
+/// 会先撞上 JavBus 顶部导航的「有碼類別/無碼類別…字幕…
+/// 首頁」整排菜单（查不到番号回首页时国产作品详情类别全
+/// 变导航、还带字幕——2026-12-21 用户截图定根），表头冒号
+/// + genre 链接两道尺把导航挡在外面。
 List<String> _linkGroupOf(String html, List<String> labels) {
   for (final label in labels) {
-    final at = html.indexOf(label);
-    if (at < 0) continue;
-    var section = html.substring(at + label.length);
+    final header = RegExp(
+      '${RegExp.escape(label)}\\s*[:：]',
+    ).firstMatch(html);
+    if (header == null) continue;
+    var section = html.substring(header.end);
     final end = section.indexOf('</p>');
     if (end > 0) section = section.substring(0, end);
     final values = <String>[];
     final seen = <String>{};
-    for (final m in RegExp(r'<a[^>]*>([^<]+)</a>').allMatches(section)) {
+    for (final m in RegExp(
+      r'<a[^>]+href="[^"]*/genre/[^"]*"[^>]*>([^<]+)</a>',
+    ).allMatches(section)) {
       final value = _stripTags(m.group(1)!);
       if (value.isNotEmpty && seen.add(value)) values.add(value);
     }
@@ -99,6 +107,66 @@ List<String> _linkGroupOf(String html, List<String> labels) {
   }
   return const [];
 }
+
+/// JavBus 顶部导航菜单词（查不到番号回首页时曾被整排当
+/// 类别落盘覆盖层）。单看「歐美/高清/字幕」可能是真类别，
+/// 只在整排导航形态（带「首頁/首页」且含导航专属词）出现
+/// 时整组剔除，真类别不动。
+const _javbusNavTags = <String>{
+  '有碼類別', '有码类别', '無碼類別', '无码类别',
+  '有碼女優', '有码女优', '無碼女優', '无码女优',
+  '歐美', '欧美', '高清', '字幕',
+  'English', '日本語', '한국의', '中文', '首頁', '首页',
+};
+
+/// 库里混进的脏标签（2026-12-21 用户问标签标记了吗实查）：
+/// 原 db 标签本身有标记（tags 表 + videos.tags 行内列，
+/// 详情类别行与标签筛选都在用），但混有日期码
+/// （061224-001）、时长（2:24:34）、纯长数字、容量/分钟
+/// 这类不是类别的标记，显示与筛选前剔掉；3P/4K/69
+/// 这类真类别不误杀。
+bool isDirtyActressTag(String tag) {
+  final value = tag.trim();
+  if (value.isEmpty) return true;
+  if (RegExp(r'^\d{6}[-_]\d+$').hasMatch(value)) return true;
+  if (RegExp(r'^\d{1,2}:\d{2}(:\d{2})?$').hasMatch(value)) return true;
+  if (RegExp(r'^\d{5,}$').hasMatch(value)) return true;
+  if (RegExp(
+    r'^\d+(\.\d+)?\s*(分钟|分|秒|MB|GB|KB)$',
+    caseSensitive: false,
+  ).hasMatch(value)) {
+    return true;
+  }
+  return false;
+}
+
+/// 详情标签清洗：已落盘的导航污染标签与脏标签显示前
+/// 剔掉（国产作品不再冒出字幕等导航词），其余标签
+/// 原样保序去重。
+List<String> cleanActressDetailTags(Iterable<String> tags) {
+  final list = [for (final tag in tags) tag.trim()]
+    ..removeWhere(isDirtyActressTag);
+  final polluted =
+      (list.contains('首頁') || list.contains('首页')) &&
+      list.any(
+        (tag) =>
+            tag == '有碼類別' ||
+            tag == '有码类别' ||
+            tag == '無碼類別' ||
+            tag == '无码类别',
+      );
+  final seen = <String>{};
+  return [
+    for (final tag in list)
+      if ((!polluted || !_javbusNavTags.contains(tag)) && seen.add(tag)) tag,
+  ];
+}
+
+/// 8k 影库无番号作品的内部编号（8k-数字）：不是真番号，
+/// 不走 JavDB/JavBus/磁力网页补全（查不到回首页导航污染
+/// 类别，国产作品更不该补出字幕类别）。
+bool isInternal8kCode(String code) =>
+    RegExp(r'^8k-\d+$', caseSensitive: false).hasMatch(code.trim());
 
 /// 演员：JavBus 版式演员链接在「演員」标签的下一段
 /// （/star/ 链接），取标签后一段范围内的 star 链接文案。
@@ -121,8 +189,13 @@ List<String> _castOf(String html) {
   return const [];
 }
 
-/// JavBus 详情页资料解析（纯函数）。
+/// JavBus 详情页资料解析（纯函数）。查不到番号时 JavBus 回
+/// 首页/导航页：没有識別碼信息块就不是详情页，整份回空，
+/// 不拿导航菜单编类别/演员。
 JavbusInfo javbusInfoOf(String html, {String cover = ''}) {
+  if (!RegExp(r'(識別碼|识别码|品番)\s*[:：]').hasMatch(html)) {
+    return const JavbusInfo();
+  }
   var coverUrl = '';
   final big = RegExp(
     r'''<a[^>]+class="[^"]*bigImage[^"]*"[^>]+href\s*=\s*["']([^"']+)["']''',

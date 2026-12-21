@@ -9,7 +9,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_variant.dart';
-import 'hot_update.dart';
 
 /// 软件内远程更新（魔蚁同步批 B8）：按魔蚁设计在修仙版重写——
 /// 更新源是修仙版自己的发布仓，选版跳过草稿/预发布/核发布标签
@@ -139,6 +138,55 @@ class AppReleaseInfo {
   final DateTime? publishedAt;
 
   bool get hasApk => apkUrl != null && apkName != null;
+}
+
+/// 手动下载安装钮显隐（2026-12-21 用户令要支持手动下载
+/// 可以安装）：安卓且最新版带安装包就显，不以有无更新为
+/// 门——补丁不改整包版本号，没装整包照实能手动下整包
+/// 覆盖安装，同版也能手动重装。
+bool showManualDownloadInstall({
+  required bool isAndroid,
+  required AppReleaseInfo? latest,
+}) => isAndroid && latest != null && latest.hasApk;
+
+/// 整包更新走哪条路（2026-12-21 用户令「整包更新能不能不用
+/// 安装直接和热更新那样更新」）：整包内容（Dart 代码/原生库/
+/// 资产/Python/dex）本就能由补丁包热更下发，重启生效不用
+/// 安装；只有 AndroidManifest 新权限/新组件/图标是安装期
+/// 声明、热更新改不了。判定口径：仓库最新/已下载/在跑补丁
+/// 的目标版号覆盖到最新整包版号，即整包内容已走热更新，
+/// 不再把下载安装当主路（手动下载安装保留为可选，上一令
+/// 不变）；热更新还没查完先查热更新，不抢先弹安装；查完
+/// 仍未覆盖（补丁未发或含系统声明变更）才回手动安装整包。
+enum WholePackageUpdateRoute {
+  /// 无新整包。
+  upToDate,
+
+  /// 热更新已覆盖最新整包内容：下载补丁/重启生效，不用安装。
+  hotUpdate,
+
+  /// 热更新还没查完：先查热更新，别抢先让用户装整包。
+  checkHotFirst,
+
+  /// 热更新查完未覆盖：手动下载安装整包兜底。
+  manualInstall,
+}
+
+WholePackageUpdateRoute wholePackageUpdateRoute({
+  required AppVersion? current,
+  required AppReleaseInfo? latest,
+  required int hotCoveredTargetVersionCode,
+  required bool hotCheckFinished,
+}) {
+  if (current == null || latest == null || latest.version <= current) {
+    return WholePackageUpdateRoute.upToDate;
+  }
+  final latestCode = latest.version.build;
+  if (latestCode > 0 && hotCoveredTargetVersionCode >= latestCode) {
+    return WholePackageUpdateRoute.hotUpdate;
+  }
+  if (!hotCheckFinished) return WholePackageUpdateRoute.checkHotFirst;
+  return WholePackageUpdateRoute.manualInstall;
 }
 
 /// 整包下载候选路（2026-12-19 用户令「软件更新也要从 app
@@ -514,18 +562,12 @@ class AppUpdateChecker {
   /// 一次启动最多弹一次：进程内静态标志，第一次尝试即置真。
   static bool _promptAttempted = false;
 
-  /// 有效当前版本：跨基线热更到新版后认热更新目标版，
-  /// 不拿已装基线版号反复提示整包升级同一版（2026-12-19
-  /// 用户令没有升级上来的版本可通过热更新更新版本号）。
+  /// 当前版本恒认已装整包版号（2026-12-21 用户令补丁不改
+  /// 整包版本号）：补丁 target 只是适用范围上界，吃到目标
+  /// 153 的补丁不等于装了 153 整包，没装整包前版本仍是
+  /// 已装基线，更新页照实提示有新整包可装。
   Future<AppVersion> currentVersion() async {
-    final package = await _bridge.currentVersion();
-    final hot = HotUpdateService.instance;
-    final targetCode = hot.effectiveTargetVersionCode;
-    final target = AppVersion.tryParse(hot.effectiveTargetVersion);
-    if (target != null && targetCode > package.build) {
-      return AppVersion(target.major, target.minor, target.patch, targetCode);
-    }
-    return package;
+    return _bridge.currentVersion();
   }
 
   /// 查整包最新版：先查本版发布仓 Releases API；鉴权版查不到

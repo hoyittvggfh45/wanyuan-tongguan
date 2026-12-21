@@ -15,6 +15,7 @@ import '../cloud_drive/cloud_providers.dart'
     show CloudDriveException, pan115IsVip;
 import '../cloud_drive/drive_code_play.dart';
 import '../cloud_drive/magnet_offline.dart';
+import '../cloud_drive/magnet_p2p_engine.dart';
 import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter, MediaItem;
 import '../pages/hongguo_login_page.dart';
@@ -647,6 +648,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 离页即停磁力播放轮询，别在后台空转。
     _magnetPlayGen++;
     (widget.magnetPlay ?? _prodMagnetPlayer).cancel();
+    _magnetP2pStatsTimer?.cancel();
+    final session = _magnetP2pSession;
+    if (session != null) MagnetP2pEngine.instance.stop(session.handle);
     super.dispose();
   }
 
@@ -715,9 +719,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             ..clear()
             ..addAll(localStills);
         }
-        _tags = [
+        _tags = cleanActressDetailTags([
           for (final row in (item['tags'] as List? ?? const [])) row.toString(),
-        ];
+        ]);
         _recordTags();
         _cast = [
           for (final row in (item['actressInfo'] as List? ?? const []))
@@ -1206,7 +1210,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (_date.isEmpty) _date = info.date;
       if (_duration.isEmpty) _duration = info.duration;
       if (_maker.isEmpty) _maker = info.maker;
-      for (final tag in info.tags) {
+      for (final tag in cleanActressDetailTags(info.tags)) {
         if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
       }
       _recordTags();
@@ -1235,12 +1239,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       // 空位上屏，核心齐全不再联网补全；残份后台补缺、
       // 补完更新落盘，下次打开就是补全后的样子。
       _loadOverlayFill().then((_) async {
-        if (!_overlayCoreComplete) {
+        // 8k 内部编号（国产无番号）不走 JAV 补全：查不到回
+        // 首页导航曾把类别污染成整排菜单带字幕。
+        if (!_overlayCoreComplete && !isInternal8kCode(_code)) {
           await _loadJavdbSupplement();
           await _loadJavbusSupplement();
         }
         await _captureStillsFallback();
-        await _loadWebMagnetSupplement();
+        if (!isInternal8kCode(_code)) await _loadWebMagnetSupplement();
         await _translateForeignTexts();
         await _persistOverlayFill();
       }),
@@ -1383,7 +1389,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           fill.originTitle != _title) {
         _altTitle = fill.originTitle;
       }
-      for (final tag in fill.tags) {
+      for (final tag in cleanActressDetailTags(fill.tags)) {
         if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
       }
       if (_cast.isEmpty && fill.cast.isNotEmpty) {
@@ -1510,7 +1516,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         if (label == '发行商' && _publisher.isEmpty) _publisher = value;
         if (label == '导演' && _director.isEmpty) _director = value;
       }
-      for (final tag in extra.tags) {
+      for (final tag in cleanActressDetailTags(extra.tags)) {
         if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
       }
       _recordTags();
@@ -1584,7 +1590,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         if (_maker.isEmpty) _maker = info.maker;
         if (_publisher.isEmpty) _publisher = info.publisher;
         if (_series.isEmpty) _series = info.series;
-        for (final tag in info.genres) {
+        for (final tag in cleanActressDetailTags(info.genres)) {
           if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
         }
         if (_cast.isEmpty) {
@@ -1802,6 +1808,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// （未起播时）与下载区状态行（已起播时）两处实显。
   MagnetPlayProgress? _magnetPlayProgress;
 
+  /// 磁力边下边播会话（2026-12-21 用户令数据库磁力也要能
+  /// 播放）：引擎在本机起 HTTP 流边下边播，不必登 115；离
+  /// 页/取消/换一条时停会话删媒体留 .torrent。
+  MagnetP2pSession? _magnetP2pSession;
+  Timer? _magnetP2pStatsTimer;
+
   /// 磁力播放代次：取消/新一轮都会推进，迟到的旧轮结果
   /// 不许覆写新状态。
   var _magnetPlayGen = 0;
@@ -1927,6 +1939,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 磁力播放等待器一轮：等待帧实显、就绪验活起播、未登入
   /// 引导、失败给中文原因。JavDB 磁力与库内磁力共用。
   Future<void> _runMagnetPlayWaiter(List<String> urls) async {
+    // 磁力边下边播第一路（2026-12-21 用户令）：引擎在就先
+    // 本机 P2P 边下边播（数据库磁力/JavDB 磁力同路，不必
+    // 登 115）；逐条试、状态行回报进度速率节点；全失败才
+    // 回落 115 离线链。测试注入假等待器时不走引擎。
+    if (widget.magnetPlay == null && MagnetP2pEngine.instance.available) {
+      if (await _runMagnetP2p(urls)) return;
+      if (!mounted) return;
+    }
     final waiter = widget.magnetPlay ?? _prodMagnetPlayer;
     final gen = ++_magnetPlayGen;
     setState(() {
@@ -1964,11 +1984,73 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
   }
 
+  /// 磁力边下边播一轮：逐条磁力起引擎会话，起成以「磁力
+  /// 边下边播」线页内起播本机流并轮询状态行；全失败回
+  /// false 让上层回落 115。取消（代次推进）即停会话。
+  Future<bool> _runMagnetP2p(List<String> urls) async {
+    final gen = ++_magnetPlayGen;
+    setState(() {
+      _magnetPlayProgress = const MagnetPlayProgress(
+        MagnetPlayPhase.looking,
+        message: '正在连接磁力边下边播…',
+      );
+    });
+    for (final url in urls) {
+      if (!url.trim().toLowerCase().startsWith('magnet:')) continue;
+      final result = await MagnetP2pEngine.instance.start(url);
+      if (!mounted || gen != _magnetPlayGen) {
+        final session = result.session;
+        if (session != null) {
+          MagnetP2pEngine.instance.stop(session.handle);
+        }
+        return true;
+      }
+      final session = result.session;
+      if (session == null) continue;
+      _magnetP2pSession = session;
+      setState(() => _magnetPlayProgress = null);
+      var line = _lines.where((row) => row.id == 'magnet-p2p').firstOrNull;
+      final target = ActressPlayTarget(session.url, const {});
+      if (line == null) {
+        line = _Line(id: 'magnet-p2p', label: '磁力边下边播', target: target);
+        _lines.add(line);
+      } else {
+        line.target = target;
+      }
+      line.verified = true;
+      await _startPlayback(line, target);
+      if (!mounted) return true;
+      _snack('磁力边下边播已开始，边下边看');
+      _magnetP2pStatsTimer?.cancel();
+      _magnetP2pStatsTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (!mounted || _magnetP2pSession?.handle != session.handle) return;
+        final stats = MagnetP2pEngine.instance.stats(session.handle);
+        if (stats == null) return;
+        setState(() {
+          _magnetPlayProgress = MagnetPlayProgress(
+            MagnetPlayPhase.waiting,
+            message: magnetP2pStatusText(stats),
+            percent: stats.progress,
+          );
+        });
+      });
+      return true;
+    }
+    if (mounted && gen == _magnetPlayGen) {
+      setState(() => _magnetPlayProgress = null);
+    }
+    return false;
+  }
+
   /// 取消磁力播放等待：等待器置标收尾，页面立刻回原样，
   /// 播放键照常走三池竞速，不锁死。
   void _cancelMagnetPlay() {
     _magnetPlayGen++;
     (widget.magnetPlay ?? _prodMagnetPlayer).cancel();
+    _magnetP2pStatsTimer?.cancel();
+    final session = _magnetP2pSession;
+    _magnetP2pSession = null;
+    if (session != null) MagnetP2pEngine.instance.stop(session.handle);
     if (!mounted) return;
     setState(() => _magnetPlayProgress = null);
   }

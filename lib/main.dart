@@ -10,6 +10,7 @@ import 'widgets/desktop_app_frame.dart';
 import 'widgets/arc_bottom_nav_bar.dart';
 import 'widgets/grouped_bottom_nav_bar.dart';
 import 'widgets/reader/reader_material_localizations.dart';
+import 'widgets/system_insets_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
 import 'services/drama_detail_cache.dart';
@@ -593,6 +594,10 @@ class _FqAppState extends State<FqApp> {
   final _audioRoutes = AudioFloatingRoutes(
     defaultBottomInset: isWindowsDesktop ? 0 : 72,
   );
+  // 底部导航栏 inset 稳定地板（上游 635fa93）：沉浸页藏系统栏时
+  // 非沉浸路由底栏不跳高。原生件须随整包，热补丁带不了时回落
+  // MediaQuery 几何缓存。
+  final _systemInsets = SystemBottomInsetController();
   // Desktop fullscreen reparents the content; keep the playback owner alive.
   final _audioScopeKey = GlobalKey();
   final _navigatorKey = isWindowsDesktop
@@ -632,6 +637,7 @@ class _FqAppState extends State<FqApp> {
   void dispose() {
     BackendService.instance.cancelStartupTimeout();
     _audioRoutes.dispose();
+    _systemInsets.dispose();
     super.dispose();
   }
 
@@ -675,12 +681,15 @@ class _FqAppState extends State<FqApp> {
                     // 自己的那份（见 reader_material_localizations.dart）。
                     // Localizations.override 是叠加式合并，SDK 的 delegates
                     // 仍在，不动 localizationsDelegates 那行（#79 钉住它）。
-                    final framed = ReaderMaterialLocalizations(
-                      child: AudioFloatingRouteScope(
-                        routes: _audioRoutes,
-                        child: isWindowsDesktop
-                            ? DesktopAppFrame(child: playback)
-                            : playback,
+                    final framed = StableSystemInsetsScope(
+                      controller: _systemInsets,
+                      child: ReaderMaterialLocalizations(
+                        child: AudioFloatingRouteScope(
+                          routes: _audioRoutes,
+                          child: isWindowsDesktop
+                              ? DesktopAppFrame(child: playback)
+                              : playback,
+                        ),
                       ),
                     );
                     // 图片背景：图片铺满 + 半透明罩（浅色罩白、深色罩黑），

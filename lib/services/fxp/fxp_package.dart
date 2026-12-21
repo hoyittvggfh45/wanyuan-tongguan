@@ -514,25 +514,44 @@ Map<String, dynamic> _decodeFxpHeader(List<int> bytes) {
 /// 头部 module 声明与载荷成对校验）；idj 载荷拒装整包。
 /// 纯远程地址的直播包可以零载荷。返回的 manifest/files 与
 /// 凡人 zip 清单同形（filesSha256 由 payloads 登记回填）。
+///
+/// [wholeFileShaVerified] 只许市场安装路在索引 sha256 已对整文件
+/// 验过时传 true：2026-12-21 潮流AV/91三级 1.0.1 打包漏写文件尾
+/// 32B 校验（载荷直达文件尾），整文件哈希与索引一致、逐载荷哈希
+/// 仍全验，这种漏尾包放行；本地导入没索引哈希背书照旧拒。尾在
+/// 但对不上（真损坏/篡改）任何路都拒。
 ({FxpManifest manifest, Map<String, List<int>> files}) parseFxpPackage(
-  List<int> bytes,
-) {
+  List<int> bytes, {
+  bool wholeFileShaVerified = false,
+}) {
   final header = _decodeFxpHeader(bytes);
   final headerLength =
       bytes[6] | (bytes[7] << 8) | (bytes[8] << 16) | (bytes[9] << 24);
   final headerEnd = 10 + headerLength;
-  final trailer = bytes.sublist(bytes.length - 32);
-  final actualTrailer = sha256.convert(bytes.sublist(0, bytes.length - 32));
-  if (actualTrailer.toString() !=
-      trailer.map((b) => b.toRadixString(16).padLeft(2, '0')).join()) {
-    throw const FormatException('插件包校验失败：文件已损坏或被篡改');
-  }
-  final files = <String, List<int>>{};
-  final filesSha256 = <String, String>{};
   final rawPayloads = header['payloads'];
   if (rawPayloads is! List) {
     throw const FormatException('插件包没有任何载荷');
   }
+  var payloadEnd = headerEnd;
+  for (final raw in rawPayloads) {
+    if (raw is Map) {
+      final end = ((raw['offset'] as num?)?.toInt() ?? 0) +
+          ((raw['length'] as num?)?.toInt() ?? 0);
+      if (end > payloadEnd) payloadEnd = end;
+    }
+  }
+  final trailer = bytes.sublist(bytes.length - 32);
+  final actualTrailer = sha256.convert(bytes.sublist(0, bytes.length - 32));
+  final trailerOk = actualTrailer.toString() ==
+      trailer.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  // 漏尾包：载荷恰好铺到文件尾、没有 32B 尾的位置。
+  final missingTrailer = !trailerOk && payloadEnd == bytes.length;
+  if (!trailerOk && !(wholeFileShaVerified && missingTrailer)) {
+    throw const FormatException('插件包校验失败：文件已损坏或被篡改');
+  }
+  final contentEnd = missingTrailer ? bytes.length : bytes.length - 32;
+  final files = <String, List<int>>{};
+  final filesSha256 = <String, String>{};
   var iconPayloads = 0;
   var hikerPayloads = 0;
   for (final raw in rawPayloads) {
@@ -572,9 +591,7 @@ Map<String, dynamic> _decodeFxpHeader(List<int> bytes) {
         throw const FormatException('插件包海阔规则载荷至多一段');
       }
     }
-    if (offset < headerEnd ||
-        length < 0 ||
-        offset + length > bytes.length - 32) {
+    if (offset < headerEnd || length < 0 || offset + length > contentEnd) {
       throw FormatException('插件包载荷范围不对：$name');
     }
     final payload = bytes.sublist(offset, offset + length);

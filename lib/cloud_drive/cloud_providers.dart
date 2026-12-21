@@ -37,6 +37,7 @@ import 'cloud_drive_types.dart';
 import 'cloud_m115_crypto.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_selfhosted.dart';
 import 'cloud_provider_telegram.dart';
 
 /// 网盘侧的错误（面向用户的中文消息，由引擎转成 AppFailure）。
@@ -5176,7 +5177,6 @@ class GuangyaProvider implements CloudDriveProvider {
   }
 }
 
-
 /// 六家网盘客户端（每次调用新建实例；阿里实例带分页 marker 缓存，
 /// 移动云盘实例带短信通道记忆与分页游标缓存，PikPak 实例带
 /// captcha/分页/直链缓存，引擎内只建一次、复用到底）。
@@ -5189,6 +5189,9 @@ List<CloudDriveProvider> createCloudDriveProviders() => [
   PikPakProvider(),
   GuangyaProvider(),
   TelegramProvider(),
+  WebDavProvider(),
+  AlistProvider(),
+  EmbyProvider(),
 ];
 
 /// 网盘 id → 显示名（界面与站点注册共用）。
@@ -5201,4 +5204,7 @@ const cloudDriveDisplayNames = <String, String>{
   'guangya': '光鸭云盘',
   'pikpak': 'PikPak网盘',
   'telegram': 'TG网盘',
+  'webdav': 'WebDAV网盘',
+  'alist': 'Alist网盘',
+  'emby': 'Emby网盘',
 };

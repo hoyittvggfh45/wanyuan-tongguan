@@ -1130,6 +1130,8 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
             avatarUrl: person.avatarUrl,
             name: person.displayName,
             radius: 36,
+            database: widget.database,
+            personId: person.localId,
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -1179,6 +1181,8 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                 avatarUrl: person.avatarUrl,
                 name: person.displayName,
                 radius: 52,
+                database: widget.database,
+                personId: person.localId,
               ),
               const SizedBox(width: 18),
               Expanded(

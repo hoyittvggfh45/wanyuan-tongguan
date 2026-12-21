@@ -512,6 +512,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('detail_download_all')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
+    await tester.pumpAndSettle();
     expect(fetched, ['first', 'second']);
     expect(await cache.cachedChapterIds('book'), {'first', 'second'});
     // A download is pinned: the cache's one-chapter automatic budget neither
@@ -547,8 +549,17 @@ void main() {
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('detail_download_all')));
-    await tester.pump();
-    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
+    // 确认后先落偏好再启动批次，异步链长度随前面测试的单例状态变化，
+    // 等到进度出现为止（上限防挂死）。
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+      if (tester.widget<DetailReadBar>(find.byType(DetailReadBar)).download !=
+          null) {
+        break;
+      }
+    }
     // Progress replaces the static icon while the batch runs.
     expect(
       tester.widget<DetailReadBar>(find.byType(DetailReadBar)).download,

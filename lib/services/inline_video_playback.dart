@@ -1435,7 +1435,7 @@ class InlineVideoPlayback {
     playing.value = false;
     // 完播也要落进度（官方 video_progress 的完成写入点）：这一集从此
     // 算看完，续看/已看标记都靠它。
-    await _persistProgress();
+    await _persistProgress(completed: true);
     if (!_current(generation, player)) return;
     final order = PlayerMenuPreferences.playOrder.value;
     if (order == PlayOrderMode.singleLoop) {
@@ -1620,8 +1620,9 @@ class InlineVideoPlayback {
     MediaItem series,
     String contentId,
     int index,
-    NativePlayer player,
-  ) {
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -1631,6 +1632,11 @@ class InlineVideoPlayback {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
       'id': contentId,
       'kind': series.kind,
@@ -1643,7 +1649,9 @@ class InlineVideoPlayback {
       'episodeId': _episodes[index].itemId,
       'chapterId': _episodes[index].itemId,
       'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      if (_episodes.isNotEmpty) 'chapterCount': _episodes.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
@@ -1661,7 +1669,7 @@ class InlineVideoPlayback {
   /// Saves the current episode once. Only an episode that actually produced a
   /// frame may write: `create` completing is not a usable video, and the
   /// previous resume entry must survive a failed start.
-  Future<void> _persistProgress() {
+  Future<void> _persistProgress({bool completed = false}) {
     final player = _player;
     final index = _activeIndex;
     final series = _active;
@@ -1673,6 +1681,8 @@ class InlineVideoPlayback {
       return Future<void>.value();
     }
     final contentId = series.seriesId ?? series.id;
-    return _history.save(_historyEntry(series, contentId, index, player));
+    return _history.save(
+      _historyEntry(series, contentId, index, player, completed: completed),
+    );
   }
 }

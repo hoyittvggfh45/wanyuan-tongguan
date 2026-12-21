@@ -68,6 +68,10 @@ class StoryCover extends StatefulWidget {
   /// 每次失败后等多久再试，默认 2 秒、6 秒。只供测试缩短等待，产品代码不传。
   final List<Duration> retryDelays;
 
+  /// 封面加载失败通知（素人头像轮换用：这张打不开就立刻换
+  /// 下一张，不等重试退避定格占位）。不传不通知、行为不变。
+  final VoidCallback? onLoadError;
+
   /// 总尝试次数：首次 + 重试次数。
   static const int maxAttempts = 3;
 
@@ -78,6 +82,7 @@ class StoryCover extends StatefulWidget {
     this.alignment = Alignment.center,
     this.fit = BoxFit.cover,
     this.retryDelays = const [Duration(seconds: 2), Duration(seconds: 6)],
+    this.onLoadError,
   });
 
   @override
@@ -111,6 +116,7 @@ class _StoryCoverState extends State<StoryCover> {
   void _onLoadError(Object _) {
     if (!mounted) return;
     if (widget.item.cover.isEmpty) return;
+    widget.onLoadError?.call();
     if (_attempt >= StoryCover.maxAttempts - 1) return;
     if (_retryTimer != null) return; // 同一次失败只排一个重试
     final delays = widget.retryDelays;

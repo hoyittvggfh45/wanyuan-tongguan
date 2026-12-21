@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../../services/reader_device.dart';
 import '../../../services/reader_preferences.dart';
+import '../../system_insets_scope.dart';
 import '../reader_material_localizations.dart';
 import '../reader_theme.dart';
 import 'reader_settings_widgets.dart';
@@ -29,13 +30,15 @@ Future<ReaderFontSelection?> showReaderFontPicker({
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (context) => ReaderMaterialLocalizations(
-      child: _ReaderFontPickerSheet(
-        preset: preset,
-        currentPath: currentPath,
-        currentName: currentName,
-        onPickFont: onPickFont,
-        currentBuiltinSerif: currentBuiltinSerif,
+    builder: (context) => RawSystemInsets(
+      child: ReaderMaterialLocalizations(
+        child: _ReaderFontPickerSheet(
+          preset: preset,
+          currentPath: currentPath,
+          currentName: currentName,
+          onPickFont: onPickFont,
+          currentBuiltinSerif: currentBuiltinSerif,
+        ),
       ),
     ),
   );

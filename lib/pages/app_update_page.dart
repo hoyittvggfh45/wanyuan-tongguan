@@ -101,7 +101,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             ? '正在检查并下载补丁…'
             : '正在下载补丁 ${hot.progressPercent}%（${(hot.progressReceived / 1048576).toStringAsFixed(1)}/${(hot.progressTotal / 1048576).toStringAsFixed(1)} MB）',
       HotUpdatePhase.restartRequired =>
-        '${hot.nextTargetVersion.isNotEmpty ? '已热更新到 ${hot.nextTargetVersion}·' : ''}补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装'
+        '补丁${hot.nextPatch ?? ''} 已下载，重启软件即生效，不用重装（整包版本号不变）'
             '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
       HotUpdatePhase.failed =>
         hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
@@ -218,6 +218,18 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     final force = hasUpdate
         ? isForceUpdate(current: current, latest: latest, now: DateTime.now())
         : false;
+    // 整包不用安装走热更新（2026-12-21 用户令）：补丁目标版
+    // 覆盖最新整包即内容已热更下发，主路是下载补丁/重启，
+    // 手动下载安装只作可选；热更新没查完先查，不抢先装整包。
+    final hotState = _hot.state.value;
+    final route = wholePackageUpdateRoute(
+      current: current,
+      latest: latest,
+      hotCoveredTargetVersionCode: hotState.coveredTargetVersionCode,
+      hotCheckFinished:
+          hotState.phase != HotUpdatePhase.checking &&
+          hotState.lastCheckedAt != null,
+    );
     final window = latest == null ? null : parseForceWindow(latest.notes);
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -270,7 +282,12 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                             : latest == null
                             ? '未获取到'
                             : hasUpdate
-                            ? '${latest.version}（${latest.tag}）'
+                            ? route == WholePackageUpdateRoute.hotUpdate
+                                  ? '${latest.version}（${latest.tag}）· 已通过热更新下发，不用安装整包，重启生效'
+                                  : route ==
+                                        WholePackageUpdateRoute.checkHotFirst
+                                  ? '${latest.version}（${latest.tag}）· 正在先查热更新，能热更就不用安装'
+                                  : '${latest.version}（${latest.tag}）· 热更新暂未覆盖本版，可手动下载安装'
                             : '${latest.version}（${latest.tag}）· 已是最新',
                       ),
                     ],
@@ -285,18 +302,63 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                         icon: const Icon(LucideIcons.refresh_cw, size: 18),
                         label: Text(_busy ? '检查中…' : '检查更新'),
                       ),
-                      if (hasUpdate && _isAndroid && latest.hasApk)
+                      if (hasUpdate &&
+                          route != WholePackageUpdateRoute.manualInstall)
                         FilledButton.icon(
-                          onPressed: _downloading ? null : _downloadAndInstall,
-                          icon: const Icon(LucideIcons.download, size: 18),
+                          onPressed:
+                              hotState.phase == HotUpdatePhase.restartRequired
+                              ? () => _hot.restartNow()
+                              : hotState.phase == HotUpdatePhase.checking
+                              ? null
+                              : () => _hot.checkManually(),
+                          icon: const Icon(LucideIcons.zap, size: 18),
                           label: Text(
-                            _downloading
-                                ? '下载中…'
-                                : _downloaded
-                                ? '立即安装 ${latest.version}'
-                                : '下载并安装 ${latest.version}',
+                            hotState.phase == HotUpdatePhase.restartRequired
+                                ? '立即重启生效（不用安装）'
+                                : hotState.phase == HotUpdatePhase.checking
+                                ? '正在热更新…'
+                                : '热更新到 ${latest.version}（不用安装）',
                           ),
                         ),
+                      // 手动下载安装恒显（2026-12-21 用户令要支持
+                      // 手动下载可以安装）：最新版有安装包就给钮，
+                      // 不以 hasUpdate 为门——补丁不改整包版本号，
+                      // 没装整包时照实能手动下整包覆盖安装，同版
+                      // 也能手动重装。
+                      if (showManualDownloadInstall(
+                        isAndroid: _isAndroid,
+                        latest: latest,
+                      ))
+                        // 热更新已覆盖时手动安装降为可选次钮，
+                        // 不再当主路；未覆盖/同版重装仍是主钮。
+                        if (route == WholePackageUpdateRoute.hotUpdate)
+                          OutlinedButton.icon(
+                            onPressed: _downloading
+                                ? null
+                                : _downloadAndInstall,
+                            icon: const Icon(LucideIcons.download, size: 18),
+                            label: Text(
+                              _downloading
+                                  ? '下载中…'
+                                  : '手动下载安装 ${latest!.version}（可选）',
+                            ),
+                          )
+                        else
+                          FilledButton.icon(
+                            onPressed: _downloading
+                                ? null
+                                : _downloadAndInstall,
+                            icon: const Icon(LucideIcons.download, size: 18),
+                            label: Text(
+                              _downloading
+                                  ? '下载中…'
+                                  : _downloaded
+                                  ? '立即安装 ${latest!.version}'
+                                  : hasUpdate
+                                  ? '下载并安装 ${latest.version}'
+                                  : '手动下载安装 ${latest!.version}',
+                            ),
+                          ),
                       // 不跳外部（2026-12-19 用户令 app 内更新）：
                       // 本版没带安装包就明示并给重新检查，不开浏览器。
                       if (hasUpdate && (!_isAndroid || !latest.hasApk))

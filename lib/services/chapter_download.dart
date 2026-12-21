@@ -3,8 +3,28 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/media_item.dart';
+import 'api_client.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_text_formatter.dart';
+
+/// Reads one chapter for an offline copy (sync29 上游 4e4fad2 适配：克隆树
+/// 在 chapter_download_source.dart，活树无此文件，等价实现落这里）。
+///
+/// Whole-book download stores the reader's illustrated chapter as cache
+/// text. [includeIllustrations] false strips the image blocks and marks
+/// the cache illustrations-unchecked, so a later online open can fill the
+/// illustrations back in instead of pinning the text-only copy as complete.
+/// 活树 [ApiClient.chapterContent] 无 allowPlainTextFallback 参数，图文源
+/// 失败时其内部纯文本回落照旧，回落缓存 illustrationsChecked=false，
+/// 后续在线打开仍会补图。
+Future<String> loadChapterForDownload(
+  Chapter chapter, {
+  bool includeIllustrations = true,
+}) async {
+  final content = await ApiClient.instance.chapterContent(chapter.itemId);
+  return (includeIllustrations ? content : content.withoutIllustrations())
+      .toCacheText();
+}
 
 /// Progress of one chapter batch, in the shape both surfaces render: the
 /// reader's cache panel and the detail page's download action.

@@ -937,7 +937,17 @@ class SubtitleSiteMemory {
     currentSiteKey = siteKey;
     final snap = await snapshotFor(siteKey);
     if (snap == null) return false;
-    final mounted = mountedSubtitle.value;
+    var mounted = mountedSubtitle.value;
+    if (mounted != null &&
+        keyword.isNotEmpty &&
+        AutoSubtitle._mountedKeyword.isNotEmpty &&
+        AutoSubtitle._mountedKeyword != keyword) {
+      // 换片进播放页：上一部的字幕不许串到这一部（启动播放就
+      // 显示上一部字幕定根），先清掉再走同片快照重挂判定。
+      mountedSubtitle.value = null;
+      AutoSubtitle._mountedKeyword = '';
+      mounted = null;
+    }
     if (mounted != null) {
       mountedSubtitle.value = snap.applyTo(mounted);
       if (keyword.isNotEmpty && keyword == snap.keyword) {
@@ -1349,6 +1359,10 @@ class AutoSubtitle {
   static final Set<String> _tried = <String>{};
   static String _mountedKeyword = '';
 
+  /// 当前想看的那部片的关键词（进详情/起播同步写入）：慢搜慢
+  /// 下载回来时拿它核对，期间已换片的旧结果不许挂到新片上。
+  static String _wantedKeyword = '';
+
   static Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
@@ -1371,6 +1385,20 @@ class AutoSubtitle {
     _loaded = false;
     enabled.value = true;
     _tried.clear();
+    _mountedKeyword = '';
+    _wantedKeyword = '';
+  }
+
+  /// 手动选/导入字幕后记下它属于哪部片：同片再进详情/起播
+  /// 不被当成上一部的残留清掉。
+  static void noteMountedForTitle(String title) {
+    _mountedKeyword = keywordForTitle(title);
+    _wantedKeyword = _mountedKeyword;
+  }
+
+  /// 手动卸载字幕：挂载与归属一起清。
+  static void clearMounted() {
+    mountedSubtitle.value = null;
     _mountedKeyword = '';
   }
 
@@ -1480,9 +1508,18 @@ class AutoSubtitle {
     OnlineSubtitleService? service,
     String siteKey = '',
   }) async {
+    final keyword = keywordForTitle(title);
+    _wantedKeyword = keyword;
+    if (mountedSubtitle.value != null && _mountedKeyword != keyword) {
+      // 换片同步清上一部的字幕（不等 load/搜索回来）：新片启动
+      // 播放时字幕层渲染的是全局挂载，不清就会先显示上一部
+      // 的字幕（2026-12-21 用户截图：8K 新片转圈时显示上一部
+      // MIMK 的字幕行）。自动字幕关着也清，残留与开关无关。
+      mountedSubtitle.value = null;
+      _mountedKeyword = '';
+    }
     await load();
     if (!enabled.value) return;
-    final keyword = keywordForTitle(title);
     if (keyword.isEmpty) return;
     final key = siteKey;
     if (siteKey.isNotEmpty) SubtitleSiteMemory.currentSiteKey = siteKey;
@@ -1508,6 +1545,8 @@ class AutoSubtitle {
       for (final candidate in rankedCandidates(results, keyword)) {
         try {
           final mounted = await svc.download(candidate, keyword: keyword);
+          // 搜/下期间已换片：旧片字幕只进缓存，不挂到新片上。
+          if (_wantedKeyword != keyword) return;
           mountedSubtitle.value = mounted;
           _mountedKeyword = keyword;
           await _applySiteSnapshot(key, keyword);
@@ -1526,6 +1565,7 @@ class AutoSubtitle {
   /// 进播放页时 restoreForSite 补套。
   static Future<void> _applySiteSnapshot(String siteKey, String keyword) async {
     if (siteKey.isEmpty) return;
+    if (_mountedKeyword != keyword) return;
     final mounted = mountedSubtitle.value;
     if (mounted == null) return;
     final snap = await SubtitleSiteMemory.snapshotFor(siteKey);
@@ -1550,6 +1590,7 @@ class AutoSubtitle {
       final bytes = await file.readAsBytes();
       final cues = parseSubtitleCues(fileName, decodeSubtitleBytes(bytes));
       if (cues.isEmpty) return false;
+      if (_wantedKeyword != keyword) return false;
       mountedSubtitle.value = MountedSubtitle(
         name: keyword,
         cues: cues,

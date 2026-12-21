@@ -55,6 +55,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     _setState(() {
       _loading = true;
       _progressReady = false;
+      _pagePreviewIndex = null;
+      _pagePreviewStartPage = null;
       _error = null;
       _content = '';
       _replacement = null;
@@ -323,6 +325,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _layoutMode = null;
       _needsRestore = true;
       _progressReady = false;
+      _pagePreviewIndex = null;
+      _pagePreviewStartPage = null;
     });
   }
 

@@ -12,19 +12,42 @@ void main() {
   group('分类集（与蜘蛛 CATS 全等）', () {
     test('34 项、tid 原序与名称', () {
       expect(kMissavCategories.length, 34);
-      expect(
-        kMissavCategories.map((c) => c.tid).toList(),
-        [
-          'chinese-subtitle', 'new', 'release', 'uncensored-leak',
-          'actresses', 'actresses/ranking', 'genres', 'makers',
-          'genres/VR', 'today-hot', 'weekly-hot', 'monthly-hot',
-          'siro', 'luxu', 'gana', 'maan', 'scute', 'ara', 'fc2',
-          'heyzo', 'tokyohot', '1pondo', 'caribbeancom',
-          'caribbeancompr', '10musume', 'pacopacomama', 'gachinco',
-          'xxxav', 'marriedslash', 'naughty4610', 'naughty0930',
-          'madou', 'twav', 'furuke',
-        ],
-      );
+      expect(kMissavCategories.map((c) => c.tid).toList(), [
+        'chinese-subtitle',
+        'new',
+        'release',
+        'uncensored-leak',
+        'actresses',
+        'actresses/ranking',
+        'genres',
+        'makers',
+        'genres/VR',
+        'today-hot',
+        'weekly-hot',
+        'monthly-hot',
+        'siro',
+        'luxu',
+        'gana',
+        'maan',
+        'scute',
+        'ara',
+        'fc2',
+        'heyzo',
+        'tokyohot',
+        '1pondo',
+        'caribbeancom',
+        'caribbeancompr',
+        '10musume',
+        'pacopacomama',
+        'gachinco',
+        'xxxav',
+        'marriedslash',
+        'naughty4610',
+        'naughty0930',
+        'madou',
+        'twav',
+        'furuke',
+      ]);
       expect(kMissavCategories.first.name, '中文字幕');
       expect(kMissavCategories[3].name, '无码流出');
     });
@@ -101,8 +124,16 @@ void main() {
 
     test('未命中不硬塞：国产/4K/动漫/欧美无码/中文无码', () {
       for (final name in [
-        '国产原创', '国产', '4K', '动漫', '三级', '欧美', '其他',
-        '欧美无码', '亚洲无码原创', '中文无码',
+        '国产原创',
+        '国产',
+        '4K',
+        '动漫',
+        '三级',
+        '欧美',
+        '其他',
+        '欧美无码',
+        '亚洲无码原创',
+        '中文无码',
       ]) {
         expect(missavTidForDbName(name), isNull, reason: name);
       }
@@ -180,28 +211,74 @@ void main() {
     });
   });
 
+  group('厂商证据（missavMakerEvidence）', () {
+    test('日期码厂商：一本道/Caribbeancom/东京热标题证据齐', () {
+      // 2026-12-21 用户截图：一本道/Caribbeancom 分类整页
+      // 空。yk90 实查库里有（标题/番号命中 1173/1711 部，
+      // 素人桶关联 539/1029 部），只是主分类与厂牌 facets
+      // 映射不上——证据必须带标题关键词本地才取得出来。
+      expect(
+        missavMakerEvidence('1pondo').titleKeywords,
+        containsAll(['一本道', '1pondo']),
+      );
+      expect(
+        missavMakerEvidence('1pondo').brands,
+        containsAll(['1pondo', 'pondo']),
+      );
+      expect(
+        missavMakerEvidence('caribbeancom').titleKeywords,
+        contains('caribbeancom'),
+      );
+      expect(
+        missavMakerEvidence('tokyohot').titleKeywords,
+        containsAll(['东京热', 'tokyohot']),
+      );
+      // Caribbeancompr 独立成类，只认自己的证据。
+      expect(missavMakerEvidence('caribbeancompr').titleKeywords, [
+        'caribbeancompr',
+      ]);
+      // 非厂商类无证据，不硬塞。
+      expect(missavMakerEvidence('chinese-subtitle').titleKeywords, isEmpty);
+      expect(missavMakerEvidence('today-hot').brands, isEmpty);
+    });
+  });
+
   group('名单页筛人语义（missavPersonsSemanticsOf）', () {
     test('四种语义划分', () {
-      expect(missavPersonsSemanticsOf('actresses'),
-          MissavPersonsSemantics.roster);
-      expect(missavPersonsSemanticsOf('actresses/ranking'),
-          MissavPersonsSemantics.ranking);
-      expect(missavPersonsSemanticsOf('today-hot'),
-          MissavPersonsSemantics.ranking);
-      expect(missavPersonsSemanticsOf('weekly-hot'),
-          MissavPersonsSemantics.ranking);
-      expect(missavPersonsSemanticsOf('monthly-hot'),
-          MissavPersonsSemantics.ranking);
-      expect(missavPersonsSemanticsOf('new'),
-          MissavPersonsSemantics.recent);
-      expect(missavPersonsSemanticsOf('release'),
-          MissavPersonsSemantics.recent);
-      expect(missavPersonsSemanticsOf('uncensored-leak'),
-          MissavPersonsSemantics.content);
-      expect(missavPersonsSemanticsOf('fc2'),
-          MissavPersonsSemantics.content);
-      expect(missavPersonsSemanticsOf('genres'),
-          MissavPersonsSemantics.content);
+      expect(
+        missavPersonsSemanticsOf('actresses'),
+        MissavPersonsSemantics.roster,
+      );
+      expect(
+        missavPersonsSemanticsOf('actresses/ranking'),
+        MissavPersonsSemantics.ranking,
+      );
+      expect(
+        missavPersonsSemanticsOf('today-hot'),
+        MissavPersonsSemantics.ranking,
+      );
+      expect(
+        missavPersonsSemanticsOf('weekly-hot'),
+        MissavPersonsSemantics.ranking,
+      );
+      expect(
+        missavPersonsSemanticsOf('monthly-hot'),
+        MissavPersonsSemantics.ranking,
+      );
+      expect(missavPersonsSemanticsOf('new'), MissavPersonsSemantics.recent);
+      expect(
+        missavPersonsSemanticsOf('release'),
+        MissavPersonsSemantics.recent,
+      );
+      expect(
+        missavPersonsSemanticsOf('uncensored-leak'),
+        MissavPersonsSemantics.content,
+      );
+      expect(missavPersonsSemanticsOf('fc2'), MissavPersonsSemantics.content);
+      expect(
+        missavPersonsSemanticsOf('genres'),
+        MissavPersonsSemantics.content,
+      );
     });
   });
 
@@ -223,6 +300,25 @@ void main() {
       ]);
       expect(row.first.name, '日本有码 · 97345');
       expect(row.last.name, '动漫剧情 · 260');
+    });
+
+    test('库分类挂载对账：国产不混日本有码、高清不冒充欧美', () {
+      // 2026-12-21 用户截图：国产视频里混进东岛影集日本
+      // 有码作品（挂载分类「高清」）。
+      expect(hsckDbCategoryMatches('国产视频', '国产视频'), isTrue);
+      expect(hsckDbCategoryMatches('国产视频', '国产'), isTrue);
+      expect(hsckDbCategoryMatches('国产视频', '国产原创'), isTrue);
+      expect(hsckDbCategoryMatches('国产视频', '高清'), isFalse);
+      expect(hsckDbCategoryMatches('国产视频', '有码'), isFalse);
+      expect(hsckDbCategoryMatches('国产视频', '日本有码'), isFalse);
+      expect(hsckDbCategoryMatches('国产视频', ''), isFalse);
+      // 通用词不做包含式归属：高清≠欧美高清。
+      expect(hsckDbCategoryMatches('欧美高清', '高清'), isFalse);
+      expect(hsckDbCategoryMatches('欧美高清', '欧美'), isTrue);
+      expect(hsckDbCategoryMatches('日本有码', '有码'), isTrue);
+      expect(hsckDbCategoryMatches('日本有码', '日本有码 · 高清'), isTrue);
+      expect(hsckDbCategoryMatches('日本无码', '有码'), isFalse);
+      expect(hsckDbCategoryMatches('有码中文字幕', '中文字幕'), isFalse);
     });
 
     test('老库没有不摆空类、条数 0 不出', () {

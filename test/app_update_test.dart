@@ -508,5 +508,80 @@ void main() {
       final file = await checker.downloadApk(release);
       expect(await file.length(), 10);
     });
+
+    test('最新版也可点下载重新安装，手动钮不以有无更新为门', () {
+      const latest = AppReleaseInfo(
+        version: AppVersion(2026, 12, 153, 202612153),
+        tag: 'v2026.12.153',
+        name: 'v2026.12.153',
+        notes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl: 'https://example.com/hmfq.apk',
+        apkName: 'hmfq.apk',
+      );
+      // 已装同版（无更新）照显手动下载重装；非安卓/无包不显。
+      expect(
+        showManualDownloadInstall(isAndroid: true, latest: latest),
+        isTrue,
+      );
+      expect(
+        showManualDownloadInstall(isAndroid: false, latest: latest),
+        isFalse,
+      );
+      expect(showManualDownloadInstall(isAndroid: true, latest: null), isFalse);
+    });
+
+    test('整包不用安装走热更新：补丁覆盖最新整包不走安装', () {
+      const current = AppVersion(2026, 12, 152, 202612152);
+      const latest = AppReleaseInfo(
+        version: AppVersion(2026, 12, 153, 202612153),
+        tag: 'v2026.12.153',
+        name: 'v2026.12.153',
+        notes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl: 'https://example.com/hmfq.apk',
+        apkName: 'hmfq.apk',
+      );
+      // 152 吃到目标 153 的补丁：整包内容已热更，不用安装。
+      expect(
+        wholePackageUpdateRoute(
+          current: current,
+          latest: latest,
+          hotCoveredTargetVersionCode: 202612153,
+          hotCheckFinished: true,
+        ),
+        WholePackageUpdateRoute.hotUpdate,
+      );
+      // 热更新还没查完：先查热更新，不抢先装整包。
+      expect(
+        wholePackageUpdateRoute(
+          current: current,
+          latest: latest,
+          hotCoveredTargetVersionCode: 0,
+          hotCheckFinished: false,
+        ),
+        WholePackageUpdateRoute.checkHotFirst,
+      );
+      // 查完未覆盖（补丁未发/含系统声明变更）：手动安装兜底。
+      expect(
+        wholePackageUpdateRoute(
+          current: current,
+          latest: latest,
+          hotCoveredTargetVersionCode: 202612152,
+          hotCheckFinished: true,
+        ),
+        WholePackageUpdateRoute.manualInstall,
+      );
+      // 已装最新整包：无更新，手动重装钮口径不变。
+      expect(
+        wholePackageUpdateRoute(
+          current: const AppVersion(2026, 12, 153, 202612153),
+          latest: latest,
+          hotCoveredTargetVersionCode: 0,
+          hotCheckFinished: true,
+        ),
+        WholePackageUpdateRoute.upToDate,
+      );
+    });
   });
 }

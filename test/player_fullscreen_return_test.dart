@@ -144,9 +144,14 @@ void main() {
         findsOneWidget,
       );
 
-      // 内嵌顶栏全屏钮 → 交接推整页：双标记必须都在。
-      await tester.tap(
+      // 全屏只留底栏一个（顶栏那个已删）；本例取流失败走错误层
+      // 「全屏播放」钮 → 交接推整页。
+      expect(
         find.byKey(const ValueKey('film-inline-fullscreen-top')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('film-inline-error-fullscreen')),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));

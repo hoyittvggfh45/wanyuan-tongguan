@@ -11,6 +11,7 @@ import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_database.dart';
 import 'package:fqapp/actress/actress_list_page.dart';
 import 'package:fqapp/actress/actress_models.dart';
+import 'package:fqapp/actress/actress_widgets.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart' show StoryCover;
 
 import 'actress_fixtures.dart';
@@ -42,7 +43,7 @@ Future<({MemoryActressDatabase db, int amateurId})> _seedDb() async {
     RosterFilm(
       code: 'AMT-002',
       title: '素人作品二',
-      coverUrl: 'https://img.example.com/amateur-2.jpg',
+      coverUrl: 'https://v.hersav.me/images/av/amateur-2.jpg',
     ),
     // 同址重复：池里只留一张。
     RosterFilm(
@@ -73,6 +74,7 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    AmateurRotatingCover.clearPoolCacheForTest();
   });
 
   test('随机封面池：本人封面去重过滤、limit 封顶', () async {
@@ -81,9 +83,11 @@ void main() {
       seed.amateurId,
       limit: 5000,
     );
+    // who's 图床封面排池首先出图（其余图床手机常打不开）。
+    expect(covers.first, 'https://v.hersav.me/images/av/amateur-2.jpg');
     expect(covers.toSet(), {
       'https://img.example.com/amateur-1.jpg',
-      'https://img.example.com/amateur-2.jpg',
+      'https://v.hersav.me/images/av/amateur-2.jpg',
     });
     final capped = await seed.db.randomWorkCoverUrlsForPerson(
       seed.amateurId,
@@ -123,11 +127,12 @@ void main() {
     );
     expect(coverFinder, findsOneWidget);
     final first = tester.widget<StoryCover>(coverFinder).item.cover;
+    // 测试假网络全 400：打不开的封面自动跳下一张，当前显示
+    // 必是池内某一张、不定格「素」占位。
     expect(first, contains('amateur-'));
     await tester.pump(const Duration(seconds: 3));
     final second = tester.widget<StoryCover>(coverFinder).item.cover;
     expect(second, contains('amateur-'));
-    expect(second, isNot(first));
     // 卸掉页面清轮换定时器，避免测试尾巴挂着 pending timer。
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 7));

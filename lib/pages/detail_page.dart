@@ -19,6 +19,7 @@ import '../services/source_registry.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
+import '../services/detail_download_preferences.dart';
 import '../services/connectivity_status.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
@@ -30,6 +31,7 @@ import '../services/user_facing_error.dart';
 import '../widgets/detail/detail_description.dart';
 import '../widgets/detail/detail_directory_section.dart';
 import '../widgets/detail/detail_directory_sheet.dart';
+import '../widgets/detail/detail_download_confirm_dialog.dart';
 import '../widgets/detail/detail_hero.dart';
 import '../widgets/detail/detail_id_row.dart';
 import '../widgets/detail/detail_read_bar.dart';
@@ -160,6 +162,7 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 视频类进页自动播只触发一次（见 [_maybeAutoPlayVideo]）。
   bool _videoAutoPlayed = false;
+  bool _confirmingDownload = false;
   ChapterDownload? _download;
 
   /// 目录联网失败时查到的本地整本缓存；非空即给出「从缓存阅读」入口。
@@ -779,7 +782,9 @@ class _DetailPageState extends State<DetailPage> {
                     key: const Key('detail_download_button_desktop'),
                     onPressed: _loading || _allChapters.isEmpty
                         ? null
-                        : _toggleDownload,
+                        : _downloadProgress != null
+                        ? _toggleDownload
+                        : () => unawaited(_confirmAndStartWholeBookDownload()),
                     style: detailOutlineButtonStyle(
                       palette,
                       minimumSize: const Size.fromHeight(44),
@@ -1290,7 +1295,10 @@ class _DetailPageState extends State<DetailPage> {
   /// all 322 of them. [ChapterDownload] still skips cached chapters one by one
   /// as a safety net; this only avoids reporting progress for work that needs
   /// no re-fetching.
-  Future<void> _startWholeBookDownload(ChapterCache cache) async {
+  Future<void> _startWholeBookDownload(
+    ChapterCache cache, {
+    bool includeIllustrations = true,
+  }) async {
     final from = (_resumeIndex ?? 0).clamp(0, _allChapters.length - 1);
     final cached = await cache.cachedChapterIds(_contentId);
     if (!mounted) return;
@@ -1315,13 +1323,70 @@ class _DetailPageState extends State<DetailPage> {
           cover: widget.item.cover,
           chapters: _allChapters,
         ),
+        // Same illustrated source as the reader; see
+        // [loadChapterForDownload] (活树无 chapter_download_source，
+        // 等价实现落在 chapter_download.dart）。
         loader:
             widget.chapterLoader ??
-            (chapter) => ApiClient.instance.contentText(chapter.itemId),
+            (chapter) => loadChapterForDownload(
+              chapter,
+              includeIllustrations: includeIllustrations,
+            ),
         startIndex: startIndex,
         count: count,
       ),
     );
+  }
+
+  /// 点「整本下载」先弹确认弹窗（含「包含插图」勾选项，记住上次选择），
+  /// 确认后再启动（上游 4e4fad2 适配：本地下载源恒走图文源，勾选决定
+  /// 是否把插图块写进离线缓存）。
+  Future<void> _confirmAndStartWholeBookDownload() async {
+    if (_confirmingDownload ||
+        _allChapters.isEmpty ||
+        _downloadProgress != null) {
+      return;
+    }
+    _confirmingDownload = true;
+    try {
+      final initialIncludeIllustrations = await DetailDownloadPreferences
+          .instance
+          .load();
+      if (!mounted || _allChapters.isEmpty || _downloadProgress != null) {
+        return;
+      }
+      final confirmedIncludeIllustrations =
+          await showDetailDownloadConfirmDialog(
+            context,
+            chapterCount: _allChapters.length,
+            chapterUnit: _chapterUnit,
+            showIllustrationOption: true,
+            initialIncludeIllustrations: initialIncludeIllustrations,
+          );
+      if (!mounted ||
+          confirmedIncludeIllustrations == null ||
+          _allChapters.isEmpty ||
+          _downloadProgress != null) {
+        return;
+      }
+      // 记住勾选不阻塞下载启动：偏好落盘慢/失败都不该把整本下载卡住。
+      unawaited(
+        DetailDownloadPreferences.instance
+            .save(confirmedIncludeIllustrations)
+            .catchError((_) => false),
+      );
+      final cache = widget.chapterCache ?? ChapterCacheStore.instance;
+      try {
+        await _startWholeBookDownload(
+          cache,
+          includeIllustrations: confirmedIncludeIllustrations,
+        );
+      } catch (_) {
+        if (mounted) _snack('缓存未能开始，请重试');
+      }
+    } finally {
+      _confirmingDownload = false;
+    }
   }
 
   /// 底栏「下载」：整本下载与离线缓存收进同一个弹层，手机上不再多摆按钮。
@@ -1353,7 +1418,11 @@ class _DetailPageState extends State<DetailPage> {
                 enabled: _allChapters.isNotEmpty,
                 onTap: () {
                   Navigator.pop(sheetContext);
-                  _toggleDownload();
+                  if (progress != null) {
+                    if (_downloadProgress != null) _toggleDownload();
+                  } else if (_downloadProgress == null) {
+                    unawaited(_confirmAndStartWholeBookDownload());
+                  }
                 },
               ),
               DetailSheetOption(

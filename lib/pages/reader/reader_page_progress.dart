@@ -195,6 +195,107 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
+  /// 本章进度条当前页（上游 a0fb4a5 适配：本地无原生 EPUB/竖排）。
+  /// 拖动预览优先；滚动模式按正文偏移算页，滚到底钉最后一页。
+  int _currentReaderPageIndex(int count) {
+    if (count <= 1) return 0;
+    if (_pagePreviewIndex != null) {
+      return _pagePreviewIndex!.clamp(0, count - 1);
+    }
+    if (_paged) return _pageIndex.clamp(0, count - 1);
+    final layout = _chapterLayout;
+    if (layout == null || layout.pages.isEmpty) {
+      return _pageIndex.clamp(0, count - 1);
+    }
+    if (_scrollController.hasClients) {
+      final max = _joined
+          ? layout.maxScroll
+          : _scrollController.position.hasContentDimensions
+          ? _scrollController.position.maxScrollExtent
+          : layout.maxScroll;
+      final offset = _joined
+          ? _joinedKey.currentState?.position?.scroll ?? _lastPosition
+          : _scrollController.offset;
+      if (max > 0 && offset >= max - 1) return count - 1;
+    }
+    return layout.pageForOffset(_textOffset).clamp(0, count - 1);
+  }
+
+  void _startChapterPagePreview(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    _pagePreviewStartPage = _currentReaderPageIndex(
+      _chapterLayout?.pages.length ?? 1,
+    );
+    _setState(() => _pagePreviewIndex = page);
+  }
+
+  void _onChapterPageSliderChanged(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    _applyChapterPage(page);
+  }
+
+  /// 拖动中把正文实时带到目标页（分页跳页/滚动定位），不落盘。
+  void _applyChapterPage(int page) {
+    final layout = _chapterLayout;
+    if (layout == null || layout.pages.isEmpty || _loading || !_progressReady) {
+      return;
+    }
+    final target = page.clamp(0, layout.pages.length - 1);
+    if (_paged) {
+      _pagedKey.currentState?.jumpToPage(target);
+      _setState(() {
+        _pageIndex = target;
+        _textOffset = layout.pages[target].start;
+        _pagePreviewIndex = target;
+      });
+      return;
+    }
+    if (!_scrollController.hasClients && !_joined) return;
+    final max = _joined
+        ? layout.maxScroll
+        : _scrollController.position.maxScrollExtent;
+    final offset = target == layout.pages.length - 1
+        ? max
+        : layout.scrollForTextOffset(layout.pages[target].start);
+    _jumpScroll(offset);
+    _captureScrollProgress(updateTextOffset: true);
+    _setState(() {
+      _pageIndex = target;
+      _pagePreviewIndex = target;
+    });
+  }
+
+  void _commitChapterPage(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    final startPage =
+        _pagePreviewStartPage ??
+        _currentReaderPageIndex(_chapterLayout?.pages.length ?? 1);
+    _applyChapterPage(page);
+    final moved = _paged && _pageIndex != startPage;
+    _setState(() {
+      _pagePreviewIndex = null;
+      _pagePreviewStartPage = null;
+    });
+    if (moved) _recordEinkPageTurn();
+    _captureScrollProgress(updateTextOffset: true);
+    _settleReadTime();
+    unawaited(_persistProgress());
+  }
+
+  void _cancelChapterPagePreview() {
+    if (_pagePreviewIndex == null && _pagePreviewStartPage == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _setState(() {
+        _pagePreviewIndex = null;
+        _pagePreviewStartPage = null;
+      });
+      _captureScrollProgress(updateTextOffset: true);
+      _settleReadTime();
+      unawaited(_persistProgress());
+    });
+  }
+
   void _onPageChanged(int page) {
     // Turning the page cancels the selection: the handles belong to the text,
     // the action bar's anchor would be stale. Reselecting is one long press.
@@ -282,6 +383,14 @@ extension _ReaderPageProgress on _ReaderPageState {
       maxScroll: max,
       index: index,
     );
+    final isLastChapter =
+        widget.chapters.isNotEmpty && index >= widget.chapters.length - 1;
+    final onPagedLastPage =
+        _paged &&
+        _chapterLayout != null &&
+        _chapterLayout!.pages.isNotEmpty &&
+        _pageIndex >= _chapterLayout!.pages.length - 1;
+    final completed = isLastChapter && (onPagedLastPage || progress >= 1.0);
     final entry = {
       'id': widget.bookId,
       'kind': 'book',
@@ -301,6 +410,7 @@ extension _ReaderPageProgress on _ReaderPageState {
             )
           : _chapterLayout?.sourceOffsetForDisplay(_textOffset) ?? _textOffset,
       'progress': progress,
+      if (completed) 'completed': true,
       'cover': widget.cover,
       'time': DateTime.now().millisecondsSinceEpoch,
     };

@@ -325,7 +325,7 @@ void main() {
     NvkuEntryCache.putWorksFirstPage(
       'missav:release',
       '',
-      scope: 'v3||',
+      scope: 'v4||',
       rows: const [
         Drama(
           id: 'local0',
@@ -360,7 +360,7 @@ void main() {
     final persisted = NvkuEntryCache.worksFirstPage(
       'missav:release',
       '',
-      scope: 'v3||',
+      scope: 'v4||',
     );
     expect(persisted, isNotNull);
     expect(persisted!.tailDone, isFalse, reason: '失败不许整链判死落盘');

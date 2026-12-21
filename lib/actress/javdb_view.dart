@@ -25,6 +25,7 @@ import 'actress_models.dart';
 import 'javdb_actress_merge.dart';
 import 'javdb_api.dart';
 import 'javdb_image.dart';
+import 'whos_fallback.dart' show isWhosLocalDrama, whosLocalWorkIdOf;
 
 export 'javdb_image.dart';
 
@@ -135,6 +136,14 @@ String? actressCodeOfDrama(Drama drama) {
   for (final tag in drama.tags) {
     final key = actressCodeQueryKey(tag);
     if (key != null) return tag.trim();
+    // 纯数字日期番号（无码系 090520-100 / 011516_001）：
+    // extractAvId 与 actressCodeQueryKey 都只认字母+数字，
+    // 这类真番号此前提不出，点卡落站源形态取不到播放地址
+    // （2026-12-21 用户截图：Pacopacomama 有标题有站点标
+    // 注显示无播放链接）。标签首位就是番号的口径下，六位
+    // 日期+分隔+尾号认作番号。
+    final trimmed = tag.trim();
+    if (RegExp(r'^\d{6}[-_]\d{2,4}$').hasMatch(trimmed)) return trimmed;
   }
   return null;
 }
@@ -181,11 +190,20 @@ Future<bool> openActressWorkDrama(
   required AppRepository repository,
   required LocalStore store,
 }) async {
-  final code = actressCodeOfDrama(drama);
+  // 本地兜底条目带库主键 vod_id 原样：codeKey 用它，详情
+  // 开页前按番号反查库内线路时主键 IN 精确命中（归一键
+  // 090520100 查不到 vod_id 090520-100 那行，纯数字日期
+  // 番号必漏）；在线条目没有库主键，照旧用归一键。本地
+  // 条目提不出番号也照开（vod_id 本身就是身份），不许落
+  // 站源形态拿合成 id 问蜘蛛取不到地址。
+  final localVodId = isWhosLocalDrama(drama) ? whosLocalWorkIdOf(drama) : '';
+  final code =
+      actressCodeOfDrama(drama) ??
+      (localVodId.isNotEmpty ? localVodId : null);
   if (code == null || code.isEmpty) return false;
   final work = ActressWork(
     personId: 0,
-    codeKey: normalizeAvCode(code),
+    codeKey: localVodId.isNotEmpty ? localVodId : normalizeAvCode(code),
     titleKey: '',
     codeDisplay: code,
     title: drama.title,

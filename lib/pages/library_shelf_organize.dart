@@ -33,9 +33,9 @@ mixin _LibraryShelfOrganize on _LibraryPageActions {
       case ShelfReadingFilter.unread:
         if (entry.readTime != null) return false;
       case ShelfReadingFilter.reading:
-        if (entry.readTime == null || entry._finished) return false;
+        if (entry.readTime == null || entry.finished) return false;
       case ShelfReadingFilter.finished:
-        if (!entry._finished) return false;
+        if (!entry.finished) return false;
     }
     switch (organize.source) {
       case ShelfSourceFilter.all:

@@ -138,6 +138,24 @@ bool _isRotatingCoverUrl(String url) =>
     url.startsWith('data:image/') ||
     url.startsWith('proxy://');
 
+/// 素人轮换封面排序（2026-12-21 用户令「素人怎么还没头像」）：
+/// who's 图床（v.hersav.me）是壳内实证能出图的封面源，排在
+/// 池子前面先轮换；其余图床（sbzy/fpabc 等）手机上常打不开，
+/// 排后面、打不开时界面自动跳下一张。池子仍是随机抽的
+/// 最多 5000 张，只调轮换顺序、不删任何一张。
+List<String> _preferLoadableCoverHosts(List<String> covers) {
+  final preferred = <String>[];
+  final rest = <String>[];
+  for (final url in covers) {
+    if (url.contains('://v.hersav.me/')) {
+      preferred.add(url);
+    } else {
+      rest.add(url);
+    }
+  }
+  return [...preferred, ...rest];
+}
+
 abstract class ActressDatabase {
   /// 名册人物合并入库：按任一名字变体键命中即合并，否则新建。
   /// 名字含硬线词时返回 null（整人剔除）。
@@ -3327,45 +3345,74 @@ class SqfliteActressDatabase implements ActressDatabase {
   }) async {
     if (limit <= 0) return const [];
     final db = await _open();
-    final List<Map<String, Object?>> rows;
+    final seen = <String>{};
+    final covers = <String>[];
+    void collect(Iterable<Map<String, Object?>> rows) {
+      for (final row in rows) {
+        if (covers.length >= limit) return;
+        final url = (row['cover_url'] ?? '').toString().trim();
+        if (_isRotatingCoverUrl(url) && seen.add(url)) covers.add(url);
+      }
+    }
+
     if (_videoLibraryMode) {
       final slim = await _isSlimLibrary(db);
       final cateIds = await _videoCateIdsForPerson(db, personId);
       if (cateIds.isEmpty) return const [];
       final inList = _placeholders(cateIds.length);
       final hasPlayUrls = slim ? true : await _hasPlayUrlsTable(db);
-      rows = await db.rawQuery(
-        'SELECT DISTINCT v.pic_url AS cover_url FROM videos v '
-        'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
-        'WHERE cate_id IN ($inList)) '
-        'AND ${actressWorkExclusionSql(slim: slim)} '
-        'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrls)} '
-        "AND v.pic_url IS NOT NULL AND TRIM(v.pic_url) <> '' "
-        "AND (v.pic_url LIKE 'http://%' OR v.pic_url LIKE 'https://%' "
-        "OR v.pic_url LIKE 'data:image/%' OR v.pic_url LIKE 'proxy://%') "
-        'ORDER BY RANDOM() LIMIT ?',
-        [...cateIds, ...actressWorkExclusionArgs(slim: slim), limit],
+      // 快速抽样（2026-12-21 用户令「素人怎么还没头像」定根）：
+      // 素人关联 179440 部，旧写法对全集 DISTINCT + ORDER BY
+      // RANDOM() + 逐行 EXISTS 播放链接，本机实测 11 秒、手机
+      // 更慢，头像一直等不到查询回来。改两步：先只在
+      // video_actress 的 cate_id 索引上随机抽 vod_id（实测
+      // 0.08 秒），再按主键分批取这批作品的封面（播放链接
+      // EXISTS 只查抽中行）；多抽三成抵封面空/无链接/同址
+      // 重复，凑满 limit 即停。
+      final sampleLimit = limit + (limit ~/ 3) + 30;
+      final idRows = await db.rawQuery(
+        'SELECT vod_id FROM video_actress '
+        'WHERE cate_id IN ($inList) ORDER BY RANDOM() LIMIT ?',
+        [...cateIds, sampleLimit],
       );
+      final vodIds = [
+        for (final row in idRows)
+          if ((row['vod_id']?.toString() ?? '').isNotEmpty)
+            row['vod_id'].toString(),
+      ];
+      const chunkSize = 400;
+      for (var start = 0;
+          start < vodIds.length && covers.length < limit;
+          start += chunkSize) {
+        final chunk = vodIds.skip(start).take(chunkSize).toList();
+        collect(
+          await db.rawQuery(
+            'SELECT v.pic_url AS cover_url FROM videos v '
+            'WHERE v.vod_id IN (${_placeholders(chunk.length)}) '
+            'AND ${actressWorkExclusionSql(slim: slim)} '
+            'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrls)} '
+            "AND v.pic_url IS NOT NULL AND TRIM(v.pic_url) <> '' "
+            "AND (v.pic_url LIKE 'http://%' OR v.pic_url LIKE 'https://%' "
+            "OR v.pic_url LIKE 'data:image/%' OR v.pic_url LIKE 'proxy://%')",
+            [...chunk, ...actressWorkExclusionArgs(slim: slim)],
+          ),
+        );
+      }
     } else {
-      rows = await db.rawQuery(
-        'SELECT DISTINCT cover_url FROM works '
-        'WHERE person_id = ? '
-        "AND cover_url IS NOT NULL AND TRIM(cover_url) <> '' "
-        "AND (cover_url LIKE 'http://%' OR cover_url LIKE 'https://%' "
-        "OR cover_url LIKE 'data:image/%' OR cover_url LIKE 'proxy://%') "
-        'ORDER BY RANDOM() LIMIT ?',
-        [personId, limit],
+      collect(
+        await db.rawQuery(
+          'SELECT DISTINCT cover_url FROM works '
+          'WHERE person_id = ? '
+          "AND cover_url IS NOT NULL AND TRIM(cover_url) <> '' "
+          "AND (cover_url LIKE 'http://%' OR cover_url LIKE 'https://%' "
+          "OR cover_url LIKE 'data:image/%' OR cover_url LIKE 'proxy://%') "
+          'ORDER BY RANDOM() LIMIT ?',
+          [personId, limit],
+        ),
       );
     }
-    final seen = <String>{};
-    final covers = <String>[];
-    for (final row in rows) {
-      final url = (row['cover_url'] ?? '').toString().trim();
-      if (_isRotatingCoverUrl(url) && seen.add(url)) covers.add(url);
-    }
-    return covers;
+    return _preferLoadableCoverHosts(covers);
   }
-
   @override
   Future<Set<String>> distinctWorkKeysForName(String name) async {
     final db = await _open();
@@ -5178,7 +5225,7 @@ class MemoryActressDatabase implements ActressDatabase {
             seen.add(work.coverUrl.trim()))
           work.coverUrl.trim(),
     ]..shuffle(math.Random());
-    return covers.take(limit).toList();
+    return _preferLoadableCoverHosts(covers.take(limit).toList());
   }
 
   @override

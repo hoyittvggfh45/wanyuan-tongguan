@@ -56,6 +56,56 @@ void main() {
     test('空页回空不编造', () {
       expect(javbusInfoOf('<html></html>').isEmpty, isTrue);
     });
+
+    test('查不到番号回首页导航不冒充类别（国产无字幕）', () {
+      // JavBus 顶部导航整排：此前裸找「類別」把导航当类别，
+      // 8k 国产作品详情冒出字幕等一排菜单词。
+      const navHtml = '''
+<html><body><nav>
+<a href="/">首頁</a><a href="/genre">有碼類別</a>
+<a href="/uncensored/genre">無碼類別</a><a href="/actresses">有碼女優</a>
+<a href="/uncensored/actresses">無碼女優</a><a href="/western">歐美</a>
+<a href="/hd">高清</a><a href="/subtitle">字幕</a>
+<a href="/en">English</a><a href="/ja">日本語</a>
+<a href="/ko">한국의</a><a href="/zh">中文</a>
+</nav></body></html>''';
+      final info = javbusInfoOf(navHtml);
+      expect(info.isEmpty, isTrue);
+      expect(info.genres, isEmpty);
+    });
+
+    test('已落盘导航污染标签清洗、真类别保留', () {
+      expect(
+        cleanActressDetailTags(const [
+          '国产视频',
+          '有碼類別', '無碼類別', '有碼女優', '無碼女優', '歐美',
+          '高清', '字幕', 'English', '日本語', '한국의', '中文', '首頁',
+        ]),
+        ['国产视频'],
+      );
+      // 单独真类别不误杀。
+      expect(cleanActressDetailTags(const ['字幕', '高清']), ['字幕', '高清']);
+    });
+
+    test('脏标签清洗、真标签保留（标签标记核查）', () {
+      expect(
+        cleanActressDetailTags(const [
+          '中文字幕', '061224-001', '2:24:34', '123456', '120分钟',
+          '3P', '4K', '69', '制服',
+        ]),
+        ['中文字幕', '3P', '4K', '69', '制服'],
+      );
+      expect(isDirtyActressTag('070324-001'), isTrue);
+      expect(isDirtyActressTag('20:13'), isTrue);
+      expect(isDirtyActressTag('高清'), isFalse);
+    });
+
+    test('8k 内部编号识别', () {
+      expect(isInternal8kCode('8K-5610679'), isTrue);
+      expect(isInternal8kCode('8k-123'), isTrue);
+      expect(isInternal8kCode('MIMK-267'), isFalse);
+      expect(isInternal8kCode(''), isFalse);
+    });
   });
 
   group('有码/无码判定', () {

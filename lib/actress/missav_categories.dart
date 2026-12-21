@@ -1,4 +1,5 @@
 import 'actress_adapter_models.dart';
+import 'actress_models.dart';
 
 /// MissAV 站点分类框架（2026-11-29 用户令：演员库分类全部
 /// 按 MissAV 站点分类，数据库自有分类用名称模糊匹配归类进
@@ -165,6 +166,46 @@ List<CatalogCategory> hsckDbCategoryRow(
       if ((counts[name] ?? 0) > 0)
         CatalogCategory('main:$name', '$name · ${counts[name]}'),
   ];
+}
+
+/// 黄色仓库 8 子分类在挂载库里的别名（2026-12-21 用户
+/// 截图令「国产里面怎么会混进日本电影」）：点库分类时挂
+/// 载段此前不带分类名、整库混排，东岛影集的日本有码作
+/// 品（分类「高清」）整批塞进「国产视频」。挂载库分类
+/// 名与库分类名对账只认本名＋这组明确别名，不做包含式
+/// 模糊——「高清」这类通用词包含在「欧美高清」里不是归
+/// 属证据，认了日本片照样混进欧美。没别名的两类（有码/
+/// 无码中文字幕）只认本名，不拿「中文字幕」冒充（分不清
+/// 有码无码）。
+const kHsckDbCategoryAliases = <String, List<String>>{
+  '日本有码': ['有码'],
+  '国产视频': ['国产', '国产原创', '国产剧情', '国产自拍', '国产精品'],
+  '欧美高清': ['欧美'],
+  '骑兵破解': ['骑兵'],
+  '日本无码': ['无码'],
+  '动漫剧情': ['动漫'],
+};
+
+/// 库分类在挂载库里可对账的分类名集合（归一化后）。
+Set<String> hsckDbCategoryMatchNames(String categoryName) {
+  final name = categoryName.trim();
+  return {
+    normalizeAvCategoryName(name),
+    for (final alias in kHsckDbCategoryAliases[name] ?? const <String>[])
+      normalizeAvCategoryName(alias),
+  }..remove('');
+}
+
+/// 挂载条目的分类串属不属于库分类 [categoryName]：分类
+/// 串可能是「一级 · 二级」拼形，任一段命中对账名即归属；
+/// 空分类不归属（不编造，宁可不进具体分类）。
+bool hsckDbCategoryMatches(String categoryName, String itemCategory) {
+  final names = hsckDbCategoryMatchNames(categoryName);
+  if (names.isEmpty) return false;
+  for (final part in itemCategory.split(RegExp(r'[·/|、,，;；]'))) {
+    if (names.contains(normalizeAvCategoryName(part))) return true;
+  }
+  return false;
 }
 
 /// 分类名归一化（模糊匹配前处理）：小写、去掉空白与常见
@@ -430,4 +471,37 @@ MissavMapping buildMissavMapping({
     unmatchedMains: unmatchedMains,
     unmatchedBrands: unmatchedBrands,
   );
+}
+
+/// 厂商型 MissAV 分类的本地证据（2026-12-21 用户截图令
+/// 「像这种分类看看数据库有没有，看看素人那边有没有」）：
+/// 一本道/Caribbeancom/东京热这类无码厂作品在库里番号是
+/// 日期码（022716-106），主分类是「日本无码/无码」、
+/// 厂牌 facets 前 60 名里也没有它们——只认主分类名+厂牌
+/// 前缀的映射必然落空，本地明明有上千部（yk90 实查：
+/// Caribbeancom 标题/番号命中 1711 部、素人桶关联 1029
+/// 部；一本道 1173/539；东京热 336/298）却取不出来，
+/// 在线尾段一断就整页空。证据口径与名单厂商筛选同一套
+/// （kActressMakers 三路证据）：番号厂牌前缀 + 标题带厂
+/// 商名，本地取数时与映射主分类/厂牌 OR 并入；素人桶名
+/// 下的作品同样命中（不按演员关联过滤，库里有就出）。
+({List<String> brands, List<String> titleKeywords}) missavMakerEvidence(
+  String tid,
+) {
+  // 框架里有、厂商表里没有的几家补齐；Caribbeancompr 单
+  // 独成类只认自己的证据，不与 Caribbeancom 混。
+  const extra = <String, ({List<String> brands, List<String> titleKeywords})>{
+    'caribbeancompr': (
+      brands: ['caribbeancompr'],
+      titleKeywords: ['caribbeancompr'],
+    ),
+    'madou': (brands: ['madou'], titleKeywords: ['麻豆传媒', 'madou']),
+    'twav': (brands: ['twav'], titleKeywords: ['twav']),
+    'furuke': (brands: ['furuke'], titleKeywords: ['furuke']),
+  };
+  final hit = extra[tid];
+  if (hit != null) return hit;
+  final maker = actressMakerOf(tid);
+  if (maker == null) return (brands: const [], titleKeywords: const []);
+  return (brands: maker.brandPrefixes, titleKeywords: maker.titleKeywords);
 }

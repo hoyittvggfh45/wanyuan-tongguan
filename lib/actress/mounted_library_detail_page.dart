@@ -38,6 +38,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../cloud_drive/magnet_p2p_engine.dart';
 import '../models/media_item.dart' show Chapter;
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
 import '../services/library_store.dart' show LibraryStore;
@@ -194,6 +195,11 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   bool _playBusy = false;
   bool _magnetBusy = false;
   String _magnetStatus = '';
+
+  /// 磁力边下边播会话（2026-12-21 用户令数据库磁力也要能
+  /// 播放）：挂载库磁力集先本机 P2P 边下边播，离页停会话。
+  MagnetP2pSession? _magnetP2pSession;
+  Timer? _magnetP2pStatsTimer;
   bool _coverRepairStarted = false;
   String? _code;
 
@@ -256,6 +262,9 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
 
   @override
   void dispose() {
+    _magnetP2pStatsTimer?.cancel();
+    final session = _magnetP2pSession;
+    if (session != null) MagnetP2pEngine.instance.stop(session.handle);
     _scroll.dispose();
     if (_serviceWatched) {
       _refillService.unwatch(widget.mountPath, widget.item.rowKey);
@@ -1079,6 +1088,67 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       _magnetBusy = true;
       _magnetStatus = '正在准备磁力播放…';
     });
+    // 磁力边下边播第一路（2026-12-21 用户令）：引擎在就先
+    // 本机 P2P 边下边播，不必登 115；逐条试、全失败才回落
+    // 115 离线链。测试注入假启动器时不走引擎。
+    if (widget.magnetLauncher == null && MagnetP2pEngine.instance.available) {
+      try {
+        for (final magnet in magnets) {
+          if (mounted) {
+            setState(() => _magnetStatus = '正在连接磁力边下边播…');
+          }
+          final result = await MagnetP2pEngine.instance.start(magnet);
+          final session = result.session;
+          if (session == null) continue;
+          if (!mounted) {
+            MagnetP2pEngine.instance.stop(session.handle);
+            return;
+          }
+          _magnetP2pSession = session;
+          _dispatchPlay(
+            DramaDetail(
+              Drama(
+                id: 'mounted-magnet-p2p:${widget.item.rowKey}',
+                source: 'magnet-p2p',
+                sourceId: widget.item.rowKey,
+                title: _title,
+                cover: _cover,
+              ),
+              [
+                Episode({
+                  'id': session.url,
+                  'title': '磁力边下边播',
+                  'direct': true,
+                }, 1),
+              ],
+            ),
+            0,
+          );
+          _magnetP2pStatsTimer?.cancel();
+          _magnetP2pStatsTimer = Timer.periodic(const Duration(seconds: 2), (
+            _,
+          ) {
+            if (!mounted || _magnetP2pSession?.handle != session.handle) {
+              return;
+            }
+            final stats = MagnetP2pEngine.instance.stats(session.handle);
+            if (stats == null) return;
+            setState(() => _magnetStatus = magnetP2pStatusText(stats));
+          });
+          if (mounted) {
+            setState(() {
+              _magnetBusy = false;
+              _magnetStatus = '磁力边下边播已开始，边下边看';
+            });
+          }
+          return;
+        }
+      } catch (_) {
+        // 引擎异常回落 115，不挡磁力播放。
+      }
+      if (!mounted) return;
+      setState(() => _magnetStatus = '边下边播没连上，改走 115 离线…');
+    }
     try {
       final launcher =
           widget.magnetLauncher ??

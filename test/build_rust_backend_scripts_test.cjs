@@ -125,14 +125,20 @@ test('the APK workflow builds and verifies the single arm64 ABI', () => {
   );
 });
 
-test('the product build no longer depends on Go or the private backend', () => {
+test('the product build no longer depends on the private Go backend', () => {
   const workflow = fs.readFileSync(
     path.join(appDir, '.github', 'workflows', 'android-apk.yml'),
     'utf8',
   );
+  // 2026-12-21 用户令数据库磁力能播放：Go 只许编磁力引擎
+  // native/magnet_engine（libhmagnet.so），私有 Go 后端不许回来。
   assert.ok(
-    !/setup-go|golang|build_backend/.test(workflow),
-    'the APK workflow must not install Go or build the Go backend',
+    !/build_backend/.test(workflow),
+    'the APK workflow must not build the private Go backend',
+  );
+  assert.ok(
+    workflow.includes('native/magnet_engine/build_android.sh'),
+    'the APK workflow must build the magnet engine with Go',
   );
   assert.ok(
     workflow.includes('build_rust_backend.sh'),

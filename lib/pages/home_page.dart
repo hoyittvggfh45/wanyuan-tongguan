@@ -18,6 +18,7 @@ import '../services/api_client.dart';
 import '../services/app_variant.dart';
 import '../services/app_log.dart';
 import '../services/app_update.dart';
+import '../services/hot_update.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/core_novel_categories.dart';
@@ -1281,6 +1282,20 @@ class _HomePageState extends ConsumerState<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final pending = await AppUpdateChecker.instance.pendingUpdatePrompt();
       if (pending == null || !mounted) return;
+      // 整包不用安装走热更新（2026-12-21 用户令）：先查热更新，
+      // 补丁目标版覆盖最新整包即内容已热更下发，不弹下载安装
+      // 弹窗，重启提示走热更新自己的弹窗；未覆盖才弹整包安装。
+      final hotState = await HotUpdateService.instance.checkManually();
+      if (!mounted) return;
+      if (wholePackageUpdateRoute(
+            current: pending.current,
+            latest: pending.latest,
+            hotCoveredTargetVersionCode: hotState.coveredTargetVersionCode,
+            hotCheckFinished: true,
+          ) ==
+          WholePackageUpdateRoute.hotUpdate) {
+        return;
+      }
       await showAppUpdatePrompt(
         context,
         current: pending.current,

@@ -95,6 +95,11 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final _cueTrackRequests = <String, Future<SubtitleTrack>>{};
 
   double? _chapterSeekValue;
+
+  /// 本章进度条拖动预览（上游 a0fb4a5）：拖动中正文实时跟随，松手落盘；
+  /// 切章/取消时清掉，避免旧章页码串到新章。
+  int? _pagePreviewIndex;
+  int? _pagePreviewStartPage;
   int _loadGeneration = 0;
   // Legado-style reading time: deltas are settled at scroll stops, chapter
   // switches and dispose, so no background timer is needed.

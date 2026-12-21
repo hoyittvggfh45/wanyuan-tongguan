@@ -40,6 +40,35 @@ void main() {
     expect(source.contains('def '), isTrue, reason: 'py 载荷应是真正的蜘蛛源码');
   });
 
+  test('漏写文件尾校验的包：市场整文件哈希背书放行、本地拒、真篡改拒', () {
+    // 2026-12-21 潮流AV/91三级 1.0.1 打包漏写 32B 文件尾，
+    // 手机市场点更新/安装报「插件包校验失败」。
+    final full = File('test/fixtures/sample_plugin.fxp').readAsBytesSync();
+    final missingTrailer = full.sublist(0, full.length - 32);
+    // 本地导入无索引哈希背书：照旧拒。
+    expect(
+      () => parseFxpPackage(missingTrailer),
+      throwsA(isA<FormatException>()),
+    );
+    // 市场路整文件 sha256 已验：逐载荷哈希全验后放行。
+    final parsed = parseFxpPackage(
+      missingTrailer,
+      wholeFileShaVerified: true,
+    );
+    expect(parsed.manifest.stations.isNotEmpty, isTrue);
+    expect(
+      parsed.files['$fxpPyDir/${parsed.manifest.stations.first.file}'],
+      isNotNull,
+    );
+    // 尾在但内容被改：背书也不放行。
+    final tampered = List<int>.from(full);
+    tampered[tampered.length - 40] ^= 0xFF;
+    expect(
+      () => parseFxpPackage(tampered, wholeFileShaVerified: true),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
   test('市场索引多源兜底齐全', () {
     expect(kPluginMarketIndexMirrors.length, greaterThanOrEqualTo(2));
     expect(kPluginMarketProxies.length, greaterThanOrEqualTo(3));

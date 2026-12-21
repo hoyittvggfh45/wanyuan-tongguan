@@ -438,7 +438,14 @@ const kActressMakers = <ActressMaker>[
     'tokyohot',
     '东京热',
     brandPrefixes: ['tokyohot'],
-    titleKeywords: ['东京热', '東京熱', 'tokyohot', 'tokyo-hot'],
+    titleKeywords: [
+      '东京热',
+      '東京熱',
+      '东热',
+      'tokyohot',
+      'tokyo-hot',
+      'tokyo hot',
+    ],
   ),
   ActressMaker(
     'caribbeancom',
@@ -470,7 +477,7 @@ const kActressMakers = <ActressMaker>[
     'marriedslash',
     '人妻斩',
     brandPrefixes: ['marriedslash'],
-    titleKeywords: ['人妻斩', '人妻斬り'],
+    titleKeywords: ['人妻斩', '人妻斬り', '人妻斩り', '人妻斬', 'marriedslash'],
   ),
   ActressMaker(
     'naughty4610',

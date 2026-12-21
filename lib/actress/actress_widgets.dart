@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../models/media_item.dart';
+import '../widgets/home/home_media_card.dart' show StoryCover;
 import 'actress_avatar.dart';
+import 'actress_database.dart';
 import 'actress_film_library.dart';
 import 'actress_models.dart';
 import 'actress_adapter_models.dart';
@@ -28,11 +33,19 @@ class ActressAvatar extends StatelessWidget {
     this.radius = 24,
     this.resolver,
     this.fetchBytes,
+    this.database,
+    this.personId,
   });
 
   final String avatarUrl;
   final String name;
   final double radius;
+
+  /// 素人头像轮换取数（2026-12-21 用户令）：名字是「素人」且
+  /// 给了库与人物 id 时，头像改从素人作品封面轮换显示，不
+  /// 再只显「素」占位字；其余人传不传都不受影响。
+  final ActressDatabase? database;
+  final int? personId;
 
   /// 测试注入（生产为空走共用单例/默认取数）。
   final ActressAvatarResolver? resolver;
@@ -74,14 +87,179 @@ class ActressAvatar extends StatelessWidget {
       child: SizedBox(
         width: radius * 2,
         height: radius * 2,
-        child: ActressAvatarImage(
-          name: name,
-          candidates: [avatarUrl],
-          placeholder: placeholder,
-          resolver: resolver,
-          fetchBytes: fetchBytes,
-        ),
+        child: name.trim() == '素人' && database != null && personId != null
+            ? AmateurRotatingCover(
+                database: database!,
+                personId: personId!,
+                placeholder: placeholder,
+              )
+            : ActressAvatarImage(
+                name: name,
+                candidates: [avatarUrl],
+                placeholder: placeholder,
+                resolver: resolver,
+                fetchBytes: fetchBytes,
+              ),
       ),
+    );
+  }
+}
+
+/// 素人头像轮换（2026-12-21 用户令「素人头像随机从素人作品
+/// 里随机5000个视频列表封面轮换显示」，同日再令「素人怎么
+/// 还没头像」）：素人没有真人头像，名单卡/详情头像改从素人
+/// 作品里随机抽最多 5000 张封面每 3 秒轮换。
+///
+/// 先出图再补满：先抽一小批（30 张）立刻显示，后台再抽满
+/// 5000 张换池——旧实现等 5000 张全查完才显示，素人 17.9
+/// 万部作品的查询在手机上迟迟不回，头像一直是占位字。
+/// 满池进进程缓存，切页回来直接显示不再重查。某张封面打
+/// 不开立刻跳下一张并记黑名单，不定格占位。
+class AmateurRotatingCover extends StatefulWidget {
+  const AmateurRotatingCover({
+    super.key,
+    required this.database,
+    required this.personId,
+    required this.placeholder,
+  });
+
+  final ActressDatabase database;
+  final int personId;
+  final Widget placeholder;
+
+  /// 满池进程缓存（personId → 封面池）：同进程内名单卡与
+  /// 详情头像共用一份，不重复查库。
+  static final _poolCache = <int, List<String>>{};
+  static final _poolLoading = <int, Future<List<String>>>{};
+
+  /// 测试清缓存（生产不调）。
+  @visibleForTesting
+  static void clearPoolCacheForTest() {
+    _poolCache.clear();
+    _poolLoading.clear();
+  }
+
+  @override
+  State<AmateurRotatingCover> createState() => _AmateurRotatingCoverState();
+}
+
+class _AmateurRotatingCoverState extends State<AmateurRotatingCover> {
+  Timer? _timer;
+  var _covers = const <String>[];
+  var _index = 0;
+  final _failed = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(AmateurRotatingCover old) {
+    super.didUpdateWidget(old);
+    if (old.personId != widget.personId) {
+      _covers = const [];
+      _index = 0;
+      _failed.clear();
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final personId = widget.personId;
+    final cached = AmateurRotatingCover._poolCache[personId];
+    if (cached != null && cached.isNotEmpty) {
+      _covers = cached;
+      _startTimer();
+      return;
+    }
+    try {
+      // 第一批小抽样先出图，不等满池。
+      final first = await widget.database.randomWorkCoverUrlsForPerson(
+        personId,
+        limit: 30,
+      );
+      if (!mounted || widget.personId != personId) return;
+      if (first.isNotEmpty) {
+        setState(() {
+          _covers = first;
+          _index = 0;
+        });
+        _startTimer();
+      }
+      // 后台补满 5000 张（同进程只查一次，名单卡与详情共用）。
+      final full = await (AmateurRotatingCover._poolLoading[personId] ??= widget
+          .database
+          .randomWorkCoverUrlsForPerson(personId, limit: 5000)
+          .whenComplete(
+            () => AmateurRotatingCover._poolLoading.remove(personId),
+          ));
+      if (full.isNotEmpty) {
+        AmateurRotatingCover._poolCache[personId] = full;
+      }
+      if (!mounted || widget.personId != personId || full.isEmpty) return;
+      setState(() {
+        _covers = full;
+        _index = 0;
+      });
+      _startTimer();
+    } catch (_) {
+      // 取不到仍显占位字，不堵名单/详情。
+    }
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    if (_covers.length < 2) return;
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted) return;
+      setState(() => _index = _nextIndex(_index));
+    });
+  }
+
+  int _nextIndex(int from) {
+    for (var step = 1; step <= _covers.length; step++) {
+      final next = (from + step) % _covers.length;
+      if (!_failed.contains(_covers[next])) return next;
+    }
+    return from;
+  }
+
+  void _onCoverError(String cover) {
+    if (!mounted || _failed.contains(cover)) return;
+    _failed.add(cover);
+    // 下一帧再换，避免在图片错误回调里同步重建。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _covers.isEmpty) return;
+      if (_covers[_index % _covers.length] != cover) return;
+      setState(() => _index = _nextIndex(_index));
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_covers.isEmpty) return widget.placeholder;
+    final cover = _covers[_index % _covers.length];
+    return StoryCover(
+      key: const ValueKey('actress-amateur-rotating-cover'),
+      item: MediaItem(
+        id: 'amateur-cover-$_index',
+        title: '素人',
+        cover: cover,
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'film',
+      ),
+      cacheWidth: 320,
+      onLoadError: () => _onCoverError(cover),
     );
   }
 }

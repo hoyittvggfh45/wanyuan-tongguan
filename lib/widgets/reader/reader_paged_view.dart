@@ -440,6 +440,46 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _controller.jumpToPage(target);
   }
 
+  /// User-initiated page jump (progress slider scrubbing, 上游 a0fb4a5).
+  /// Cancels any in-flight page turn animation, drag, curl overlay, or
+  /// chapter-turn overlay so the viewport always lands on [page] and the
+  /// body stays in sync with the slider while dragging.
+  void jumpToPage(int page) {
+    if (_boundaryPending || !_controller.hasClients) return;
+    final pages = widget.layout.pages.length;
+    if (pages == 0) return;
+    final target = page.clamp(0, pages - 1);
+    final activeChapterTurn =
+        widget.chapterTurn != null && _chapterTurnAnimation.isAnimating;
+    final hadActiveInteraction =
+        _turning ||
+        _curlTurn != null ||
+        _curlDragging ||
+        _pageDrag != null ||
+        activeChapterTurn;
+    if (hadActiveInteraction) {
+      _cancelPageDrag();
+      _turning = false;
+      _curlTurn = null;
+      _curlDragging = false;
+      _curlAnimation.reset();
+      if (activeChapterTurn) {
+        _chapterTurnAnimation.stop(canceled: true);
+        widget.onChapterTurnCompleted?.call();
+      } else if (mounted) {
+        setState(() {});
+      }
+    }
+    final scrolling = _attachedPosition?.isScrollingNotifier.value ?? false;
+    final current = _attachedPage ?? _controller.initialPage.toDouble();
+    if (!hadActiveInteraction &&
+        !scrolling &&
+        (current - target).abs() < 0.0005) {
+      return;
+    }
+    _controller.jumpToPage(target);
+  }
+
   /// 把页面寻址到正文字符 [offset] 所在的那一页，供听书跟随使用。
   ///
   /// 这是「寻址」而不是「逐页推进」：offset 就是正在读的那个字，它属于哪一页

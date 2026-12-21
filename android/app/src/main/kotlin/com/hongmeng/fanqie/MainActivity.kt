@@ -55,6 +55,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(ApplicationExitInfoPlugin())
         flutterEngine.plugins.add(NativePlayerPlugin())
         flutterEngine.plugins.add(ReaderDevicePlugin())
+        flutterEngine.plugins.add(SystemInsetsPlugin())
         // 全屏播放用 WindowInsetsController 隐藏系统栏；immersiveSticky 在
         // target SDK 36 的 edge-to-edge 下已不生效（issue #176）。
         flutterEngine.plugins.add(PlayerSystemUiPlugin())

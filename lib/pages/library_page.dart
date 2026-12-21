@@ -32,6 +32,7 @@ import '../services/media_history_store.dart';
 import '../services/nonvideo_play.dart';
 import '../services/poster_cache.dart';
 import '../services/reader_history.dart';
+import '../services/reading_progress.dart';
 import '../services/shelf_organize_store.dart';
 import '../services/shelf_store.dart';
 import '../services/favorite_enrich.dart';
@@ -451,11 +452,23 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       for (final entry in history)
         '${entry['kind'] ?? 'book'}:${historyContentId(entry)}': entry,
     };
+    Map<String, dynamic>? historyFor(MediaItem item) {
+      final contentId = item.seriesId ?? item.id;
+      final exact = byIdentity['${item.kind}:$contentId'];
+      if (exact != null || (item.kind != 'video' && item.kind != 'manju')) {
+        return exact;
+      }
+      // 漫剧收藏 kind 修复（上游 a259a56）：旧记录收藏记 video、播放
+      // 历史记 manju（或反过来），回落到兄弟 kind 才能对上进度。
+      final siblingKind = item.kind == 'manju' ? 'video' : 'manju';
+      return byIdentity['$siblingKind:$contentId'];
+    }
+
     return [
       for (final record in records)
         _ShelfEntry.fromRecord(
           record,
-          byIdentity['${record.item.kind}:${record.item.seriesId ?? record.item.id}'],
+          historyFor(record.item),
           latestChapterCount: _latestChapterCounts[record.item.id],
         ),
     ];

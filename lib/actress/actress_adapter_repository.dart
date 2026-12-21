@@ -56,6 +56,9 @@ import 'actress_adapter_models.dart'
         DramaDetail,
         Episode,
         PlaybackPlan;
+import 'whos_fallback.dart'
+    show isWhosLocalDrama, whosLocalDetail, whosLocalWorkIdOf;
+import 'whos_local_library.dart' show WhosLocalLibrary;
 
 /// 火蚁 core_bridge 与 models 同文件，搬运文件里有一批只 import
 /// 本文件却用 [AppFailure] 的（如 actress_online_sources /
@@ -135,7 +138,10 @@ abstract class AppRepository {
 
 /// 修仙版实现：站客户端委托 + 库直链直通。
 class XiuxianAppRepository extends AppRepository {
-  XiuxianAppRepository();
+  XiuxianAppRepository({this._localLibrary});
+
+  /// 本地兜底库（测试注入用；生产走单例，见 [detail]）。
+  final WhosLocalLibrary? _localLibrary;
 
   /// 测试/入口注入用：直接拿现成实例当仓储。
   static final XiuxianAppRepository shared = XiuxianAppRepository();
@@ -277,6 +283,20 @@ class XiuxianAppRepository extends AppRepository {
 
   @override
   Future<DramaDetail> detail(Drama drama) async {
+    // 本地兜底条目（whoslocal: 前缀）：详情就是库里那条直
+    // 链，不许拿合成 id 去问站蜘蛛——蜘蛛不认这个 id 必抛
+    // 错，点卡/封面预览就报「暂时取不到播放地址」，可卡上
+    // 明明标着有资源和站点来源（2026-12-21 用户截图：日本
+    // 无码 Pacopacomama 纯数字日期番号，库里有 8k 线路却
+    // 取不到地址）。库里查不到这条才诚实抛错；查到但没
+    // http 地址回空集，调用方报没有可播地址。
+    if (isWhosLocalDrama(drama)) {
+      final library = _localLibrary ?? WhosLocalLibrary.shared;
+      await library.ensureLoaded();
+      final work = await library.byIdAsync(whosLocalWorkIdOf(drama));
+      if (work == null) throw AppFailure('这个视频暂时取不到播放地址');
+      return whosLocalDetail(drama, work);
+    }
     final client = await _clientFor(drama.source);
     if (client == null) throw AppFailure('该站源当前不可用');
     final loaded = await client.detail(drama.id);

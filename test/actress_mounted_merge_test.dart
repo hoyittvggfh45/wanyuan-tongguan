@@ -160,7 +160,7 @@ void main() {
           store: LocalStore(),
           filmService: _EmptyFilmService(database: MemoryActressDatabase()),
           localLibrary: WhosLocalLibrary.fromWorks(const [localWork]),
-          mountedWorksLoader: ({missavCategory, query = ''}) async => [
+          mountedWorksLoader: ({missavCategory, categoryName = '', query = ''}) async => [
             (
               entry: entry,
               item: const MountedLibraryItem(
@@ -208,6 +208,99 @@ void main() {
     // 排掉详情页后台补全链的定时器（测试框架查待触发
     // 定时器）：退回上一页并推进假时钟。
     await tester.pageBack();
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump();
+  });
+
+  testWidgets('库分类国产视频：挂载日本有码不混入、国产挂载照常出', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // 种分类清单缓存：库里实有国产视频，分类行摆得出胶囊。
+    final stamp = NvkuEntryCache.dbStamp('/fake/女优库.db');
+    NvkuEntryCache.putLocalCategories(stamp, const []);
+    NvkuEntryCache.putMainCategories(stamp, const [
+      CatalogCategory('main:国产视频', '国产视频 · 47666'),
+    ]);
+
+    const entry = MountedLibraryEntry(
+      path: '/fake/东岛影集.db',
+      name: '东岛影集',
+      sizeBytes: 10,
+      mountedAtMs: 0,
+    );
+    String? seenCategoryName;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ActressNvkuPage(
+          repository: _FakeRepository(),
+          store: LocalStore(),
+          filmService: _EmptyFilmService(database: MemoryActressDatabase()),
+          localLibrary: WhosLocalLibrary.fromWorks(const [
+            WhosLocalWork(
+              id: 'w1',
+              title: '本地作品 ABC-001',
+              code: 'ABC-001',
+              cover: 'https://img.test/local.jpg',
+              playUrl: 'https://cdn.test/local.m3u8',
+            ),
+          ]),
+          // 取数层故意回未过滤全集：页面守卫也须挡住混类。
+          mountedWorksLoader:
+              ({missavCategory, categoryName = '', query = ''}) async {
+                seenCategoryName = categoryName;
+                return [
+                  (
+                    entry: entry,
+                    item: const MountedLibraryItem(
+                      rowKey: 'id:9',
+                      title: '挂载日本 EMAF-332',
+                      cover: 'https://img.test/jp.jpg',
+                      category: '高清',
+                      rawPlay: 'https://cdn.test/jp.m3u8',
+                      code: 'EMAF-332',
+                    ),
+                  ),
+                  (
+                    entry: entry,
+                    item: const MountedLibraryItem(
+                      rowKey: 'id:10',
+                      title: '挂载国产 GC-001',
+                      cover: 'https://img.test/gc.jpg',
+                      category: '国产',
+                      rawPlay: 'https://cdn.test/gc.m3u8',
+                      code: 'GC-001',
+                    ),
+                  ),
+                ];
+              },
+        ),
+      ),
+    );
+
+    await _until(
+      tester,
+      () => find.text('国产视频 · 47666').evaluate().isNotEmpty,
+    );
+    // 总流里两部都在（挂载混排本体），点国产后日本那部须消失。
+    await _until(
+      tester,
+      () => find.text('挂载日本 EMAF-332').evaluate().isNotEmpty,
+    );
+    await tester.tap(find.text('国产视频 · 47666').first);
+    await _until(
+      tester,
+      () =>
+          find.text('挂载国产 GC-001').evaluate().isNotEmpty &&
+          find.text('挂载日本 EMAF-332').evaluate().isEmpty,
+    );
+    expect(seenCategoryName, '国产视频');
+    expect(find.text('挂载国产 GC-001'), findsOneWidget);
+    expect(find.text('挂载日本 EMAF-332'), findsNothing);
     await tester.pump(const Duration(seconds: 30));
     await tester.pump();
   });

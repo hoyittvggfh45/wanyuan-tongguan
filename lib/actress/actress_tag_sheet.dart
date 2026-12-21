@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'actress_javbus_web.dart' show isDirtyActressTag;
 import 'actress_neon.dart';
 
 /// 女优库标签筛选底部弹窗（2026-11-24 用户令：who's.json 分类是日本AV，
@@ -32,6 +33,12 @@ class ActressTagSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    // 脏标签（日期码/时长/纯长数字）不进筛选列表，
+    // 与详情标签清洗同一口径；真标签照常标记计数。
+    final visibleTags = [
+      for (final tag in tags)
+        if (!isDirtyActressTag(tag.$1)) tag,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -48,7 +55,7 @@ class ActressTagSheet extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                tags.isEmpty ? '暂无标签' : '${tags.length} 个',
+                visibleTags.isEmpty ? '暂无标签' : '${visibleTags.length} 个',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -57,7 +64,7 @@ class ActressTagSheet extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 4),
-        if (tags.isEmpty)
+        if (visibleTags.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
             child: Text(
@@ -81,7 +88,7 @@ class ActressTagSheet extends StatelessWidget {
                     selected: selected.isEmpty,
                     onTap: () => onSelected(''),
                   ),
-                  for (final tag in tags)
+                  for (final tag in visibleTags)
                     ActressNeonPill(
                       key: ValueKey('actress-tag-${tag.$1}'),
                       label: '${tag.$1}（${tag.$2}）',

@@ -15,6 +15,12 @@ enum ReaderScrollChapterMode { replace, joined }
 
 enum ReaderDialogueHighlightStyle { automatic, background, underline }
 
+/// 段评头像与评论图片显示策略（上游 46d35cc）：
+/// - [automatic]：墨水屏默认隐藏（零网络请求、减少残影与刷屏负载），普通设备默认显示
+/// - [show]：始终显示头像和图片
+/// - [hide]：始终隐藏头像和图片
+enum ReaderParagraphCommentImageMode { automatic, show, hide }
+
 /// Compact mode keeps one footer; detailed mode also shows book/chapter data.
 /// Note: 兼容旧开关的迁移见 .agents/notes/implemented/feature/2026-10-15-reader-info-modes.md
 enum ReaderInfoMode { hidden, compact, detailed }
@@ -125,6 +131,8 @@ class ReaderPreferences {
   static const _tapLeftTurnsNextKey = 'reader_tap_left_turns_next';
   static const _tapZonesKey = 'reader_tap_zones';
   static const _showParagraphBubblesKey = 'reader_show_paragraph_bubbles';
+  static const _paragraphCommentImageModeKey =
+      'reader_paragraph_comment_image_mode';
   static const _showVideoButtonKey = 'reader_show_video_button';
   static const _videoChapterSyncKey = 'reader_video_chapter_sync';
 
@@ -238,6 +246,17 @@ class ReaderPreferences {
   /// 段评气泡：段落末尾的评论数气泡，点按打开段评。默认开启。
   /// 关闭只关气泡渲染，段评本身仍从段落菜单和章节末尾打开。
   final bool showParagraphBubbles;
+  final ReaderParagraphCommentImageMode paragraphCommentImageMode;
+
+  /// 段评头像与评论图片是否按隐藏模式渲染：
+  /// [ReaderParagraphCommentImageMode.automatic] 下墨水屏默认隐藏，其余默认显示。
+  bool hideParagraphCommentImagesFor(ReaderThemePreset preset) =>
+      switch (paragraphCommentImageMode) {
+        ReaderParagraphCommentImageMode.automatic =>
+          preset == ReaderThemePreset.eink,
+        ReaderParagraphCommentImageMode.hide => true,
+        ReaderParagraphCommentImageMode.show => false,
+      };
   final bool showVideoButton;
   final bool videoChapterSync;
 
@@ -282,6 +301,7 @@ class ReaderPreferences {
     this.tapLeftTurnsNext = false,
     this.tapZones = defaultReaderTapZones,
     this.showParagraphBubbles = true,
+    this.paragraphCommentImageMode = ReaderParagraphCommentImageMode.automatic,
     this.showVideoButton = true,
     this.videoChapterSync = true,
   }) : readingInfoMode = showReadingInfo == false
@@ -337,6 +357,7 @@ class ReaderPreferences {
     bool? tapLeftTurnsNext,
     List<ReaderTapZoneAction>? tapZones,
     bool? showParagraphBubbles,
+    ReaderParagraphCommentImageMode? paragraphCommentImageMode,
     bool? showVideoButton,
     bool? videoChapterSync,
   }) {
@@ -395,6 +416,8 @@ class ReaderPreferences {
       tapLeftTurnsNext: tapLeftTurnsNext ?? this.tapLeftTurnsNext,
       tapZones: tapZones ?? this.tapZones,
       showParagraphBubbles: showParagraphBubbles ?? this.showParagraphBubbles,
+      paragraphCommentImageMode:
+          paragraphCommentImageMode ?? this.paragraphCommentImageMode,
       showVideoButton: showVideoButton ?? this.showVideoButton,
       videoChapterSync: videoChapterSync ?? this.videoChapterSync,
     ).normalized();
@@ -455,6 +478,7 @@ class ReaderPreferences {
       tapLeftTurnsNext: tapLeftTurnsNext,
       tapZones: ensureReaderTapZonesHaveMenu(tapZones),
       showParagraphBubbles: showParagraphBubbles,
+      paragraphCommentImageMode: paragraphCommentImageMode,
       showVideoButton: showVideoButton,
       videoChapterSync: videoChapterSync,
     );
@@ -549,6 +573,12 @@ class ReaderPreferences {
       tapZones: _tapZones(preferences),
       showParagraphBubbles:
           _boolean(preferences, _showParagraphBubblesKey) ?? true,
+      paragraphCommentImageMode: ReaderParagraphCommentImageMode.values
+          .firstWhere(
+            (mode) =>
+                mode.name == preferences.get(_paragraphCommentImageModeKey),
+            orElse: () => ReaderParagraphCommentImageMode.automatic,
+          ),
       showVideoButton: _boolean(preferences, _showVideoButtonKey) ?? true,
       videoChapterSync: _boolean(preferences, _videoChapterSyncKey) ?? true,
     ).normalized();
@@ -639,6 +669,10 @@ class ReaderPreferences {
         encodeReaderTapZones(value.tapZones),
       ),
       preferences.setBool(_showParagraphBubblesKey, value.showParagraphBubbles),
+      preferences.setString(
+        _paragraphCommentImageModeKey,
+        value.paragraphCommentImageMode.name,
+      ),
       preferences.setBool(_showVideoButtonKey, value.showVideoButton),
       preferences.setBool(_videoChapterSyncKey, value.videoChapterSync),
     ]);

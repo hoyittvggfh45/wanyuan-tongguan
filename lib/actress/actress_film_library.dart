@@ -1524,6 +1524,28 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return 0;
   }
 
+  /// 厂商标题证据分支（2026-12-21 分类数据库批）：一本道/
+  /// Caribbeancom/东京热这类日期码厂商，标题或番号里带厂
+  /// 商名即归属（证据表见 missavMakerEvidence），与主分类/
+  /// 厂牌分支 OR。关键词小写比对、LIKE 元字符转义。
+  static String _titleKeywordBranch(List<String> keywords, List<Object?> args) {
+    final parts = <String>[];
+    for (final keyword in keywords) {
+      final clean = keyword.trim().toLowerCase();
+      if (clean.isEmpty) continue;
+      final escaped = clean
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      parts.add(
+        "(LOWER(v.title) LIKE ? ESCAPE '\\' "
+        "OR LOWER(v.vod_id) LIKE ? ESCAPE '\\')",
+      );
+      args.addAll(['%$escaped%', '%$escaped%']);
+    }
+    return parts.join(' OR ');
+  }
+
   /// 直播内置片库（whos_lib）读库分页（2026-11-23 v58 验机）：
   /// 内置片库原来只读 documents/actress_json/ 里的 whos.json /
   /// mjv011.json，v58 删了包内 whos.json、用户又定 App 里不内置
@@ -1549,6 +1571,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     String videoCategory = '',
     List<String> videoCategories = const [],
     List<String> brands = const [],
+    List<String> titleKeywords = const [],
     bool rankedOnly = false,
     required int offset,
     required int limit,
@@ -1571,7 +1594,13 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         for (final key in brands)
           if (key.trim().isNotEmpty) key.trim().toLowerCase(),
       ];
-      if (cleanCategories.isNotEmpty || cleanBrands.isNotEmpty) {
+      final cleanKeywords = [
+        for (final key in titleKeywords)
+          if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+      ];
+      if (cleanCategories.isNotEmpty ||
+          cleanBrands.isNotEmpty ||
+          cleanKeywords.isNotEmpty) {
         final branches = <String>[];
         for (final name in cleanCategories) {
           branches.add('(${await _categoryPredicate(db, name)})');
@@ -1582,6 +1611,9 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             '(${List.filled(cleanBrands.length, 'v.vod_id LIKE ?').join(' OR ')})',
           );
           args.addAll([for (final key in cleanBrands) '$key-%']);
+        }
+        if (cleanKeywords.isNotEmpty) {
+          branches.add('(${_titleKeywordBranch(cleanKeywords, args)})');
         }
         where.add('(${branches.join(' OR ')})');
       } else {
@@ -1663,6 +1695,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     String videoCategory = '',
     List<String> videoCategories = const [],
     List<String> brands = const [],
+    List<String> titleKeywords = const [],
     bool rankedOnly = false,
   }) async {
     try {
@@ -1682,8 +1715,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         for (final key in brands)
           if (key.trim().isNotEmpty) key.trim().toLowerCase(),
       ];
+      final cleanKeywords = [
+        for (final key in titleKeywords)
+          if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+      ];
       var cleanVideoCategory = videoCategory.trim();
-      if (cleanCategories.isNotEmpty || cleanBrands.isNotEmpty) {
+      if (cleanCategories.isNotEmpty ||
+          cleanBrands.isNotEmpty ||
+          cleanKeywords.isNotEmpty) {
         cleanVideoCategory = '';
         final branches = <String>[];
         for (final name in cleanCategories) {
@@ -1695,6 +1734,9 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             '(${List.filled(cleanBrands.length, 'v.vod_id LIKE ?').join(' OR ')})',
           );
           args.addAll([for (final key in cleanBrands) '$key-%']);
+        }
+        if (cleanKeywords.isNotEmpty) {
+          branches.add('(${_titleKeywordBranch(cleanKeywords, args)})');
         }
         where.add('(${branches.join(' OR ')})');
       } else {
@@ -1739,6 +1781,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         cleanVideoCategory,
         cleanCategories.join(','),
         cleanBrands.join(','),
+        cleanKeywords.join(','),
         rankedOnly ? 'rank' : '',
       ].join('|');
       final cachedCount = NvkuEntryCache.count(

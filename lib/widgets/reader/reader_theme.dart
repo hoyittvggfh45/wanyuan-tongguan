@@ -126,6 +126,7 @@ extension ReaderThemeColors on ReaderThemePreset {
     if (isOled) return const Color(0xFF2E2E34);
     return textColor.withValues(alpha: 0.09);
   }
+
   /// 排版面板表面 = 阅读页背景本身(官方 bottombar/t.java 直接把面板根
   /// View 设为 readerConfig.getBackgroundColor(),面板与页面同色);chip/
   /// 控件底色另走 fieldColor(官方是白色 5% 叠加,x4 色表)。
@@ -198,13 +199,12 @@ extension ReaderThemeColors on ReaderThemePreset {
             surfaceContainerLow: isOled ? const Color(0xFF0C0C0E) : null,
             surfaceContainer: isOled ? const Color(0xFF121215) : null,
             surfaceContainerHigh: isOled ? const Color(0xFF17171A) : null,
-            surfaceContainerHighest: isOled
-                ? const Color(0xFF1F1F23)
-                : null,
+            surfaceContainerHighest: isOled ? const Color(0xFF1F1F23) : null,
             outlineVariant: isOled ? const Color(0xFF2E2E34) : null,
           );
     return base.copyWith(
       colorScheme: scheme,
+      disabledColor: textColor.withValues(alpha: 0.38),
       scaffoldBackgroundColor: backgroundColor,
       textTheme: base.textTheme.apply(
         bodyColor: textColor,

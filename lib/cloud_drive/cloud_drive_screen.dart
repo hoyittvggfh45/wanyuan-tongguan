@@ -37,6 +37,7 @@ import 'cloud_drive_stations.dart';
 import 'cloud_pikpak_share_page.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_selfhosted.dart';
 import 'cloud_provider_telegram.dart';
 import 'cloud_providers.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
@@ -51,6 +52,9 @@ const _verifyNotes = <String, String>{
   'pikpak': '邮箱登录/分享解析；免登录分享列文件已实测，登录与播放需真账号验证。免费账号空间小、限速',
   'telegram':
       '手机号验证码登录（api_id/api_hash 自填）；收藏夹/频道当文件夹浏览播放。第三方客户端登录有封号风险，见登录弹窗说明。真账号未验',
+  'webdav': '自建网盘：填服务器地址/账号，测试连接后进站源与多媒体。真服务器未验',
+  'alist': '自建网盘：填 Alist/OpenList 地址/账号或令牌，测试连接后进站源与多媒体。真服务器未验',
+  'emby': '自建网盘：填 Emby 地址/账号或 API 密钥，海报由服务器给。真服务器未验',
 };
 
 /// 115 上传的选文件结果：本地路径 + 显示名（路径拿不到时为空串）。
@@ -426,6 +430,10 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     final pikpak = pikpakProvider != null;
     final guangya = provider is GuangyaProvider;
     final telegram = provider is TelegramProvider;
+    final selfHosted = provider is SelfHostedProvider ? provider : null;
+    final selfCreds = selfHosted == null
+        ? null
+        : _credentialStore?.load(provider.id);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -437,14 +445,24 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
               children: [
                 Expanded(
                   child: Text(
-                    provider.displayName,
+                    (selfCreds?.label.isNotEmpty ?? false)
+                        ? selfCreds!.label
+                        : provider.displayName,
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
-                Chip(label: Text(loggedIn ? '已登录' : '未登录')),
+                Chip(
+                  label: Text(
+                    !loggedIn
+                        ? '未添加'
+                        : (selfHosted != null && !selfHostedEnabled(selfCreds)
+                              ? '已停用'
+                              : '已登录'),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -460,6 +478,48 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
             Wrap(
               spacing: 8,
               children: [
+                if (selfHosted != null)
+                  FilledButton(
+                    key: ValueKey('selfhosted_edit_${provider.id}'),
+                    onPressed: () => _startLogin(provider),
+                    child: Text(loggedIn ? '编辑' : '添加'),
+                  ),
+                if (selfHosted != null && loggedIn)
+                  OutlinedButton(
+                    key: ValueKey('selfhosted_test_${provider.id}'),
+                    onPressed: () async {
+                      final creds = _credentialStore?.load(provider.id);
+                      if (creds == null) return;
+                      try {
+                        final count = await selfHosted.testConnection(
+                          _client,
+                          creds,
+                        );
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                '${provider.displayName}连接成功，根目录 $count 个条目',
+                              ),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                e is CloudDriveException
+                                    ? e.message
+                                    : '连接失败：$e',
+                              ),
+                            ),
+                          );
+                        }
+                      }
+                    },
+                    child: const Text('测试连接'),
+                  ),
                 if (!loggedIn && yun139)
                   FilledButton(
                     onPressed: () => _startLogin(provider),
@@ -480,7 +540,12 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => _startLogin(provider),
                     child: const Text('手机号登录'),
                   ),
-                if (!loggedIn && !yun139 && !pikpak && !guangya && !telegram)
+                if (!loggedIn &&
+                    !yun139 &&
+                    !pikpak &&
+                    !guangya &&
+                    !telegram &&
+                    selfHosted == null)
                   FilledButton(
                     onPressed: () => _startLogin(provider),
                     child: const Text('扫码登录'),
@@ -563,7 +628,11 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     child: const Text('电视端登录（扫码）'),
                   ),
                 ],
-                if (!loggedIn && !yun139 && !guangya && !telegram)
+                if (!loggedIn &&
+                    !yun139 &&
+                    !guangya &&
+                    !telegram &&
+                    selfHosted == null)
                   OutlinedButton(
                     onPressed: () => _manualLogin(provider),
                     child: const Text('手动粘贴凭证'),
@@ -653,10 +722,32 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                 if (loggedIn)
                   OutlinedButton(
                     onPressed: () => _clear(provider),
-                    child: const Text('清除登录'),
+                    child: Text(selfHosted != null ? '删除' : '清除登录'),
                   ),
               ],
             ),
+            if (selfHosted != null && loggedIn)
+              SwitchListTile(
+                key: ValueKey('selfhosted_toggle_${provider.id}'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启用'),
+                subtitle: const Text('关掉后从站源与多媒体里隐藏，账号保留可再开'),
+                value: selfHostedEnabled(selfCreds),
+                onChanged: (value) async {
+                  final store = _credentialStore;
+                  final creds = store?.load(provider.id);
+                  if (store == null || creds == null) return;
+                  await store.save(
+                    provider.id,
+                    CloudCredentials(
+                      fields: {...creds.fields, 'enabled': value ? '1' : '0'},
+                      savedAtMs: creds.savedAtMs,
+                      label: creds.label,
+                    ),
+                  );
+                  await _refreshStations();
+                },
+              ),
             if (provider is Pan115Provider) ...[
               const SizedBox(height: 4),
               SwitchListTile(
@@ -679,9 +770,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.auto_awesome),
                 title: const Text('自动化离线'),
-                subtitle: const Text(
-                  '订阅女优/番号自动离线，入库私发通知本人；段德收磁力自动建任务',
-                ),
+                subtitle: const Text('订阅女优/番号自动离线，入库私发通知本人；段德收磁力自动建任务'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(

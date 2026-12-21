@@ -10,6 +10,7 @@ library;
 import '../services/source_registry.dart';
 import 'cloud_credential_store.dart';
 import 'cloud_drive_factory.dart';
+import 'cloud_provider_selfhosted.dart';
 import 'cloud_providers.dart';
 
 class CloudDriveStations {
@@ -20,12 +21,16 @@ class CloudDriveStations {
     final loggedIn = store.loggedInProviderIds(cloudDriveDisplayNames.keys);
     return [
       for (final id in loggedIn)
-        SourceEntry(
-          id: 'cloud:$id',
-          name: cloudDriveDisplayNames[id] ?? id,
-          kind: SourceKind.cloudDrive,
-          extra: const {'contentType': 'video'},
-        ),
+        // 自建网盘停用（toggle 关）不挂站，凭证保留可再开。
+        if (selfHostedEnabled(store.load(id)))
+          SourceEntry(
+            id: 'cloud:$id',
+            name: (store.load(id)?.label.isNotEmpty ?? false)
+                ? store.load(id)!.label
+                : cloudDriveDisplayNames[id] ?? id,
+            kind: SourceKind.cloudDrive,
+            extra: const {'contentType': 'video'},
+          ),
     ];
   }
 

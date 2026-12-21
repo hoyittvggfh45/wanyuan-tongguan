@@ -1029,7 +1029,13 @@ class PluginMarketStore {
     onProgress?.call(0.6, '正在解包…');
     final ({FxpManifest manifest, Map<String, List<int>> files}) parsed;
     try {
-      parsed = parseFxpPackage(bytes);
+      // 索引 sha256 上面已对整文件验过（entry.sha256 非空且对上
+      // 才走到这）：漏写文件尾校验的包（潮流AV/91三级 1.0.1）
+      // 凭整文件哈希+逐载荷哈希放行，见 parseFxpPackage。
+      parsed = parseFxpPackage(
+        bytes,
+        wholeFileShaVerified: entry.sha256.isNotEmpty,
+      );
     } on FormatException catch (e) {
       // 解包失败明示真实原因，不许只报「格式不识别」。
       return MarketInstallOutcome(ok: false, message: e.message);
@@ -1053,6 +1059,7 @@ class PluginMarketStore {
     if (injected != null) return injected(entry);
     final base = Uri.parse(kPluginMarketIndexUrl);
     final target = base.resolve(entry.url).toString();
+    List<int>? hashMismatch;
     for (final url in <String>[
       target,
       // jsDelivr 单文件 20MB 上限：node 工具包 34MB 走它必失败，
@@ -1068,6 +1075,13 @@ class PluginMarketStore {
             // 大包（node 34MB）45 秒下不完：按大小放宽，每 MB 多 3 秒。
             .timeout(Duration(seconds: 45 + (entry.size ~/ (1024 * 1024)) * 3));
         if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+          // 镜像/代理回旧缓存包时哈希对不上：不拿它判死，换下
+          // 一路再下（jsDelivr @main 长缓存回旧包同病）。
+          if (entry.sha256.isNotEmpty &&
+              sha256.convert(res.bodyBytes).toString() != entry.sha256) {
+            hashMismatch = res.bodyBytes;
+            continue;
+          }
           onProgress?.call(0.5, '下载完成');
           return res.bodyBytes;
         }
@@ -1075,7 +1089,9 @@ class PluginMarketStore {
         // 换下一个前缀。
       }
     }
-    return null;
+    // 全路哈希都对不上：回最后一包让上层报「文件校验没通过」，
+    // 不冒充下载失败。
+    return hashMismatch;
   }
 
   /// 站点合集包（sitemod）：装站点库 + 装内置站点模块。

@@ -718,7 +718,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
 
   // —— 与点播 FilmInlinePlayer 同版式控件（2026-12-19 用户令
   // 演员库/挂载库播放器统一按照点播那边来）：顶栏返回/MPV/
-  // 方向/全屏，底栏倍速/画质/字幕/选集/剧场/画中画/全屏
+  // 方向，底栏倍速/画质/字幕/选集/剧场/画中画/全屏（全屏只留
+  // 底栏一个，2026-12-21 用户令全屏控件多了上那个删除）
   // + 进度行。原单行底栏（暂停+进度+倍速+画中画+全屏）与
   // 点播两套样子，用户实报不一样，收成同一套。
   Widget _barButton({
@@ -820,14 +821,6 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
             onPressed: _openOrientationMenu,
             icon: Icons.screen_rotation_alt_rounded,
           ),
-          if (widget.onFullscreen != null)
-            _barButton(
-              key: const ValueKey('inline-player-fullscreen-top'),
-              tooltip: '全屏',
-              onPressed: _openFullscreen,
-              icon: Icons.fullscreen_rounded,
-              iconSize: 21,
-            ),
         ],
       ),
     ),
@@ -1076,8 +1069,10 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
           if (_longPressSeek != null)
             LongPressSeekIndicator(state: _longPressSeek!),
           // 外挂字幕层：自动搜挂/缓存直挂的 cue 按播放位置渲染，
-          // 字幕显示总开关关着不渲染（与主播放页同口径）。
-          if (_error == null)
+          // 字幕显示总开关关着不渲染（与主播放页同口径）。首帧
+          // 前（启动转圈）不渲染：位置还是 0、第一条 cue 会在
+          // 画面出来前先挂在黑屏上（启动播放就有字幕）。
+          if (_error == null && _firstFrame)
             Positioned(
               left: 16,
               right: 16,
@@ -1197,8 +1192,9 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
               ),
             ),
           if (_error == null && _controlsVisible) _topBar(),
-          if (_error == null && _controlsVisible && _firstFrame)
-            _bottomControls(),
+          // 全屏只留底栏一个：首帧前也显底栏，免得删顶栏后没有
+          // 全屏入口。
+          if (_error == null && _controlsVisible) _bottomControls(),
         ],
       ),
     );

@@ -30,6 +30,8 @@ import 'cloud_drive_factory.dart';
 import 'cloud_drive_stations.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_selfhosted.dart';
+import 'cloud_selfhosted_sheet.dart';
 import 'cloud_provider_telegram.dart';
 import 'cloud_providers.dart';
 import 'qr_code_widget.dart';
@@ -87,6 +89,19 @@ Future<bool> startCloudDriveLogin(
       builder: (context) =>
           CloudSmsLoginDialog(provider: provider, client: client),
     );
+  } else if (provider is SelfHostedProvider) {
+    // 自建网盘走 DsPlayer 式账号 sheet（类型/地址/账号/高级项/
+    // 测试），sheet 内可切类型，保存落到所选类型名下。
+    final result = await showSelfHostedSheet(
+      context,
+      initialType: provider.type,
+      client: client,
+      store: store,
+    );
+    if (result == null) return false;
+    await store.save(result.providerId, result.credentials);
+    await CloudDriveStations.refresh(store);
+    return true;
   } else {
     QrLoginSession session;
     try {

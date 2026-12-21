@@ -216,6 +216,21 @@ class ChapterContent {
   );
 
   bool get isEmpty => blocks.isEmpty;
+
+  /// 正文-only copy for a download that skipped illustrations (上游
+  /// 4e4fad2）：图片块摘掉且 illustrationsChecked=false，下次在线打开
+  /// 会补回插图，不把无图版当完整缓存钉死。
+  ChapterContent withoutIllustrations() => ChapterContent(
+    blocks: [
+      for (final block in blocks)
+        if (block is! ChapterImage) block,
+    ],
+    legacyText: legacyText,
+    illustrationsChecked: false,
+    paragraphIdsChecked: paragraphIdsChecked,
+    timelineChecked: timelineChecked,
+    blockTypesChecked: blockTypesChecked,
+  );
   bool get hasImages => blocks.any((block) => block is ChapterImage);
   Iterable<ChapterImage> get images => blocks.whereType<ChapterImage>();
 

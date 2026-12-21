@@ -121,8 +121,13 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('inline-player-back')), findsNothing);
     expect(find.text('MPV'), findsOneWidget);
+    // 全屏只留底栏一个，顶栏那个删除（2026-12-21 用户令）。
     expect(
       find.byKey(const ValueKey('inline-player-fullscreen-top')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('inline-player-fullscreen')),
       findsOneWidget,
     );
   });

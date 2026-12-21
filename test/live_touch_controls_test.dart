@@ -128,7 +128,6 @@ void main() {
       'live-control-favourite',
       'live-sleep-timer',
       'live-control-rotate',
-      'live-control-fullscreen-top',
       'live-control-prev',
       'live-control-play',
       'live-control-next',
@@ -141,6 +140,11 @@ void main() {
     ]) {
       expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
     }
+    // 全屏只留底栏一个，顶栏那个删除（2026-12-21 用户令）。
+    expect(
+      find.byKey(const ValueKey('live-control-fullscreen-top')),
+      findsNothing,
+    );
     expect(find.text('1.0x'), findsOneWidget);
     expect(find.text('线路 1/2'), findsOneWidget);
     // 竖屏流（720x1280）舞台不再恒 16:9：宽 390 时高应

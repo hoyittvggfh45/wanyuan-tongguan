@@ -203,9 +203,12 @@ class _ActressCategoryWorksPageState extends State<ActressCategoryWorksPage> {
     final facets = await widget.database.mainCategoryFacets();
     final brands = await widget.database.brandFacets();
     final mapping = buildMissavMapping(mains: facets, brands: brands);
+    // 厂商证据并入（与 nvku 首页同口径，见 missavMakerEvidence）。
+    final evidence = missavMakerEvidence(category.tid);
     final rows = await library.pageAsync(
       videoCategories: mapping.mainsFor(category.tid),
-      brands: mapping.brandsFor(category.tid),
+      brands: {...mapping.brandsFor(category.tid), ...evidence.brands}.toList(),
+      titleKeywords: evidence.titleKeywords,
       query: actress,
       page: 1,
       pageSize: 60,

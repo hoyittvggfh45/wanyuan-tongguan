@@ -817,8 +817,9 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
             ),
           ),
         if (_controlsVisible || !_started) _topBar(),
-        if (_controlsVisible && _started && _hasPlayer && error == null)
-          _bottomControls(),
+        // 全屏只留底栏一个：未起播也显底栏，免得删顶栏后起播前
+        // 没有全屏入口。
+        if ((_controlsVisible || !_started) && error == null) _bottomControls(),
       ],
     );
   }
@@ -1036,13 +1037,6 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
               tooltip: '方向控制',
               onPressed: _openOrientationMenu,
               icon: Icons.screen_rotation_alt_rounded,
-            ),
-            _barButton(
-              key: const ValueKey('film-inline-fullscreen-top'),
-              tooltip: '全屏',
-              onPressed: _openFullscreen,
-              icon: Icons.fullscreen_rounded,
-              iconSize: 21,
             ),
           ],
         ),

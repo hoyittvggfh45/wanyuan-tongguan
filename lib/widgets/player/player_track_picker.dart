@@ -260,6 +260,7 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
   /// 开关/偏移/字号调整：即时生效并落站点快照。
   void _updateMounted(MountedSubtitle next) {
     mountedSubtitle.value = next;
+    AutoSubtitle.noteMountedForTitle(widget.seriesTitle);
     _recordSnapshot(next);
   }
 
@@ -271,6 +272,7 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     try {
       final mountedSub = await _service.download(sub);
       mountedSubtitle.value = mountedSub;
+      AutoSubtitle.noteMountedForTitle(widget.seriesTitle);
       _recordSnapshot(mountedSub);
       if (mounted) {
         setState(() => _status = '已挂载：${mountedSub.name}');
@@ -299,6 +301,7 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     try {
       final mountedSub = await _service.importLocalFile(file.path);
       mountedSubtitle.value = mountedSub;
+      AutoSubtitle.noteMountedForTitle(widget.seriesTitle);
       _recordSnapshot(mountedSub);
       if (mounted) setState(() => _status = '已挂载：${mountedSub.name}');
     } catch (e) {
@@ -364,7 +367,7 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
                   ),
                   TextButton(
                     onPressed: () {
-                      mountedSubtitle.value = null;
+                      AutoSubtitle.clearMounted();
                       // 卸载清快照源（换集不重挂），偏移记忆保留。
                       unawaited(SubtitleSiteMemory.clearSource());
                     },
