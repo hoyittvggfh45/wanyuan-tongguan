@@ -27,11 +27,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _replacementGeneration = 0;
 
   ChapterIdeas _ideas = ChapterIdeas.empty;
-
-  /// Per-book comment switch cached from `comment/user_config/get` (7bd7a253):
-  /// one call per book, and a failed call must keep the entry points visible.
-  String? _commentConfigBookId;
-  bool _commentConfigShow = true;
   bool _loading = true;
   bool _progressReady = false;
   double _lastPosition = 0;
