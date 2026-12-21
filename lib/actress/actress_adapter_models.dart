@@ -82,6 +82,7 @@ class Drama {
     this.kind = 'video',
     this.folderId = '',
     this.sourceLabel = '',
+    this.actress = '',
     this.peers = const [],
   }) : vipStatus = vip;
   final String id;
@@ -109,6 +110,11 @@ class Drama {
   /// 条目标库里 play_from 的站点（黄色仓库/8k影库等），在线
   /// 条目可留空由页面按站点表解析 source 的站名。空不显。
   final String sourceLabel;
+
+  /// 关联女优名（本地库 video_actress / 在线源演员名，多人
+  /// 连显）：标签、番号、女优都要关联（2026-12-21 用户
+  /// 令），列表卡番号行下带女优名；空不显、不编造。
+  final String actress;
   bool get isFolder => kind == 'folder';
   bool get isAction => kind == 'action';
   bool get isTagFolder => isFolder && folderId.startsWith('tag:');

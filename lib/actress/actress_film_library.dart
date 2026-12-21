@@ -117,6 +117,21 @@ bool filmIsStrictVideosSchema(GenericDbSchema schema) {
 /// 名加进来，「最近更新」本地段自动带上。
 const kRecentMergePlayFroms = <String>['8k影库', '瑟影视', '爱威奶'];
 
+/// 行内标签解析：瘦身库 videos.tags 是 `|` 分隔、完整库
+/// video_tag 批量 GROUP_CONCAT 是 `,` 分隔，两口径同拆；
+/// 去空白去重保序，脏标签不在这里杀（显示层同口径清洗）。
+List<String> filmEntryTags(Object? raw) {
+  final parts = switch (raw) {
+    final List list => [for (final v in list) v.toString()],
+    _ => (raw?.toString() ?? '').split(RegExp(r'[|,]')),
+  };
+  final seen = <String>{};
+  return [
+    for (final part in parts)
+      if (part.trim().isNotEmpty && seen.add(part.trim())) part.trim(),
+  ];
+}
+
 /// 影视库统一条目：严格路径 SQL 行与通用路径 [GenericDbWork] 都
 /// 转成它，列表/详情/修复共用。
 class FilmLibraryEntry {
@@ -134,6 +149,7 @@ class FilmLibraryEntry {
     this.remarks = '',
     this.typeName = '',
     this.content = '',
+    this.tags = const [],
   });
 
   /// 行主键：videos 表是 vod_id slug；通用表是行 id（或标题）。
@@ -155,6 +171,12 @@ class FilmLibraryEntry {
 
   /// 剧情简介原文（videos.vod_content，含 HTML 标签，显示时去标签）。
   final String content;
+
+  /// 关联标签（瘦身库 videos.tags 行内列 / 完整库
+  /// video_tag 表批量补齐）：与番号 [code]、女优 [actress]
+  /// 同一条关联链（2026-12-21 用户令三者都要关联），此前
+  /// 取行不带标签、转卡又丢女优，标签列表只剩标题番号。
+  final List<String> tags;
 
   bool get playable =>
       playUrl.startsWith('http://') || playUrl.startsWith('https://');
@@ -1403,7 +1425,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
           'SELECT v.vod_id, v.title, v.pic_url, '
           "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
           "'' AS vod_pubdate, '' AS vod_remarks, '' AS type_name, "
-          "'' AS vod_content, v.category AS main_category "
+          "'' AS vod_content, v.category AS main_category, v.tags AS tags "
           'FROM videos v '
           '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
           'ORDER BY v.vod_id LIMIT ? OFFSET ?',
@@ -1674,7 +1696,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             'SELECT v.vod_id, v.title, v.pic_url, '
             "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
             "'' AS vod_pubdate, '' AS vod_remarks, '' AS type_name, "
-            "'' AS vod_content, v.category AS main_category "
+            "'' AS vod_content, v.category AS main_category, v.tags AS tags "
             'FROM videos v ';
         final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
         if (!recentMergedFirst) {
@@ -1683,8 +1705,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             'ORDER BY v.vod_id ASC LIMIT ? OFFSET ?',
             [...args, limit, offset],
           );
-          final filled = await _withSlimPlayUrls(slimRows);
-          return [for (final row in filled) _strictRowToEntry(row)];
+          return await _strictRowsWithActresses(slimRows);
         }
         // 最近合并优先（见函数头）：带最近合并来源线路的作
         // 品整段排前、其余番号倒序接后。两段分开查再拼页
@@ -1734,8 +1755,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             ),
           );
         }
-        final filled = await _withSlimPlayUrls(slimRows);
-        return [for (final row in filled) _strictRowToEntry(row)];
+        return await _strictRowsWithActresses(slimRows);
       }
       final from = rankedOnly
           ? 'FROM videos v '
@@ -1754,7 +1774,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         '$orderBy LIMIT ? OFFSET ?',
         [...args, limit, offset],
       );
-      return [for (final row in rows) _strictRowToEntry(row)];
+      return await _strictRowsWithActresses(rows);
     } catch (_) {
       return const [];
     }
@@ -2287,11 +2307,28 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       for (final row in actressRows)
         row['vod_id'].toString(): row['actresses']?.toString() ?? '',
     };
+    // 完整库标签在 video_tag 表：与女优名同批 IN 查回，
+    // 标签/番号/女优一条关联链（瘦身库标签已随行内列
+    // tags 带出，不重复查）。表不在就空标签，不编造。
+    var tagsById = const <String, String>{};
+    if (!_isSlim && await _hasVideoTagTable(db)) {
+      final tagRows = await db.rawQuery(
+        'SELECT vod_id, GROUP_CONCAT(DISTINCT tag_name) AS tags '
+        'FROM video_tag WHERE vod_id IN ($inList) GROUP BY vod_id',
+        ids,
+      );
+      tagsById = {
+        for (final row in tagRows)
+          row['vod_id'].toString(): row['tags']?.toString() ?? '',
+      };
+    }
     var merged = <Map<String, Object?>>[
       for (final row in rows)
         {
           ...row,
           'actresses': actressById[row['vod_id']?.toString() ?? ''] ?? '',
+          if (tagsById.isNotEmpty)
+            'tags': tagsById[row['vod_id']?.toString() ?? ''] ?? '',
         },
     ];
     // 瘦身库行在 SELECT 时播放地址回的是空占位，这里统一补
@@ -2357,7 +2394,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         'SELECT v.vod_id, v.title, v.pic_url, '
         "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
         "'' AS vod_pubdate, '' AS vod_remarks, '' AS type_name, "
-        "'' AS vod_content, v.category AS main_category "
+        "'' AS vod_content, v.category AS main_category, v.tags AS tags "
         'FROM videos v '
         'WHERE v.vod_id IN ($inList)',
         vodIds,
@@ -2398,6 +2435,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       remarks: text('vod_remarks'),
       typeName: text('type_name'),
       content: text('vod_content'),
+      tags: filmEntryTags(row['tags']),
     );
   }
 

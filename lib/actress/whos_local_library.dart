@@ -24,6 +24,8 @@ class WhosLocalWork {
     this.area = '',
     this.year = '',
     this.playFroms = const [],
+    this.actress = '',
+    this.tags = const [],
   });
 
   final String id;
@@ -39,6 +41,18 @@ class WhosLocalWork {
   /// 去重全集，2026-12-21 用户令列表标题标站点来源）；资产/
   /// JSON 模式无逐条来源时为空，卡片不显不编造。
   final List<String> playFroms;
+
+  /// 关联女优名（video_actress 批量补齐，多人 ' / ' 连）：
+  /// 标签/番号/女优都要关联（2026-12-21 用户令）——此前
+  /// 本地作品转卡把女优名整段丢掉，标签列表与本地流卡片
+  /// 只剩标题+番号，看不出是谁的作品。空 = 库里没关联，
+  /// 不编造。
+  final String actress;
+
+  /// 关联标签（瘦身库 videos.tags 行内列 / 完整库
+  /// video_tag 表）：与番号、女优同一条关联链带到卡片与
+  /// 详情，脏标签清洗在显示层同口径。
+  final List<String> tags;
 
   bool get playable =>
       playUrl.startsWith('http://') || playUrl.startsWith('https://');
@@ -387,6 +401,8 @@ class WhosLocalLibrary {
       playFroms: entry.sites.isNotEmpty
           ? entry.sites
           : [if (entry.site.isNotEmpty) entry.site],
+      actress: entry.actress,
+      tags: entry.tags,
     );
   }
 
@@ -403,6 +419,7 @@ class WhosLocalLibrary {
       area: entry.vodArea,
       year: entry.vodYear,
       playFroms: [if (entry.vodPlayFrom.isNotEmpty) entry.vodPlayFrom],
+      actress: entry.vodActor,
     );
   }
 

@@ -390,10 +390,12 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
             children: [
               Text(
                 _watchRanked ? '按用户播放浏览量排' : '每日随机前 1000 部',
+                // 深紫底上不用主题深色字（2026-12-21 用户截图
+                // 榜单标题字体看不见）：标题走演员库正文字色。
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: colors.onSurface,
+                  color: AvStyle.text,
                 ),
               ),
               const Spacer(),
@@ -405,10 +407,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
+                  style: TextStyle(fontSize: 12, color: AvStyle.dim),
                 ),
               ),
             ],
@@ -445,10 +444,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_entries.isEmpty) {
       return Center(
-        child: Text(
-          '暂无影片榜数据（先导入数据库）',
-          style: TextStyle(color: colors.onSurfaceVariant),
-        ),
+        child: Text('暂无影片榜数据（先导入数据库）', style: TextStyle(color: AvStyle.dim)),
       );
     }
     // 12.93 用户令「影片榜要卡片列表」：横行列表改作品网格卡
@@ -502,9 +498,10 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 entry.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
+                  color: AvStyle.text,
                 ),
               ),
               const SizedBox(height: 2),
@@ -517,7 +514,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
                 ].join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+                style: TextStyle(fontSize: 11, color: AvStyle.dim),
               ),
             ],
           ),

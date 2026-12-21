@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_adapter_store.dart';
+import 'package:fqapp/actress/actress_av_style.dart';
 import 'package:fqapp/actress/actress_database.dart';
 import 'package:fqapp/actress/actress_json_fallback.dart';
 import 'package:fqapp/actress/actress_jav_ranking_page.dart';
@@ -169,6 +170,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('jav-rank-person-0')), findsOneWidget);
+    // 深紫底上女优名字走正文字色，不用默认深色字
+    // （2026-12-21 用户截图名字字体看不见）。
+    final nameText = tester.widget<Text>(find.text('波多野結衣').first);
+    expect(nameText.style?.color, AvStyle.text);
 
     await tester.tap(find.byKey(const ValueKey('jav-rank-person-0')));
     await tester.pumpAndSettle();

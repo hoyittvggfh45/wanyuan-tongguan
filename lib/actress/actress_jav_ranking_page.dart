@@ -326,11 +326,13 @@ class _JavRankingPageState extends State<JavRankingPage> {
           child: TextField(
             key: const ValueKey('jav-ranking-search'),
             controller: _search,
+            style: TextStyle(color: AvStyle.text),
             onChanged: (_) => setState(() {}),
             onSubmitted: _submitSearch,
             decoration: InputDecoration(
               hintText: '搜索女优 / 番号 / 标题',
-              prefixIcon: const Icon(Icons.search),
+              hintStyle: TextStyle(color: AvStyle.dim),
+              prefixIcon: Icon(Icons.search, color: AvStyle.dim),
               isDense: true,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(24),
@@ -397,7 +399,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
               key: const ValueKey('jav-ranking-breadcrumb'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: AvStyle.text,
+              ),
             ),
           ),
         ],
@@ -478,11 +483,15 @@ class _JavRankingPageState extends State<JavRankingPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(12, 4, 12, 0),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
               child: Text(
                 '按用户播放浏览量排',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AvStyle.text,
+                ),
               ),
             ),
             Expanded(child: grid),
@@ -496,7 +505,11 @@ class _JavRankingPageState extends State<JavRankingPage> {
     required String emptyText,
     bool ranked = false,
   }) {
-    if (persons.isEmpty) return Center(child: Text(emptyText));
+    if (persons.isEmpty) {
+      return Center(
+        child: Text(emptyText, style: TextStyle(color: AvStyle.dim)),
+      );
+    }
     return GridView.builder(
       key: const ValueKey('jav-ranking-persons'),
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
@@ -570,7 +583,12 @@ class _JavRankingPageState extends State<JavRankingPage> {
                 person.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                // 深紫底上名字走演员库正文字色，不用主题深色字
+                // （2026-12-21 用户截图女优名字字体看不见）。
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: AvStyle.text,
+                ),
               ),
               Text(
                 ranked && _watchRank.actressTotal(person.displayName) > 0
@@ -579,10 +597,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
                     : '约 ${person.displayWorks} 部',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 11, color: AvStyle.dim),
               ),
             ],
           ),
@@ -602,7 +617,12 @@ class _JavRankingPageState extends State<JavRankingPage> {
         .take(javRankingLimit)
         .toList();
     if (favs.isEmpty && shelf.isEmpty) {
-      return const Center(child: Text('暂无收藏（女优详情点星标、作品点追剧）'));
+      return Center(
+        child: Text(
+          '暂无收藏（女优详情点星标、作品点追剧）',
+          style: TextStyle(color: AvStyle.dim),
+        ),
+      );
     }
     return ListView(
       padding: const EdgeInsets.all(12),
@@ -617,15 +637,24 @@ class _JavRankingPageState extends State<JavRankingPage> {
                   ? Text(fav.name.characters.first)
                   : null,
             ),
-            title: Text(fav.name),
-            subtitle: Text('约 ${fav.worksCount} 部'),
+            title: Text(fav.name, style: TextStyle(color: AvStyle.text)),
+            subtitle: Text(
+              '约 ${fav.worksCount} 部',
+              style: TextStyle(color: AvStyle.dim),
+            ),
             onTap: () => _openByName(fav.name, fav.localId),
           ),
         for (final record in shelf)
           ListTile(
             leading: const Icon(Icons.movie_outlined),
-            title: Text(record.item.title),
-            subtitle: Text(record.item.author),
+            title: Text(
+              record.item.title,
+              style: TextStyle(color: AvStyle.text),
+            ),
+            subtitle: Text(
+              record.item.author,
+              style: TextStyle(color: AvStyle.dim),
+            ),
           ),
       ],
     );
@@ -637,7 +666,9 @@ class _JavRankingPageState extends State<JavRankingPage> {
         .take(javRankingLimit)
         .toList();
     if (targets.isEmpty) {
-      return const Center(child: Text('暂无关注（女优详情关注后在这里）'));
+      return Center(
+        child: Text('暂无关注（女优详情关注后在这里）', style: TextStyle(color: AvStyle.dim)),
+      );
     }
     return ListView(
       padding: const EdgeInsets.all(12),
@@ -645,9 +676,13 @@ class _JavRankingPageState extends State<JavRankingPage> {
         for (final target in targets)
           ListTile(
             leading: const Icon(Icons.person_outline),
-            title: Text(target.displayName),
+            title: Text(
+              target.displayName,
+              style: TextStyle(color: AvStyle.text),
+            ),
             subtitle: Text(
               target.unreadCount > 0 ? '新增 ${target.unreadCount} 部未读' : '已关注',
+              style: TextStyle(color: AvStyle.dim),
             ),
             onTap: () => _openByName(target.displayName, 0),
           ),
@@ -681,8 +716,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
         final entry = items[index];
         return ListTile(
           leading: Icon(playlist ? Icons.playlist_play : Icons.favorite_border),
-          title: Text('${entry['title'] ?? ''}'),
-          subtitle: Text('${entry['author'] ?? ''}'),
+          title: Text(
+            '${entry['title'] ?? ''}',
+            style: TextStyle(color: AvStyle.text),
+          ),
+          subtitle: Text(
+            '${entry['author'] ?? ''}',
+            style: TextStyle(color: AvStyle.dim),
+          ),
         );
       },
     );
@@ -703,10 +744,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
           children: [
             Text(
               value,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                color: AvStyle.text,
+              ),
             ),
             const SizedBox(height: 4),
-            Text(label),
+            Text(label, style: TextStyle(color: AvStyle.dim)),
           ],
         ),
       ),
@@ -731,8 +776,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
         if (stats.topAuthor.isNotEmpty)
           ListTile(
             leading: const Icon(Icons.insights_outlined),
-            title: Text('最爱看：${stats.topAuthor}'),
-            subtitle: Text('历史里出现 ${stats.topAuthorCount} 次'),
+            title: Text(
+              '最爱看：${stats.topAuthor}',
+              style: TextStyle(color: AvStyle.text),
+            ),
+            subtitle: Text(
+              '历史里出现 ${stats.topAuthorCount} 次',
+              style: TextStyle(color: AvStyle.dim),
+            ),
           ),
       ],
     );

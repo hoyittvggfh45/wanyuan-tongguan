@@ -990,6 +990,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                             title: work.displayTitle,
                             code: work.codeDisplay,
                             date: work.date,
+                            actress: person.displayName,
                             sourceLabel: dbPlaySourceLabels(
                               work.sites.isNotEmpty ? work.sites : [work.site],
                             ),

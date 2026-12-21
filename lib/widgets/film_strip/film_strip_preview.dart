@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import '../../services/film_strip_preview_preferences.dart';
 import '../../services/native_player.dart';
 import '../../services/preview_player_budget.dart';
+import '../series_detail/moyi_detail_theme.dart';
 
 /// 胶片带一张卡的数据（影视区/演员库共用，来源各自适配）。
 class FilmStripItem {
@@ -37,9 +38,8 @@ class FilmStripSource {
   final String keyHex;
 }
 
-typedef FilmStripResolver = Future<FilmStripSource?> Function(
-  FilmStripItem item,
-);
+typedef FilmStripResolver =
+    Future<FilmStripSource?> Function(FilmStripItem item);
 
 /// 同时预览播放的播放器上限（硬上限，超出可见卡保持海报）。
 const int kFilmStripMaxConcurrent = 3;
@@ -488,9 +488,10 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
                             ? null
                             : item.coverHeaders,
                         fit: BoxFit.cover,
-                        cacheWidth: (_cardWidth *
-                                MediaQuery.devicePixelRatioOf(context))
-                            .ceil(),
+                        cacheWidth:
+                            (_cardWidth *
+                                    MediaQuery.devicePixelRatioOf(context))
+                                .ceil(),
                         gaplessPlayback: true,
                         errorBuilder: (_, _, _) =>
                             const ColoredBox(color: Color(0xFF2A2F3A)),
@@ -538,7 +539,9 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13),
+              // 深紫底上标题走主题正文字色，不用默认深色字
+              // （2026-12-21 用户截图女优列表名字看不见）。
+              style: TextStyle(fontSize: 13, color: moyiInkNow),
             ),
             if (item.subtitle.isNotEmpty)
               Text(
@@ -546,10 +549,7 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 11, color: moyiMutedNow),
               ),
           ],
         ),

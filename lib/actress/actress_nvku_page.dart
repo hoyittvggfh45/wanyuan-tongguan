@@ -1653,6 +1653,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               playFroms: entry.sites.isNotEmpty
                   ? entry.sites
                   : [if (entry.site.isNotEmpty) entry.site],
+              // 标签/番号/女优关联（2026-12-21 用户令）：
+              // 标签列表卡带番号与关联女优、作品标签同链。
+              actress: entry.actress,
+              tags: entry.tags,
             ),
             source: nvkuSourceId,
           ),
@@ -2674,10 +2678,17 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 「类型」数据库标签名录（2026-12-21 用户令）：当前页
-  /// 摆标签胶囊带作品数，点标签当前页下方出该标签的视
-  /// 频列表卡片、不跳转页面；胶囊留在卡列表上方，点
-  /// 「全部标签」回名录、可直接换标签。
+  /// 摆标签胶囊带作品数，点标签进入该标签的视频列表。
+  /// 选了标签就收起名录、只留一行「全部标签 + 当前标签」，
+  /// 视频列表紧跟其下直接出画——旧摆法 120 个胶囊占满
+  /// 整屏，点完标签视频列表沉在名录最底下，看起来像没
+  /// 进视频列表（2026-12-21 用户截图再令「点击标签进入
+  /// 视频列表页面」）。点「全部标签」回名录换标签。
   Widget _genreTagPills() {
+    final selected = _genreTags.where((tag) => tag.$1 == _genreTag);
+    final pills = _genreTag.isEmpty
+        ? _genreTags
+        : [if (selected.isNotEmpty) selected.first else (_genreTag, 0)];
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Wrap(
@@ -2691,10 +2702,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             compact: true,
             onTap: () => _pickGenreTag(''),
           ),
-          for (final tag in _genreTags)
+          for (final tag in pills)
             AvPill(
               key: ValueKey('nvku-genre-tag-${tag.$1}'),
-              label: '${tag.$1} · ${tag.$2}',
+              label: tag.$2 > 0 ? '${tag.$1} · ${tag.$2}' : tag.$1,
               selected: _genreTag == tag.$1,
               compact: true,
               onTap: () => _pickGenreTag(tag.$1),
@@ -2816,6 +2827,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       title: title,
       code: code,
       date: drama.onlineDate,
+      actress: drama.actress,
       sourceLabel: _cardSourceLabel(drama),
       hasResource: isWhosLocalDrama(drama),
       hasSubtitle:

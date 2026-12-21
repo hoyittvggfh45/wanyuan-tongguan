@@ -184,8 +184,8 @@ void main() {
       reason: '有数据库标签时不走 MissAV 在线类型索引',
     );
 
-    // 点标签：当前页出视频列表卡片，分类行与标签胶囊都
-    // 还在（没跳转页面），标题切到标签名。
+    // 点标签：进入视频列表，分类行还在（没跳转页面），
+    // 标题切到标签名，名录收起只留当前标签一行。
     await tester.tap(find.byKey(const ValueKey('nvku-genre-tag-巨乳')));
     await _until(
       tester,
@@ -196,7 +196,14 @@ void main() {
     expect(
       find.byKey(const ValueKey('nvku-genre-tag-巨乳')),
       findsOneWidget,
-      reason: '标签胶囊留在卡列表上方',
+      reason: '当前标签留在视频列表上方一行',
+    );
+    // 点标签进入视频列表：名录收起，其余标签不再占满屏
+    // 把视频列表压到最底下（2026-12-21 用户截图再令）。
+    expect(
+      find.byKey(const ValueKey('nvku-genre-tag-中文字幕')),
+      findsNothing,
+      reason: '选了标签收起名录直达视频列表',
     );
     expect(find.byKey(const ValueKey('nvku-drill-back')), findsNothing);
     expect(filmService.listTags, contains('巨乳'));

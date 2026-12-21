@@ -47,7 +47,16 @@ Drama whosLocalToDrama(WhosLocalWork work, {String source = whosSourceId}) {
     description: '',
     category: work.brand.isEmpty ? '' : whosBrandLabel(work.brand),
     onlineDate: work.year,
-    tags: [if (code.isNotEmpty) code, if (work.area.isNotEmpty) work.area],
+    // 标签/番号/女优关联同链：番号打头（卡片番号提取认
+    // tags.first），其后库内标签与地区；女优名走 actress
+    // 字段单独带，卡片番号行下显示。
+    tags: [
+      if (code.isNotEmpty) code,
+      for (final tag in work.tags)
+        if (tag.trim().isNotEmpty && tag.trim() != code) tag.trim(),
+      if (work.area.isNotEmpty) work.area,
+    ],
+    actress: work.actress,
     // 本地数据库卡标库里那个站点（play_from 展示名，多来源连显）。
     sourceLabel: dbPlaySourceLabels(work.playFroms),
   );

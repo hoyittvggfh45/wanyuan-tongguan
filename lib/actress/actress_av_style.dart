@@ -177,6 +177,7 @@ class AvWorkCard extends StatelessWidget {
     required this.date,
     required this.onTap,
     this.sourceLabel = '',
+    this.actress = '',
     this.hasResource = false,
     this.hasSubtitle = false,
     this.hasHd = false,
@@ -197,6 +198,11 @@ class AvWorkCard extends StatelessWidget {
   /// 标在线那个站点名，本地数据库卡标库里 play_from 的站点
   /// （黄色仓库/8k影库等，多来源连显）；空不显、不编造。
   final String sourceLabel;
+
+  /// 关联女优名（2026-12-21 用户令标签/番号/女优都要关
+  /// 联）：番号行下与日期同行显示（女优 · 日期），不另加
+  /// 行高免网格溢出；空不显、不编造。
+  final String actress;
   final bool hasResource;
   final bool hasSubtitle;
 
@@ -377,10 +383,16 @@ class AvWorkCard extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            date,
+            [
+              if (actress.trim().isNotEmpty) actress.trim(),
+              if (date.trim().isNotEmpty) date.trim(),
+            ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AvStyle.dim, fontSize: 11),
+            style: TextStyle(
+              color: actress.trim().isNotEmpty ? AvStyle.text : AvStyle.dim,
+              fontSize: 11,
+            ),
           ),
         ],
       ),
