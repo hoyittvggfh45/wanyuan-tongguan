@@ -43,7 +43,7 @@ BottomNavTabDef bottomNavTabDef(
     'film' => const BottomNavTabDef(
       id: 'film',
       icon: LucideIcons.film,
-      label: '影视',
+      label: '点播',
     ),
     'comic' => const BottomNavTabDef(
       id: 'comic',

@@ -20,7 +20,7 @@ import '../series_detail/moyi_detail_theme.dart';
 
 String homeKindLabel(String kind) => switch (kind) {
   'video' => '短剧',
-  'film' => '影视',
+  'film' => '点播',
   'manju' => '漫剧',
   'manga' => '漫画',
   'audio' => '听书',

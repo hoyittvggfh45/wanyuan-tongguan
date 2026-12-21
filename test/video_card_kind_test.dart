@@ -28,7 +28,7 @@ void main() {
 
   group('film kind 标签', () {
     test('film 下标影视，video 仍下标短剧', () {
-      expect(homeKindLabel('film'), '影视');
+      expect(homeKindLabel('film'), '点播');
       expect(homeKindLabel('video'), '短剧');
       expect(homeKindLabel('manju'), '漫剧');
     });

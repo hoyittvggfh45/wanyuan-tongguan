@@ -62,6 +62,24 @@ const kMissavCategories = <MissavCategory>[
   MissavCategory('furuke', 'Furuke'),
 ];
 
+/// 「最近更新」本地与在线混合显示（2026-12-21 用户令
+/// 「把演员库首页那个最近更新分类显示本地数据库最近合并
+/// 过来的和站点在线混合显示出来」）：本地最近合并段与站
+/// 点在线段逐张交错（本地一张、在线一张），不再本地整
+/// 段排完才接在线段——本地库几十万部主流永远翻不完，
+/// 分段摆在线永远沉底。任一段先取完，另一段剩余照序接
+/// 后，不丢卡。
+List<T> interleaveRecentMixed<T>(List<T> local, List<T> online) {
+  final out = <T>[];
+  var i = 0;
+  while (i < local.length || i < online.length) {
+    if (i < local.length) out.add(local[i]);
+    if (i < online.length) out.add(online[i]);
+    i++;
+  }
+  return out;
+}
+
 /// 索引型分类：站内是女优/类型/发行商的索引页（蜘蛛
 /// categoryContent 回的是文件夹条目、不是作品流），点开不
 /// 走 MissAV 在线作品段；本地映射作品照常出（一般没有）。

@@ -13,6 +13,10 @@ class HomeCategory {
   final IconData icon;
 
   const HomeCategory(this.label, this.icon);
+
+  /// 显示名：内部标签「影视」对外叫「点播」（2026-12-21 用户令
+  /// 现在的影视叫点播了）；内部对位仍认原标签，不动各区判定。
+  String get displayLabel => label == '影视' ? '点播' : label;
 }
 
 /// 首页「网盘」档的标签（home_provider 的网盘特判按这个标签对位，
@@ -183,7 +187,7 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
               if (panIndex >= 0) {
                 final painter = TextPainter(
                   text: TextSpan(
-                    text: categories[panIndex].label,
+                    text: categories[panIndex].displayLabel,
                     style: _labelStyle(false, palette),
                   ),
                   textDirection: Directionality.of(context),
@@ -333,7 +337,7 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
     return Semantics(
       selected: selected,
       button: true,
-      label: category.label,
+      label: category.displayLabel,
       excludeSemantics: true,
       onTap: () => onSelect(index),
       child: GestureDetector(
@@ -355,7 +359,7 @@ class HomeTabBarDelegate extends SliverPersistentHeaderDelegate {
                 duration: duration,
                 curve: Curves.easeOutCubic,
                 style: _labelStyle(selected, palette),
-                child: Text(category.label),
+                child: Text(category.displayLabel),
               ),
               const SizedBox(height: 5),
               AnimatedContainer(

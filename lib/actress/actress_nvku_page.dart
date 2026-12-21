@@ -223,6 +223,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   bool get _isGenresCategory =>
       _category == 'missav:genres' && _query.isEmpty && _drillId == null;
 
+  /// 「最近更新」混合显示（2026-12-21 用户令「把演员库
+  /// 首页那个最近更新分类显示本地数据库最近合并过来的和
+  /// 站点在线混合显示出来」）：本地段取最近合并的作品
+  /// （见 _fetchLocalPage 的 recentMergedFirst），与站点
+  /// 在线段（MJV 每日更新→MissAV→JavDB 最新尾段链）逐
+  /// 张交错摆，不再本地整段排完才接在线。只认最近更新
+  /// 本类，搜索/下钻/新作上市不混（口径不变）。
+  bool get _isRecentMixed =>
+      _category == 'missav:new' && _query.isEmpty && _drillId == null;
+
   var _works = <Drama>[];
   var _page = 1;
   var _hasMore = true;
@@ -383,7 +393,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // v6:「类型」类别改摆数据库标签(2026-12-21用户令把
     // 标签更新上去/点标签当前页出卡),旧缓存里存的是在线
     // 类型索引文件夹,存量缓存须失效重取
-    return _worksScope = 'v6|$_dbStamp|$_mountsStamp';
+    // v7:「最近更新」改本地最近合并+站点在线混合显示
+    // (2026-12-21用户令),旧缓存里存的是本地番号序整段
+    // +在线沉底的分段首屏,存量缓存须失效重取混合首屏
+    return _worksScope = 'v7|$_dbStamp|$_mountsStamp';
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。
@@ -1345,6 +1358,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 只看见本地数据库、报「MissAV 站点打不开」（2026-
   /// 12-17）。首屏先接一批在线段（按番号去重，本地已摆
   /// 的不重复），后续翻页照旧本地优先、翻完再续尾段。
+  /// 「最近更新」例外（2026-12-21 用户令混合显示）：在线
+  /// 段到达时与已摆的本地最近合并段逐张交错重排，本地
+  /// 先出画、在线到了再混排，不等在线拖住首屏；翻页混
+  /// 合在 _loadWorks 的混合支路（每页本地+在线各一批交
+  /// 错接上）。
   Future<void> _appendTail(int generation, {bool firstBatch = false}) async {
     if (!_mergeEligible ||
         (!firstBatch && !_primaryDone) ||
@@ -1357,7 +1375,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       final (rows, _) = await _fetchTailBatch(generation);
       if (!mounted || generation != _generation) return;
       setState(() {
-        if (rows.isNotEmpty) _works = [..._works, ...rows];
+        if (rows.isNotEmpty) {
+          _works = _isRecentMixed
+              ? interleaveRecentMixed(_works, rows)
+              : [..._works, ...rows];
+        }
         _hasMore = _mergedHasMore(!_primaryDone);
       });
     } finally {
@@ -1472,6 +1494,39 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 穿出本方法，_loadingMore 停在 true、之后滑到底再也翻不了页。
     // 抛错只复位本代际的标志，不碰已切走的新代际。
     try {
+      if (_isRecentMixed && !_primaryDone) {
+        // 最近更新翻页混合（2026-12-21 用户令）：每页本地
+        // 最近合并一批 + 在线尾段一批，逐张交错接上——不
+        // 等本地主流翻完（几十万部永远翻不完），在线段每
+        // 页都混进来；在线链取尽后只接本地、本地翻完后走
+        // 下面的尾段支路。本地先落账再取在线，在线按已摆
+        // 番号去重不重复出卡。
+        final rows = await _fetchPage(_page);
+        if (!mounted || generation != _generation) return;
+        final fresh = [
+          for (final r in rows)
+            if (!_isShown(r)) r,
+        ];
+        _absorbPrimary(rows);
+        var tailRows = const <Drama>[];
+        if (!_tailDone && _tailFetchingGen != generation) {
+          _tailFetchingGen = generation;
+          try {
+            tailRows = (await _fetchTailBatch(generation)).$1;
+          } finally {
+            if (_tailFetchingGen == generation) _tailFetchingGen = null;
+          }
+        }
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _works = [..._works, ...interleaveRecentMixed(fresh, tailRows)];
+          _page += 1;
+          _hasMore = _mergedHasMore(!_primaryDone);
+          _loadingMore = false;
+        });
+        if (_works.length <= 120) _persistWorksScreen();
+        return;
+      }
       if (!_primaryDone) {
         final rows = await _fetchPage(_page);
         if (!mounted || generation != _generation) return;
@@ -1660,6 +1715,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         brands: brands,
         titleKeywords: titleKeywords,
         query: _query,
+        // 最近更新本地段＝最近合并过来的（2026-12-21 用户
+        // 令）：带最近合并来源线路的作品排前（瘦身库无发
+        // 行日期/合并时间，线路来源是唯一信号，见影视库
+        // recentMergedFirst）；新作上市同走总流但不改序。
+        recentMergedFirst: _isRecentMixed,
         page: page,
         pageSize: _pageSize,
       );

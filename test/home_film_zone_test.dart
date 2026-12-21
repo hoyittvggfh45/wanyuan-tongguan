@@ -146,11 +146,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // 区头内限定：卡片 kind 标签也是「影视」，不限定会命中两处。
+      // 区头内限定：卡片 kind 标签也是「点播」，不限定会命中两处。
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('film-zone-header')),
-          matching: find.text('影视'),
+          matching: find.text('点播'),
         ),
         findsOneWidget,
       );
@@ -203,6 +203,50 @@ void main() {
     testWidgets('池子超过 3 站时「换一批」换下 3 个站', (tester) async {
       await setPhoneSurface(tester);
       final sites = <({String id, String name, String kind})>[
+        for (var i = 1; i <= 6; i++)
+          (id: 'video$i', name: '测试视频站$i', kind: 'video'),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                HomeFilmZone(
+                  gridWidth: 328,
+                  sites: sites,
+                  // 每站 3 张：首窗 3 站凑够一屏 9 张，不续取。
+                  clientForSite: (id) => _FakeFilmClient(
+                    title: '',
+                    items: [
+                      for (var i = 1; i <= 3; i++)
+                        DramaSiteItem(
+                          id: '$id-$i',
+                          title: '作品${id.substring('video'.length)}-$i',
+                          cover: '',
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('作品1-1'), findsOneWidget);
+      expect(find.text('作品3-3'), findsOneWidget);
+      expect(find.text('作品4-1'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('film-zone-next-batch')));
+      await tester.pumpAndSettle();
+      // 窗口滑到第 4 站起：作品4 出现，作品3 换出。
+      expect(find.text('作品4-1'), findsOneWidget);
+      expect(find.text('作品3-1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('首窗只回占位垃圾卡时续取后续站补推荐', (tester) async {
+      await setPhoneSurface(tester);
+      final sites = <({String id, String name, String kind})>[
         for (var i = 1; i <= 4; i++)
           (id: 'video$i', name: '测试视频站$i', kind: 'video'),
       ];
@@ -214,9 +258,24 @@ void main() {
                 HomeFilmZone(
                   gridWidth: 328,
                   sites: sites,
-                  clientForSite: (id) => _FakeFilmClient(
-                    title: '作品${id.substring('video'.length)}',
-                  ),
+                  clientForSite: (id) => switch (id) {
+                    // 首窗三站：占位垃圾卡 / 回空 / 抛错，一个真作品都没有。
+                    'video1' => _FakeFilmClient(
+                      title: '',
+                      items: const [
+                        DramaSiteItem(
+                          id: 'junk',
+                          title: '分类暂时打不开，请稍后重试',
+                          cover: '',
+                        ),
+                      ],
+                    ),
+                    'video2' =>
+                      _FakeFilmClient(title: '空站作品', emptyCatalog: true),
+                    'video3' =>
+                      _FakeFilmClient(title: '失败站作品', throwCatalog: true),
+                    _ => _FakeFilmClient(title: '补齐的推荐作品'),
+                  },
                 ),
               ],
             ),
@@ -224,15 +283,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('作品1'), findsOneWidget);
-      expect(find.text('作品2'), findsOneWidget);
-      expect(find.text('作品3'), findsOneWidget);
-      expect(find.text('作品4'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('film-zone-next-batch')));
-      await tester.pumpAndSettle();
-      // 窗口滑到第 4 站起（含回绕）：作品4 出现，作品3 换出。
-      expect(find.text('作品4'), findsOneWidget);
-      expect(find.text('作品3'), findsNothing);
+      // 垃圾卡不摆，自动续取第 4 站补上真推荐。
+      expect(find.text('分类暂时打不开，请稍后重试'), findsNothing);
+      expect(find.text('补齐的推荐作品'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -288,7 +341,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('推荐影视暂时取不到，稍后再试一次。'), findsOneWidget);
+      expect(find.text('推荐点播暂时取不到，稍后再试一次。'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -316,8 +369,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       // 核心正常回空：如实显示暂无内容，不说「取不到」。
-      expect(find.text('推荐影视暂无内容。'), findsOneWidget);
-      expect(find.text('推荐影视暂时取不到，稍后再试一次。'), findsNothing);
+      expect(find.text('推荐点播暂无内容。'), findsOneWidget);
+      expect(find.text('推荐点播暂时取不到，稍后再试一次。'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

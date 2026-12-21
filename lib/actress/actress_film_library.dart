@@ -108,6 +108,15 @@ bool filmIsStrictVideosSchema(GenericDbSchema schema) {
   return tables.contains('video_actress') && tables.contains('video_category');
 }
 
+/// 最近合并来源（播放线路 play_from 标记，2026-12-21
+/// 用户令「最近更新显示本地数据库最近合并过来的」）：这
+/// 些来源是持续增量合库的（8k 每 4 小时一批、瑟影视/
+/// 爱威奶合库标来源），带它们线路的作品就是最近合并过
+/// 来的（新作品或新挂线路）；whos.tv/hsck/lsp/magnet
+/// 等大批量静态来源不在列。新来源开始增量合库时把来源
+/// 名加进来，「最近更新」本地段自动带上。
+const kRecentMergePlayFroms = <String>['8k影库', '瑟影视', '爱威奶'];
+
 /// 影视库统一条目：严格路径 SQL 行与通用路径 [GenericDbWork] 都
 /// 转成它，列表/详情/修复共用。
 class FilmLibraryEntry {
@@ -1565,6 +1574,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   /// 关联口径）或番号厂牌命中任一键即归属，两组之间是 OR；
   /// 任一组非空时启用这套口径，单值 [brand]/[videoCategory]
   /// 被忽略（旧调用方不传新参，行为不变）。
+  /// [recentMergedFirst]（2026-12-21 用户令「最近更新显示
+  /// 本地数据库最近合并过来的」）：瘦身库没有发行日期也
+  /// 没有合并时间（WITHOUT ROWID、无时间列），最近合并的
+  /// 唯一库内信号是播放线路来源——带最近合并来源线路
+  /// （[kRecentMergePlayFroms]，8k 每 4 小时增量合并、瑟
+  /// 影视/爱威奶合库都标来源）的作品排前面，其余按番号
+  /// 倒序接后；完整库本就按发行日期倒序、新合并的新作
+  /// 日期新自然靠前，不另改序。
   Future<List<FilmLibraryEntry>> listLibraryFilms({
     String brand = '',
     String query = '',
@@ -1573,6 +1590,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     List<String> brands = const [],
     List<String> titleKeywords = const [],
     bool rankedOnly = false,
+    bool recentMergedFirst = false,
     required int offset,
     required int limit,
   }) async {
@@ -1652,16 +1670,70 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         // 瘦身库形态：无 video_category JOIN、无发行日期列
         // ——排序没有日期依据，按番号序（裁决：不冒充时间
         // 序）；缺列回空占位，播放地址随后批量补。
-        final slimRows = await db.rawQuery(
-          'SELECT v.vod_id, v.title, v.pic_url, '
-          "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
-          "'' AS vod_pubdate, '' AS vod_remarks, '' AS type_name, "
-          "'' AS vod_content, v.category AS main_category "
-          'FROM videos v '
-          '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
-          'ORDER BY v.vod_id ASC LIMIT ? OFFSET ?',
-          [...args, limit, offset],
+        const slimSelect =
+            'SELECT v.vod_id, v.title, v.pic_url, '
+            "'' AS m3u8_url, '' AS vod_play_url, '' AS vod_play_from, "
+            "'' AS vod_pubdate, '' AS vod_remarks, '' AS type_name, "
+            "'' AS vod_content, v.category AS main_category "
+            'FROM videos v ';
+        final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
+        if (!recentMergedFirst) {
+          final slimRows = await db.rawQuery(
+            '$slimSelect$whereSql '
+            'ORDER BY v.vod_id ASC LIMIT ? OFFSET ?',
+            [...args, limit, offset],
+          );
+          final filled = await _withSlimPlayUrls(slimRows);
+          return [for (final row in filled) _strictRowToEntry(row)];
+        }
+        // 最近合并优先（见函数头）：带最近合并来源线路的作
+        // 品整段排前、其余番号倒序接后。两段分开查再拼页
+        // ——单条 CASE+EXISTS 排序要对全库逐行探线路表再
+        // 排序（本机实测 3.9 秒），分段查走 IN 子查询扫一
+        // 遍线路表（实测 0.2 秒级）。段内番号倒序：8k 数字
+        // id 与日期码随合并批次递增，倒序即新合并的靠前
+        // （库里无合并时间，这是能拿到的最近信号，不编造
+        // 时间）。新合并来源合库时把来源名加进
+        // [kRecentMergePlayFroms]。
+        final sourceMarks = List.filled(
+          kRecentMergePlayFroms.length,
+          '?',
+        ).join(', ');
+        final tierPredicate =
+            'v.vod_id IN (SELECT vod_id FROM video_play_urls '
+            'WHERE play_from IN ($sourceMarks))';
+        final tierWhere = where.isEmpty
+            ? 'WHERE $tierPredicate'
+            : '$whereSql AND $tierPredicate';
+        final restWhere = where.isEmpty
+            ? 'WHERE NOT ($tierPredicate)'
+            : '$whereSql AND NOT ($tierPredicate)';
+        final tierArgs = [...args, ...kRecentMergePlayFroms];
+        final tierCountRows = await db.rawQuery(
+          'SELECT COUNT(*) AS c FROM videos v $tierWhere',
+          tierArgs,
         );
+        final tierTotal = (tierCountRows.first['c'] as num?)?.toInt() ?? 0;
+        final slimRows = <Map<String, Object?>>[];
+        if (offset < tierTotal) {
+          slimRows.addAll(
+            await db.rawQuery(
+              '$slimSelect$tierWhere '
+              'ORDER BY v.vod_id DESC LIMIT ? OFFSET ?',
+              [...tierArgs, limit, offset],
+            ),
+          );
+        }
+        if (slimRows.length < limit) {
+          final restOffset = offset > tierTotal ? offset - tierTotal : 0;
+          slimRows.addAll(
+            await db.rawQuery(
+              '$slimSelect$restWhere '
+              'ORDER BY v.vod_id DESC LIMIT ? OFFSET ?',
+              [...tierArgs, limit - slimRows.length, restOffset],
+            ),
+          );
+        }
         final filled = await _withSlimPlayUrls(slimRows);
         return [for (final row in filled) _strictRowToEntry(row)];
       }

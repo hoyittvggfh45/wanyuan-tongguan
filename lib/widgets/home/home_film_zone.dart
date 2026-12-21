@@ -15,18 +15,18 @@ import 'home_feed_states.dart';
 import 'home_media_card.dart';
 import 'home_shelf.dart';
 
-/// 推荐页顶部的「影视」区：短剧区后面平铺推荐影视。
+/// 推荐页顶部的「点播」区（原「影视」，2026-12-21 用户令改叫点播）：短剧区后面平铺推荐影视。
 ///
 /// 不再是一排站点圆片、站点也不当一级分类：直接从已解锁的影视站
 /// 里取内容，拼成一张视频卡片网格（三列）平铺展示，卡片点开走
-/// 原站详情页（与影视页网格同路）。
+/// 原站详情页（与点播页网格同路）。
 ///
 /// 取数方式：每次取窗口内 3 个站的「全部」分类第 1 页（并行，单站
 /// 30 秒超时），每站最多留 6 张，拼成一屏推荐；某站取不到就跳过
 /// 该站（页脚记一笔，不卡住整区）。点「换一批」换下 3 个站；
 /// 修为到了新档位，解锁的站自动进池子，未解锁的站完全不显示。
 ///
-/// 只放影视（电影/剧集）：短剧站已从影视区站表摘掉（见
+/// 只放点播（电影/剧集）：短剧站已从点播区站表摘掉（见
 /// [visibleVideoZoneSites]），阅读站也不在这里（小说/漫画/听书
 /// 走各自的分站区）；短剧区本身原样不动。
 class HomeFilmZone extends StatefulWidget {
@@ -61,6 +61,33 @@ const Duration _clientTimeoutMargin = Duration(seconds: 5);
 /// 每站最多留的卡片数：3 站 × 6 张 = 一屏 18 张。
 const int _filmItemsPerSite = 6;
 
+/// 一屏推荐至少凑到的卡数：首窗 3 站回空/失败/只回占位垃圾卡时
+/// 继续往后取站补齐（2026-12-21 用户截图：点播区只剩一张
+/// 「分类暂时打不开」占位卡、没有推荐），不再首窗定生死。
+const int _filmMinItems = 9;
+
+/// 单轮最多试的站数：补齐有上限，慢站不把整区拖死；试满仍不够
+/// 就如实摆已取到的。
+const int _filmMaxSitesPerLoad = 12;
+
+/// 站点回的占位/报错垃圾卡（不是真作品）：标题是提示文案的
+/// 不进推荐，免得整区只剩一张「分类暂时打不开」。
+bool _isJunkFilmItem(DramaSiteItem item) {
+  final title = item.title.trim();
+  if (title.isEmpty || item.id.trim().isEmpty) return true;
+  const junkMarks = [
+    '暂时打不开',
+    '稍后重试',
+    '请稍后',
+    '系统提示',
+    '加载失败',
+    '暂无内容',
+    '没有找到',
+    '页面不存在',
+  ];
+  return junkMarks.any(title.contains);
+}
+
 /// 一站取到的推荐卡片。
 class _FilmSiteItems {
   const _FilmSiteItems({required this.siteId, required this.items});
@@ -86,16 +113,6 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
     return [
       for (final site in sites)
         if (site.kind == 'video') site,
-    ];
-  }
-
-  List<({String id, String name, String kind})> get _window {
-    final pool = _pool;
-    if (pool.isEmpty) return const [];
-    if (pool.length <= _filmWindowSize) return pool;
-    final start = _windowStart % pool.length;
-    return [
-      for (var i = 0; i < _filmWindowSize; i++) pool[(start + i) % pool.length],
     ];
   }
 
@@ -171,7 +188,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
       return _FilmSiteItems(
         siteId: site.id,
         items: page.items
-            .where((item) => !item.isFolder)
+            .where((item) => !item.isFolder && !_isJunkFilmItem(item))
             .take(_filmItemsPerSite)
             .toList(),
       );
@@ -181,39 +198,59 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   }
 
   Future<void> _loadWindow() async {
-    final window = _window;
-    if (window.isEmpty) return;
+    final pool = _pool;
+    if (pool.isEmpty) return;
     final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _failed = 0;
     });
-    final results = await Future.wait([
-      for (final site in window) _fetchOne(site),
-    ]);
-    if (!mounted || generation != _loadGeneration) return;
+    // 分窗续取：每窗 3 站并行，凑够一屏推荐（或试满站数上限/
+    // 池子取完）才停。首窗全空/全失败/只回垃圾卡时自动往后补，
+    // 不再只剩一张占位卡（2026-12-21 用户截图）。
     final got = <_FilmSiteItems>[];
     var failed = 0;
-    for (final result in results) {
-      if (result == null) {
-        failed++;
-      } else {
-        got.add(result);
+    var tried = 0;
+    var total = 0;
+    while (total < _filmMinItems &&
+        tried < _filmMaxSitesPerLoad &&
+        tried < pool.length) {
+      final window = [
+        for (var i = 0; i < _filmWindowSize && tried + i < pool.length; i++)
+          pool[(_windowStart + tried + i) % pool.length],
+      ];
+      final results = await Future.wait([
+        for (final site in window) _fetchOne(site),
+      ]);
+      if (!mounted || generation != _loadGeneration) return;
+      tried += window.length;
+      for (final result in results) {
+        if (result == null) {
+          failed++;
+        } else {
+          got.add(result);
+          total += result.items.length;
+        }
       }
     }
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
       _sections = got;
       _failed = failed;
       _loading = false;
       _loaded = true;
+      // 换一批从本轮试过的站之后接着取，不重复摆刚试过的窗。
+      _nextWindowStart = (_windowStart + tried) % pool.length;
     });
   }
+
+  int _nextWindowStart = 0;
 
   void _nextWindow() {
     final pool = _pool;
     if (pool.length <= _filmWindowSize) return;
     setState(() {
-      _windowStart = (_windowStart + _filmWindowSize) % pool.length;
+      _windowStart = _nextWindowStart;
       _sections = [];
       _loaded = false;
     });
@@ -233,7 +270,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
         SliverToBoxAdapter(
           child: HomeSectionHeader(
             key: const Key('film-zone-header'),
-            title: '影视',
+            title: '点播',
           ),
         ),
         if (pool.isEmpty)
@@ -241,7 +278,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
             child: Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
-                '暂无可显示的影视站',
+                '暂无可显示的点播站',
                 style: TextStyle(color: moyiMutedOnDark),
               ),
             ),
@@ -258,7 +295,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
                   // 全失败（超时/报错）与全回空是两回事：前者说取不到、
                   // 后者如实说暂无内容，不把空列表说成取不到。
                   Text(
-                    _failed > 0 ? '推荐影视暂时取不到，稍后再试一次。' : '推荐影视暂无内容。',
+                    _failed > 0 ? '推荐点播暂时取不到，稍后再试一次。' : '推荐点播暂无内容。',
                     style: TextStyle(color: moyiMutedOnDark),
                   ),
                   const SizedBox(height: 8),

@@ -583,6 +583,7 @@ class WhosLocalLibrary {
     List<String> videoCategories = const [],
     List<String> brands = const [],
     List<String> titleKeywords = const [],
+    bool recentMergedFirst = false,
     int page = 1,
     int pageSize = 24,
   }) async {
@@ -631,6 +632,9 @@ class WhosLocalLibrary {
       videoCategories: videoCategories,
       brands: brands,
       titleKeywords: titleKeywords,
+      // 最近合并优先只在数据库模式有信号（线路来源）；
+      // JSON/资产模式文件序本就是爬取新旧序，不另排。
+      recentMergedFirst: recentMergedFirst,
       offset: (page - 1) * pageSize,
       limit: pageSize,
     );

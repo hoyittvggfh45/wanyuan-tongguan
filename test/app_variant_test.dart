@@ -57,7 +57,7 @@ void main() {
 
     test('分区页签展示名', () {
       expect(bottomNavTabDef('novel').label, '小说');
-      expect(bottomNavTabDef('film').label, '影视');
+      expect(bottomNavTabDef('film').label, '点播');
       expect(bottomNavTabDef('comic').label, '漫画');
       expect(bottomNavTabDef('listen').label, '听书');
     });

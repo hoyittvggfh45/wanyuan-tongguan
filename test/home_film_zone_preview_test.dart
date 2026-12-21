@@ -88,17 +88,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 分区标题「影视」只有一个（按 header 的 key 定位，不与卡片角标混数）。
+    // 分区标题「点播」只有一个（按 header 的 key 定位，不与卡片角标混数）。
     expect(
       find.descendant(
         of: find.byKey(const Key('film-zone-header')),
-        matching: find.text('影视'),
+        matching: find.text('点播'),
       ),
       findsOneWidget,
     );
-    // 4 张影视卡的元信息行各带一个种类角标「影视」：28 轮起 film 有了自己的
-    // 标签，以前回落成「小说」，所以全页共 5 处「影视」。
-    expect(find.text('影视'), findsNWidgets(5));
+    // 4 张点播卡的元信息行各带一个种类角标「点播」：28 轮起 film 有了自己的
+    // 标签，以前回落成「小说」，所以全页共 5 处「点播」。
+    expect(find.text('点播'), findsNWidgets(5));
     // 打开即自动取首窗推荐，不用点站。
     expect(find.text('预览作品一'), findsOneWidget);
     expect(tester.takeException(), isNull);
