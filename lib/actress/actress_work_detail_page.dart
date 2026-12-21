@@ -699,18 +699,32 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 库内线路只收直链：磁力行走磁力区/网盘链，不冒充
         // 本地直链进竞速（磁力排前面会把真直链挤掉、验活
         // 必挂，在线备选反而抢了首选——292MY-997 定根）。
-        final playUrls = [
-          for (final row in (item['playUrls'] as List? ?? const []))
-            if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
+        final rawPlayUrls = item['playUrls'] as List? ?? const [];
+        final rawPlaySources = item['playSources'] as List? ?? const [];
+        final playEntries = <({String url, String source})>[
+          for (var i = 0; i < rawPlayUrls.length; i++)
+            if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
+              (
+                url: _playUrlText(rawPlayUrls[i]),
+                source: dbPlaySourceDisplayName(
+                  i < rawPlaySources.length
+                      ? rawPlaySources[i].toString()
+                      : '',
+                ),
+              ),
         ];
         _lines
           ..clear()
           ..addAll([
-            for (var i = 0; i < playUrls.length; i++)
+            for (var i = 0; i < playEntries.length; i++)
               _Line(
                 id: 'local-$i',
-                label: playUrls.length > 1 ? '本地 · 线路${i + 1}' : '本地',
-                target: ActressPlayTarget(playUrls[i]),
+                // 数据库线路标记站点来源（黄色仓库/8k影库等），
+                // 没标记才退「本地 · 线路N」。
+                label: playEntries[i].source.isNotEmpty
+                    ? playEntries[i].source
+                    : (playEntries.length > 1 ? '本地 · 线路${i + 1}' : '本地'),
+                target: ActressPlayTarget(playEntries[i].url),
               ),
           ]);
         _mayLike = [
@@ -3182,6 +3196,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   _saveInlineProgress(position, duration);
                 },
                 onBack: () => Navigator.of(context).maybePop(),
+                // 页顶已有常显返回/搜索/更多，播放器不再画
+                // 第二个返回（2026-12-20 用户实报双返回）。
+                showBackButton: false,
                 onTheaterChanged: (theater) {
                   if (mounted && theater != _theater) {
                     setState(() => _theater = theater);
@@ -3829,6 +3846,22 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 入口显站点名、本地入口显本地。网盘未登录不显示网盘线，
   /// 也不拿网盘池有线冒充在播来源。
   List<String> _sourceLineLabels() {
+    // 数据库线路多来源（黄色仓库 + 8k影库等）各占一行标记，
+    // 在播来源排最前。
+    final dbLabels = <String>[];
+    for (final line in _lines) {
+      if (!line.id.startsWith('local-')) continue;
+      final label = _visibleLineLabel(line);
+      if (label == null || label == '本地' || dbLabels.contains(label)) {
+        continue;
+      }
+      if (line.id == _playingLineId) {
+        dbLabels.insert(0, label);
+      } else {
+        dbLabels.add(label);
+      }
+    }
+    if (dbLabels.isNotEmpty) return dbLabels.take(4).toList();
     for (final line in _lines) {
       if (line.id != _playingLineId) continue;
       final label = _visibleLineLabel(line);

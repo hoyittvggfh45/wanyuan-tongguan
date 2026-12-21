@@ -1666,21 +1666,32 @@ class ActressLibraryDbFallback {
     // 播放地址以 video_play_urls 为准（多条 = 多线路），本表无行
     // 时退 m3u8_url / vod_play_url（接口说明口径）。
     final playUrls = <String>[];
-    void addUrl(String url) {
+    // 与 playUrls 平行的站点来源标记（play_from：黄色仓库
+    // hsck / 8k影库等），详情站源卡按它显示来源。
+    final playSources = <String>[];
+    void addUrl(String url, [String source = '']) {
       final trimmed = url.trim();
       if (trimmed.isNotEmpty && !playUrls.contains(trimmed)) {
         playUrls.add(trimmed);
+        playSources.add(source.trim());
       }
     }
 
     if (tables.contains('video_play_urls')) {
+      final playUrlCols = await _columnSet(query, 'video_play_urls');
+      final fromCol = playUrlCols.contains('play_from')
+          ? 'play_from'
+          : "'' AS play_from";
       final urls = await query(
-        'SELECT play_url FROM video_play_urls WHERE vod_id = ? '
+        'SELECT play_url, $fromCol FROM video_play_urls WHERE vod_id = ? '
         'ORDER BY $_playUrlOrder LIMIT 8',
         [vodId],
       );
       for (final row in urls) {
-        addUrl(row['play_url']?.toString() ?? '');
+        addUrl(
+          row['play_url']?.toString() ?? '',
+          row['play_from']?.toString() ?? '',
+        );
       }
     }
     addUrl(item['play'] as String);
@@ -1808,6 +1819,7 @@ class ActressLibraryDbFallback {
       'item': {
         ...item,
         'playUrls': playUrls,
+        'playSources': playSources,
         'magnetUrls': magnetUrls,
         'actresses': actresses,
         'actressInfo': actressInfo,

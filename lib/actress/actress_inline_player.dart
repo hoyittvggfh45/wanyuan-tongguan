@@ -42,6 +42,7 @@ class ActressInlinePlayer extends StatefulWidget {
     this.onFullscreen,
     this.onProgressReport,
     this.onBack,
+    this.showBackButton = true,
     this.onOpenEpisodes,
     this.onTheaterChanged,
     this.startPosition,
@@ -82,6 +83,11 @@ class ActressInlinePlayer extends StatefulWidget {
   /// 顶栏返回（与点播 FilmInlinePlayer 同版式）：外层处理
   /// 返回上一级；不传则本控件自己 maybePop。
   final VoidCallback? onBack;
+
+  /// 是否画播放器顶栏返回。详情页顶部已有常显返回时关掉，
+  /// 避免页顶与播放器两个返回叠着（2026-12-20 用户实报）；
+  /// 挂载库舞台无页顶返回，保持默认画。
+  final bool showBackButton;
 
   /// 选集钮：外层把选集区滚到可见处（点播同款）。
   final VoidCallback? onOpenEpisodes;
@@ -774,13 +780,15 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       padding: const EdgeInsets.fromLTRB(2, 0, 4, 10),
       child: Row(
         children: [
-          _barButton(
-            key: const ValueKey('inline-player-back'),
-            tooltip: '返回',
-            onPressed: widget.onBack ?? () => Navigator.of(context).maybePop(),
-            icon: Icons.arrow_back_ios_new_rounded,
-            iconSize: 19,
-          ),
+          if (widget.showBackButton)
+            _barButton(
+              key: const ValueKey('inline-player-back'),
+              tooltip: '返回',
+              onPressed:
+                  widget.onBack ?? () => Navigator.of(context).maybePop(),
+              icon: Icons.arrow_back_ios_new_rounded,
+              iconSize: 19,
+            ),
           const Spacer(),
           Material(
             color: Colors.transparent,

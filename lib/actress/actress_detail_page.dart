@@ -54,6 +54,7 @@ class ActressDetailPage extends StatefulWidget {
     this.javdbClient,
     this.embedded = false,
     this.onClose,
+    this.worksOnly = false,
   });
 
   /// 当前页内嵌形态（2026-12-16 用户令：所有视频列表点女优
@@ -62,6 +63,12 @@ class ActressDetailPage extends StatefulWidget {
   /// 返回名单行（[onClose] 关内嵌、回原列表，滚动位置不丢）。
   final bool embedded;
   final VoidCallback? onClose;
+
+  /// 榜单页内下钻形态（2026-12-21 用户再令「点击榜单不要
+  /// 跳转页面」）：宿主顶部搜索与页签不变，下方只换作品网格；
+  /// 不再塞整页女优详情的返回行、大头像头与分类行，避免
+  /// 虽未推路由、看起来仍像跳到新页面。仅与 [embedded] 同用。
+  final bool worksOnly;
 
   final int localId;
   final AppRepository repository;
@@ -867,7 +874,8 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
             : CustomScrollView(
                 controller: _scrollController,
                 slivers: [
-                  SliverToBoxAdapter(child: _buildHeader(person, colors)),
+                  if (!widget.worksOnly)
+                    SliverToBoxAdapter(child: _buildHeader(person, colors)),
                   // 分类标签筛选（2026-11-20 用户令新增）：另起一行，
                   // 与头顶“无码”“推荐”人物标签无关。只显示该女优
                   // 作品里实际存在的分类；无分类的作品只在“全部”
@@ -875,9 +883,9 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                   // 2026-12-12 分类切换修复：胶囊行只看分类表，
                   // 不看当前作品是否为空——分类×标签筛出 0 部时
                   // 胶囊行此前整行消失，用户切不回全部。
-                  if (_categories.isNotEmpty)
+                  if (!widget.worksOnly && _categories.isNotEmpty)
                     SliverToBoxAdapter(child: _buildCategoryFilter()),
-                  if (_works.isNotEmpty)
+                  if (!widget.worksOnly && _works.isNotEmpty)
                     SliverToBoxAdapter(child: _worksTitle(person)),
                   // 播放地址池一直不显示（2026-11-20 用户定：内置
                   // 播放源不能让别人看出来），只做后台点播用（只读
@@ -981,6 +989,13 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       ],
     );
     if (widget.embedded) {
+      if (widget.worksOnly) {
+        return ColoredBox(
+          key: const ValueKey('actress-detail-inline'),
+          color: AvStyle.bg,
+          child: body,
+        );
+      }
       return ColoredBox(
         key: const ValueKey('actress-detail-inline'),
         color: AvStyle.bg,

@@ -79,6 +79,15 @@ List<ActressSiteFilter> actressSiteFilterOptions(LocalStore store) {
   return options;
 }
 
+/// 左上角统计文案（2026-12-21 用户令）：演员、作品、总视频
+/// 三行。总视频取 overview.works——视频库模式是 videos 全表
+/// COUNT(*) 的真实作品总数，不受无播放链接作品不显示的列表
+/// 过滤影响；普通库同理是 works 全表总数。
+String actressLeadingCountLabel(ActressSyncOverview overview) =>
+    '演员 ${overview.persons}（有作品 ${overview.personsWithWorks}）\n'
+    '作品 ${overview.works}\n'
+    '总视频 ${overview.works}';
+
 /// 名单页左上角信息（2026-11-29 版式令）：「演员库/人数 +
 /// 地球站点筛选」从名单上方的工具栏行挪进宿主搜索框那一行
 /// 的左侧平铺，宿主只负责摆位与样式，数据与动作仍归名单页
@@ -485,8 +494,7 @@ class _ActressListPageState extends State<ActressListPage> {
       // 作品，有作品人数会显得像没换库）。
       countLabel: _overview == null
           ? '演员库'
-          : '演员 ${_overview!.persons}（有作品 ${_overview!.personsWithWorks}）\n'
-                '作品 ${_overview!.works}',
+          : actressLeadingCountLabel(_overview!),
       current: _source,
       options: options,
       onPick: _setSiteFilter,

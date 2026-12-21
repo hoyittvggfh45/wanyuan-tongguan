@@ -179,8 +179,25 @@ void main() {
     );
     expect(find.textContaining('女优榜 > 波多野結衣'), findsOneWidget);
     expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-tab-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
     expect(find.textContaining('MIDA-817'), findsWidgets);
     expect(find.byType(BackButton), findsNothing);
+    // 只留面包屑一个返回：下钻作品区不再带详情页返回行，
+    // 也不带大头像头，看起来不像跳到新页面。
+    expect(
+      find.byKey(const ValueKey('jav-ranking-drill-back')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('actress-detail-inline-back')),
+      findsNothing,
+    );
+    // 原榜单网格保活（Offstage），返回不丢状态与滚动位置。
+    expect(
+      find.byKey(const ValueKey('jav-rank-person-0'), skipOffstage: false),
+      findsOneWidget,
+    );
 
     await tester.tap(find.byKey(const ValueKey('jav-ranking-drill-back')));
     await tester.pumpAndSettle();

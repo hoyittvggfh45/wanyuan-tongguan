@@ -2964,20 +2964,16 @@ function quizView(prof, today) {
 }
 
 const TASK_DEFS = [
-  ['signin', '完成今日签到', 5],
   ['quiz', '完成每日答题（3 题）', 5],
   ['hall', '打开观看排行', 5],
-  ['fetch', '取一个源文件', 10],
 ];
 
 function tasksView(prof, today, signedToday) {
   const claimed = prof.tasks?.day === today
     ? (prof.tasks.claimed ?? {}) : {};
   const doneMap = {
-    signin: signedToday,
     quiz: prof.quiz?.day === today,
     hall: !!claimed.hall,
-    fetch: !!claimed.fetch,
   };
   const tasks = TASK_DEFS.map(([key, name, points]) => ({
     key, name, points,
@@ -2997,7 +2993,6 @@ function tasksView(prof, today, signedToday) {
 function badgeDefs(stats) {
   return [
     ['report', '🛠 报障达人', '反馈被收录 10 次', stats.reports, 10],
-    ['fetch', '📥 取源大户', '累计取源文件 100 个', stats.fetched, 100],
     ['streak7', '📅 连签一周', '连签达到 7 天', stats.streak, 7],
     ['streak30', '🗓 连签一月', '连签达到 30 天', stats.streak, 30],
     ['streak100', '💯 百日连签', '连签达到 100 天', stats.streak, 100],
@@ -3168,14 +3163,8 @@ async function panelAction(env, fetchImpl, now, user, body) {
   } else if (action === 'task') {
     const key = String(body.key ?? '');
     const ck = await checkinStatus(env, user.id, now);
-    if (key === 'signin') {
-      if (!ck.signed_today) return { error: 'not_done' };
-      await claim('signin', 5);
-    } else if (key === 'hall') {
+    if (key === 'hall') {
       await claim('hall', 5);
-    } else if (key === 'fetch') {
-      prof.fetched = (prof.fetched ?? 0) + 1;
-      await claim('fetch', 10);
     } else if (key === 'quiz') {
       if (prof.quiz?.day !== today) return { error: 'not_done' };
       await claim('quiz', 5);
@@ -3221,7 +3210,7 @@ async function panelAction(env, fetchImpl, now, user, body) {
   } else {
     return { error: 'bad_action' };
   }
-  // 今日任务全完成额外 +20（四项都领过自动结算，只奖一次）。
+  // 今日任务全完成额外 +20（三项都领过自动结算，只奖一次）。
   if (TASK_DEFS.every(([k]) => claimed[k]) && !claimed.all) {
     claimed.all = true;
     gained += 20;
@@ -6325,7 +6314,6 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="progress"><i id="lv-bar"></i></div>
       <div class="stat-grid">
         <div class="stat"><b id="st-join">—</b><span>加入天数</span></div>
-        <div class="stat"><b id="st-fetch">—</b><span>累计取源</span></div>
         <div class="stat"><b id="st-days">—</b><span>累计签到</span></div>
         <div class="stat"><b id="st-report">—</b><span>报障贡献</span></div>
       </div>
@@ -6429,8 +6417,8 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <div class="modal hide" id="declare-modal">
   <div class="modal-box">
     <h3>⚠ 重要声明</h3>
-    <div class="warn">本观看排行所提供的源文件仅供学习交流使用。
-      请遵守当地法律法规，取用源文件产生的任何后果由使用者自行承担，
+    <div class="warn">本观看排行仅供学习交流使用。
+      请遵守当地法律法规，使用产生的任何后果由使用者自行承担，
       与本项目无关。</div>
     <button class="btn" onclick="ackDeclare()">我已了解，继续</button>
     <button class="btn soft" onclick="exitDeclare()">退出</button>
@@ -6864,7 +6852,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     });
   }
   // 观看排行：站点列表等用户更新，先留搜索/分类/推荐/动态接口与
-  // 占位；分区卡是软件内真实分区，取源/报障/关注照常可用。
+  // 占位；分区卡是软件内真实分区，报障/关注照常可用。
   var siteCat = '作品榜';
   var SITE_CATS = ['作品榜', '女优榜'];
   function renderCaps() {
@@ -6889,7 +6877,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
         '<div class="rank-count">' + (r.seed ? (r.count || 0) + ' 部' : (r.count || 0) + ' 次') + '</div></div>';
     }).join('');
     var works = rank.works.map(function (r, i) {
-      return '<div class="rank-row"' + (r.play_url ? ' onclick="playWatchWork(' + i + ')"' : '') + '>' +
+      return '<div class="rank-row"' + (r.play_url ? ' onclick="playWatchWork(' + i + ',\\'mp\\')"' : '') + '>' +
         (r.cover ? '<img class="rank-img work" src="' + esc(r.cover) + '" loading="lazy" onerror="this.remove()">' : '') +
         '<div class="rank-main"><div class="rank-name">' + esc(r.title || r.code) + '</div>' +
         '<div class="muted">' + esc((r.code ? r.code + ' · ' : '') + ((r.actresses || []).join('、'))) + '</div></div>' +
@@ -6924,7 +6912,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
             : '观看排行';
           return '<div class="rank-row"' +
             (isWork && r.play_url
-              ? ' onclick="playWatchWork(' + i + ')"' : '') + '>' +
+              ? ' onclick="playWatchWork(' + i + ',\\'sites\\')"' : '') + '>' +
             '<div class="rank-no">' + (i + 1) + '</div>' +
             (img ? '<img class="rank-img' + (isWork ? ' work' : '') +
               '" src="' + esc(img) + '" loading="lazy" onerror="this.remove()">'
@@ -6938,7 +6926,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     window.__watchShown = list;
   }
   var watchHls = null;
-  function playWatchWork(i) {
+  function playWatchWork(i, page) {
     var r = (window.__watchShown || [])[i];
     if (!r || !r.play_url) return;
     var card = document.getElementById('watch-player-card');
@@ -6946,6 +6934,10 @@ export const PANEL_HTML = `<!DOCTYPE html>
     var state = document.getElementById('watch-player-state');
     document.getElementById('watch-player-title').textContent =
       (r.code ? r.code + ' ' : '') + (r.title || '');
+    // 播放器卡原在观看排行页，自动化观影点作品时先把卡搬到当前页，
+    // 不然在隐藏页里播、用户看不见（排行榜能看自动化观影不能看定根）。
+    var anchor = document.getElementById(page === 'mp' ? 'mp-library' : 'site-list');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(card, anchor);
     card.classList.remove('hide');
     card.scrollIntoView({ behavior: 'smooth' });
     if (watchHls) { watchHls.destroy(); watchHls = null; }
@@ -6999,13 +6991,6 @@ export const PANEL_HTML = `<!DOCTYPE html>
     document.getElementById('declare-modal').classList.add('hide');
     show('bind');
   }
-  function fetchSource(name) {
-    panelAct('task', { key: 'fetch' }, true);
-    if (tg && tg.showAlert) {
-      tg.showAlert('「' + name + '」源文件在软件插件市场内安装，'
-        + '打开软件「我的」一键安装即可。');
-    }
-  }
   function reportSite(name) {
     show('me');
     var ta = document.getElementById('fb-text');
@@ -7055,13 +7040,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function renderTasks(tv) {
     if (!tv || !tv.tasks) return;
-    var icons = { signin: '📅', quiz: '🧠', hall: '🏛', fetch: '📥' };
+    var icons = { quiz: '🧠', hall: '🏛', fetch: '📥' };
     document.getElementById('task-list').innerHTML =
       tv.tasks.map(function (t) {
         var state = t.claimed ? '已完成'
           : t.done ? '领取 +' + t.points : '未完成';
-        var go = t.key === 'signin' ? "show('me')"
-          : t.key === 'hall' || t.key === 'fetch' ? "show('sites')"
+        var go = t.key === 'hall' || t.key === 'fetch' ? "show('sites')"
           : "document.getElementById('quiz-box').scrollIntoView()";
         var click = t.claimed ? ''
           : t.done ? "claimTask('" + t.key + "')" : go;
@@ -7244,7 +7228,6 @@ export const PANEL_HTML = `<!DOCTYPE html>
     var st = d.stats || {};
     document.getElementById('st-join').textContent =
       st.join_days == null ? '—' : st.join_days;
-    document.getElementById('st-fetch').textContent = st.fetched || 0;
     document.getElementById('st-days').textContent = ck.total_days || 0;
     document.getElementById('st-report').textContent = st.reports || 0;
   }

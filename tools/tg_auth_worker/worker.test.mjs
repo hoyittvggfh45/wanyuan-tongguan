@@ -1692,10 +1692,12 @@ test('面板数据：探活四线/等级进度/任务/答题/徽章/邀请链接
   assert.ok(d.lines.lines.every((l) => 'availability' in l));
   assert.equal(d.sites_pending, true);
   assert.equal(d.level.points, 0);
-  assert.equal(d.tasks.tasks.length, 4);
+  assert.equal(d.tasks.tasks.length, 2);
+  assert.ok(!d.tasks.tasks.some((t) => t.key === 'fetch'), '取源任务已删');
+  assert.ok(!d.tasks.tasks.some((t) => t.key === 'signin'), '签到任务已删');
   assert.equal(d.quiz.questions.length, 3);
   assert.equal(d.quiz.answered, false);
-  assert.equal(d.badges.length, 10);
+  assert.equal(d.badges.length, 9);
   assert.match(d.invite.link, /start=inv_/);
   assert.equal(d.stats.join_days, 1);
 });
@@ -1708,19 +1710,14 @@ test('今日任务+答题：积分真实落账、重复不重奖、全完成额�
     { id: 42, first_name: '测' }, now);
   const act = async (body) => (await handleRequest(
     req('/api/task', { initData, ...body }), env, deps)).json();
-  // 没签到领签到任务拒。
+  // 签到任务已删，旧客户端领签到任务拒；签到保活本身不动。
   assert.equal((await act({ action: 'task', key: 'signin' })).reason,
-    'not_done');
+    'bad_action');
   await handleRequest(req('/api/checkin', { initData }), env, deps);
-  let r = await act({ action: 'task', key: 'signin' });
+  let r = await act({ action: 'task', key: 'hall' });
   assert.equal(r.gained, 5);
-  assert.equal(r.points, 12 + 5);
-  r = await act({ action: 'task', key: 'signin' });
-  assert.equal(r.gained, 0, '重复领不重奖');
-  r = await act({ action: 'task', key: 'hall' });
-  assert.equal(r.gained, 5);
-  r = await act({ action: 'task', key: 'fetch' });
-  assert.equal(r.gained, 10);
+  assert.equal((await act({ action: 'task', key: 'fetch' })).reason,
+    'bad_action', '取源已删旧客户端拒');
   // 答题全对：3*5 + 任务 5 + 全完成 20。
   // 题目答案不外泄（面板数据无 right），断言结算区间。
   const q = await (await handleRequest(req('/api/quiz',
@@ -2793,4 +2790,9 @@ test('观看排行：上报女优作品按次数排行带库内线路', () => {
   assert.ok(PANEL_HTML.includes('观看排行'));
   assert.ok(PANEL_HTML.includes('id="watch-player"'));
   assert.ok(!PANEL_HTML.includes('站点大厅'));
+  assert.ok(!PANEL_HTML.includes('取源'), '取源已删');
+  assert.ok(!PANEL_HTML.includes('fetchSource'));
+  assert.ok(PANEL_HTML.includes('mp-library'), '自动化观影演员库在');
+  assert.ok(PANEL_HTML.includes("page === 'mp' ? 'mp-library' : 'site-list'"),
+    '播放器卡搬到当前页');
 });

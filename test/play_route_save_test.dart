@@ -343,4 +343,26 @@ void main() {
     expect(proxyOnly.url, isEmpty);
     expect(proxyOnly.hasSavedUrl, isFalse);
   });
+
+  group('数据库站点来源标记', () {
+    test('hsck 显黄色仓库、8k 显 8k影库', () {
+      expect(dbPlaySourceDisplayName('hsck'), '黄色仓库');
+      expect(dbPlaySourceDisplayName('69ck'), '黄色仓库');
+      expect(dbPlaySourceDisplayName('8k影库'), '8k影库');
+      expect(dbPlaySourceDisplayName('whos.tv'), "who's");
+      expect(dbPlaySourceDisplayName(''), '');
+    });
+    test('本地线路来源标签原样显不退本地', () {
+      expect(
+        playLineSourceLabel(routeId: 'local-0', rawLabel: '黄色仓库'),
+        '黄色仓库',
+      );
+      expect(
+        playLineSourceLabel(routeId: 'local-1', rawLabel: '8k影库'),
+        '8k影库',
+      );
+      expect(playLineSourceLabel(routeId: 'local-0', rawLabel: '本地'), '本地');
+    });
+  });
 }
+// 数据库来源标记（2026-12-21 用户令）：黄色仓库/8k 来源名映射与本地标签不被吃掉，见 play_route_save_test 末尾组。
