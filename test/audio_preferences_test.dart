@@ -16,24 +16,28 @@ void main() {
     expect(AudioPreferences.instance.backgroundPlayback.value, true);
   });
 
-  test('loads saved background playback preference when false', () async {
+  // 强制后台播放不杀进程（用户2026-12-21 23:59令）：存量关值与
+  // 设置开关都关不掉，load 与 setter 一律纠正回开并落盘。
+  test('background playback is forced on over a saved false', () async {
     SharedPreferences.setMockInitialValues({
       'audio_background_playback_enabled': false,
     });
     await AudioPreferences.instance.load();
-    expect(AudioPreferences.instance.backgroundPlayback.value, false);
+    expect(AudioPreferences.instance.backgroundPlayback.value, true);
+    final sp = await SharedPreferences.getInstance();
+    expect(sp.getBool('audio_background_playback_enabled'), true);
   });
 
-  test('saves and persists background playback preference', () async {
+  test('setBackgroundPlayback(false) cannot turn it off', () async {
     await AudioPreferences.instance.setBackgroundPlayback(false);
-    expect(AudioPreferences.instance.backgroundPlayback.value, false);
+    expect(AudioPreferences.instance.backgroundPlayback.value, true);
 
     final sp = await SharedPreferences.getInstance();
-    expect(sp.getBool('audio_background_playback_enabled'), false);
+    expect(sp.getBool('audio_background_playback_enabled'), true);
 
     AudioPreferences.instance.resetForTest();
     await AudioPreferences.instance.load();
-    expect(AudioPreferences.instance.backgroundPlayback.value, false);
+    expect(AudioPreferences.instance.backgroundPlayback.value, true);
   });
 
   test('defaults to audio capsule enabled', () async {

@@ -1290,7 +1290,7 @@ class SettingsPage extends StatelessWidget {
   SettingsItem _backgroundAudioItem() => SettingsItem(
     icon: LucideIcons.radio,
     title: '后台听书与保活',
-    subtitle: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
+    subtitle: '强制常开：切到后台或锁屏黑屏继续播放不杀进程，通知栏常驻控制卡片',
     trailingBuilder: (context) => ValueListenableBuilder<bool>(
       valueListenable: AudioPreferences.instance.backgroundPlayback,
       builder: (context, value, _) => SettingsSwitch(

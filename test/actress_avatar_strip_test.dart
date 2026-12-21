@@ -21,12 +21,15 @@ void main() {
     test('只取有入库作品真人，伪演员/无作品/localId0 不入池', () {
       final picked = actressAvatarStripSample([
         person(1, name: '素人', works: 201182),
+        person(21, name: '女子大生', works: 1233),
         person(2, works: 0),
         person(0),
         for (var i = 3; i < 20; i++) person(i),
       ], now: DateTime(2026, 12, 9, 12));
       expect(picked.length, 8);
       expect(picked.any((p) => p.displayName == '素人'), isFalse);
+      // 女子大生是标签/题材桶不是女优名，同样不进头像轮播。
+      expect(picked.any((p) => p.displayName == '女子大生'), isFalse);
       expect(picked.every((p) => p.displayWorks > 0 && p.localId > 0), isTrue);
     });
 

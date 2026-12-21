@@ -71,6 +71,11 @@ class _AudioPlaybackController extends ChangeNotifier
   bool _capsuleUnavailable = false;
   bool _loading = true;
   bool _wantPlay = true;
+
+  /// 被其他媒体（离开听书界面后点开的视频/详情自动播）临时挂起：
+  /// 播放意图保留、播放器暂停，对方停下/退出后自动续播。旧逻辑直接
+  /// 清意图，于是非停留在听书界面不可，离开去逛一圈回来听书已停。
+  bool _suspendedForOtherMedia = false;
   bool _completed = false;
   bool _autoAdvance = true;
   String? _error;
@@ -421,7 +426,8 @@ class _AudioPlaybackController extends ChangeNotifier
     // 若据此上报暂停，通知变可划除、媒体会话变暂停、原生唤醒锁随之释放，
     // 息屏后 CPU/网络一休眠缓冲耗尽就自动停。加载/缓冲/换章期间只要用户
     // 还想听，就持续上报播放中把前台服务与唤醒锁钉住；真暂停 wantPlay=false。
-    final isPlaying = _wantPlay && !_completed && _error == null;
+    final isPlaying =
+        _wantPlay && !_suspendedForOtherMedia && !_completed && _error == null;
     unawaited(
       NativePlayer.startListenForeground(
         title: _title,
@@ -482,11 +488,50 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   void _handleBecomingNoisy() {
+    // 锁屏黑屏自动暂停定根之一：卓易通容器息屏时拆虚拟音频路由，
+    // 系统发 BECOMING_NOISY，旧逻辑一律 _pauseForOtherMedia 把
+    // wantPlay 清掉，锁屏就自动暂停且永不自恢复。后台/锁屏时这不是
+    // 用户拔耳机意图，保留播放意图，心跳看门狗会把被原生暂停的
+    // 播放器重新拉起；前台时用户在场，照旧暂停防外放。
+    if (!_appActive &&
+        AudioPreferences.instance.backgroundPlayback.value &&
+        _wantPlay) {
+      _syncForeground();
+      return;
+    }
     unawaited(_pauseForOtherMedia());
+  }
+
+  /// 其他媒体起播时挂起听书：只暂停播放器、保留播放意图，对方停下
+  /// 后由 [_resumeAfterOtherMedia] 自动续播，不再清意图逼用户守在
+  /// 听书界面。用户真暂停/睡眠定时仍走清意图的硬暂停，不会被拉起。
+  Future<void> _suspendForOtherMedia() async {
+    if (_closed || !_wantPlay || _suspendedForOtherMedia) return;
+    _suspendedForOtherMedia = true;
+    _listenTime.stop();
+    final player = _player;
+    if (player != null && player.isCreated) {
+      await _pause(player, _generation);
+    }
+    _syncForeground();
+    _update(() {});
+  }
+
+  /// 挂起听书的其他媒体已停下/退出：意图还在就自动续播。
+  Future<void> _resumeAfterOtherMedia() async {
+    if (!_suspendedForOtherMedia) return;
+    _suspendedForOtherMedia = false;
+    if (_closed || !_wantPlay || _completed || _error != null) return;
+    final player = _player;
+    if (player == null || !player.isCreated) return;
+    // 还在取流加载：加载完成走 _play 时挂起标记已清，会自然起播。
+    if (_loading) return;
+    await _play(player, _generation);
   }
 
   Future<void> _pauseForOtherMedia() async {
     _backgroundRetryTimer?.cancel();
+    _suspendedForOtherMedia = false;
     if (_closed || !_wantPlay) return;
     _update(() => _wantPlay = false);
     _listenTime.stop();
@@ -824,6 +869,23 @@ class _AudioPlaybackController extends ChangeNotifier
         // 缓冲中也要心跳刷新保活：旧逻辑只在 playing 时同步，息屏缓冲一久
         // 前台服务/唤醒锁无人续命，系统回收后就自动停播。
         if (_wantPlay && !_completed) _syncForeground();
+        // 非自愿暂停看门狗（锁屏黑屏自动暂停）：音频焦点被容器/系统
+        // 永久抢走、噪音广播等会让 ExoPlayer 自己暂停，Dart 的
+        // wantPlay 仍是真、旧心跳只刷保活不重播，于是锁屏一直停在
+        // 暂停。用户真暂停/睡眠定时都会先清 wantPlay，所以这里只要
+        // 意图还在、没在加载缓冲没出错、播放器却停着，就重新 play
+        // 把焦点与播放一起夺回；来电期间焦点申请会被系统挡下，
+        // 挂断后下一拍心跳自动续上，不与通话抢声。
+        if (_wantPlay &&
+            !_suspendedForOtherMedia &&
+            !_completed &&
+            !_loading &&
+            _error == null &&
+            player.isCreated &&
+            !player.playing &&
+            !player.buffering) {
+          unawaited(_play(player, _generation));
+        }
       });
       _syncListenClock();
     } catch (error) {
@@ -1382,7 +1444,11 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _play(NativePlayer player, int generation) async {
-    if (!_current(generation, player) || !_wantPlay) return;
+    if (!_current(generation, player) ||
+        !_wantPlay ||
+        _suspendedForOtherMedia) {
+      return;
+    }
     if (!_appActive && !AudioPreferences.instance.backgroundPlayback.value) {
       await _pauseForOtherMedia();
       return;
@@ -1415,6 +1481,8 @@ class _AudioPlaybackController extends ChangeNotifier
     if (!_ready || player == null) return;
     final generation = _generation;
     if (_wantPlay) {
+      // 挂起中按暂停是真暂停：清挂起标记，对方停下后不再自动续播。
+      _suspendedForOtherMedia = false;
       _update(() => _wantPlay = false);
       _listenTime.stop();
       await _pause(player, generation);
@@ -1422,6 +1490,7 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     // A replay seek must remain cancellable by backgrounding or pausing.
+    _suspendedForOtherMedia = false;
     _update(() => _wantPlay = true);
     try {
       if (_completed) {

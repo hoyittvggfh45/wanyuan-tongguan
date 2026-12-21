@@ -2619,9 +2619,9 @@ class _ActressGridCard extends StatelessWidget {
   final ActressPerson person;
   final VoidCallback onTap;
 
-  /// 素人头像轮换取数（共享组件 AmateurRotatingCover）：
-  /// 素人卡头像区轮换显示作品封面，不走女优头像成功账
-  /// （不把作品封面记成素人固定头像）。
+  /// 伪演员头像轮换取数（共享组件 AmateurRotatingCover）：
+  /// 素人/女子大生等归属桶卡头像区轮换显示作品封面，不走
+  /// 女优头像成功账（不把作品封面记成固定头像）。
   final ActressDatabase database;
 
   @override
@@ -2647,13 +2647,13 @@ class _ActressGridCard extends StatelessWidget {
                 // 地址打不开时按名换 JavDB/潮流同人头像，
                 // jdbstatic 加密图也解得出；全失败回落名字
                 // 首字（旧版 Image.network 失败只剩空白）。
-                child: person.displayName.trim() == '素人'
+                child: actressPseudoNames.contains(person.displayName.trim())
                     ? AmateurRotatingCover(
                         database: database,
                         personId: person.localId,
                         placeholder: Center(
                           child: Text(
-                            '素',
+                            person.displayName.characters.first,
                             style: TextStyle(
                               color: AvStyle.dim,
                               fontSize: 22,

@@ -33,9 +33,9 @@ class AudioPreferences {
   static const _skipIntroPrefix = 'audio_skip_intro_';
   static const _skipOutroPrefix = 'audio_skip_outro_';
 
-  /// 是否允许后台播放与前台保活（默认 true）。
-  /// 开启：切到后台或锁屏时继续播放，由 Android 前台保活服务常驻通知栏与提供控制卡片；
-  /// 关闭：切到后台或锁屏时自动暂停播放并移除前台通知。
+  /// 后台播放与前台保活强制常开（用户2026-12-21 23:59令「要强制一直
+  /// 允许后台运行播放不杀进程」）：切后台/锁屏黑屏一律继续播放，前台
+  /// 保活服务常驻；旧存量关值与设置开关都不再能关掉它。
   final ValueNotifier<bool> backgroundPlayback = ValueNotifier<bool>(true);
 
   /// 切后台且听书在播时是否显示灵动岛悬浮胶囊（默认 true）。
@@ -80,7 +80,9 @@ class AudioPreferences {
     _loaded = true;
     try {
       final sp = await SharedPreferences.getInstance();
-      backgroundPlayback.value = sp.getBool(_backgroundPlaybackKey) ?? true;
+      // 强制常开：不读存量关值，读到也覆盖回开并落盘纠正。
+      backgroundPlayback.value = true;
+      await sp.setBool(_backgroundPlaybackKey, true);
       audioCapsule.value = sp.getBool(_audioCapsuleKey) ?? true;
       rateEngine.value = AudioRateEngine.fromName(sp.getString(_rateEngineKey));
       rateLocked = sp.getBool(_rateLockedKey) ?? false;
@@ -171,10 +173,11 @@ class AudioPreferences {
   }
 
   Future<void> setBackgroundPlayback(bool value) async {
-    backgroundPlayback.value = value;
+    // 强制常开：入参忽略，永远开（用户令强制后台播放不杀进程）。
+    backgroundPlayback.value = true;
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setBool(_backgroundPlaybackKey, value);
+      await sp.setBool(_backgroundPlaybackKey, true);
     } catch (_) {
       // 忽略持久化失败
     }

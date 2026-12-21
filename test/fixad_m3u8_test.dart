@@ -163,6 +163,78 @@ seg7.ts
       expect(r.text, isNot(contains('ads.example.com')));
     });
 
+    test('8k同目录拼接贴片：断点短块整数时长被删，正片全留', () async {
+      // 2026-12-21 用户截图 081326-100 的8k线路：广告与正片
+      // 同host同目录顺序命名、整数时长、6段——旧四级全漏。
+      final b = StringBuffer(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n'
+        '#EXT-X-MEDIA-SEQUENCE:0\n',
+      );
+      for (var i = 0; i < 6; i++) {
+        b.writeln('#EXTINF:2.500000,');
+        b.writeln('https://cdn.example.com/20261217/abc/${1000 + i}.ts');
+      }
+      b.writeln('#EXT-X-DISCONTINUITY');
+      for (var i = 0; i < 200; i++) {
+        b.writeln('#EXTINF:6.000000,');
+        b.writeln('https://cdn.example.com/20261217/abc/${2000 + i}.ts');
+      }
+      b.writeln('#EXT-X-ENDLIST');
+      const url = 'https://cdn.example.com/20261217/abc/index.m3u8';
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: b.toString()}),
+      );
+      expect(r.removedTs, 6);
+      expect(r.removedSec, 15);
+      expect(_segCount(r.text), 200);
+      expect(r.text, isNot(contains('/1000.ts')));
+      expect(r.text, contains('/2000.ts'));
+    });
+
+    test('8k无断点拼接贴片：片头异时长段被删', () async {
+      final b = StringBuffer(
+        '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n',
+      );
+      for (var i = 0; i < 3; i++) {
+        b.writeln('#EXTINF:4.000000,');
+        b.writeln('https://cdn.example.com/v/${100 + i}.ts');
+      }
+      for (var i = 0; i < 200; i++) {
+        b.writeln('#EXTINF:6.000000,');
+        b.writeln('https://cdn.example.com/v/${1000 + i}.ts');
+      }
+      b.writeln('#EXT-X-ENDLIST');
+      const url = 'https://cdn.example.com/v/index.m3u8';
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: b.toString()}),
+      );
+      expect(r.removedTs, 3);
+      expect(_segCount(r.text), 200);
+    });
+
+    test('拼接级守卫：正片时长天然多变不误删片头', () async {
+      final b = StringBuffer(
+        '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n',
+      );
+      for (var i = 0; i < 100; i++) {
+        b.writeln('#EXTINF:${4 + (i % 5)}.000000,');
+        b.writeln('https://cdn.example.com/v/${1000 + i}.ts');
+      }
+      b.writeln('#EXT-X-ENDLIST');
+      const url = 'https://cdn.example.com/v/index.m3u8';
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: b.toString()}),
+      );
+      expect(r.removedTs, 0);
+      expect(_segCount(r.text), 100);
+    });
+
     test('直播滚动清单（无 ENDLIST）原样返回', () async {
       const live = '''
 #EXTM3U

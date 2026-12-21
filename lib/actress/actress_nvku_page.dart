@@ -72,7 +72,7 @@ import 'whos_local_library.dart';
 /// 分类上；「标签」维度当时整维撤除（入口与筛选面都不
 /// 留），2026-12-21 用户再令把数据库标签更新到首页分类
 /// 里的「类型」上：点类型当前页摆标签、点标签当前页出
-/// 视频列表卡片不跳转（见 _genreTagPills）；
+/// 视频列表卡片不跳转（见 _genreTagCards）；
 /// 顶部「当前库：…」标识行不再显示；分类胶囊不带计数。
 /// 此前分类点不动列表的根因也在这里修掉：旧框架里库分类
 /// （main:/brand:）先问在线 who's 目录，蜘蛛对不认识的分
@@ -219,6 +219,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _genreTagsLoaded = false;
   Future<void>? _genreTagsLoading;
   var _genreTag = '';
+
+  /// 标签卡代表作品封面（2026-12-21 用户令标签改女优库
+  /// 那种卡片列表带作品）：标签名 → 代表作品封面+标题，
+  /// 标签读到后异步补齐，补到前卡片先摆占位不挡列表。
+  var _genreTagCovers = const <String, ({String cover, String title})>{};
 
   bool get _isGenresCategory =>
       _category == 'missav:genres' && _query.isEmpty && _drillId == null;
@@ -682,6 +687,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       _genreTagsLoaded = false;
       _genreTagsLoading = null;
       _genreTags = const [];
+      _genreTagCovers = const {};
     }
     // 作品首屏先行（2026-11-29 用户令「最新上架要自动加载」）：
     // 此前首屏作品串行排在收藏、影视库开库、分类取数之后——
@@ -910,7 +916,25 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       }
       _genreTagsLoaded = true;
       if (mounted && _isGenresCategory) setState(() {});
+      // 标签卡代表作品封面随后补齐（不挡卡列表先出画）。
+      if (_genreTags.isNotEmpty) {
+        unawaited(_loadGenreTagCovers());
+      }
     }();
+  }
+
+  Future<void> _loadGenreTagCovers() async {
+    try {
+      final service = _filmService;
+      if (service == null) return;
+      final covers = await service.tagWorkCovers([
+        for (final tag in _genreTags) tag.$1,
+      ]);
+      if (!mounted || covers.isEmpty) return;
+      setState(() => _genreTagCovers = covers);
+    } catch (_) {
+      // 封面补不到卡片走占位，不挡点标签进视频列表。
+    }
   }
 
   /// 主流作品的番号登记（JavDB 合并段去重用）。
@@ -1604,8 +1628,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       }
     }
     // 「类型」类别（2026-12-21 用户令）：先摆数据库标签，
-    // 没选标签主流回空（标签胶囊在当前页摆，见
-    // _genreTagPills）；选了标签当前页按标签出视频卡，
+    // 没选标签主流回空（标签卡片列表在当前页摆，见
+    // _genreTagCards）；选了标签当前页按标签出视频卡，
     // 不跳转、不挂在线尾段。库里没标签主流也回空，尾段
     // 回落 MissAV 在线类型索引（见 _tailKind）。
     if (_isGenresCategory) {
@@ -1901,7 +1925,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
 
   /// 点「类型」里的标签（2026-12-21 用户令）：当前页出
   /// 该标签的视频列表卡片，不跳转页面；点「全部标签」
-  /// 回标签名录。标签胶囊留在列表上方，可直接换标签。
+  /// 回标签卡片列表。当前标签行留在列表上方，可直接换标签。
   void _pickGenreTag(String tag) {
     if (_genreTag == tag) return;
     setState(() => _genreTag = tag);
@@ -2530,7 +2554,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               if (_query.isEmpty && _drillId == null && !_isGenresCategory)
                 _homeFilmStrip(),
               // 首页分类胶囊 + 作品；「类型」类别自
-              // 2026-12-21 起摆数据库标签（见 _genreTagPills）。
+              // 2026-12-21 起摆数据库标签（见 _genreTagCards）。
               // 2026-11-22 用户令「分类不是卡片」：分类改成一条横向胶囊
               // 标签，置顶放在作品前面（原来是排在作品下面的两列卡片
               // 网格，既占地方又不像分类）。
@@ -2588,11 +2612,18 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                       : '“$_query”的搜索结果',
                   _query.isEmpty ? _worksSubtitle : '',
                 ),
-                // 「类型」数据库标签名录（当前页摆、点标签
-                // 当前页出卡不跳转，2026-12-21 用户令）。
+                // 「类型」数据库标签卡片列表（照女优库卡：
+                // 代表作品封面+标签名+作品数，点卡进该标
+                // 签视频列表，2026-12-21 用户令）。
                 if (_isGenresCategory && _genreTags.isNotEmpty)
-                  _genreTagPills(),
-                if (_loading)
+                  _genreTagCards(),
+                if (_isGenresCategory &&
+                    _genreTags.isNotEmpty &&
+                    _genreTag.isEmpty)
+                  // 未选标签时卡片列表就是本页主体，下方不
+                  // 再摆空态/转圈占位。
+                  const SizedBox.shrink()
+                else if (_loading)
                   Padding(
                     padding: EdgeInsets.symmetric(vertical: 40),
                     child: Center(
@@ -2603,16 +2634,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),
                     child: Center(
-                      child:
-                          _isGenresCategory &&
-                              _genreTags.isNotEmpty &&
-                              _genreTag.isEmpty
-                          ? Text(
-                              '点上面的标签看视频',
-                              key: const ValueKey('nvku-genre-tag-hint'),
-                              style: TextStyle(color: AvStyle.dim),
-                            )
-                          : _query.isEmpty
+                      child: _query.isEmpty
                           ? _emptyCategoryNote()
                           : Text(
                               '没有找到“$_query”',
@@ -2706,40 +2728,124 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return '按发行日期';
   }
 
-  /// 「类型」数据库标签名录（2026-12-21 用户令）：当前页
-  /// 摆标签胶囊带作品数，点标签进入该标签的视频列表。
-  /// 选了标签就收起名录、只留一行「全部标签 + 当前标签」，
-  /// 视频列表紧跟其下直接出画——旧摆法 120 个胶囊占满
-  /// 整屏，点完标签视频列表沉在名录最底下，看起来像没
-  /// 进视频列表（2026-12-21 用户截图再令「点击标签进入
-  /// 视频列表页面」）。点「全部标签」回名录换标签。
-  Widget _genreTagPills() {
-    final selected = _genreTags.where((tag) => tag.$1 == _genreTag);
-    final pills = _genreTag.isEmpty
-        ? _genreTags
-        : [if (selected.isNotEmpty) selected.first else (_genreTag, 0)];
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          AvPill(
-            key: const ValueKey('nvku-genre-tag-all'),
-            label: '全部标签',
-            selected: _genreTag.isEmpty,
-            compact: true,
-            onTap: () => _pickGenreTag(''),
-          ),
-          for (final tag in pills)
+  /// 「类型」数据库标签卡片列表（2026-12-21 用户令「标
+  /// 签改成女优库那种 卡片列表带作品 点击标签进入视频
+  /// 列表」）：照女优库人物卡摆三列网格——代表作品封面
+  /// 在上、标签名居中加粗、「约 N 部」+ 代表作品标题在
+  /// 下，点卡进入该标签的视频列表（当前页出卡不跳转）。
+  /// 选了标签就收起卡片列表、只留一行「全部标签 + 当前
+  /// 标签」，视频列表紧跟其下直接出画；点「全部标签」
+  /// 回卡片列表换标签。
+  Widget _genreTagCards() {
+    if (_genreTag.isNotEmpty) {
+      final selected = _genreTags.where((tag) => tag.$1 == _genreTag);
+      final tag = selected.isNotEmpty ? selected.first : (_genreTag, 0);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            AvPill(
+              key: const ValueKey('nvku-genre-tag-all'),
+              label: '全部标签',
+              selected: false,
+              compact: true,
+              onTap: () => _pickGenreTag(''),
+            ),
             AvPill(
               key: ValueKey('nvku-genre-tag-${tag.$1}'),
               label: tag.$2 > 0 ? '${tag.$1} · ${tag.$2}' : tag.$1,
-              selected: _genreTag == tag.$1,
+              selected: true,
               compact: true,
               onTap: () => _pickGenreTag(tag.$1),
             ),
-        ],
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GridView.builder(
+        key: const ValueKey('nvku-genre-tag-grid'),
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: _genreTags.length,
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 140,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 0.72,
+        ),
+        itemBuilder: (context, index) {
+          final tag = _genreTags[index];
+          final work = _genreTagCovers[tag.$1];
+          return InkWell(
+            key: ValueKey('nvku-genre-tag-${tag.$1}'),
+            onTap: () => _pickGenreTag(tag.$1),
+            borderRadius: BorderRadius.circular(12),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: AspectRatio(
+                    aspectRatio: 1 / 0.85,
+                    child: Container(
+                      color: AvStyle.softBg,
+                      child: work == null || work.cover.isEmpty
+                          ? Center(
+                              child: Text(
+                                tag.$1.characters.first,
+                                style: TextStyle(
+                                  color: AvStyle.dim,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            )
+                          : Image.network(
+                              work.cover,
+                              fit: BoxFit.cover,
+                              cacheWidth:
+                                  (160 * MediaQuery.devicePixelRatioOf(context))
+                                      .ceil(),
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) =>
+                                  const SizedBox.shrink(),
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  tag.$1,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: AvStyle.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '约 ${tag.$2} 部',
+                  maxLines: 1,
+                  style: TextStyle(color: AvStyle.dim, fontSize: 11),
+                ),
+                Text(
+                  work?.title ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AvStyle.dim, fontSize: 10.5),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

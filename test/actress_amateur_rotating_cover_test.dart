@@ -16,7 +16,8 @@ import 'package:fqapp/widgets/home/home_media_card.dart' show StoryCover;
 
 import 'actress_fixtures.dart';
 
-Future<({MemoryActressDatabase db, int amateurId})> _seedDb() async {
+Future<({MemoryActressDatabase db, int amateurId, int collegeId})>
+_seedDb() async {
   final db = MemoryActressDatabase();
   final amateur = await db.upsertRosterPerson(
     const RosterPerson(
@@ -24,6 +25,15 @@ Future<({MemoryActressDatabase db, int amateurId})> _seedDb() async {
       sourceId: 'amateur',
       name: '素人',
       sex: 'female',
+    ),
+  );
+  final college = await db.upsertRosterPerson(
+    const RosterPerson(
+      source: ActressRosterSourceId.chaoliu,
+      sourceId: 'college',
+      name: '女子大生',
+      sex: 'female',
+      avatarUrl: 'https://v.hersav.me/',
     ),
   );
   final other = await db.upsertRosterPerson(
@@ -59,6 +69,13 @@ Future<({MemoryActressDatabase db, int amateurId})> _seedDb() async {
     ),
     RosterFilm(code: 'AMT-005', title: '素人作品五'),
   ]);
+  await db.upsertWorks(college!.localId, const [
+    RosterFilm(
+      code: 'CLG-001',
+      title: '女子大生题材作品',
+      coverUrl: 'https://img.example.com/college-1.jpg',
+    ),
+  ]);
   await db.upsertWorks(other!.localId, const [
     RosterFilm(
       code: 'OTH-001',
@@ -66,7 +83,7 @@ Future<({MemoryActressDatabase db, int amateurId})> _seedDb() async {
       coverUrl: 'https://img.example.com/other.jpg',
     ),
   ]);
-  return (db: db, amateurId: amateur.localId);
+  return (db: db, amateurId: amateur.localId, collegeId: college.localId);
 }
 
 void main() {
@@ -122,18 +139,54 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('素人'), findsWidgets);
+    expect(find.text('女子大生'), findsWidgets);
+    final coverFinder = find.byKey(
+      const ValueKey('actress-amateur-rotating-cover'),
+    );
+    // 素人与女子大生两个归属桶名单卡都走作品封面轮换。
+    expect(coverFinder, findsNWidgets(2));
+    final covers = tester
+        .widgetList<StoryCover>(coverFinder)
+        .map((w) => w.item.cover)
+        .toList();
+    // 测试假网络全 400：打不开的封面自动跳下一张，当前显示
+    // 必是池内某一张、不定格首字占位。
+    expect(covers.any((c) => c.contains('amateur-')), isTrue);
+    expect(covers, contains('https://img.example.com/college-1.jpg'));
+    await tester.pump(const Duration(seconds: 3));
+    // 卸掉页面清轮换定时器，避免测试尾巴挂着 pending timer。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 7));
+  });
+
+  testWidgets('女子大生不是女优名：头像走名下作品封面轮换不显女占位', (tester) async {
+    final seed = await _seedDb();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActressAvatar(
+            avatarUrl: 'https://v.hersav.me/',
+            name: '女子大生',
+            database: seed.db,
+            personId: seed.collegeId,
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     final coverFinder = find.byKey(
       const ValueKey('actress-amateur-rotating-cover'),
     );
     expect(coverFinder, findsOneWidget);
-    final first = tester.widget<StoryCover>(coverFinder).item.cover;
-    // 测试假网络全 400：打不开的封面自动跳下一张，当前显示
-    // 必是池内某一张、不定格「素」占位。
-    expect(first, contains('amateur-'));
-    await tester.pump(const Duration(seconds: 3));
-    final second = tester.widget<StoryCover>(coverFinder).item.cover;
-    expect(second, contains('amateur-'));
-    // 卸掉页面清轮换定时器，避免测试尾巴挂着 pending timer。
+    expect(
+      tester.widget<StoryCover>(coverFinder).item.cover,
+      'https://img.example.com/college-1.jpg',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 7));
   });

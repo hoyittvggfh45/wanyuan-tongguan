@@ -350,6 +350,13 @@ logs.add('----处理时间广告----');
 ss = _durationStage(ss, logs);
 }
 
+// 8k影库类同目录拼接贴片（2026-12-21 用户截图：081326-100
+// 的8k线路开头棋牌广告）：广告段与正片同host同目录顺序命名，
+// URL差异级认不出；时长整数/段数≥5时严格孤岛与SSAI尾碎片
+// 两级也认不出。补拼接块级：DISCONTINUITY切出的少数派短块、
+// 无断点时与正片主导时长不同的片头时长段、广告路径标记段。
+ss = _splicedAdStage(ss, logs);
+
 // ：前置逻辑未剔除任何广告时触发
 if (ss.length == ssOriginalLen) {
 ss = _fallbackStage(ss, logs);
@@ -565,6 +572,155 @@ if (nt1 > 4) itemdata.removeWhere((item) => item.type == 1);
 if (nt2 > 4) itemdata.removeWhere((item) => item.type == 2);
 printMinTimeData();
 return ss;
+}
+
+/// 拼接贴片级（8k影库同目录广告）：三道强守卫判定，任一不
+/// 满足整级不动——长片（总时长≥300s）才判、正片主体须占
+/// 大头、被删总量封顶。短视频/等大块/时长天然多变的清单
+/// 不误删。
+List<String> _splicedAdStage(List<String> ss, List<String> logs) {
+({int extinf, int url, double dur})? segAt(int i) {
+if (!ss[i].startsWith('#EXTINF')) return null;
+for (var j = i + 1; j < ss.length; j++) {
+if (ss[j].startsWith('#')) continue;
+return (extinf: i, url: j, dur: _parseOr0(ss[i].substring(8)));
+}
+return null;
+}
+
+final segs = <({int extinf, int url, double dur})>[];
+for (var i = 0; i < ss.length; i++) {
+final s = segAt(i);
+if (s != null) segs.add(s);
+}
+if (segs.length < 20) return ss;
+final totalDur = segs.fold<double>(0, (a, s) => a + s.dur);
+if (totalDur < 300) return ss;
+
+final drop = <int>{};
+void dropSeg(({int extinf, int url, double dur}) s) {
+for (var i = s.extinf; i <= s.url; i++) {
+drop.add(i);
+}
+}
+
+// 一、广告路径标记段（guanggao//ads/ 等窄标记，占比封顶）。
+final marked = segs.where((s) {
+final u = ss[s.url].toLowerCase();
+return u.contains('guanggao') ||
+u.contains('/ads/') ||
+u.contains('/ad/') ||
+u.contains('adsegment');
+}).toList();
+if (marked.isNotEmpty && marked.length <= segs.length ~/ 10) {
+for (final s in marked) {
+dropSeg(s);
+}
+logs.add('拼接贴片级：广告路径标记段 ${marked.length} 条');
+}
+
+// 二、DISCONTINUITY 少数派短块：正片块须≥240s 且占总时长
+// 60%以上；非正片块≤90s 且≤正片块15% 才删（片头/中插
+// 贴片），正片被断点切成的大块一律保留。
+final discIdx = [
+for (var i = 0; i < ss.length; i++)
+if (ss[i].startsWith('#EXT-X-DISCONTINUITY')) i,
+];
+if (discIdx.isNotEmpty && drop.isEmpty) {
+final bounds = <int>[0, ...discIdx, ss.length];
+final blocks = <({int start, int end, List<int> segIdx, double dur})>[];
+for (var b = 0; b + 1 < bounds.length; b++) {
+final start = bounds[b];
+final end = bounds[b + 1];
+final idx = [
+for (var k = 0; k < segs.length; k++)
+if (segs[k].extinf >= start && segs[k].extinf < end) k,
+];
+if (idx.isEmpty) continue;
+blocks.add((
+start: start,
+end: end,
+segIdx: idx,
+dur: idx.fold<double>(0, (a, k) => a + segs[k].dur),
+));
+}
+if (blocks.length >= 2) {
+final main = blocks.reduce((a, b) => b.dur > a.dur ? b : a);
+if (main.dur >= 240 && main.dur / totalDur >= 0.6) {
+for (final block in blocks) {
+if (identical(block, main)) continue;
+if (block.dur <= 90 && block.dur <= main.dur * 0.15) {
+for (final k in block.segIdx) {
+dropSeg(segs[k]);
+}
+logs.add(
+'拼接贴片级：断点短块 ${block.segIdx.length} 段 '
+'${block.dur.toStringAsFixed(1)}s（正片块 '
+'${main.dur.toStringAsFixed(0)}s）',
+);
+}
+}
+}
+}
+}
+
+// 三、无断点片头时长段：正片分段时长高度统一（主导时长占
+// ≥85%）时，片头连续异时长段总长>一个正片段且≤60s 的是
+// 拼接贴片；正片首段残片通常短于主导时长，不触发。
+if (drop.isEmpty) {
+final counts = <String, int>{};
+for (final s in segs) {
+final key = s.dur.toStringAsFixed(3);
+counts[key] = (counts[key] ?? 0) + 1;
+}
+final domEntry = counts.entries.reduce((a, b) => b.value > a.value ? b : a);
+final domDur = double.parse(domEntry.key);
+if (domEntry.value / segs.length >= 0.85 && domDur > 0) {
+var run = 0;
+var runDur = 0.0;
+while (run < segs.length &&
+(segs[run].dur - domDur).abs() > 0.01) {
+runDur += segs[run].dur;
+run++;
+}
+if (run > 0 &&
+run < segs.length &&
+runDur > domDur &&
+runDur <= 60) {
+for (var k = 0; k < run; k++) {
+dropSeg(segs[k]);
+}
+logs.add(
+'拼接贴片级：片头异时长段 $run 段 '
+'${runDur.toStringAsFixed(1)}s（正片段 ${domDur}s）',
+);
+}
+}
+}
+
+if (drop.isEmpty) return ss;
+// 被删段紧邻的断点行一并删，免得留下孤断点；清单头与
+// KEY/MAP 不在 drop 内（只删 EXTINF..URL 行），正片加密
+// 声明不受影响。
+for (final i in discIdx) {
+if (drop.contains(i + 1) || drop.contains(i - 1)) drop.add(i);
+}
+final out = [
+for (var i = 0; i < ss.length; i++)
+if (!drop.contains(i)) ss[i],
+];
+// 连续断点折叠、片头孤断点去掉。
+final cleaned = <String>[];
+for (final line in out) {
+if (line.startsWith('#EXT-X-DISCONTINUITY') &&
+(cleaned.isEmpty ||
+cleaned.last.startsWith('#EXT-X-DISCONTINUITY') ||
+!cleaned.any((l) => l.startsWith('#EXTINF')))) {
+continue;
+}
+cleaned.add(line);
+}
+return cleaned;
 }
 
 /// 块内有效行（trim + 去空行），后备两级共用。

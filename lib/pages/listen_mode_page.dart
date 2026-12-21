@@ -107,6 +107,10 @@ class _ListenModePageState extends State<ListenModePage>
   /// 播放中每 5 秒落一次盘（一次 Hive 写，不堵播放）。
   Timer? _persistTimer;
 
+  /// 用户播放意图：原生被焦点/噪音暂停时 playWhenReady 会被清掉，
+  /// 靠这个意图在心跳里把播放拉回来（锁屏黑屏自动暂停修复）。
+  bool _wantPlay = false;
+
   // Official listen mode is ShortSeriesActivity, which hides the capsule.
   @override
   void didChangeDependencies() {
@@ -127,6 +131,18 @@ class _ListenModePageState extends State<ListenModePage>
     unawaited(_startWithResume());
     _persistTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (_player?.playWhenReady ?? false) unawaited(_savePosition());
+      // 非自愿暂停看门狗：意图还在、播放器却被系统/容器暂停
+      // （锁屏焦点丢失/噪音广播），重新 play 夺回；用户真暂停
+      // 已清 _wantPlay，不会被拉起来。
+      final player = _player;
+      if (_wantPlay &&
+          player != null &&
+          player.isCreated &&
+          !player.playing &&
+          !player.buffering) {
+        unawaited(player.play());
+        unawaited(_startForeground());
+      }
     });
     PlayerPreferences.loadPlaybackRate().then((rate) {
       if (!mounted) return;
@@ -214,6 +230,7 @@ class _ListenModePageState extends State<ListenModePage>
       case 'next':
         if (_index < widget.episodes.length - 1) unawaited(_step(1));
       case 'stop':
+        _wantPlay = false;
         unawaited(_player?.pause());
         unawaited(_stopForeground());
         if (mounted) setState(() {});
@@ -222,6 +239,16 @@ class _ListenModePageState extends State<ListenModePage>
 
   void _handleBecomingNoisy() {
     if (!mounted) return;
+    // 后台/锁屏的噪音广播多半是容器息屏拆虚拟音频路由，不是用户
+    // 拔耳机：保留播放意图，心跳看门狗续播，不杀保活。前台照旧暂停。
+    if (WidgetsBinding.instance.lifecycleState !=
+            AppLifecycleState.resumed &&
+        AudioPreferences.instance.backgroundPlayback.value &&
+        _wantPlay) {
+      unawaited(_startForeground());
+      return;
+    }
+    _wantPlay = false;
     unawaited(_player?.pause());
     unawaited(_stopForeground());
     if (mounted) setState(() {});
@@ -310,6 +337,7 @@ class _ListenModePageState extends State<ListenModePage>
         if (startAt > Duration.zero) {
           await player.seek(startAt);
         }
+        _wantPlay = autoplay;
         if (autoplay) unawaited(player.play());
         _completedSub?.cancel();
         _completedSub = player.completedStream.listen((completed) {
@@ -361,9 +389,11 @@ class _ListenModePageState extends State<ListenModePage>
     final player = _player;
     if (player == null) return;
     if (player.playWhenReady) {
+      _wantPlay = false;
       await player.pause();
       await _startForeground();
     } else {
+      _wantPlay = true;
       await player.play();
       await _startForeground();
     }

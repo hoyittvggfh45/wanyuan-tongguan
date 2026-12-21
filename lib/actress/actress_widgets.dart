@@ -41,9 +41,9 @@ class ActressAvatar extends StatelessWidget {
   final String name;
   final double radius;
 
-  /// 素人头像轮换取数（2026-12-21 用户令）：名字是「素人」且
-  /// 给了库与人物 id 时，头像改从素人作品封面轮换显示，不
-  /// 再只显「素」占位字；其余人传不传都不受影响。
+  /// 伪演员头像轮换取数（2026-12-21 用户令）：名字是素人/
+  /// 女子大生等归属桶且给了库与人物 id 时，头像改从名下
+  /// 作品封面轮换显示，不再只显首字占位；其余人不受影响。
   final ActressDatabase? database;
   final int? personId;
 
@@ -87,7 +87,10 @@ class ActressAvatar extends StatelessWidget {
       child: SizedBox(
         width: radius * 2,
         height: radius * 2,
-        child: name.trim() == '素人' && database != null && personId != null
+        child:
+            actressPseudoNames.contains(name.trim()) &&
+                database != null &&
+                personId != null
             ? AmateurRotatingCover(
                 database: database!,
                 personId: personId!,

@@ -1,9 +1,12 @@
 // 演员库首页「类型」类别更新数据库标签验收（2026-12-21
 // 用户令「演员库首页那些分类里有个类别把标签更新上去」
-// 「点击标签类别是视频列表卡片不跳转页面」）：
-// ① 点「类型」当前页摆数据库标签（带作品数、脏标签不
-// 摆）；② 点标签当前页出该标签的视频列表卡片，不推新
-// 页、不走 MissAV 在线类型索引；③ 点「全部标签」回名录。
+// 「点击标签类别是视频列表卡片不跳转页面」「标签改成
+// 女优库那种 卡片列表带作品 点击标签进入视频列表」）：
+// ① 点「类型」当前页摆数据库标签卡片列表（照女优库卡：
+// 代表作品封面+标签名+约 N 部+代表作品标题，脏标签不
+// 摆）；② 点标签卡当前页出该标签的视频列表卡片，不推
+// 新页、不走 MissAV 在线类型索引；③ 点「全部标签」回
+// 卡片列表。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -163,21 +166,37 @@ void main() {
     );
     await _until(tester, () => find.text('类型').evaluate().isNotEmpty);
 
-    // 点「类型」：当前页摆数据库标签带作品数，脏标签不摆。
+    // 点「类型」：当前页摆数据库标签卡片列表（女优库那种
+    // 卡：代表作品封面+标签名+约 N 部），脏标签不摆。
     await tester.tap(find.text('类型').first);
     await _until(
       tester,
       () =>
           find.byKey(const ValueKey('nvku-genre-tag-巨乳')).evaluate().isNotEmpty,
     );
-    expect(find.text('巨乳 · 2'), findsOneWidget);
-    expect(find.text('中文字幕 · 1'), findsOneWidget);
-    expect(find.textContaining('061224-001'), findsNothing, reason: '脏标签不摆');
     expect(
-      find.byKey(const ValueKey('nvku-genre-tag-hint')),
+      find.byKey(const ValueKey('nvku-genre-tag-grid')),
       findsOneWidget,
-      reason: '没选标签先摆名录不报空态',
+      reason: '标签摆卡片列表不摆胶囊名录',
     );
+    final grid = find.byKey(const ValueKey('nvku-genre-tag-grid'));
+    expect(
+      find.descendant(of: grid, matching: find.text('巨乳')),
+      findsOneWidget,
+    );
+    expect(find.text('约 2 部'), findsOneWidget);
+    expect(
+      find.descendant(of: grid, matching: find.text('中文字幕')),
+      findsOneWidget,
+    );
+    expect(find.text('约 1 部'), findsOneWidget);
+    expect(find.textContaining('061224-001'), findsNothing, reason: '脏标签不摆');
+    // 卡片带代表作品：封面图 + 代表作品标题随卡摆出。
+    await _until(
+      tester,
+      () => find.text('ABCD-001 标签作品').evaluate().isNotEmpty,
+    );
+    expect(find.text('ABCD-001 标签作品'), findsOneWidget);
     expect(
       repository.catalogCalls,
       isNot(contains('genres')),
@@ -186,10 +205,16 @@ void main() {
 
     // 点标签：进入视频列表，分类行还在（没跳转页面），
     // 标题切到标签名，名录收起只留当前标签一行。
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('nvku-genre-tag-巨乳')),
+    );
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('nvku-genre-tag-巨乳')));
     await _until(
       tester,
-      () => find.textContaining('ABCD-001 标签作品').evaluate().isNotEmpty,
+      () =>
+          find.byKey(const ValueKey('nvku-genre-tag-grid')).evaluate().isEmpty &&
+          find.textContaining('ABCD-001 标签作品').evaluate().isNotEmpty,
     );
     expect(find.textContaining('ABCD-001 标签作品'), findsWidgets);
     expect(find.text('类型'), findsWidgets, reason: '还在演员库首页当前页');
@@ -208,15 +233,16 @@ void main() {
     expect(find.byKey(const ValueKey('nvku-drill-back')), findsNothing);
     expect(filmService.listTags, contains('巨乳'));
 
-    // 点「全部标签」回名录，卡列表收起。
+    // 点「全部标签」回标签卡片列表，视频列表收起。
     await tester.tap(find.byKey(const ValueKey('nvku-genre-tag-all')));
     await _until(
       tester,
       () => find
-          .byKey(const ValueKey('nvku-genre-tag-hint'))
+          .byKey(const ValueKey('nvku-genre-tag-grid'))
           .evaluate()
           .isNotEmpty,
     );
-    expect(find.textContaining('ABCD-001 标签作品'), findsNothing);
+    expect(find.text('约 2 部'), findsOneWidget);
+    expect(find.byKey(const ValueKey('nvku-genre-tag-中文字幕')), findsOneWidget);
   });
 }

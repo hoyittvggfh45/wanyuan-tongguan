@@ -233,6 +233,12 @@ class NativePlayerPlugin internal constructor(
         override fun onReceive(context: Context?, intent: Intent?) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent?.action) {
                 players.values.forEach { playerInstance ->
+                    // 听书豁免噪音硬暂停（锁屏黑屏自动暂停定根）：卓易通
+                    // 息屏拆虚拟音频路由会发 BECOMING_NOISY，旧逻辑把
+                    // 听书播放器也暂停、Dart 再清播放意图，锁屏就停。
+                    // 听书意图由 Dart 看门狗守，前台拔耳机仍走 Dart
+                    // 前台暂停口径；视频播放器照旧暂停防外放。
+                    if (playerInstance.audioOnly) return@forEach
                     try {
                         playerInstance.player.pause()
                     } catch (t: Throwable) {
@@ -253,6 +259,8 @@ class NativePlayerPlugin internal constructor(
         val player: ExoPlayer,
         val videoOutput: NativeVideoOutput,
         val diagnosticUrl: String? = null,
+        // 听书纯音频播放器标记：噪音广播豁免硬暂停靠它区分。
+        val audioOnly: Boolean = false,
         var positionUpdater: Runnable? = null,
         // 播放信息接口的攒数：带宽估算与视频解码器名没有同步 getter，
         // 只能靠监听器回调记下最近一次的值，getPlaybackInfo 时带回。
@@ -313,8 +321,20 @@ class NativePlayerPlugin internal constructor(
         originalWindowBrightness = null
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean =
-        requestCode == POST_NOTIFICATIONS_REQUEST
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
+        if (requestCode != POST_NOTIFICATIONS_REQUEST) return false
+        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            // 权限未授时已发出的前台通知被系统藏掉；授予后立刻重发，
+            // 锁屏迷你播放器不用等下一次切章/心跳才出现。
+            ListenKeepAliveService.refreshActiveNotification()
+        } else {
+            // 拒绝/容器自动拒绝不锁死本进程：下一次前台播放再申请，
+            // 旧逻辑 flag 一直为真，重启前再也弹不出通知权限。
+            notificationPermissionRequested = false
+        }
+        return true
+    }
 
     private fun requestNotificationPermissionIfNeeded() {
         val currentActivity = activity ?: return
@@ -557,6 +577,9 @@ class NativePlayerPlugin internal constructor(
                 // 纯音频播放器（听书）才能选系统混音器变速；缺省/未知取值退回
                 // Media3 内建的 Sonic，与本次改动前完全一致（issue #129）。
                 val audioOnly = call.argument<Boolean>("audioOnly") == true
+                // 静音预览播放器：不接管音频焦点，逛列表时预览起播
+                // 不把正在听的听书顶停（离开听书界面就停的一环）。
+                val preview = call.argument<Boolean>("preview") == true
                 val rateEngine = if (audioOnly) {
                     AudioRateEngine.fromName(call.argument<String>("audioRateEngine"))
                 } else {
@@ -569,7 +592,7 @@ class NativePlayerPlugin internal constructor(
                 handleCreate(
                     cdnUrl,
                     keyHex,
-                    PlayerBuildOptions(decoder, audioOnly, rateEngine, renderMode),
+                    PlayerBuildOptions(decoder, audioOnly, rateEngine, renderMode, preview),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
                     call.argument<Number>("startPositionMs")?.toLong()?.coerceAtLeast(0L) ?: 0L,
@@ -1165,7 +1188,7 @@ class NativePlayerPlugin internal constructor(
             } else {
                 NativeVideoOutput(player, producer!!)
             }
-            players[playerId] = PlayerInstance(playerId, player, output, diagnosticUrl)
+            players[playerId] = PlayerInstance(playerId, player, output, diagnosticUrl, options.audioOnly)
             output.attach()
             setupPlayerListener(playerId, player, diagnosticUrl)
             configure(player)
@@ -1856,7 +1879,9 @@ internal data class PlayerBuildOptions(
     val decoder: VideoDecoderPreference = VideoDecoderPreference.AUTOMATIC,
     val audioOnly: Boolean = false,
     val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
-    val renderMode: PlayerRenderMode = PlayerRenderMode.SURFACE
+    val renderMode: PlayerRenderMode = PlayerRenderMode.SURFACE,
+    // 静音预览：不接管音频焦点、不响应噪音广播。
+    val preview: Boolean = false
 ) {
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine
@@ -1995,9 +2020,11 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
                     else C.AUDIO_CONTENT_TYPE_MOVIE
                 )
                 .build(),
-            true
+            // 静音预览不接管焦点：volume=0 时容器仍可能抢焦点把听书顶停。
+            !options.preview
         )
-        .setHandleAudioBecomingNoisy(true)
+        // 听书不让 ExoPlayer 自行噪音暂停（理由见 becomingNoisyReceiver）。
+        .setHandleAudioBecomingNoisy(!options.audioOnly && !options.preview)
     return builder.build()
 }
 

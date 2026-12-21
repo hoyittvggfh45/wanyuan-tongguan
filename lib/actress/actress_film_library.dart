@@ -1118,6 +1118,106 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return (key: '', values: const <(String, int)>[]);
   }
 
+  /// 标签代表作品封面（2026-12-21 用户令「标签改成女优库
+  /// 那种 卡片列表带作品 点击标签进入视频列表」）：每个标
+  /// 签取一部带封面作品的封面+标题摆标签卡（照女优卡：
+  /// 图在上、名字居中、作品数在下），点卡进该标签视频
+  /// 列表。取法一条查询批量：有 video_tag 关联表（yk92
+  /// 起瘦身库也有）走标签表 JOIN 取每标签最小 vod_id 的
+  /// 有封面有播放链接作品，再主键 IN 批量取封面标题；瘦
+  /// 身库无关联表时一次扫行内标签、在 Dart 侧拆分认领
+  /// （与 dbTags 同一趟全量口径，找到齐就停）；非严格结
+  /// 构逐标签 listFilms 取第一条。封面是装饰，取不到回空
+  /// 占位、不挡标签卡列表。
+  Future<Map<String, ({String cover, String title})>> tagWorkCovers(
+    List<String> tagNames,
+  ) async {
+    final wanted = {
+      for (final name in tagNames)
+        if (name.trim().isNotEmpty) name.trim(),
+    };
+    final out = <String, ({String cover, String title})>{};
+    if (wanted.isEmpty) return out;
+    try {
+      final db = _readDb;
+      if (isStrict && db != null) {
+        if (await _hasVideoTagTable(db)) {
+          final names = wanted.toList();
+          final inList = List.filled(names.length, '?').join(',');
+          final mins = await db.rawQuery(
+            'SELECT vt.tag_name AS name, MIN(v.vod_id) AS first_id '
+            'FROM video_tag vt '
+            'JOIN videos v ON v.vod_id = vt.vod_id '
+            'WHERE vt.tag_name IN ($inList) '
+            "AND TRIM(COALESCE(v.pic_url, '')) <> '' "
+            'AND ${await _hasPlayLinkPredicate(db)} '
+            'GROUP BY vt.tag_name',
+            names,
+          );
+          final firstByTag = <String, String>{};
+          final ids = <String>[];
+          for (final row in mins) {
+            final name = row['name']?.toString() ?? '';
+            final firstId = row['first_id']?.toString() ?? '';
+            if (name.isEmpty || firstId.isEmpty) continue;
+            firstByTag[name] = firstId;
+            ids.add(firstId);
+          }
+          if (ids.isNotEmpty) {
+            final idList = List.filled(ids.length, '?').join(',');
+            final rows = await db.rawQuery(
+              'SELECT vod_id, title, pic_url FROM videos '
+              'WHERE vod_id IN ($idList)',
+              ids,
+            );
+            final byId = {
+              for (final row in rows) row['vod_id']?.toString() ?? '': row,
+            };
+            for (final entry in firstByTag.entries) {
+              final row = byId[entry.value];
+              if (row == null) continue;
+              out[entry.key] = (
+                cover: resolveCoverUrl(row['pic_url']?.toString() ?? ''),
+                title: row['title']?.toString() ?? '',
+              );
+            }
+          }
+          return out;
+        }
+        if (_isSlim) {
+          final rows = await db.rawQuery(
+            'SELECT title, pic_url, tags FROM videos '
+            "WHERE TRIM(COALESCE(pic_url, '')) <> '' "
+            "AND tags IS NOT NULL AND tags <> '' "
+            'ORDER BY vod_id',
+          );
+          for (final row in rows) {
+            if (out.length >= wanted.length) break;
+            final text = row['tags']?.toString() ?? '';
+            for (final part in text.split('|')) {
+              final tag = part.trim();
+              if (!wanted.contains(tag) || out.containsKey(tag)) continue;
+              out[tag] = (
+                cover: resolveCoverUrl(row['pic_url']?.toString() ?? ''),
+                title: row['title']?.toString() ?? '',
+              );
+            }
+          }
+          return out;
+        }
+        return out;
+      }
+      for (final name in wanted) {
+        final first = await listFilms(videoTag: name, offset: 0, limit: 1);
+        if (first.isEmpty) continue;
+        out[name] = (cover: first.first.coverUrl, title: first.first.title);
+      }
+    } catch (_) {
+      // 封面取不到不挡标签卡，缺的走占位。
+    }
+    return out;
+  }
+
   Future<bool> _hasVideoTagTable(Database db) async {
     final rows = await db.rawQuery(
       "SELECT COUNT(*) AS c FROM sqlite_master "

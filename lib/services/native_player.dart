@@ -501,6 +501,9 @@ class NativePlayer {
               'audioOnly': true,
               'audioRateEngine': AudioRateEngineCache.current.name,
             },
+            // 静音预览不抢音频焦点：原生据此关 handleAudioFocus，
+            // 离开听书界面逛列表时预览起播不会把听书顶停。
+            if (preview) 'preview': true,
           })
           .then((result) async {
             final rawPlayerId = result?['playerId'];

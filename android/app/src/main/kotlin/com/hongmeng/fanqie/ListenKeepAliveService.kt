@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -34,6 +35,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media.session.MediaButtonReceiver
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -149,18 +151,44 @@ class ListenKeepAliveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * 服务自心跳（强制后台播放不杀进程）：Dart 5 秒心跳在进程被
+     * 容器冻结时跑不了，唤醒锁临近兜底超时/前台身份被系统回收
+     * 就无人续命。服务自己每 30 秒在播放意图为真时重申前台身份
+     * 与唤醒锁，不依赖 Dart 活着。
+     */
+    private val heartbeatHandler = Handler(Looper.getMainLooper())
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (isPlaying) {
+                syncWakeLock(true)
+                refreshNotification()
+            }
+            heartbeatHandler.postDelayed(this, 30_000L)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeService = this
         createNotificationChannel()
+        heartbeatHandler.postDelayed(heartbeat, 30_000L)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelf()
+        // 强制后台播放不杀进程：听书在播时划掉任务不自杀，前台服务
+        // 与通知卡继续常驻，播放不断；已暂停才随任务一起停。
+        if (!isPlaying) {
+            stopSelf()
+        } else {
+            syncWakeLock(true)
+            refreshNotification()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        heartbeatHandler.removeCallbacks(heartbeat)
         releaseWakeLock()
         if (activeService === this) activeService = null
         removeCapsuleView()
@@ -180,11 +208,12 @@ class ListenKeepAliveService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // 锁屏媒体卡（用户2026-12-21报我们的壳没有息屏暂停播放按钮）：
-            // 旧渠道 IMPORTANCE_LOW 在华为/卓易通容器锁屏上被当静默通知藏掉，
-            // 且渠道建好后重要性/锁屏可见性改不动，只能换新渠道 id 重建：
+            // 锁屏迷你播放器（用户2026-12-21 23:46报后台播放锁屏没有卡）：
+            // v1 IMPORTANCE_LOW、v2 又可能被容器/用户降成静默或锁屏隐藏，
+            // 渠道建好后重要性/锁屏可见性改不动，只能换 v3 新渠道重建：
             // DEFAULT 重要性但无声无震，锁屏公开，媒体卡才露暂停/上下章。
             manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_V2)
             if (manager.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
@@ -208,17 +237,17 @@ class ListenKeepAliveService : Service() {
             when (action) {
                 ACTION_PLAY_PAUSE -> {
                     NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY_PAUSE)
-                    return START_NOT_STICKY
+                    return START_STICKY
                 }
 
                 ACTION_PREV -> {
                     NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
-                    return START_NOT_STICKY
+                    return START_STICKY
                 }
 
                 ACTION_NEXT -> {
                     NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
-                    return START_NOT_STICKY
+                    return START_STICKY
                 }
 
                 ACTION_STOP -> {
@@ -253,8 +282,10 @@ class ListenKeepAliveService : Service() {
         speed = rate
 
         syncWakeLock(isPlaying)
-        val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
+        // 先把元数据/播放态喂给 MediaSession 再发通知：卓易通锁屏按发卡
+        // 瞬间的会话状态分类，先发空会话卡再补状态会被当普通静默通知藏掉。
         syncPlaybackState(isPlaying, positionMs, durationMs, speed)
+        val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
         // 封面是异步的：当前这一张还在路上时先用应用图标顶上，取到之后再刷一遍
         // 通知（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification` 是同一做法）。
         ensureCover(coverUrl)
@@ -271,7 +302,7 @@ class ListenKeepAliveService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun buildNotification(title: String, episode: String, playing: Boolean, hasPrev: Boolean, hasNext: Boolean): Notification {
@@ -287,7 +318,9 @@ class ListenKeepAliveService : Service() {
             .setContentText(text)
             .setContentIntent(contentPendingIntent)
             .setOngoing(playing)
-            .setSilent(true)
+            // 不许 setSilent(true)：静默标记会让华为/卓易通把媒体卡归进
+            // 静默通知区、锁屏不露迷你播放器。无声靠渠道无声无震 +
+            // onlyAlertOnce，不靠静默标记。
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setForegroundServiceBehavior(
@@ -398,12 +431,13 @@ class ListenKeepAliveService : Service() {
 
     /** 用当前状态重建并重发通知（通知栏与媒体会话一起刷）。 */
     private fun refreshNotification() {
+        createNotificationChannel()
+        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             NOTIFICATION_ID,
             buildNotification(currentTitle, currentEpisode, isPlaying, hasPrev, hasNext)
         )
-        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
         // 封面刚取到时胶囊的大图也要换同一张；没胶囊时是空操作。
         refreshCapsuleView()
     }
@@ -455,7 +489,14 @@ class ListenKeepAliveService : Service() {
      */
     private fun ensureMediaSession(): MediaSessionCompat {
         mediaSession?.let { return it }
-        val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
+        // 会话必须绑 MediaButtonReceiver 组件：只在 Manifest 注册接收器
+        // 不绑会话，系统/卓易通不把本会话认成锁屏媒体会话。
+        val session = MediaSessionCompat(
+            this,
+            MEDIA_SESSION_TAG,
+            ComponentName(this, MediaButtonReceiver::class.java),
+            null
+        )
         // 不声明这两个标志，华为等 OEM 锁屏/耳机不把会话当媒体会话路由，
         // 息屏就看不到暂停播放按钮（用户2026-12-21报我们的壳没有）。
         @Suppress("DEPRECATION")
@@ -495,6 +536,10 @@ class ListenKeepAliveService : Service() {
     private fun syncPlaybackState(playing: Boolean, positionMs: Long, durationMs: Long, speed: Float) {
         val session = ensureMediaSession()
         val metadata = MediaMetadataCompat.Builder()
+            .putString(
+                MediaMetadataCompat.METADATA_KEY_MEDIA_ID,
+                "$currentTitle|$currentEpisode"
+            )
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, currentEpisode)
@@ -519,6 +564,10 @@ class ListenKeepAliveService : Service() {
             )
             metadata.putString(
                 MediaMetadataCompat.METADATA_KEY_ART_URI,
+                currentCoverUrl
+            )
+            metadata.putString(
+                MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI,
                 currentCoverUrl
             )
         }
@@ -851,8 +900,9 @@ class ListenKeepAliveService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "listen_playback_v2"
+        const val CHANNEL_ID = "listen_playback_v3"
         private const val LEGACY_CHANNEL_ID = "listen_playback"
+        private const val LEGACY_CHANNEL_ID_V2 = "listen_playback_v2"
         const val NOTIFICATION_ID = 47
 
         const val EXTRA_TITLE = "title"
@@ -914,6 +964,14 @@ class ListenKeepAliveService : Service() {
 
         fun updateCapsule(extras: Map<String, Any?>) {
             onCapsuleMain { activeService?.updateCapsuleView(extras) }
+        }
+
+        /**
+         * 通知权限刚授予时重发媒体卡：服务可能已在前台播放，但权限未授
+         * 时发出的通知被系统藏掉，不重发锁屏一直没有迷你播放器。
+         */
+        fun refreshActiveNotification() {
+            onCapsuleMain { activeService?.refreshNotification() }
         }
 
         private fun onCapsuleMain(action: () -> Unit) {

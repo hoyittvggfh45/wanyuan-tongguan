@@ -150,6 +150,33 @@ void main() {
     },
   );
 
+  testWidgets(
+    'leaving the listen page for a video suspends and auto-resumes',
+    (tester) async {
+      final app = await _mount(tester);
+      app.open();
+      await _flush(tester);
+      final player = app.players.single;
+      expect(player.isPlaying, isTrue);
+
+      // 离开听书界面，点开一个视频（详情自动播同路）：听书只挂起。
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      final video = ControlledNativePlayer();
+      await NativePlayer.beforePlay!(video);
+      await video.play();
+      await _flush(tester);
+      expect(player.isPlaying, isFalse, reason: '视频起播时听书挂起不叠声');
+
+      // 视频暂停/退出后听书自动续播，不用回听书界面重按播放。
+      await video.pause();
+      await _flush(tester);
+      expect(player.isPlaying, isTrue, reason: '视频停下听书自动续播');
+      expect(ListeningSession.instance.playing, isTrue);
+      await video.dispose();
+    },
+  );
+
   testWidgets('a manual page turn keeps playback running', (tester) async {
     final app = await _mount(tester);
     app.open();

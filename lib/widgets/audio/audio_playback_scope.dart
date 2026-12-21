@@ -165,14 +165,58 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     _changed();
   }
 
-  Future<void> _beforePlay(NativePlayer player) async {
-    await _tts?.pause();
+  /// 挂起听书/朗读的其他媒体播放器与其停播监听：对方暂停或销毁后
+  /// 自动续播听书，用户离开听书界面去逛、点开视频再回来不用重按播放。
+  NativePlayer? _suspendingPlayer;
+  StreamSubscription<bool>? _suspendingWatch;
+
+  void _watchSuspendingPlayer(NativePlayer player) {
+    if (identical(_suspendingPlayer, player)) return;
+    unawaited(_suspendingWatch?.cancel());
+    _suspendingPlayer = player;
+    _suspendingWatch = player.playWhenReadyStream.listen(
+      (ready) {
+        if (!ready) _resumeAfterSuspendingPlayer(player);
+      },
+      onDone: () => _resumeAfterSuspendingPlayer(player),
+    );
+  }
+
+  void _resumeAfterSuspendingPlayer(NativePlayer player) {
+    if (!identical(_suspendingPlayer, player)) return;
+    _suspendingPlayer = null;
+    unawaited(_suspendingWatch?.cancel());
+    _suspendingWatch = null;
     final session = _session;
-    if (session == null || session._closed) return;
-    if (identical(player, session._player)) {
+    if (session != null && !session._closed) {
+      unawaited(session._resumeAfterOtherMedia());
+    }
+    final tts = _tts;
+    if (tts != null && !tts.closed) {
+      unawaited(tts.resumeAfterOtherMedia());
+    }
+  }
+
+  Future<void> _beforePlay(NativePlayer player) async {
+    final session = _session;
+    if (session != null &&
+        !session._closed &&
+        identical(player, session._player)) {
+      // 听书自己起播：取消挂起监听，别的媒体照旧被顶停。
+      _suspendingPlayer = null;
+      unawaited(_suspendingWatch?.cancel());
+      _suspendingWatch = null;
+      session._suspendedForOtherMedia = false;
+      await _tts?.pause();
       await NativePlayer.pauseOthers(player);
-    } else {
-      await session._pauseForOtherMedia();
+      return;
+    }
+    // 其他媒体起播只挂起听书/朗读、保留播放意图，对方停下自动续播；
+    // 旧逻辑硬暂停清意图，离开听书界面点开任何视频听书就再也回不来。
+    _watchSuspendingPlayer(player);
+    await _tts?.suspendForOtherMedia();
+    if (session != null && !session._closed) {
+      await session._suspendForOtherMedia();
     }
   }
 
@@ -491,6 +535,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (identical(NativePlayer.beforePlay, _playGate)) {
       NativePlayer.beforePlay = null;
     }
+    unawaited(_suspendingWatch?.cancel());
+    _suspendingWatch = null;
+    _suspendingPlayer = null;
     final session = _session;
     _session = null;
     session?.removeListener(_changed);

@@ -411,6 +411,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   // 焦点已交还（收到 focus_resume），但当时 app 还在后台、不允许出声：
   // 记下来等回到前台再补。否则 resume() 的 _allowed 闸会把它直接吞掉。
   bool _pendingFocusResume = false;
+  // 被其他媒体（离开听书界面后点开的视频）挂起：对方停下自动续念，
+  // 与听书控制器同口径。用户手动暂停清掉，不会被拉起。
+  bool _suspendedForOtherMedia = false;
   bool closed = false;
   bool completed = false;
   String? error;
@@ -456,6 +459,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// done/error，旧链只认 error 事件，于是永远卡在 0% 暂停钮。
   /// speak 后限时没等到 start 就判该引擎静默卡死，自动换引擎续念。
   Timer? _startWatchdog;
+
+  /// 后台永久丢失焦点后的自动续播重试（锁屏黑屏自动暂停修复）。
+  Timer? _focusLossRetryTimer;
   final Set<String> _startedIds = {};
   bool _appActive = true;
   StreamSubscription<dynamic>? _subscription;
@@ -868,12 +874,31 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// 和被打断不一样：用户按停之后可能去放音乐、打游戏，这时还占着音频焦点
   /// 会让蓝牙播放键、媒体通知都指向这个已经停下的朗读。所以这里照旧 `stop()`，
   /// 把焦点交还；`_pauseForInterruption` 才保留焦点等系统交还后自动续播。
+  /// 其他媒体起播挂起朗读：保留续念意图，对方停下由
+  /// [resumeAfterOtherMedia] 自动续，不再硬暂停逼用户守在听书界面。
+  Future<void> suspendForOtherMedia() async {
+    if (closed || _suspendedForOtherMedia) return;
+    if (!wantPlay && !loading) return;
+    _suspendedForOtherMedia = true;
+    await _pauseForInterruption();
+  }
+
+  /// 挂起朗读的其他媒体已停下/退出：自动续念。
+  Future<void> resumeAfterOtherMedia() async {
+    if (!_suspendedForOtherMedia) return;
+    _suspendedForOtherMedia = false;
+    if (closed || wantPlay) return;
+    await resume();
+  }
+
   Future<void> pause() async {
     if (closed) return;
     // 用户（或任何非焦点路径）主动暂停：清掉「挂断后自动续播」的意图，
     // 电话里自己按停的，挂断后不会被复活。
+    _suspendedForOtherMedia = false;
     _resumeOnFocusGain = false;
     _pendingFocusResume = false;
+    _focusLossRetryTimer?.cancel();
     await _halt(keepFocus: false);
   }
 
@@ -890,10 +915,24 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// 申请焦点，否则在线引擎可能继续“成功”朗读但实际没有输出。
   Future<void> _stopForFocusLoss() async {
     if (closed) return;
+    // 后台/锁屏时永久丢失焦点多半是容器息屏回收虚拟音频焦点，
+    // 不是用户去别的应用放歌：记下意图，停引擎后延时重新申请
+    // 焦点续播（强制后台播放不杀进程）。前台丢失照旧停下不抢。
+    final wasPlaying = wantPlay;
     _resumeOnFocusGain = false;
     _pendingFocusResume = false;
     _ready = false;
     await _halt(keepFocus: false);
+    if (wasPlaying && !_appActive && _allowed && !closed) {
+      final generation = _generation;
+      _focusLossRetryTimer?.cancel();
+      _focusLossRetryTimer = Timer(const Duration(seconds: 8), () {
+        // 期间用户手动暂停/切章会推进代际，旧重试自动作废。
+        if (closed || generation != _generation || wantPlay) return;
+        if (_appActive || !_allowed) return;
+        unawaited(resume());
+      });
+    }
   }
 
   /// [keepFocus] 为真时停朗读但**不放弃音频焦点**：一旦弃了，系统在对方
@@ -928,7 +967,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       chapterTitle: chapter.title,
       position: Duration.zero,
       duration: Duration.zero,
-      playing: wantPlay && !loading && error == null,
+      // 保活认播放意图不认加载态：换章加载时上报暂停会释放原生
+      // 唤醒锁，锁屏黑屏 CPU 休眠就自动停（与听书控制器同口径）。
+      playing: wantPlay && error == null,
       textProgress: progress,
       textReplacementRevision: book.replacementSnapshot.revision,
       sentenceRange: sentenceHighlightRange(
@@ -950,7 +991,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             title: book.title,
             episode: '系统朗读 · ${chapter.title}',
             coverUrl: book.coverUrl,
-            playing: wantPlay && !loading && error == null,
+            playing: wantPlay && error == null,
             hasPrev: index > 0,
             hasNext: index + 1 < book.chapters.length,
           );
