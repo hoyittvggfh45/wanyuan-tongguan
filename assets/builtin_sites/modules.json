@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "updated": "2026-12-08",
+  "updated": "2026-12-21",
   "note": "影视区站点已剥离到插件市场（影视站点合集）；随包只留短剧区站点。",
   "bridges": {
     "core": "由核心按站点 id 分派（默认）",
@@ -142,17 +142,6 @@
       "zone": "drama"
     },
     {
-      "id": "aidj",
-      "name": "🔞AI短剧AV",
-      "categories": [
-        {
-          "id": "all",
-          "name": "全部"
-        }
-      ],
-      "zone": "drama"
-    },
-    {
       "id": "zwdj",
       "name": "🔞中文短剧网",
       "categories": [
@@ -199,17 +188,6 @@
     {
       "id": "jiuseduanju",
       "name": "🔞九色短剧",
-      "categories": [
-        {
-          "id": "all",
-          "name": "全部"
-        }
-      ],
-      "zone": "drama"
-    },
-    {
-      "id": "duanjuone",
-      "name": "🔞短剧one",
       "categories": [
         {
           "id": "all",
@@ -388,6 +366,10 @@
       "name": "红果镜像",
       "categories": [
         {
+          "id": "all",
+          "name": "全部"
+        },
+        {
           "id": "real-drama",
           "name": "真人剧"
         },
@@ -398,17 +380,10 @@
         {
           "id": "ai-drama",
           "name": "AI剧"
-        }
-      ],
-      "zone": "short"
-    },
-    {
-      "id": "huangdou",
-      "name": "黄豆",
-      "categories": [
+        },
         {
-          "id": "all",
-          "name": "全部"
+          "id": "comic",
+          "name": "动漫"
         }
       ],
       "zone": "short"
@@ -431,21 +406,6 @@
         {
           "id": "all",
           "name": "全部"
-        }
-      ],
-      "zone": "short"
-    },
-    {
-      "id": "yaguo",
-      "name": "芽果",
-      "categories": [
-        {
-          "id": "1",
-          "name": "剧场"
-        },
-        {
-          "id": "9",
-          "name": "榜单"
         }
       ],
       "zone": "short"
@@ -653,28 +613,6 @@
       "zone": "short"
     },
     {
-      "id": "huangdou_yh",
-      "name": "黄豆短剧",
-      "categories": [
-        {
-          "id": "all",
-          "name": "全部"
-        }
-      ],
-      "zone": "short"
-    },
-    {
-      "id": "aiyinhang",
-      "name": "🔞AI淫航",
-      "categories": [
-        {
-          "id": "all",
-          "name": "全部"
-        }
-      ],
-      "zone": "short"
-    },
-    {
       "id": "sexaix",
       "name": "🔞幻影AI",
       "categories": [
@@ -721,17 +659,6 @@
     {
       "id": "liguo",
       "name": "🔞荔果",
-      "categories": [
-        {
-          "id": "all",
-          "name": "全部"
-        }
-      ],
-      "zone": "short"
-    },
-    {
-      "id": "ningguo",
-      "name": "🔞柠果",
       "categories": [
         {
           "id": "all",

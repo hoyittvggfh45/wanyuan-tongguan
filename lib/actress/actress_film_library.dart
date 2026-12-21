@@ -1117,6 +1117,46 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return result;
   }
 
+  /// 有播放链接才显示（2026-12-20 用户令「没有播放链接先不
+  /// 要显示有播放链接才显示出来」）：8k 新合并进库的作品播放
+  /// 链接还没爬下来时整批挂在女优作品列表里，点开全是暂无
+  /// 可播线路。作品列表/计数/片库/榜单一律只回带非空播放
+  /// 链接的行（video_play_urls 任一行非空，磁力行也算有链
+  /// 接、详情能走网盘；完整库另认 m3u8_url/vod_play_url
+  /// 列），链接爬到合并进库后自动出现，不删库数据。与查询
+  /// 层 ActressLibraryDbFallback._hasPlayLinkSql 同口径。
+  /// 探针按连接记缓存（完整库不保证有播放地址表）。
+  Database? _playUrlsProbeDb;
+  bool? _playUrlsProbeValue;
+
+  Future<String> _hasPlayLinkPredicate(Database db) async {
+    if (!identical(_playUrlsProbeDb, db) || _playUrlsProbeValue == null) {
+      var result = false;
+      try {
+        final rows = await db.rawQuery(
+          "SELECT COUNT(*) AS c FROM sqlite_master "
+          "WHERE type = 'table' AND name = 'video_play_urls'",
+        );
+        result = ((rows.first['c'] as num?)?.toInt() ?? 0) > 0;
+      } catch (_) {
+        result = false;
+      }
+      _playUrlsProbeDb = db;
+      _playUrlsProbeValue = result;
+    }
+    final parts = <String>[
+      if (_playUrlsProbeValue!)
+        'EXISTS (SELECT 1 FROM video_play_urls pu '
+            'WHERE pu.vod_id = v.vod_id '
+            "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+      if (!_isSlim) ...[
+        "TRIM(COALESCE(v.m3u8_url, '')) <> ''",
+        "TRIM(COALESCE(v.vod_play_url, '')) <> ''",
+      ],
+    ];
+    return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+  }
+
   /// 分类谓词（2026-11-27 磁力分类库动态分类）：作品属于某
   /// 分类的口径＝video_category 主分类 ∪ 磁力库来源登记里
   /// 该分类带来的作品。同番号作品在主库已有别的分类时，
@@ -1271,7 +1311,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     if (isStrict) {
       // 瘦身库没有类型维度：按类型筛直接回空，不硬凑。
       if (_isSlim && typeName.isNotEmpty) return [];
-      final where = <String>[];
+      final where = <String>[await _hasPlayLinkPredicate(db)];
       final args = <Object?>[];
       if (category.isNotEmpty) {
         where.add(await _categoryPredicate(db, category));
@@ -1386,7 +1426,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     if (isStrict) {
       // 与 listFilms 同一过滤口径（瘦身分支同理）。
       if (_isSlim && typeName.isNotEmpty) return 0;
-      final where = <String>[];
+      final where = <String>[await _hasPlayLinkPredicate(db)];
       final args = <Object?>[];
       if (category.isNotEmpty) {
         where.add(await _categoryPredicate(db, category));
@@ -1515,7 +1555,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       // 瘦身库没有 video_ranking 表：榜单如实回空，不拿最
       // 新列表冒充榜单（与原口径同一精神）。
       if (_isSlim && rankedOnly) return const [];
-      final where = <String>[];
+      final where = <String>[await _hasPlayLinkPredicate(db)];
       final args = <Object?>[];
       final cleanBrand = brand.trim().toLowerCase();
       final cleanCategories = [
@@ -1626,7 +1666,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       if (db == null) return 0;
       // 瘦身库无排行榜表：与 listLibraryFilms 同口径回 0。
       if (_isSlim && rankedOnly) return 0;
-      final where = <String>[];
+      final where = <String>[await _hasPlayLinkPredicate(db)];
       final args = <Object?>[];
       final cleanBrand = brand.trim().toLowerCase();
       final cleanCategories = [

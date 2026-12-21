@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/drama_site_content.dart' show dramaCoverOf;
 import 'package:fqapp/services/shell_proxy_url.dart';
 
 String shellUrl(String payloadJson) {
@@ -173,6 +174,53 @@ void main() {
         ).url,
         'https://pic.example.com/a.jpg',
       );
+    });
+
+    test('proxy:// 回环形态与头段查询形态都抽查询派发', () {
+      expect(
+        resolveCoverUrl(
+          'proxy://127.0.0.1:9978/proxy?do=py&siteKey=aiweinai&u=abc',
+          proxyBase: proxyBase,
+        ).url,
+        '$proxyBase/proxy?do=py&siteKey=aiweinai&u=abc',
+      );
+      expect(
+        resolveCoverUrl(
+          'proxy://do=py&siteKey=aiweinai?u=abc',
+          proxyBase: proxyBase,
+        ).url,
+        '$proxyBase/proxy?do=py&siteKey=aiweinai&u=abc',
+      );
+    });
+
+    test('data:image 封面原样回且能解字节', () {
+      // 1x1 PNG。
+      const png =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      final uri = 'data:image/png;base64,$png';
+      expect(resolveCoverUrl(uri, proxyBase: proxyBase).url, uri);
+      final bytes = decodeDataImageUri(uri);
+      expect(bytes, isNotNull);
+      expect(bytes!.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+      // 无补位/带换行也解。
+      expect(
+        decodeDataImageUri(
+          'data:image/jpeg;base64,${png.replaceAll('=', '')}',
+        ),
+        isNotNull,
+      );
+      expect(decodeDataImageUri('data:image/svg+xml;base64,PHN2Zz4='), isNull);
+      expect(decodeDataImageUri('https://img.example.com/1.jpg'), isNull);
+      expect(decodeDataImageUri('data:text/html;base64,PGI+'), isNull);
+    });
+
+    test('封面提取保留 data:image 不清零不补全', () {
+      const uri = 'data:image/png;base64,iVBORw0KGgo=';
+      expect(
+        dramaCoverOf({'vod_pic': uri}, baseUrl: 'https://site.example/').url,
+        uri,
+      );
+      expect(dramaCoverOf({'vod_pic': 'data:text/html,hi'}).url, isEmpty);
     });
 
     test('本地代理没起时退化为老行为：只解包不改写', () {

@@ -547,7 +547,16 @@ class ActressDbRemoteClient {
     final items = <Map<String, dynamic>>[];
     for (final candidate in candidates) {
       final item = await workById(candidate);
-      if (item != null) items.add(item);
+      // 有播放链接才显示（2026-12-20 用户令）：远程搜索回的
+      // 是全行、带 playUrls，没有非空链接的作品先不显示，
+      // 链接合并进在线库后自动出现。女优作品简行分片不带
+      // 播放链接、远程路无从过滤，本地库路已过滤（见
+      // ActressLibraryDbFallback._hasPlayLinkSql）。
+      final playUrls = item?['playUrls'];
+      final hasPlayLink =
+          playUrls is List &&
+          playUrls.any((url) => url.toString().trim().isNotEmpty);
+      if (item != null && hasPlayLink) items.add(item);
     }
     return items;
   }

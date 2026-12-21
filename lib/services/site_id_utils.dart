@@ -7,6 +7,26 @@
 ///   `hgdj58`、`rouvideo`、`wohs`、`xj2`、`dsav`）原样返回；
 /// - 核心行等裸 id：原样返回。
 
+/// 内置审计失效删除站（2026-12-21 用户令「失效的删除不带进去」）：
+/// 53 站逐站真跑失效 7 站——huangdou/huangdou_yh 双域名证书过期、
+/// yaguo 列表 0、aidj 列表 0 且新域路径 404、duanjuone 403、
+/// aiyinhang 断连、ningguo 分类/列表 0。随包清单/名单/统一分类
+/// 已删行；这里是硬闸，旧热套名单、站点库 sql 行、存量登记行
+/// 带回来也不复活（同音乐全删口径）。无法判定 16 站（超时/无
+/// 宿主）不判死、不在此列，保留。插件区/用户自导同名行不受闸。
+const removedDeadBuiltinSiteIds = <String>{
+  'huangdou',
+  'huangdou_yh',
+  'yaguo',
+  'aidj',
+  'duanjuone',
+  'aiyinhang',
+  'ningguo',
+};
+
+bool isRemovedDeadBuiltinSiteId(String id) =>
+    removedDeadBuiltinSiteIds.contains(id);
+
 /// jar 登记 key → 核心站 id 的别名（只列规则算不出来的）：
 /// - 数字头站：jar key 是 Rust 模块名（如 `av123`），核心站 id 是
 ///   文件名（如 `123av`），mod.rs 里 `#[path]` 映射过来的；

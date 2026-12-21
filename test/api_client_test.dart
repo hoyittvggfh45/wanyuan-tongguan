@@ -539,6 +539,18 @@ void main() {
       });
     });
   });
+
+  test('fanqie drama content defaults to the official ladder budget', () {
+    // 官方签名阶梯最长约 45 秒：短剧/漫剧没给超时不能落回全局 20 秒，
+    // 否则慢成功的官方取流被掐断误判失败。小说/听书单发签名保持默认，
+    // 调用方显式超时永远优先。
+    expect(ApiClient.contentTimeout('短剧', null), ApiClient.dramaPlayTimeout);
+    expect(ApiClient.contentTimeout('漫剧', null), ApiClient.dramaPlayTimeout);
+    expect(ApiClient.contentTimeout('小说', null), isNull);
+    expect(ApiClient.contentTimeout('听书', null), isNull);
+    const explicit = Duration(seconds: 6);
+    expect(ApiClient.contentTimeout('短剧', explicit), explicit);
+  });
 }
 
 class _AbortAwareClient extends http.BaseClient {

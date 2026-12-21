@@ -706,6 +706,29 @@ void main() {
       expect(find.byTooltip('缓存'), findsOneWidget);
     });
 
+    testWidgets('bubbles off still loads chapter comments (pre-sync28)',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'reader_page_mode': 'paged',
+        'reader_show_paragraph_bubbles': false,
+      });
+      var calls = 0;
+      await pumpReader(
+        tester,
+        ideasLoader: (_) async {
+          calls++;
+          return _ideas();
+        },
+      );
+      expect(calls, 1);
+      expect(find.text('12'), findsNothing);
+      await openControls(tester);
+      expect(
+        find.byKey(const ValueKey('reader-toolbar-chapter-comments')),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('refetches ideas for the next chapter', (tester) async {
       final calls = <String>[];
       await pumpReader(

@@ -1624,6 +1624,20 @@ class _MixedCoverState extends State<_MixedCover> {
           );
     if (resolved.url.isEmpty) return _placeholder();
     final width = decodeWidth;
+    // data:image 封面走内存图（网络图组件认不了 data URI）。
+    final dataBytes = decodeDataImageUri(resolved.url);
+    if (dataBytes != null) {
+      return Image.memory(
+        dataBytes,
+        fit: BoxFit.cover,
+        cacheWidth: width == null
+            ? 720
+            : (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        frameBuilder: (context, child, frame, _) =>
+            frame == null ? _placeholder() : child,
+        errorBuilder: (context, error, stack) => _placeholder(),
+      );
+    }
     // 缓存路失败改裸图直取（全站没封面兜底，同 StoryCover）。
     if (_plain) {
       return Image.network(

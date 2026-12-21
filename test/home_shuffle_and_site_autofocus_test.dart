@@ -86,7 +86,8 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('随机推荐'), findsOneWidget);
+      expect(find.text('推荐'), findsOneWidget);
+      expect(find.text('随机推荐'), findsNothing);
       expect(find.byKey(const ValueKey('home-shuffle-1')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('home-shuffle-2')));
       await tester.pump();
@@ -104,7 +105,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('随机推荐'), findsNothing);
+      expect(find.text('推荐'), findsNothing);
     });
 
     testWidgets('加载超时不出无限转圈，出重试且重试能出内容', (tester) async {
@@ -244,6 +245,42 @@ void main() {
         find.byKey(const ValueKey('site-grid-row-i-video')),
         findsOneWidget,
       );
+    });
+  });
+
+  group('首页推荐改名更多与每日轮换两次', () {
+    test('一天两轮：上午下午种子不同、半日内稳定、次日换', () {
+      final am = homeRecommendRotationSeed(DateTime(2026, 12, 20, 9));
+      final am2 = homeRecommendRotationSeed(DateTime(2026, 12, 20, 11, 59));
+      final pm = homeRecommendRotationSeed(DateTime(2026, 12, 20, 12));
+      final nextAm = homeRecommendRotationSeed(DateTime(2026, 12, 21, 9));
+      expect(am, am2);
+      expect(pm, isNot(am));
+      expect(nextAm, isNot(am));
+      expect(nextAm, isNot(pm));
+    });
+
+    testWidgets('推荐标题行右边更多可点', (tester) async {
+      HomeShuffleFilmRail.clearCacheForTest();
+      var more = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                HomeShuffleFilmRail(
+                  onMore: () => more++,
+                  loader: () async => [item('1', '片一')],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('更多'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('home-recommend-more')));
+      expect(more, 1);
     });
   });
 }

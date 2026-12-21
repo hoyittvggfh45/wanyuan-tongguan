@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../auth/tg_group_auth.dart' show TgGroupAuth;
 import '../cloud_drive/auto_offline.dart';
 import '../cloud_drive/cloud_115_offline.dart'
     show pan115CodeKeyOf, pan115ExtractCode, pan115FileForCode;
@@ -63,6 +64,7 @@ import 'actress_onewk_web.dart' show onewkDefaultFetch;
 import 'actress_javdb_image.dart';
 import 'actress_line_cache.dart';
 import 'actress_line_reservation.dart';
+import 'actress_play_url_backfill.dart';
 import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_tag_code.dart';
@@ -128,7 +130,14 @@ class _Line {
     future = () async {
       try {
         final found = await resolver?.call();
-        if (found != null) target = found;
+        if (found != null) {
+          target = found;
+        } else if (identical(resolveFuture, future)) {
+          // 探空不许把空结果永久缓存（2026-12-20 互通换
+          // 链定根）：本地库线播死后在线搜线要能真重搜，
+          // 此前空期约恒回 null，在线线永远切不过去。
+          resolveFuture = null;
+        }
         return found;
       } catch (_) {
         // 失败不许把拒绝期约永久缓存：一次超时/被墙后，
@@ -190,6 +199,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playUrlPrep,
     this.lineCache,
     this.lineReservation,
+    this.playUrlBackfill,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -200,6 +210,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onTag,
     this.onSearchCode,
     this.savedRoute,
+    this.embedded = false,
+    this.onClose,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = vodId,
@@ -225,6 +237,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playUrlPrep,
     this.lineCache,
     this.lineReservation,
+    this.playUrlBackfill,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -235,6 +248,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onTag,
     this.onSearchCode,
     this.savedRoute,
+    this.embedded = false,
+    this.onClose,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = null,
@@ -264,6 +279,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.playUrlPrep,
     this.lineCache,
     this.lineReservation,
+    this.playUrlBackfill,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -274,6 +290,8 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.onTag,
     this.onSearchCode,
     this.savedRoute,
+    this.embedded = false,
+    this.onClose,
     this.raceGate = const Duration(seconds: 40),
     this.lateLineWindow = const Duration(seconds: 35),
   }) : localVodId = null,
@@ -315,6 +333,11 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// SharedPreferences 本体，见 actress_line_reservation.dart）。
   final ActressLineReservation? lineReservation;
 
+  /// 无播放链接补链写回（测试注入记录型假件；生产缺省走
+  /// [ActressPlayUrlBackfiller] 写回女优库 video_play_urls，
+  /// 见 actress_play_url_backfill.dart）。
+  final ActressPlayUrlBackfillFn? playUrlBackfill;
+
   /// 磁力点按 → 115 离线提交的判定单元（测试注入假件；生产
   /// 缺省走引擎的登录判据 + 离线客户端，见 _prodMagnetSubmitter）。
   final MagnetOfflineSubmitter? magnetOffline;
@@ -349,6 +372,11 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// 为首选，其次按这条原来源原线路续播，在线只作备选。
   /// 为空时读播放历史里保存的线路。
   final PlayRouteRecord? savedRoute;
+
+  /// 页内嵌形态（榜单点作品不跳转）：宿主搜索与页签不变，
+  /// 本详情只占宿主下方区域，返回只关本详情回女优作品。
+  final bool embedded;
+  final VoidCallback? onClose;
 
   /// 主竞速总闸（本地 + Dart 直连 + py 同层线）：到点还没
   /// 有验活赢家就转入后补线等待，不许无限转圈。测试可调短。
@@ -449,6 +477,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 前网盘线不显示，读到后登录了的才出现。
   Set<String> _loggedInProviders = const {};
   String? _playingUrl;
+  Duration _lastInlinePosition = Duration.zero;
 
   /// 当前起播线路的原始目标（代理加工前的 url + 请求头）：
   /// 线路缓存落存时按它记账，见 _handlePlaybackStarted。
@@ -471,6 +500,26 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   late final ActressLineCache _defaultLineCache = ActressLineCache();
 
   ActressLineCache get _lineCache => widget.lineCache ?? _defaultLineCache;
+
+  /// 无链接补链写回本体（widget 未注入时用）。
+  late final ActressPlayUrlBackfiller _defaultPlayUrlBackfiller =
+      ActressPlayUrlBackfiller();
+
+  ActressPlayUrlBackfillFn get _playUrlBackfill =>
+      widget.playUrlBackfill ?? _defaultPlayUrlBackfiller.backfill;
+
+  /// 按番号/在线入口在本地库反查到的作品 id（补链写回
+  /// 落行用；本地入口直接用 localVodId）。反查到作品但
+  /// 没播放链接时也记——那正是要补的对象。
+  String? _resolvedLocalVodId;
+
+  /// 本页已尝试写回的补链地址（同址只写一次，验活赢家
+  /// 与真出画两个钩子共用这本账）。
+  final _backfillTriedUrls = <String>{};
+
+  /// 本页已把补链写进库：之后其余线不再重复写（库里已
+  /// 有链接，写回器本身也会拒，这里先省一次开库）。
+  var _backfillDone = false;
 
   /// 生产持久预约存储本体（widget 未注入时用）。判死切线序
   /// 的第二顺位（裁决 #6）：预搜会话自动预约 → 持久预约 →
@@ -552,6 +601,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   var _playBusy = false;
   String? _playError;
   final _autoTried = <String>{};
+  var _watchReported = false;
   var _generation = 0;
 
   bool get _isOnlineEntry => widget.onlineCard != null;
@@ -642,6 +692,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         return;
       }
       final item = Map<String, dynamic>.from(result['item'] as Map);
+      _resolvedLocalVodId = widget.localVodId;
       setState(() {
         _loading = false;
         _code = (item['vodId'] ?? widget.localVodId!).toString();
@@ -689,18 +740,30 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 库内线路只收直链：磁力行走磁力区/网盘链，不冒充
         // 本地直链进竞速（磁力排前面会把真直链挤掉、验活
         // 必挂，在线备选反而抢了首选——292MY-997 定根）。
-        final playUrls = [
-          for (final row in (item['playUrls'] as List? ?? const []))
-            if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
+        final rawPlayUrls = item['playUrls'] as List? ?? const [];
+        final rawPlaySources = item['playSources'] as List? ?? const [];
+        final playEntries = <({String url, String source})>[
+          for (var i = 0; i < rawPlayUrls.length; i++)
+            if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
+              (
+                url: _playUrlText(rawPlayUrls[i]),
+                source: dbPlaySourceDisplayName(
+                  i < rawPlaySources.length ? rawPlaySources[i].toString() : '',
+                ),
+              ),
         ];
         _lines
           ..clear()
           ..addAll([
-            for (var i = 0; i < playUrls.length; i++)
+            for (var i = 0; i < playEntries.length; i++)
               _Line(
                 id: 'local-$i',
-                label: playUrls.length > 1 ? '本地 · 线路${i + 1}' : '本地',
-                target: ActressPlayTarget(playUrls[i]),
+                // 数据库线路标记站点来源（黄色仓库/8k影库等），
+                // 没标记才退「本地 · 线路N」。
+                label: playEntries[i].source.isNotEmpty
+                    ? playEntries[i].source
+                    : (playEntries.length > 1 ? '本地 · 线路${i + 1}' : '本地'),
+                target: ActressPlayTarget(playEntries[i].url),
               ),
           ]);
         _mayLike = [
@@ -1047,6 +1110,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           .handle({'op': 'detail', 'vodId': candidate})
           .timeout(const Duration(seconds: 20));
       if (direct['ok'] == true && direct['item'] is Map) {
+        _resolvedLocalVodId = candidate;
         final item = Map<String, dynamic>.from(direct['item'] as Map);
         for (final row in (item['playUrls'] as List? ?? const [])) {
           final url = _playUrlText(row);
@@ -1068,6 +1132,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       }
     }
     if (vodId == null) return null;
+    // 反查到作品先记 id：它没有播放链接时详情搜到的线
+    // 要写回这一行（无链接补链），不能等有链接才记。
+    _resolvedLocalVodId = vodId;
     final detail = await widget.fallback
         .handle({'op': 'detail', 'vodId': vodId})
         .timeout(const Duration(seconds: 20));
@@ -2315,6 +2382,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           .firstOrNull;
       if (winner != null) {
         setState(() => _playBusy = false);
+        _maybeBackfillPlayUrl(winner.$1, winner.$2);
         await _startPlayback(winner.$1, winner.$2);
         unawaited(_adoptLateLines());
         return;
@@ -2419,6 +2487,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (!mounted) return;
     if (winner != null) {
       setState(() => _playBusy = false);
+      _maybeBackfillPlayUrl(winner.$1, winner.$2);
       await _startPlayback(winner.$1, winner.$2);
       // 主线已播：后补线继续在后台拉，验活后入换线池。
       unawaited(_adoptLateLines());
@@ -2450,6 +2519,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       });
       return;
     }
+    _maybeBackfillPlayUrl(lateWinner.$1, lateWinner.$2);
     await _startPlayback(lateWinner.$1, lateWinner.$2);
   }
 
@@ -2500,6 +2570,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         if (!mounted || target == null) continue;
         if (!await _verify(target)) continue;
         line.verified = true;
+        // 后补线验活入池同样是补到的线：无库内链接时写回
+        // 保存，不等它真被换上播（主线播着时它可能一直
+        // 只作备选，但链接已验活、值得落库）。
+        _maybeBackfillPlayUrl(line, target);
         if (!mounted) return;
         setState(() {
           if (!_lines.any((row) => row.id == line.id)) _lines.add(line);
@@ -2511,15 +2585,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
   }
 
-  Future<void> _startPlayback(_Line line, ActressPlayTarget target) async {
+  /// 起播地址加工（内嵌与全屏换线同口径）：原线路
+  /// Referer/Cookie/UA 头经本地代理带上，点播能播的链演员
+  /// 库同口径播，不裸链直连触发机器人拦截（2026-12-20 用户
+  /// 令）。去广告清洗、surrit 盾 CDN 中继同在此收口。
+  Future<String> _prepPlayUrl(String rawUrl, Map<String, String> headers) {
     final prep =
         widget.playUrlPrep ??
         (String url, Map<String, String> headers) async {
-          // 去广告收口（2026-12-17 用户报每个视频都有广告字幕）：
-          // 本地库 m3u8 贴片广告段此前直链原样播、从没过清洗；
-          // m3u8 先包 /fixad（请求头随包带），非 m3u8 带头走代理。
-          // surrit 盾 CDN：不包 fixad（清洗清单分片裸链必 403），
-          // 强制本机中继带头转发+过盾通道。
           if (isMissavShieldCdnUrl(url)) {
             return LocalMediaProxy.instance.register(
               targetUrl: url,
@@ -2534,24 +2607,36 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             headers: headers,
           );
         };
-    final url = await prep(target.url, target.headers);
+    return prep(rawUrl, headers);
+  }
+
+  Future<void> _startPlayback(
+    _Line line,
+    ActressPlayTarget target, {
+    bool autoLineSwitch = false,
+    Duration? resumeOverride,
+  }) async {
+    final url = await _prepPlayUrl(target.url, target.headers);
     if (!mounted) return;
     // 记忆播放：起播前读本作品的历史条目，按统一判定算续播
     // 位置（看完/开头几秒不续）。此前这里恒清零，内嵌面永远
     // 从头播——全屏存下的进度也接不上。
-    Duration? resume;
-    try {
-      final saved = await PlayerHistory(
-        LibraryStore.instance,
-      ).load(_historyBookId);
-      resume = PlaybackResume.resumePositionFromEntry(saved);
-    } catch (_) {
-      // 历史读不到不挡起播：从头播。
+    Duration? resume = resumeOverride;
+    if (resume == null) {
+      try {
+        final saved = await PlayerHistory(
+          LibraryStore.instance,
+        ).load(_historyBookId);
+        resume = PlaybackResume.resumePositionFromEntry(saved);
+      } catch (_) {
+        // 历史读不到不挡起播：从头播。
+      }
     }
     if (!mounted) return;
-    _autoTried
-      ..clear()
-      ..add(line.id);
+    // 自动换线不清空已试账：清了会切回刚判死的线来回弹
+    // （2026-12-20 线路失效自动切换定根）。手动起播才重计。
+    if (!autoLineSwitch) _autoTried.clear();
+    _autoTried.add(line.id);
     _playingTarget = target;
     setState(() {
       _playingLineId = line.id;
@@ -2566,6 +2651,54 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     _refreshAutoReservation();
   }
 
+  /// 无播放链接自动补链保存（2026-12-21 用户令：新增女
+  /// 优番号无播放链接，详情自动补播放链接写入保存、下次
+  /// 能看）：库内没有可播直达线时，在线搜到并验活（或真
+  /// 出画）的直链写回女优库 video_play_urls 标真实来源，
+  /// 下次打开走库内本地线直接播、作品在列表与计数里也
+  /// 不再按无链接隐藏；同时记线路缓存备选带请求头，整
+  /// 包更新顶替库文件后仍先播缓存线再重新写回。已有库
+  /// 内线、本地线本身、网盘会话链都不写；写回器另有
+  /// 「库里已有 http 行拒写」的权威门，本页判定只是省
+  /// 一次开库。全部后台跑，不挡起播。
+  void _maybeBackfillPlayUrl(_Line line, ActressPlayTarget target) {
+    if (_backfillDone || _hasPlayableDbLine) return;
+    final url = target.url.trim();
+    if (!isDirectPlayUrl(url)) return;
+    final sourceId = line.id.startsWith(_cacheLinePrefix)
+        ? line.id.substring(_cacheLinePrefix.length)
+        : line.id;
+    final eligible = _isSearchLineId(sourceId) || line.id.startsWith('saved:');
+    if (!eligible) return;
+    if (!_backfillTriedUrls.add(url)) return;
+    // 带请求头的形态进线路缓存备选（不冒充播放成功）：
+    // 库里只存裸直链，Referer/Cookie 靠缓存带回。
+    if (_isSearchLineId(sourceId) && _code.isNotEmpty) {
+      unawaited(
+        _lineCache.recordPrepared(
+          _code,
+          CachedActressLine(
+            sourceId: sourceId,
+            sourceLabel: line.label,
+            url: url,
+            headers: target.headers,
+            savedAtMs: 0,
+            lastSuccessAtMs: 0,
+          ),
+        ),
+      );
+    }
+    unawaited(() async {
+      final wrote = await _playUrlBackfill(
+        vodId: widget.localVodId ?? _resolvedLocalVodId ?? _code,
+        code: _code,
+        url: url,
+        sourceLabel: line.label,
+      );
+      if (wrote) _backfillDone = true;
+    }());
+  }
+
   /// 真出画回调（内嵌播放器 playing＋进度>0 才报）：搜线
   /// 线路（含缓存线本身）此刻才落缓存——只是搜到/验活/递
   /// 给播放器都不算数（与火蚁保存时机同口径）。数据库线
@@ -2577,6 +2710,36 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final target = _playingTarget;
     if (lineId == null || target == null || _code.isEmpty) return;
     _startedLineIds.add(lineId);
+    // 真出画兜底补链：验活赢家钩子没覆盖到的起播路
+    // （播中自动换线换上的搜线等）在这里写回保存；
+    // 同址账挡重复，已写过的不会再写。
+    final startedLine = _lines.where((row) => row.id == lineId).firstOrNull;
+    if (startedLine != null) _maybeBackfillPlayUrl(startedLine, target);
+    // 观看排行上报：本页真出画只报一次，带女优/作品/这条
+    // 真播成的库内线路，面板排行点开直接播。
+    if (!_watchReported) {
+      _watchReported = true;
+      final label =
+          _lines.where((row) => row.id == lineId).firstOrNull?.label ?? '';
+      unawaited(
+        TgGroupAuth.instance
+            .reportWatch(
+              actresses: [
+                for (final person in _cast)
+                  {'name': person.name, 'avatar': person.avatar},
+              ],
+              work: {
+                'code': _code,
+                'title': _title,
+                'cover': _poster,
+                'play_url': target.url,
+                'play_from': label,
+                'headers': target.headers,
+              },
+            )
+            .catchError((_) => false),
+      );
+    }
     // 真出画的这条就是保存线路：本页重试/收藏/历史都认它。
     _savedRoute = _currentRoute;
     _savedRouteLoaded = true;
@@ -2686,13 +2849,15 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           attempts.add(line);
         }
       }
-      // ④ 此前查找失败的线队尾重试（resolve 会真重搜），
-      // 再接后补线现解（本地优先下后补线此前没后台拉，
-      // 播死换线到这里才现拉，不提前白跑）。
+      // ④ 此前查找失败/探空的线队尾重试（resolve 会真重
+      // 搜，探空期约已不缓存），再接后补线现解（本地优先
+      // 下后补线此前没后台拉，播死换线到这里才现拉，不提
+      // 前白跑）。本地数据库线全死时在线搜索线靠这一步切
+      // 过去（2026-12-20 用户令演员库库链失效在线搜索同
+      // 番号线路一样要能切换播放）。
       for (final line in [..._lines, ..._lateLines]) {
         if (_autoTried.contains(line.id)) continue;
         if (attempts.any((row) => row.id == line.id)) continue;
-        if (line.status == _LineStatus.empty) continue;
         if (line.target != null || line.resolver != null) {
           attempts.add(line);
         }
@@ -2709,7 +2874,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             continue;
           }
           candidate.verified = true;
-          await _startPlayback(candidate, target);
+          await _startPlayback(
+            candidate,
+            target,
+            autoLineSwitch: true,
+            resumeOverride: _lastInlinePosition > Duration.zero
+                ? _lastInlinePosition
+                : null,
+          );
           return;
         } catch (_) {
           // 这条切不成，试下一条（预约 → 池序）。
@@ -2796,6 +2968,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (url == null) return;
     final bookId = _historyBookId;
     final title = _title.isEmpty ? _code : _title;
+    // 全屏带全部线路作备选集（2026-12-20 线路失效自动切
+    // 换）：当前线失效播放页自动切下一条续播，不再只有一
+    // 条线报错收场。集 id 带线路 flag 供换线判定对位。
+    final lineRows = [
+      for (final line in [..._lines, ..._lateLines])
+        if (line.target != null || line.resolver != null) line,
+    ];
+    final startAt = lineRows.indexWhere((line) => line.id == lineId);
     setState(() => _playingUrl = null);
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -2804,17 +2984,45 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           kind: 'video',
           title: title,
           cover: _poster,
-          eps: [
-            Chapter(itemId: lineId ?? bookId, title: title, volumeName: ''),
-          ],
-          startIndex: 0,
+          eps: lineRows.isEmpty
+              ? [
+                  Chapter(
+                    itemId: lineId ?? bookId,
+                    title: title,
+                    volumeName: '',
+                  ),
+                ]
+              : [
+                  for (final line in lineRows)
+                    Chapter(
+                      itemId: '${line.label}\u0001${line.id}',
+                      title: line.label,
+                      volumeName: '',
+                    ),
+                ],
+          startIndex: startAt < 0 ? 0 : startAt,
           startPosition: position,
           openFullScreen: true,
           // 借来的全屏页：退出全屏直接退页，回到本页恢复内嵌
           // 舞台续播（下方 push 返回后的恢复逻辑接住）。
           popOnFullscreenExit: true,
           shortSeries: false,
-          contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
+          contentLoader: (chapter) async {
+            final id = chapter.itemId.split('\u0001').last;
+            if (id == lineId) return {'video_url': url, 'key_hex': ''};
+            final line = lineRows.where((row) => row.id == id).firstOrNull;
+            final target = await line?.resolve();
+            if (target == null) throw StateError('这条线路取不到播放地址');
+            // 换线带原线路头经本地代理（同内嵌口径），不裸链
+            // 直连触发机器人拦截。
+            final prepared = await _prepPlayUrl(target.url, target.headers);
+            return {
+              'video_url': prepared,
+              'key_hex': '',
+              if (target.headers.isNotEmpty) 'headers': target.headers,
+              'original_url': target.url,
+            };
+          },
           playerFactory: widget.playerFactory,
         ),
       ),
@@ -2849,9 +3057,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   Widget build(BuildContext context) {
     final backdrop = _backdropUrl;
     return PopScope(
-      canPop: _inlineActressName == null,
+      canPop: !widget.embedded && _inlineActressName == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _inlineActressName = null);
+        if (didPop) return;
+        if (_inlineActressName != null) {
+          setState(() => _inlineActressName = null);
+        } else if (widget.embedded) {
+          widget.onClose?.call();
+        }
       },
       child: Scaffold(
         // 全透明口径：底只用中性黑，不带主题红。
@@ -2932,7 +3145,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         IconButton(
           key: const ValueKey('work-detail-back'),
           icon: Icon(Icons.arrow_back_rounded, color: Neon.text),
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: widget.embedded
+              ? widget.onClose
+              : () => Navigator.of(context).pop(),
         ),
         const Spacer(),
         IconButton(
@@ -3070,8 +3285,13 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       screenHeight: screen.height,
       theater: _theater,
     );
+    // 页内嵌时宿主搜索/页签占顶，舞台高度封顶，避免小屏
+    // 或横屏下海报区把下方详情挤溢出；整页形态口径不变。
+    final embeddedStageHeight = widget.embedded
+        ? (screen.width * 9 / 16).clamp(0.0, screen.height * 0.42)
+        : null;
     return SizedBox(
-      height: _theater ? stageHeight : null,
+      height: _theater ? stageHeight : embeddedStageHeight,
       child: AspectRatio(
         key: const ValueKey('work-detail-stage'),
         aspectRatio: _theater ? screen.width / stageHeight : 16 / 9,
@@ -3086,8 +3306,16 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                 onPlaybackStarted: _handlePlaybackStarted,
                 onFullscreen: (position) =>
                     unawaited(_openFullscreenPlayer(position)),
-                onProgressReport: _saveInlineProgress,
-                onBack: () => Navigator.of(context).maybePop(),
+                onProgressReport: (position, duration) {
+                  _lastInlinePosition = position;
+                  _saveInlineProgress(position, duration);
+                },
+                onBack: widget.embedded
+                    ? widget.onClose
+                    : () => Navigator.of(context).maybePop(),
+                // 页顶已有常显返回/搜索/更多，播放器不再画
+                // 第二个返回（2026-12-20 用户实报双返回）。
+                showBackButton: false,
                 onTheaterChanged: (theater) {
                   if (mounted && theater != _theater) {
                     setState(() => _theater = theater);
@@ -3539,6 +3767,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (target == null) return false;
     playLine.target = target;
     playLine.verified = true;
+    _maybeBackfillPlayUrl(playLine, target);
     await _startPlayback(playLine, target);
     return true;
   }
@@ -3655,9 +3884,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   children: [
                     for (final person in _cast)
                       InkWell(
-                        key: ValueKey(
-                          'work-detail-header-cast-${person.name}',
-                        ),
+                        key: ValueKey('work-detail-header-cast-${person.name}'),
                         onTap: () =>
                             setState(() => _inlineActressName = person.name),
                         borderRadius: BorderRadius.circular(99),
@@ -3737,6 +3964,22 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 入口显站点名、本地入口显本地。网盘未登录不显示网盘线，
   /// 也不拿网盘池有线冒充在播来源。
   List<String> _sourceLineLabels() {
+    // 数据库线路多来源（黄色仓库 + 8k影库等）各占一行标记，
+    // 在播来源排最前。
+    final dbLabels = <String>[];
+    for (final line in _lines) {
+      if (!line.id.startsWith('local-')) continue;
+      final label = _visibleLineLabel(line);
+      if (label == null || label == '本地' || dbLabels.contains(label)) {
+        continue;
+      }
+      if (line.id == _playingLineId) {
+        dbLabels.insert(0, label);
+      } else {
+        dbLabels.add(label);
+      }
+    }
+    if (dbLabels.isNotEmpty) return dbLabels.take(4).toList();
     for (final line in _lines) {
       if (line.id != _playingLineId) continue;
       final label = _visibleLineLabel(line);

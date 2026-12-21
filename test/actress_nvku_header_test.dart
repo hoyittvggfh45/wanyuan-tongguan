@@ -15,6 +15,7 @@ import 'package:fqapp/actress/actress_adapter_store.dart';
 import 'package:fqapp/actress/actress_database.dart';
 import 'package:fqapp/actress/actress_film_library.dart';
 import 'package:fqapp/actress/actress_generic_db.dart';
+import 'package:fqapp/actress/actress_list_page.dart';
 import 'package:fqapp/actress/actress_nvku_cache.dart';
 import 'package:fqapp/actress/actress_nvku_page.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
@@ -129,6 +130,20 @@ Future<void> _until(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('左上角统计含总视频真实作品总数三行', () {
+    const overview = ActressSyncOverview(
+      persons: 37193,
+      personsWithWorks: 35268,
+      works: 680524,
+      sources: {},
+      lastUpdatedAt: 0,
+    );
+    expect(
+      actressLeadingCountLabel(overview),
+      '演员 37193（有作品 35268）\n作品 680524\n总视频 680524',
+    );
+  });
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});

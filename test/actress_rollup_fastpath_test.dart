@@ -36,6 +36,8 @@ void main() {
           'PRIMARY KEY (vod_id)) WITHOUT ROWID',
       'CREATE TABLE video_actress (vod_id TEXT, cate_id TEXT, '
           'PRIMARY KEY (vod_id, cate_id)) WITHOUT ROWID',
+      'CREATE TABLE video_play_urls (vod_id TEXT, play_url TEXT, '
+          'play_from TEXT, PRIMARY KEY (vod_id, play_url)) WITHOUT ROWID',
       'CREATE INDEX idx_va_cate ON video_actress(cate_id)',
     ]) {
       await db.execute(ddl);
@@ -44,8 +46,9 @@ void main() {
       'key': 'format',
       'value': 'actress_library_slim',
     });
-    // 演员甲同名两行，abc-001 在两行下都挂着：去重后 2 部，
-    // 按 cate 求和会数成 3 部。
+    // 演员甲同名两行，abc-001 在两行下都挂着且有链接；
+    // abc-002 无播放链接。列表与详情统一只数有链接作品：
+    // 甲 1 部（旧口径去重数全部关联是 2 部、按 cate 求和 3 部）。
     await db.insert('actresses', {
       'cate_id': '001',
       'name': '演员甲',
@@ -88,6 +91,19 @@ void main() {
     ]) {
       await db.insert('video_actress', {'vod_id': vod, 'cate_id': cate});
     }
+    for (final vod in ['abc-001', 'def-001']) {
+      await db.insert('video_play_urls', {
+        'vod_id': vod,
+        'play_url': 'https://cdn.test/$vod.m3u8',
+        'play_from': '8k影库',
+      });
+    }
+    // 空链接行不算有链接。
+    await db.insert('video_play_urls', {
+      'vod_id': 'abc-002',
+      'play_url': ' ',
+      'play_from': '8k影库',
+    });
     return db;
   }
 
@@ -100,16 +116,16 @@ void main() {
       'ORDER BY works DESC, name ASC',
     );
     expect(rows.length, 3);
-    expect(rows.first['name'], '演员甲');
-    expect(rows.first['works'], 2, reason: '同名两行同一作品只数一次');
-    expect(rows.first['avatar'], 'https://img.test/a.jpg');
+    final jia = rows.firstWhere((r) => r['name'] == '演员甲');
+    expect(jia['works'], 1, reason: '同名去重且无链接作品不数，与详情一致');
+    expect(jia['avatar'], 'https://img.test/a.jpg');
     final male = rows.firstWhere((r) => r['name'] == '男演员丙');
     expect(male['works'], 0);
     expect(male['sex'], 'male');
     final meta = await db.rawQuery(
       "SELECT value FROM actress_rollup_meta WHERE key = 'signature'",
     );
-    expect(meta.first['value'], 'v3:4/4');
+    expect(meta.first['value'], 'v4:4/4/3/3');
     final indexes = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type = 'index'",
     );
@@ -139,6 +155,24 @@ void main() {
       "SELECT works FROM actress_rollup WHERE name = '演员乙'",
     );
     expect(rows.first['works'], 99);
+  });
+
+  test('旧 v3 汇总签名强制重建为有链接口径', () async {
+    final db = await seedSlim();
+    addTearDown(db.close);
+    expect(await ensureActressDbFastPathsOnDb(db), isTrue);
+    await db.execute(
+      "UPDATE actress_rollup SET works = 4743 WHERE name = '演员甲'",
+    );
+    await db.execute(
+      "UPDATE actress_rollup_meta SET value = 'v3:4/4' "
+      "WHERE key = 'signature'",
+    );
+    expect(await ensureActressDbFastPathsOnDb(db), isTrue);
+    final rows = await db.rawQuery(
+      "SELECT works FROM actress_rollup WHERE name = '演员甲'",
+    );
+    expect(rows.first['works'], 1);
   });
 
   test('结构不符不写不抛', () async {

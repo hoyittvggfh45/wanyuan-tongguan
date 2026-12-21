@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/film_strip/hourly_rotation.dart';
+import '../widgets/home/home_media_card.dart' show StoryCover;
+import '../models/media_item.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/xp/xp_whos_crawl_window.dart';
 import 'actress_av_style.dart';
@@ -33,6 +35,7 @@ import 'actress_db_import.dart';
 import 'actress_db_kind.dart';
 import 'actress_db_manage_page.dart';
 import 'actress_db_source.dart';
+import 'import_job_service.dart' show ImportKeepAlive;
 import 'actress_adapter_models.dart';
 import 'whos_crawl_section.dart';
 import 'whos_fallback.dart';
@@ -78,6 +81,15 @@ List<ActressSiteFilter> actressSiteFilterOptions(LocalStore store) {
   }
   return options;
 }
+
+/// 左上角统计文案（2026-12-21 用户令）：演员、作品、总视频
+/// 三行。总视频取 overview.works——视频库模式是 videos 全表
+/// COUNT(*) 的真实作品总数，不受无播放链接作品不显示的列表
+/// 过滤影响；普通库同理是 works 全表总数。
+String actressLeadingCountLabel(ActressSyncOverview overview) =>
+    '演员 ${overview.persons}（有作品 ${overview.personsWithWorks}）\n'
+    '作品 ${overview.works}\n'
+    '总视频 ${overview.works}';
 
 /// 名单页左上角信息（2026-11-29 版式令）：「演员库/人数 +
 /// 地球站点筛选」从名单上方的工具栏行挪进宿主搜索框那一行
@@ -195,6 +207,14 @@ class _ActressListPageState extends State<ActressListPage> {
   Timer? _searchDebounce;
 
   var _persons = <ActressPerson>[];
+
+  /// 素人头像轮换封面池（2026-12-21 用户令）：素人没有真人
+  /// 头像，名单卡改从素人作品里随机抽最多 5000 张视频封面
+  /// 轮换显示。只在素人进名单时异步取一次，取不到/失败仍
+  /// 显示「素」占位，不堵名单首屏。
+  var _amateurCoverUrls = const <String>[];
+  int? _amateurCoverPersonId;
+  int? _amateurCoverLoadingFor;
 
   /// 女优界面轮播头像卡（2026-12-09 用户令）：头像+女优名+
   /// 作品数，不再摆作品封面（演员库首页作品胶卷不变、照旧
@@ -485,8 +505,7 @@ class _ActressListPageState extends State<ActressListPage> {
       // 作品，有作品人数会显得像没换库）。
       countLabel: _overview == null
           ? '演员库'
-          : '演员 ${_overview!.persons}（有作品 ${_overview!.personsWithWorks}）'
-                ' · 作品 ${_overview!.works}',
+          : actressLeadingCountLabel(_overview!),
       current: _source,
       options: options,
       onPick: _setSiteFilter,
@@ -651,6 +670,7 @@ class _ActressListPageState extends State<ActressListPage> {
     });
     // 本地名单走缓存恢复也要同步 JavDB 合并段（不查库不等于
     // 不合并，JavDB 段是独立一路）。
+    _ensureAmateurCovers(entry.persons);
     _syncJavdbMerge();
     return true;
   }
@@ -725,6 +745,33 @@ class _ActressListPageState extends State<ActressListPage> {
     final pickedUri = pickedMap?['uri']?.toString() ?? '';
     if (pickedUri.isEmpty) return; // 用户取消/选择器打不开。
     final pickedName = pickedMap?['name']?.toString() ?? '';
+    // 拷贝→认库→导入全程保活（2026-12-21 用户令：导入时
+    // 切后台/切界面会失败）：拷贝段此前无原生承载，认库与
+    // 导入段已由任务控制器持有计数，本页再持一份把三段连
+    // 成不归零的整体，段间服务不停、后台不被系统拒绝重启。
+    final keepAlive = ImportKeepAlive.shared;
+    unawaited(keepAlive.acquire('正在读取所选数据库文件：$pickedName'));
+    var keepAliveOk = false;
+    try {
+      keepAliveOk = await _runPickedSqlImport(access, pickedUri, pickedName);
+    } finally {
+      unawaited(
+        keepAlive.release(
+          success: keepAliveOk,
+          text: keepAliveOk ? '数据库导入完成' : '数据库导入失败',
+        ),
+      );
+    }
+  }
+
+  /// 选文件后的拷贝→认库→导入本体：与页面生命周期解绑，
+  /// 切走页面照跑；提示类 SnackBar 仍只在页面活着时弹。
+  /// 回 true＝导入成功。
+  Future<bool> _runPickedSqlImport(
+    ActressStorageAccess access,
+    String pickedUri,
+    String pickedName,
+  ) async {
     final String pickedPath;
     try {
       final inbox = await ActressDbImportService().inboxFileFor(
@@ -733,17 +780,20 @@ class _ActressListPageState extends State<ActressListPage> {
       await access.copyDocument(pickedUri, inbox.path);
       pickedPath = inbox.path;
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次')),
-      );
-      if (isAllFilesAccessDeniedError(e)) {
-        await AllFilesAccessPromptCoordinator.instance.maybeShow(
-          context,
-          scene: AllFilesAccessPromptScene.databaseImport,
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次'),
+          ),
         );
+        if (isAllFilesAccessDeniedError(e)) {
+          await AllFilesAccessPromptCoordinator.instance.maybeShow(
+            context,
+            scene: AllFilesAccessPromptScene.databaseImport,
+          );
+        }
       }
-      return;
+      return false;
     } finally {
       await ActressMytvBind.instance.releaseTemporaryGrants();
     }
@@ -752,11 +802,12 @@ class _ActressListPageState extends State<ActressListPage> {
         !lower.endsWith('.sql.gz') &&
         !lower.endsWith('.db') &&
         !lower.endsWith('.db.gz')) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('只认 .sql、.sql.gz、.db 或 .db.gz 文件')),
-      );
-      return;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('只认 .sql、.sql.gz、.db 或 .db.gz 文件')),
+        );
+      }
+      return false;
     }
     // 按内容识别分路（与数据库管理页统一入口同口径，2026-11-29
     // 安卓版本适配批）：女优库 .sql 走回放路、.db/.db.gz 二进制
@@ -767,18 +818,19 @@ class _ActressListPageState extends State<ActressListPage> {
     try {
       kind = await _taskController.detectDbFileKind(pickedPath);
     } catch (e) {
-      if (!mounted) return;
-      final friendly = ActressDbTaskController.friendlySqlImportError('$e');
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendly)));
-      if (isAllFilesAccessDeniedText(friendly)) {
-        await AllFilesAccessPromptCoordinator.instance.maybeShow(
+      if (mounted) {
+        final friendly = ActressDbTaskController.friendlySqlImportError('$e');
+        ScaffoldMessenger.of(
           context,
-          scene: AllFilesAccessPromptScene.databaseImport,
-        );
+        ).showSnackBar(SnackBar(content: Text(friendly)));
+        if (isAllFilesAccessDeniedText(friendly)) {
+          await AllFilesAccessPromptCoordinator.instance.maybeShow(
+            context,
+            scene: AllFilesAccessPromptScene.databaseImport,
+          );
+        }
       }
-      return;
+      return false;
     }
     final dbPath = await actressWorkingDbPath();
     switch (kind) {
@@ -786,28 +838,38 @@ class _ActressListPageState extends State<ActressListPage> {
         // 交给应用级控制器跑：离开本页、关掉设置弹窗，导入都在
         // 后台继续；导完由 _onTaskControllerChanged 统一清缓存
         // 重读并弹一次提示，这里只管选文件。
-        await _taskController.startSqlImport(
+        final result = await _taskController.startSqlImport(
           sqlPath: pickedPath,
           dbPath: dbPath,
           closeDatabase: _db.close,
         );
+        return result?.ok ?? false;
       case ActressDbFileKind.actressDb:
-        await _taskController.startDirectDbImport(
+        final result = await _taskController.startDirectDbImport(
           sourcePath: pickedPath,
           dbPath: dbPath,
           closeDatabase: _db.close,
         );
+        return result?.ok ?? false;
       case ActressDbFileKind.magnet:
       case ActressDbFileKind.station:
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入')),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入'),
+            ),
+          );
+        }
+        return false;
       case ActressDbFileKind.unknown:
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('认不出这份文件：不是女优库的 .sql / .db 文件，没有导入')),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('认不出这份文件：不是女优库的 .sql / .db 文件，没有导入'),
+            ),
+          );
+        }
+        return false;
     }
   }
 
@@ -1170,6 +1232,44 @@ class _ActressListPageState extends State<ActressListPage> {
     return kept;
   }
 
+  void _ensureAmateurCovers(List<ActressPerson> persons) {
+    ActressPerson? amateur;
+    for (final person in persons) {
+      if (person.displayName.trim() == '素人') {
+        amateur = person;
+        break;
+      }
+    }
+    if (amateur == null) return;
+    final personId = amateur.localId;
+    if (_amateurCoverPersonId == personId ||
+        _amateurCoverLoadingFor == personId) {
+      return;
+    }
+    _amateurCoverLoadingFor = personId;
+    unawaited(() async {
+      try {
+        final covers = await _db.randomWorkCoverUrlsForPerson(
+          personId,
+          limit: 5000,
+        );
+        if (!mounted || _amateurCoverLoadingFor != personId) return;
+        setState(() {
+          _amateurCoverPersonId = personId;
+          _amateurCoverUrls = covers;
+          _amateurCoverLoadingFor = null;
+        });
+      } catch (_) {
+        if (!mounted || _amateurCoverLoadingFor != personId) return;
+        setState(() {
+          _amateurCoverPersonId = personId;
+          _amateurCoverUrls = const [];
+          _amateurCoverLoadingFor = null;
+        });
+      }
+    }());
+  }
+
   Future<void> _loadPage({bool reset = false}) async {
     // 只有作品的站源（nvku）：作品网格 + 站点分类翻页。
     if (_siteWorksMode) {
@@ -1233,6 +1333,7 @@ class _ActressListPageState extends State<ActressListPage> {
           _loading = false;
           _refreshing = false;
         });
+        _ensureAmateurCovers(persons);
         _storePageCache(persons, raw.length >= _pageSize, _rawOffset);
         // 本地名单到位后同步 JavDB 合并段（够格重拉第一段、
         // 不够格清段），两段在同一张名单里接续出卡。
@@ -1275,6 +1376,7 @@ class _ActressListPageState extends State<ActressListPage> {
         _hasMore = raw.length >= _pageSize;
         _loadingMore = false;
       });
+      _ensureAmateurCovers(_persons);
     } catch (e) {
       if (!mounted || generation != _generation) return;
       setState(() => _loadingMore = false);
@@ -1521,6 +1623,7 @@ class _ActressListPageState extends State<ActressListPage> {
       final target = cached.scrollOffset.clamp(0.0, max).toDouble();
       if (target > 0) _scrollController.jumpTo(target);
     });
+    _ensureAmateurCovers(cached.persons);
     _syncJavdbMerge();
     _syncMissavMerge();
     return true;
@@ -1531,6 +1634,9 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 已选的标签（同库内容更新，标签筛选本身还有效）。
   void _clearListCaches() {
     _pageCache.clear();
+    _amateurCoverUrls = const [];
+    _amateurCoverPersonId = null;
+    _amateurCoverLoadingFor = null;
     // 库内容变了（同步/现爬/叠加完成、手动重读）：女优库首页
     // 的进库会话缓存（文件夹/标签/分类/作品第一页）也作废，下次
     // 进库重查，不显示旧数据（2026-11-24 进库不重载）。
@@ -2427,6 +2533,9 @@ class _ActressListPageState extends State<ActressListPage> {
           return _ActressGridCard(
             key: ValueKey('actress-person-${person.localId}'),
             person: person,
+            rotatingCoverUrls: person.displayName.trim() == '素人'
+                ? _amateurCoverUrls
+                : const [],
             onTap: () => _openPerson(person),
           );
         }
@@ -2535,6 +2644,9 @@ class _ActressListPageState extends State<ActressListPage> {
                 return _ActressGridCard(
                   key: ValueKey('actress-person-${person.localId}'),
                   person: person,
+                  rotatingCoverUrls: person.displayName.trim() == '素人'
+                      ? _amateurCoverUrls
+                      : const [],
                   onTap: () => _openPerson(person),
                 );
               },
@@ -2559,10 +2671,15 @@ class _ActressGridCard extends StatelessWidget {
     super.key,
     required this.person,
     required this.onTap,
+    this.rotatingCoverUrls = const [],
   });
 
   final ActressPerson person;
   final VoidCallback onTap;
+
+  /// 素人专用：随机作品封面池，非空时头像区轮换显示封面，
+  /// 不走女优头像成功账（不把作品封面记成素人固定头像）。
+  final List<String> rotatingCoverUrls;
 
   @override
   Widget build(BuildContext context) {
@@ -2587,22 +2704,24 @@ class _ActressGridCard extends StatelessWidget {
                 // 地址打不开时按名换 JavDB/潮流同人头像，
                 // jdbstatic 加密图也解得出；全失败回落名字
                 // 首字（旧版 Image.network 失败只剩空白）。
-                child: ActressAvatarImage(
-                  name: person.displayName,
-                  candidates: [person.avatarUrl],
-                  placeholder: Center(
-                    child: Text(
-                      person.displayName.isEmpty
-                          ? '?'
-                          : person.displayName.characters.first,
-                      style: TextStyle(
-                        color: AvStyle.dim,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
+                child: rotatingCoverUrls.isNotEmpty
+                    ? _RotatingCoverImage(coverUrls: rotatingCoverUrls)
+                    : ActressAvatarImage(
+                        name: person.displayName,
+                        candidates: [person.avatarUrl],
+                        placeholder: Center(
+                          child: Text(
+                            person.displayName.isEmpty
+                                ? '?'
+                                : person.displayName.characters.first,
+                            style: TextStyle(
+                              color: AvStyle.dim,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             ),
           ),
@@ -2626,6 +2745,71 @@ class _ActressGridCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 素人头像轮换图：封面池已由数据库随机抽好（最多 5000
+/// 张），这里每 3 秒顺序换下一张、到尾回头；走作品封面
+/// 组件（http/proxy/data 都能出图），不走女优头像链。
+class _RotatingCoverImage extends StatefulWidget {
+  const _RotatingCoverImage({required this.coverUrls});
+
+  final List<String> coverUrls;
+
+  @override
+  State<_RotatingCoverImage> createState() => _RotatingCoverImageState();
+}
+
+class _RotatingCoverImageState extends State<_RotatingCoverImage> {
+  Timer? _timer;
+  var _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _startTimer();
+  }
+
+  @override
+  void didUpdateWidget(_RotatingCoverImage old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.coverUrls, widget.coverUrls)) {
+      _index = 0;
+      _startTimer();
+    }
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    if (widget.coverUrls.length < 2) return;
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted) return;
+      setState(() => _index = (_index + 1) % widget.coverUrls.length);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cover = widget.coverUrls[_index % widget.coverUrls.length];
+    return StoryCover(
+      key: const ValueKey('actress-amateur-rotating-cover'),
+      item: MediaItem(
+        id: 'amateur-cover-$_index',
+        title: '素人',
+        cover: cover,
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'film',
+      ),
+      cacheWidth: 320,
     );
   }
 }

@@ -70,8 +70,12 @@ class ImportForegroundService : Service() {
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: currentText
                 val fraction = intent.getDoubleExtra(EXTRA_FRACTION, -1.0)
                 currentText = text
-                notifyProgress(text, fraction)
-                return START_NOT_STICKY
+                // 更新也必须保持前台身份（2026-12-21 后台导入批）：
+                // 服务若曾被系统降级/重建，只 notify 不 startForeground
+                // 就只是条普通通知，进程照样可被容器暂停。每次更新
+                // 都重新声明前台，保活不靠第一次启动的余荫。
+                startForegroundCompat(buildProgressNotification(text, fraction))
+                return START_STICKY
             }
             else -> {
                 // 承载方自报标题（导入缺省、爬取传自己的）：没传
@@ -79,25 +83,44 @@ class ImportForegroundService : Service() {
                 currentTitle = intent?.getStringExtra(EXTRA_TITLE) ?: "正在导入数据库"
                 val text = intent?.getStringExtra(EXTRA_TEXT) ?: currentText
                 currentText = text
-                val notification = buildProgressNotification(text, -1.0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceCompat.startForeground(
-                        this,
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-                return START_NOT_STICKY
+                startForegroundCompat(buildProgressNotification(text, -1.0))
+                // STICKY：进程被系统回收后服务自恢复前台身份与
+                // 唤醒锁（导入逻辑在 Dart 侧，恢复只保承载、不
+                // 假装续导；Dart 侧中断识别会如实提示重导）。
+                return START_STICKY
             }
         }
     }
 
-    private fun notifyProgress(text: String, fraction: Double) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildProgressNotification(text, fraction))
+    private fun startForegroundCompat(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Throwable) {
+            // 前台声明被容器拒时退回普通通知：至少进度可见，
+            // 唤醒锁仍在，不反噬导入本身。
+            try {
+                val manager =
+                    getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIFICATION_ID, notification)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** 用户从最近任务划掉应用：导入还在跑就不自停——前台
+     *  服务的意义正是切走/划走都继续导完，结果通知报终局。 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        startForegroundCompat(buildProgressNotification(currentText, -1.0))
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun buildProgressNotification(text: String, fraction: Double): Notification {

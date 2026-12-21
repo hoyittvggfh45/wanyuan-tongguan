@@ -179,10 +179,19 @@ Future<DramaPlaySource?> resolveSitePreviewSource(
   return source.url.isEmpty ? null : source;
 }
 
+/// id 同时是核心阅读站与内置短剧站（红果 hongguo：短剧站与
+/// 红果听书撞名）。无明确阅读入口信号时按短剧视频走，阅读区
+/// 入口靠 readingCore/preferReadingKind 明确信号认听书——
+/// 2026-12-21 用户报红果怎么变成听书定根：分流只认 id，
+/// 短剧区点红果卡被判 audio 进听书详情。
+bool isVideoReadingIdCollision(String siteId) =>
+    coreReadingSiteIds.contains(siteId) && shortDramaSiteIds.contains(siteId);
+
 /// 内置源品类：`novel` / `comic` / `audio`，非阅读站回 null。
 ///
 /// 自建源按 contentType 判；核心阅读站按 coreReadingKinds 判。影视站、
-/// 网盘站、短剧站都回 null，走原来的视频详情与播放器。
+/// 网盘站、短剧站都回 null，走原来的视频详情与播放器。撞名 id
+/// （红果）无阅读信号时回 null 走短剧，听书入口另有明确信号。
 String? engineReadingKindOf(String siteId) {
   final entry = SourceRegistry.instance.customById(siteId);
   if (entry != null) {
@@ -196,6 +205,7 @@ String? engineReadingKindOf(String siteId) {
       _ => null,
     };
   }
+  if (isVideoReadingIdCollision(siteId)) return null;
   return switch (coreReadingKinds[normalizeReadingSiteId(siteId)]) {
     'novel' => 'novel',
     'comic' => 'comic',
@@ -1729,17 +1739,21 @@ Future<void> _openDramaSiteItem(
     return;
   }
   final entry = SourceRegistry.instance.customById(siteId);
+  // 撞名 id（红果短剧/听书）无阅读入口信号时是短剧站：内联
+  // 视频播放照挂、收藏按 video 分区，不认听书品类。
+  final videoCollision = !readingCore && isVideoReadingIdCollision(siteId);
   // 阅读站（小说/漫画/听书）详情 extra 是空的，相关推荐没有分类
   // 信号，兜底等于白抓两次上游；影视站保持老行为。
   final isReadingSite = entry == null
-      ? coreReadingKinds[siteId] == 'novel' ||
-            coreReadingKinds[siteId] == 'comic' ||
-            coreReadingKinds[siteId] == 'audio'
+      ? !videoCollision &&
+            (coreReadingKinds[siteId] == 'novel' ||
+                coreReadingKinds[siteId] == 'comic' ||
+                coreReadingKinds[siteId] == 'audio')
       : entry.contentType != ContentType.video &&
             entry.contentType != ContentType.mixed;
   final isEngineSite =
       siteId.startsWith('localdb:') ||
-      coreReadingSiteIds.contains(siteId) ||
+      (!videoCollision && coreReadingSiteIds.contains(siteId)) ||
       (entry != null &&
           entry.kind != SourceKind.customMaccms &&
           entry.kind != SourceKind.builtinDrama);
@@ -1885,7 +1899,7 @@ Future<void> _openDramaSiteItem(
   // 详情 kind 与收藏 kind 同一份：影视站 film、短剧站 video，
   // 播放历史与收藏入架都按真实类型分区。
   final detailShelfKind = entry == null
-      ? switch (coreReadingKinds[siteId]) {
+      ? switch (videoCollision ? null : coreReadingKinds[siteId]) {
           'comic' => 'manga',
           'audio' => 'audio',
           'novel' => 'book',

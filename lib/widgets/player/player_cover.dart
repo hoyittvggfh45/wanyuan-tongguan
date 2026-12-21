@@ -40,7 +40,15 @@ class PlayerCover extends StatelessWidget {
             ),
           ),
         ),
-        if (resolved.url.isNotEmpty)
+        if (decodeDataImageUri(resolved.url) != null)
+          Image.memory(
+            decodeDataImageUri(resolved.url)!,
+            fit: BoxFit.cover,
+            cacheWidth: 720,
+            errorBuilder: (context, error, stack) =>
+                const SizedBox.expand(),
+          )
+        else if (resolved.url.isNotEmpty)
           CachedNetworkImage(
             cacheManager: PosterCache.instance,
             imageUrl: resolved.url,

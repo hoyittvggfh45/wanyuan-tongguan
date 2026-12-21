@@ -209,6 +209,8 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
   /// 正在播那一集的标识（历史条目的集键，与跳页时代
   /// pushPlayer 章节 itemId 同值＝集地址/候选集 id）。
   String? _playingEpisodeId;
+  DramaDetail? _playingDetail;
+  int _playingIndex = 0;
 
   /// 正在播的历史键（与跳页时代 pushPlayer 的 bookId 同
   /// 值：'actress:'＋DramaDetail 的 drama.id），旧历史与
@@ -681,6 +683,8 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
     if (!mounted) return;
     setState(() {
       _playingBookId = bookId;
+      _playingDetail = detail;
+      _playingIndex = index;
       _playingEpisodeId = episode.id;
       _playingUrl = url;
       _playingRawUrl = plan.url;
@@ -739,16 +743,59 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
           kind: 'video',
           title: _title,
           cover: _cover,
+          // 全屏带全部候选集作备选线路（2026-12-20 线路失效
+          // 自动切换）：当前线失效播放页自动切下一条续播。
           eps: [
-            Chapter(itemId: episodeId ?? bookId, title: _title, volumeName: ''),
+            for (var i = 0; i < (_playingDetail?.episodes.length ?? 0); i++)
+              Chapter(
+                itemId: '线路${i + 1}\u0001${_playingDetail!.episodes[i].id}',
+                title: _playingDetail!.episodes[i].title,
+                volumeName: '',
+              ),
+            if ((_playingDetail?.episodes.length ?? 0) == 0)
+              Chapter(
+                itemId: episodeId ?? bookId,
+                title: _title,
+                volumeName: '',
+              ),
           ],
-          startIndex: 0,
+          startIndex: _playingIndex,
           startPosition: position,
           openFullScreen: true,
           // 借来的全屏页：退出全屏直接退页，回本页恢复内嵌续播。
           popOnFullscreenExit: true,
           shortSeries: false,
-          contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
+          contentLoader: (chapter) async {
+            final detail = _playingDetail;
+            if (detail == null) return {'video_url': url, 'key_hex': ''};
+            final id = chapter.itemId.split('\u0001').last;
+            final episode = detail.episodes
+                .where((row) => row.id == id)
+                .firstOrNull;
+            if (episode == null) return {'video_url': url, 'key_hex': ''};
+            if (episode.id == episodeId) {
+              return {'video_url': url, 'key_hex': ''};
+            }
+            final plan = await widget.repository.resolve(detail.drama, episode);
+            // 换线带原线路 Referer/Cookie/UA 头经本地代理
+            // （同内嵌口径），不裸链直连触发机器人拦截。
+            var prepared = await FixAdService.instance.applyToUrl(
+              plan.url,
+              plan.headers,
+            );
+            if (prepared == plan.url && plan.headers.isNotEmpty) {
+              prepared = await LocalMediaProxy.instance.register(
+                targetUrl: plan.url,
+                headers: plan.headers,
+              );
+            }
+            return {
+              'video_url': prepared,
+              'key_hex': '',
+              if (plan.headers.isNotEmpty) 'headers': plan.headers,
+              'original_url': plan.url,
+            };
+          },
           playerFactory: widget.playerFactory,
         ),
       ),

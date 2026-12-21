@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 18 成人内容开关（用户 2026-12-09 令，设置页「18 成人内容」）。
@@ -47,4 +47,10 @@ class MidnightGate {
   }
 
   static bool isAdultName(String name) => name.startsWith('🔞');
+
+  @visibleForTesting
+  static void resetForTest() {
+    activated.value = false;
+    _loaded = false;
+  }
 }

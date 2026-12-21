@@ -98,6 +98,25 @@ String cloudProviderOfPlayLine({
   return '';
 }
 
+/// 数据库播放线路站点来源展示名（video_play_urls.play_from
+/// 原始标记 → 用户认得的名字）：hsck/69ck 是黄色仓库，8k 合并
+/// 线路标 8k影库，whos.tv 标 who's，其余原样、空回空。
+String dbPlaySourceDisplayName(String playFrom) {
+  final raw = playFrom.trim();
+  final lower = raw.toLowerCase();
+  if (lower.isEmpty) return '';
+  if (lower == 'hsck' || lower == '69ck' || lower.contains('黄色仓库')) {
+    return '黄色仓库';
+  }
+  if (lower == '8k' || lower.startsWith('8k影库') || lower.startsWith('8kyingku')) {
+    return '8k影库';
+  }
+  if (lower.startsWith('whos')) return "who's";
+  if (lower == 'magnet') return '磁力';
+  if (lower.startsWith('m3u:')) return raw.substring(4);
+  return raw;
+}
+
 /// 详情页线路真实来源标注（2026-12-14 用户令：「来自网盘就
 /// 显示网盘来自本地就是本地来自在线就是在线」）：网盘显具体
 /// 网盘名、本地显「本地」、在线显站点名（没站点名才退线路
@@ -120,6 +139,10 @@ String playLineSourceLabel({
       );
       return playRouteCloudDisplayNames[provider] ?? '网盘';
     case PlayRouteOrigin.local:
+      final raw = rawLabel.trim();
+      // 数据库线路带站点来源标记（黄色仓库/8k影库等）原样显，
+      // 不被「本地」吃掉（2026-12-21 用户令数据库要标记站点来源）。
+      if (raw.isNotEmpty && raw != '本地') return raw;
       final suffix = RegExp(r'线路\s*\d+').firstMatch(rawLabel)?.group(0);
       return suffix == null ? '本地' : '本地 · $suffix';
     case PlayRouteOrigin.online:

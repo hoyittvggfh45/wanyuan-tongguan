@@ -454,8 +454,47 @@ class ActressLibraryDbFallback {
     };
   }
 
+  /// 有播放链接才显示（2026-12-20 用户令「没有播放链接先不要
+  /// 显示有播放链接才显示出来」）：8k 新合并进库的作品播放链接
+  /// 还没爬下来时整批挂在女优作品列表里，点开全是暂无可播
+  /// 线路。作品列表/搜索/相关一律只回带非空播放链接的行
+  /// （video_play_urls 任一行非空，磁力行也算有链接、详情
+  /// 能走网盘；完整库另认 m3u8_url/vod_play_url 列），链接
+  /// 爬到合并进库后自动出现，不删库数据。磁力视图
+  /// （_magnetWorks）本身按磁力线路圈作品，不叠这道。
+  String _hasPlayLinkSql(Set<String> tables) {
+    final parts = <String>[
+      if (tables.contains('video_play_urls'))
+        'EXISTS (SELECT 1 FROM video_play_urls pu '
+            'WHERE pu.vod_id = v.vod_id '
+            "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+      if (!_isSlim) ...[
+        "TRIM(COALESCE(v.m3u8_url, '')) <> ''",
+        "TRIM(COALESCE(v.vod_play_url, '')) <> ''",
+      ],
+    ];
+    return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+  }
+
+  /// 女优作品数表达式（名单/搜索 count）：只数有播放链接的
+  /// 可见作品，与详情 countWorks 同一口径。index_categories
+  /// 的 video_count 数全部关联作品（含无链接），不再用作
+  /// 显示数（2026-12-21 列表 4743 对详情 3045 定根）。
+  String _actressPlayableCountExpr(Set<String> tables) {
+    if (!tables.contains('videos') || !tables.contains('video_actress')) {
+      return '0';
+    }
+    return '(SELECT COUNT(DISTINCT v.vod_id) FROM actresses a2 '
+        'JOIN video_actress va ON va.cate_id = a2.cate_id '
+        'JOIN videos v ON v.vod_id = va.vod_id '
+        'WHERE a2.name = a.name AND $_exclusionSql '
+        'AND ${_hasPlayLinkSql(tables)})';
+  }
+
   /// 作品行查询：带第一女优名；m3u8_url 为空的行依次用播放地址
-  /// 表第一条、vod_play_url 兜底出 play。
+  /// 表第一条、vod_play_url 兜底出 play。默认只回有播放链接
+  /// 的作品（见 [_hasPlayLinkSql]），磁力视图传
+  /// [onlyWithPlayLink] false。
   Future<List<Map<String, dynamic>>> _videoRows(
     ActressLibRawQuery query,
     Set<String> tables, {
@@ -465,7 +504,11 @@ class ActressLibraryDbFallback {
     List<Object?> orderArgs = const [],
     required int limit,
     required int offset,
+    bool onlyWithPlayLink = true,
   }) async {
+    if (onlyWithPlayLink) {
+      where = '($where) AND ${_hasPlayLinkSql(tables)}';
+    }
     final actressExpr =
         tables.contains('video_actress') && tables.contains('actresses')
         ? '(SELECT a.name FROM video_actress va '
@@ -518,7 +561,8 @@ class ActressLibraryDbFallback {
       final rows = await query(
         'SELECT $_itemColumns FROM video_ranking r '
         'JOIN videos v ON v.vod_id = r.vod_id '
-        'WHERE $_exclusionSql ORDER BY r.rowid LIMIT 50',
+        'WHERE $_exclusionSql AND ${_hasPlayLinkSql(tables)} '
+        'ORDER BY r.rowid LIMIT 50',
         _exclusionArgs,
       );
       return {
@@ -666,12 +710,7 @@ class ActressLibraryDbFallback {
     var actresses = <Map<String, dynamic>>[];
     var actressesHasMore = false;
     if (tables.contains('actresses')) {
-      final hasCounts = tables.contains('index_categories');
-      final countExpr = hasCounts
-          ? '(SELECT ic.video_count FROM index_categories ic '
-                "WHERE ic.category_type = 'actress' "
-                'AND ic.category_name = a.name)'
-          : null;
+      final countExpr = _actressPlayableCountExpr(tables);
       // 多取候选给同名合并留余量；合并后仍超上限才算 hasMore，
       // 原始行取满请求数时也按有更多处理（合并只减不会增）。
       final want = (actressLimit + 1) * 2;
@@ -680,14 +719,14 @@ class ActressLibraryDbFallback {
       final nameClause = buildSearchMatch(columns: ['a.name'], query: raw);
       final rows = await query(
         'SELECT a.name AS name, a.avatar AS avatar'
-        '${countExpr == null ? '' : ', $countExpr AS cnt'} '
+        ', $countExpr AS cnt '
         'FROM actresses a '
         'WHERE ${nameClause.sql} '
         'ORDER BY CASE WHEN a.name = ? THEN 0 '
         "WHEN a.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END"
-        '${countExpr == null ? ', a.name ASC' : ', cnt DESC, a.name ASC'} '
+        ', cnt DESC, a.name ASC '
         'LIMIT ?',
-        [...nameClause.args, raw, '${_escapeLike(raw)}%', want],
+        [if (tables.contains('videos') && tables.contains('video_actress')) ..._exclusionArgs, ...nameClause.args, raw, '${_escapeLike(raw)}%', want],
       );
       final merged = <Map<String, dynamic>>[];
       final byKey = <String, Map<String, dynamic>>{};
@@ -718,7 +757,7 @@ class ActressLibraryDbFallback {
         // 瘦身没有 index_categories 计数：按人名从关联表现算
         // 补进合并结果（同键不同拼写相加，与 _actresses 同
         // 口径）。
-        final rawCounts = await _slimActressCounts(query);
+        final rawCounts = await _slimActressCounts(query, tables);
         final countsByKey = <String, int>{};
         for (final entry in rawCounts.entries) {
           final key = actressNameKey(entry.key);
@@ -951,7 +990,7 @@ class ActressLibraryDbFallback {
         '$where ORDER BY a.name ASC',
         [if (q.isNotEmpty) '%${_escapeLike(q)}%'],
       );
-      final counts = await _slimActressCounts(query);
+      final counts = await _slimActressCounts(query, tables);
       final merged = <Map<String, dynamic>>[];
       final byKey = <String, Map<String, dynamic>>{};
       final countedNames = <String, Set<String>>{};
@@ -999,24 +1038,21 @@ class ActressLibraryDbFallback {
       final end = (start + limit).clamp(0, merged.length);
       return {'ok': true, 'actresses': merged.sublist(start, end)};
     }
-    // 计数一律走 index_categories 索引表，不现算全表聚合。
-    final hasCounts = tables.contains('index_categories');
-    final countExpr = hasCounts
-        ? '(SELECT ic.video_count FROM index_categories ic '
-              "WHERE ic.category_type = 'actress' "
-              'AND ic.category_name = a.name)'
-        : null;
+    // 显示数只数有播放链接的可见作品，与详情同一口径。
+    final countExpr = _actressPlayableCountExpr(tables);
     final where = q.isEmpty ? '' : "WHERE a.name LIKE ? ESCAPE '\\'";
     final args = <Object?>[
+      if (tables.contains('videos') && tables.contains('video_actress'))
+        ..._exclusionArgs,
       if (q.isNotEmpty) '%${_escapeLike(q)}%',
       limit,
       (page - 1) * limit,
     ];
     final rows = await query(
       'SELECT a.name AS name, a.avatar AS avatar'
-      '${countExpr == null ? '' : ', $countExpr AS cnt'} '
+      ', $countExpr AS cnt '
       'FROM actresses a $where '
-      'ORDER BY ${countExpr == null ? 'a.name ASC' : 'cnt DESC, a.name ASC'} '
+      'ORDER BY cnt DESC, a.name ASC '
       'LIMIT ? OFFSET ?',
       args,
     );
@@ -1058,19 +1094,19 @@ class ActressLibraryDbFallback {
     // 没有关联表 = 这个库根本算不出作品数，那给的是「未知」
     // （-1），不是「0 部」——服务层的「作品 0 部不爆」只认
     // 真数出来的 0（2026-12-03 用户令）。
-    final countsKnown = tables.contains('video_actress');
+    final countsKnown =
+        tables.contains('video_actress') && tables.contains('videos');
     final counts = <String, int>{};
     if (countsKnown) {
-      final countRows = !_isSlim && tables.contains('index_categories')
-          ? await query(
-              "SELECT category_name AS name, video_count AS c "
-              "FROM index_categories WHERE category_type = 'actress'",
-            )
-          : await query(
-              'SELECT a.name AS name, COUNT(DISTINCT va.vod_id) AS c '
-              'FROM video_actress va '
-              'JOIN actresses a ON a.cate_id = va.cate_id GROUP BY a.name',
-            );
+      final countRows = await query(
+        'SELECT a.name AS name, COUNT(DISTINCT v.vod_id) AS c '
+        'FROM video_actress va '
+        'JOIN actresses a ON a.cate_id = va.cate_id '
+        'JOIN videos v ON v.vod_id = va.vod_id '
+        'WHERE $_exclusionSql AND ${_hasPlayLinkSql(tables)} '
+        'GROUP BY a.name',
+        _exclusionArgs,
+      );
       for (final row in countRows) {
         counts[row['name']?.toString() ?? ''] =
             (row['c'] as num?)?.toInt() ?? 0;
@@ -1145,14 +1181,20 @@ class ActressLibraryDbFallback {
   /// 瘦身演员作品计数（2026-12-05 全局搜索提速）：按精确名
   /// 聚合 video_actress 的行数，算一次挂本次开库（见
   /// _slimActressCountsCache）。搜索、名单页共用这一份。
-  Future<Map<String, int>> _slimActressCounts(ActressLibRawQuery query) async {
+  Future<Map<String, int>> _slimActressCounts(
+    ActressLibRawQuery query,
+    Set<String> tables,
+  ) async {
     final cached = _slimActressCountsCache;
     if (cached != null) return cached;
     final rows = await query(
-      'SELECT a.name AS name, COUNT(DISTINCT va.vod_id) AS c '
+      'SELECT a.name AS name, COUNT(DISTINCT v.vod_id) AS c '
       'FROM video_actress va '
       'JOIN actresses a ON a.cate_id = va.cate_id '
+      'JOIN videos v ON v.vod_id = va.vod_id '
+      'WHERE $_exclusionSql AND ${_hasPlayLinkSql(tables)} '
       'GROUP BY a.name',
+      _exclusionArgs,
     );
     final counts = <String, int>{
       for (final row in rows)
@@ -1564,6 +1606,8 @@ class ActressLibraryDbFallback {
       orderBy: _latestOrder,
       limit: limit,
       offset: (page - 1) * limit,
+      // 磁力视图按磁力线路圈作品，本身即有链接口径。
+      onlyWithPlayLink: false,
     );
     return {'ok': true, 'items': items, 'total': total};
   }
@@ -1635,21 +1679,32 @@ class ActressLibraryDbFallback {
     // 播放地址以 video_play_urls 为准（多条 = 多线路），本表无行
     // 时退 m3u8_url / vod_play_url（接口说明口径）。
     final playUrls = <String>[];
-    void addUrl(String url) {
+    // 与 playUrls 平行的站点来源标记（play_from：黄色仓库
+    // hsck / 8k影库等），详情站源卡按它显示来源。
+    final playSources = <String>[];
+    void addUrl(String url, [String source = '']) {
       final trimmed = url.trim();
       if (trimmed.isNotEmpty && !playUrls.contains(trimmed)) {
         playUrls.add(trimmed);
+        playSources.add(source.trim());
       }
     }
 
     if (tables.contains('video_play_urls')) {
+      final playUrlCols = await _columnSet(query, 'video_play_urls');
+      final fromCol = playUrlCols.contains('play_from')
+          ? 'play_from'
+          : "'' AS play_from";
       final urls = await query(
-        'SELECT play_url FROM video_play_urls WHERE vod_id = ? '
+        'SELECT play_url, $fromCol FROM video_play_urls WHERE vod_id = ? '
         'ORDER BY $_playUrlOrder LIMIT 8',
         [vodId],
       );
       for (final row in urls) {
-        addUrl(row['play_url']?.toString() ?? '');
+        addUrl(
+          row['play_url']?.toString() ?? '',
+          row['play_from']?.toString() ?? '',
+        );
       }
     }
     addUrl(item['play'] as String);
@@ -1777,6 +1832,7 @@ class ActressLibraryDbFallback {
       'item': {
         ...item,
         'playUrls': playUrls,
+        'playSources': playSources,
         'magnetUrls': magnetUrls,
         'actresses': actresses,
         'actressInfo': actressInfo,

@@ -21,8 +21,10 @@ import 'actress_library_db.dart';
 /// 我的爱看/我的播放列表/推荐/数据画像）。数据全接现行在线女优库
 /// 与壳内收藏/关注/历史/书架，点卡站内详情、播放走库内真实线路，
 /// 不跳外站、不编造热度。点女优卡页内下钻（2026-12-20 用户令
-/// 「女优榜单能不能别跳转页面」）：顶部搜索与八页签不变，只换
-/// 下方内容为该女优作品，面包屑/系统返回先退回榜单。榜单前
+/// 「女优榜单能不能别跳转页面」、2026-12-21 再令「点击榜单
+/// 不要跳转页面」）：顶部搜索与八页签不变，原榜单保活不丢
+/// 滚动，下方只换该女优作品网格（不塞整页女优详情），
+/// 面包屑/系统返回先退回榜单。榜单前
 /// 1000 人（同日令「榜单前1000部」），每日随机候选池 3000 人。
 /// 榜单展示上限（女优榜前 1000 人、作品榜前 1000 部）。
 const javRankingLimit = 1000;
@@ -363,19 +365,31 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _body() {
-    if (_drill.isNotEmpty) {
-      final person = _drill.last;
-      return ActressDetailPage(
-        key: ValueKey('jav-ranking-drill-${person.localId}'),
-        localId: person.localId,
-        repository: widget.repository,
-        store: widget.store,
-        database: widget.database,
-        fallback: widget.detailFallback,
-        embedded: true,
-        onClose: _closeDrill,
-      );
-    }
+    // 页内下钻不跳页（2026-12-21 用户再令）：原榜单网格
+    // Offstage 保活（状态与滚动位置不丢），上方只覆盖该
+    // 女优作品网格；顶部搜索、八页签与面包屑全程不变。
+    // 不再把整页女优详情塞进下方，避免看起来像跳新页面。
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(offstage: _drill.isNotEmpty, child: _tabBody()),
+        if (_drill.isNotEmpty)
+          ActressDetailPage(
+            key: ValueKey('jav-ranking-drill-${_drill.last.localId}'),
+            localId: _drill.last.localId,
+            repository: widget.repository,
+            store: widget.store,
+            database: widget.database,
+            fallback: widget.detailFallback,
+            embedded: true,
+            worksOnly: true,
+            onClose: _closeDrill,
+          ),
+      ],
+    );
+  }
+
+  Widget _tabBody() {
     if (_loading && _tab != 1) {
       return const Center(child: CircularProgressIndicator());
     }

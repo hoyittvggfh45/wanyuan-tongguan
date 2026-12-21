@@ -173,6 +173,7 @@ class NativePlayer {
   }
 
   static void Function(String action)? _onRemoteAction;
+  static void Function(Duration position)? _onRemoteSeek;
   static VoidCallback? _onBecomingNoisy;
   static int? _floatingHandlerOwner;
   static void Function(String action)? _onFloatingAction;
@@ -220,15 +221,18 @@ class NativePlayer {
 
   static void setRemoteCommandHandler({
     void Function(String action)? onAction,
+    void Function(Duration position)? onSeek,
     VoidCallback? onBecomingNoisy,
   }) {
     _onRemoteAction = onAction;
+    _onRemoteSeek = onSeek;
     _onBecomingNoisy = onBecomingNoisy;
     _channel.setMethodCallHandler(_handleMethodCall);
   }
 
   static void clearRemoteCommandHandler() {
     _onRemoteAction = null;
+    _onRemoteSeek = null;
     _onBecomingNoisy = null;
   }
 
@@ -277,7 +281,15 @@ class NativePlayer {
             : raw is String
             ? raw
             : null;
-        if (action != null) {
+        if (action == 'seek') {
+          // 锁屏媒体卡进度条拖动：原生 onSeekTo 带 positionMs 下来。
+          final positionMs = raw is Map ? raw['positionMs'] : null;
+          if (positionMs is num) {
+            _onRemoteSeek?.call(
+              Duration(milliseconds: positionMs.toInt().clamp(0, 1 << 62)),
+            );
+          }
+        } else if (action != null) {
           _onRemoteAction?.call(action);
         }
       case 'onAudioBecomingNoisy':

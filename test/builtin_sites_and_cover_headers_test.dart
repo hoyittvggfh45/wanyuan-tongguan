@@ -34,13 +34,13 @@ void main() {
       // 2026-12-08 用户令：影视区站点整批剥离到插件市场，随包清单只留短剧区。
       // 判据跟 App 一致：短剧 id 表 / 名字带「短剧」「漫剧」的站随包留，
       // 其余（影视区）剥离到插件市场。
-      expect(BuiltinSiteModules.all.length, 68);
+      expect(BuiltinSiteModules.all.length, 46);
       expect(
         BuiltinSiteModules.all.any((m) => m.id == 'missav'),
         isFalse,
         reason: '影视区站点不该再随包',
       );
-      for (final id in const ['original', 'hongguo', 'hgtv', 'yaguo']) {
+      for (final id in const ['original', 'hongguo', 'hgtv', 'huangju']) {
         expect(BuiltinSiteModules.contains(id), isTrue, reason: id);
       }
       for (final id in const ['missav', 'javrate']) {
@@ -77,7 +77,7 @@ void main() {
       expect(BuiltinSiteModules.contains('javrate'), isTrue);
       final missav = BuiltinSiteModules.byId('missav')!;
       expect(missav.isShortZone, isFalse, reason: '装回来的是影视区站点');
-      expect(BuiltinSiteModules.all.length, 68 + 165);
+      expect(BuiltinSiteModules.all.length, 46 + 165);
     });
 
     test('桥名拼错退回 core，不造野桥', () {
@@ -97,16 +97,18 @@ void main() {
 
   group('卸载 / 安装', () {
     test('卸载后站表里消失、可用性为假；装回来原样恢复', () async {
+      // original/hongguo 是壳核心常驻站不可卸载，改用普通短剧站
+      // 验同一条「卸载消失、装回恢复」。
       BuiltinSiteModules.loadFromJson(moduleJson);
-      expect(dramaSites.any((s) => s.id == 'original'), isTrue);
+      expect(dramaSites.any((s) => s.id == 'huangju'), isTrue);
 
-      await BuiltinSiteModules.uninstall('original');
-      expect(BuiltinSiteModules.isUninstalled('original'), isTrue);
-      expect(dramaSites.any((s) => s.id == 'original'), isFalse);
+      await BuiltinSiteModules.uninstall('huangju');
+      expect(BuiltinSiteModules.isUninstalled('huangju'), isTrue);
+      expect(dramaSites.any((s) => s.id == 'huangju'), isFalse);
 
-      await BuiltinSiteModules.install('original');
-      expect(BuiltinSiteModules.isUninstalled('original'), isFalse);
-      expect(dramaSites.any((s) => s.id == 'original'), isTrue);
+      await BuiltinSiteModules.install('huangju');
+      expect(BuiltinSiteModules.isUninstalled('huangju'), isFalse);
+      expect(dramaSites.any((s) => s.id == 'huangju'), isTrue);
     });
 
     test('清零后站点数量回到清单全长', () async {
@@ -114,11 +116,11 @@ void main() {
       // 短剧站来验同一条「删了能装回来」。
       BuiltinSiteModules.loadFromJson(moduleJson);
       final before = dramaSites.length;
-      await BuiltinSiteModules.uninstall('hongguo');
-      await BuiltinSiteModules.uninstall('yaguo');
+      await BuiltinSiteModules.uninstall('huangju');
+      await BuiltinSiteModules.uninstall('maoguo');
       expect(dramaSites.length, before - 2);
-      await BuiltinSiteModules.install('hongguo');
-      await BuiltinSiteModules.install('yaguo');
+      await BuiltinSiteModules.install('huangju');
+      await BuiltinSiteModules.install('maoguo');
       expect(dramaSites.length, before);
     });
   });

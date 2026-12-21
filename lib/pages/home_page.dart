@@ -264,7 +264,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       cateKey,
     );
     if (!mounted || _dramaSiteId != siteId) return;
-    if (cachedCate != null && cachedCate.isNotEmpty) {
+    // 只剩「全部」的落盘缓存是旧占位（番茄短剧曾被客户端只回
+    // 全部冲掉登记分类并缓存 24 小时）：不认它，继续真拉；
+    // 真拉也只回全部时同样不覆盖登记表分类。
+    bool hasReal(List<DramaSiteCategory> cats) =>
+        cats.any((c) => c.id != 'all' || c.displayName.trim() != '全部');
+    if (cachedCate != null && cachedCate.isNotEmpty && hasReal(cachedCate)) {
       setState(() {
         _engineCategories = cachedCate;
         _dramaCategoryId = cachedCate.first.id;
@@ -276,12 +281,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       if (!mounted || _dramaSiteId != siteId || client == null) return;
       final categories = await client.categories();
       if (!mounted || _dramaSiteId != siteId) return;
-      if (categories.isNotEmpty) {
+      if (categories.isNotEmpty && hasReal(categories)) {
         unawaited(
           SectionRefreshGate.instance.saveCategories(cateKey, categories),
         );
       }
-      if (categories.isEmpty) return;
+      if (categories.isEmpty || !hasReal(categories)) return;
       setState(() {
         _engineCategories = categories;
         _dramaCategoryId = categories.first.id;
@@ -2979,8 +2984,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       // readingCore（2026-12-18 听书不能选书）：hongguo 等 id
       // 与视频站撞名，不传会拿视频客户端打听书详情、落视频
       // 详情页暂无剧集，看着就是选不了书。单源网格与搜索路
-      // 早已传，合并点卡漏了这一处。
-      readingCore: coreReadingSiteIds.contains(siteId),
+      // 早已传，合并点卡漏了这一处。只认阅读形态卡：视频卡
+      // （kind video/film）传了会把红果短剧打成听书
+      // （2026-12-21 用户报红果怎么变成听书）。
+      readingCore:
+          coreReadingSiteIds.contains(siteId) &&
+          (item.kind == 'book' || item.kind == 'manga' || item.kind == 'audio'),
       // 合并流卡片形态（book/manga/audio）同样是最强信号：
       // 混合源小说/漫画卡不进视频详情播放器。
       preferReadingKind: switch (item.kind) {

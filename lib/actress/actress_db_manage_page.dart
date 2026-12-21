@@ -1123,27 +1123,45 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     final uri = pickedMap?['uri']?.toString() ?? '';
     if (uri.isEmpty) return; // 没选/选择器打不开：按没选处理。
     final name = pickedMap?['name']?.toString() ?? '';
-    File inbox;
+    // 拷贝收件文件段保活（2026-12-21 用户令：导入时切后台/
+    // 切界面会失败）：GB 级拷贝要几分钟，此前这段没有任何
+    // 原生承载、且拷完见页面已销毁就直接 return、导入根本
+    // 没开始。现拷贝前持有前台保活计数，拷贝→认库→导入
+    // 全程计数不归零、服务不停；页面销毁也不中止，任务由
+    // ImportJobService 持有跑完，结果走通知与状态机。
+    final keepAlive = ImportKeepAlive.shared;
+    unawaited(keepAlive.acquire('正在读取所选数据库文件：$name'));
+    var keepAliveOk = false;
     try {
-      inbox = await _importService.inboxFileFor(
-        name.isEmpty ? 'picked_file' : name,
-      );
-      await access.copyDocument(uri, inbox.path);
-    } catch (e) {
+      File inbox;
+      try {
+        inbox = await _importService.inboxFileFor(
+          name.isEmpty ? 'picked_file' : name,
+        );
+        await access.copyDocument(uri, inbox.path);
+      } catch (e) {
+        await ActressMytvBind.instance.releaseTemporaryGrants();
+        if (!mounted) return;
+        setState(() {
+          _localUnifiedError = '导入失败：${importFailureZh(e)}';
+        });
+        return;
+      }
       await ActressMytvBind.instance.releaseTemporaryGrants();
-      if (!mounted) return;
-      setState(() {
-        _localUnifiedError = '导入失败：${importFailureZh(e)}';
-      });
-      return;
+      await _runUnifiedImport(
+        path: inbox.path,
+        sourceName: name,
+        deleteAfter: true,
+      );
+      keepAliveOk = _jobService.state.value.phase == ImportJobPhase.succeeded;
+    } finally {
+      unawaited(
+        keepAlive.release(
+          success: keepAliveOk,
+          text: keepAliveOk ? '数据库导入完成' : '数据库导入失败',
+        ),
+      );
     }
-    await ActressMytvBind.instance.releaseTemporaryGrants();
-    if (!mounted) return;
-    await _runUnifiedImport(
-      path: inbox.path,
-      sourceName: name,
-      deleteAfter: true,
-    );
   }
 
   /// 发起统一导入：认库＋分发整体在 [UnifiedImportDispatch]
@@ -1155,11 +1173,13 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     required bool deleteAfter,
   }) async {
     if (_job.running) return;
-    setState(() {
-      _localUnifiedError = null;
-      _localMessage = null;
-      _localError = null;
-    });
+    if (mounted) {
+      setState(() {
+        _localUnifiedError = null;
+        _localMessage = null;
+        _localError = null;
+      });
+    }
     final dispatch = UnifiedImportDispatch(
       source: _source,
       importService: _importService,
@@ -1178,6 +1198,13 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
         isCancelled: isCancelled,
       ),
     );
+  }
+
+  /// 一键批量进度文案：页面已切走/销毁时只记值不 setState，
+  /// 批量本身照跑（2026-12-21 后台导入批）。
+  void _setOneTapLabel(String? label) {
+    _oneTapLabel = label;
+    if (mounted) setState(() {});
   }
 
   /// 一键处理 MYTV/db（2026-12-13 用户令，2026-12-15 改格式分流）：
@@ -1245,17 +1272,40 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     }
     // 整批开头清一次取消痕迹：上一轮按过的取消不许带到这一轮。
     _jobService.clearCancel();
+    // 整批保活（2026-12-21 后台导入批）：挂载/换域名/逐份
+    // 导入全程持有前台保活计数，份与份之间服务不停；切到
+    // 别的应用或别的界面批量照跑，不再因页面销毁整批中止
+    // （此前循环里每份都查 mounted，用户一切走剩下的全不导）。
+    final keepAlive = ImportKeepAlive.shared;
+    unawaited(keepAlive.acquire('正在一键处理 MYTV/db 数据库…'));
+    var batchOk = false;
+    try {
+      batchOk = await _runOneTapBatch(dbFiles, sqlFiles);
+    } finally {
+      unawaited(
+        keepAlive.release(
+          success: batchOk,
+          text: batchOk ? '数据库一键处理完成' : '数据库一键处理未完成',
+        ),
+      );
+    }
+  }
+
+  /// 一键批量本体（挂载 .db＋逐份导 .sql）：与页面生命周期
+  /// 解绑，页面销毁只停文案刷新、不停批量。回 true＝整批
+  /// 跑完（个别失败已记账进汇总文案）。
+  Future<bool> _runOneTapBatch(
+    List<({String name, String path, int sizeBytes})> dbFiles,
+    List<({String name, String path, int sizeBytes})> sqlFiles,
+  ) async {
 
     // ③ 先挂载 .db：只登记路径、直读原库，一字节不拷、一秒不搬。
     var mountedCount = 0;
     var alreadyMounted = 0;
     final mountFailed = <String>[];
     for (var i = 0; i < dbFiles.length; i++) {
-      if (!mounted) return;
       final f = dbFiles[i];
-      setState(
-        () => _oneTapLabel = '正在挂载 ${i + 1}/${dbFiles.length}：${f.name}',
-      );
+      _setOneTapLabel('正在挂载 ${i + 1}/${dbFiles.length}：${f.name}');
       try {
         final before = _mountEntries.length;
         final next = await _mountStore.mount(f.path);
@@ -1269,13 +1319,11 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       }
     }
     await _refreshMounts();
-    if (!mounted) return;
     // ③' 挂上来的 .db 如果还是老域名，照上次用过的域名自动补换
     //    （2026-12-07 用户令：重新挂载不该再让用户手换一遍）。
     var autoHealed = 0;
     var autoHealedRows = 0;
     for (final f in dbFiles) {
-      if (!mounted) return;
       final outcome = await _autoReapplyLinks(f.path);
       if (outcome != null) {
         autoHealed++;
@@ -1290,14 +1338,11 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     final failed = <String>[];
     for (var i = 0; i < sqlFiles.length; i++) {
       final f = sqlFiles[i];
-      if (!mounted) return;
       if (_jobService.cancelRequested) {
         cancelled = true;
         break;
       }
-      setState(
-        () => _oneTapLabel = '正在导入 ${i + 1}/${sqlFiles.length}：${f.name}',
-      );
+      _setOneTapLabel('正在导入 ${i + 1}/${sqlFiles.length}：${f.name}');
       final dispatch = UnifiedImportDispatch(
         source: _source,
         importService: _importService,
@@ -1328,9 +1373,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
       } else {
         failed.add('${f.name}（${st.error ?? '未知原因'}）');
       }
-      if (mounted) await _refresh();
+      await _refresh();
     }
-    if (!mounted) return;
     // 汇总：挂载与导入分开报，用户一眼看得出 db 没被当导入件搬。
     final head = StringBuffer('一键处理完成：');
     head.write(sqlFiles.isEmpty ? '' : '导入 SQL $ok 个');
@@ -1346,22 +1390,21 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     final problems = <String>[...failed, ...mountFailed];
     if (cancelled) {
       final remaining = sqlFiles.length - ok - skipped - failed.length;
-      setState(() {
-        _oneTapLabel = null;
-        _oneTapResult =
-            '已取消：$head'
-            '${remaining > 0 ? '，剩 $remaining 份 SQL 没导' : ''}'
-            '（没导的原数据库没有改动，随时可以再点一次）';
-      });
-      return;
+      _oneTapLabel = null;
+      _oneTapResult =
+          '已取消：$head'
+          '${remaining > 0 ? '，剩 $remaining 份 SQL 没导' : ''}'
+          '（没导的原数据库没有改动，随时可以再点一次）';
+      if (mounted) setState(() {});
+      return false;
     }
     if (problems.isNotEmpty) {
       head.write('，失败 ${problems.length} 个：${problems.join('；')}');
     }
-    setState(() {
-      _oneTapLabel = null;
-      _oneTapResult = head.toString();
-    });
+    _oneTapLabel = null;
+    _oneTapResult = head.toString();
+    if (mounted) setState(() {});
+    return problems.isEmpty;
   }
 
   @override

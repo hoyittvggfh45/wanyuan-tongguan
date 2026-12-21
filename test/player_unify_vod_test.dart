@@ -90,6 +90,43 @@ void main() {
     expect(size.width, lessThan(stage.width));
   });
 
+  // 2026-12-20 用户实报详情页页顶与播放器两个返回：页顶已有
+  // 常显返回时播放器关掉自己的，顶栏其余控件照常。
+  testWidgets('showBackButton 关时播放器不画第二个返回', (tester) async {
+    final players = <ControlledNativePlayer>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ActressInlinePlayer(
+              url: 'https://example.invalid/a.mp4',
+              title: 'TEST-001',
+              showBackButton: false,
+              playerFactory: () {
+                final player = ControlledNativePlayer();
+                players.add(player);
+                return player;
+              },
+              onFullscreen: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    players.single.emitFirstFrame();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('inline-player-back')), findsNothing);
+    expect(find.text('MPV'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('inline-player-fullscreen-top')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('短剧详情统一钉顶内嵌播放器、无底部大播放钮', (tester) async {
     await pumpSeriesDetail(
       tester,

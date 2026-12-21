@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed } from './worker.js';
+import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -317,7 +317,7 @@ test('Mini App：/panel 页面路由四页签', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   const html = await res.text();
-  for (const tab of ['订阅中心', '站点大厅', '软件下载', '个人中心', '鸿蒙视界 · 鉴权助手']) {
+  for (const tab of ['订阅中心', '观看排行', '软件下载', '个人中心', '鸿蒙视界 · 鉴权助手']) {
     assert.ok(html.includes(tab), tab);
   }
   // 皇帝频道入口卡（订阅中心）：文案+频道链接齐。
@@ -1288,7 +1288,7 @@ test('面板改版：四页签+个人中心要素，访问计数每人每天只�
   const sent = [];
   const deps = { fetch: makeFetch({ sent }), now: () => now };
   const html = await (await handleRequest(get('/panel'), env, deps)).text();
-  for (const t of ['订阅中心', '站点大厅', '软件下载', '个人中心',
+  for (const t of ['订阅中心', '观看排行', '软件下载', '个人中心',
     '鸿蒙视界 · 鉴权助手', '交流群', '本系统首次开户', '今日已有',
     '每日签到保活']) {
     assert.ok(html.includes(t), t);
@@ -1668,8 +1668,7 @@ test('面板全量对齐：接口状态/测速/大厅占位/任务答题徽章�
   const { env } = await makeEnv();
   const html = await (await handleRequest(get('/panel'), env, {})).text();
   for (const s of ['接口状态', '线路测速', '开始测速', '推荐软件',
-    '搜索站点', '今日推荐', '热门 TOP 1', '站点动态', '重要声明',
-    '站点列表更新中', '今日任务', '每日答题', '买补签卡', '成就徽章墙',
+    '搜索女优', '观看排行', '作品榜', '女优榜', 'watch-player', '重要声明', '今日任务', '每日答题', '买补签卡', '成就徽章墙',
     '我的关注', '新站上架提醒', '邀请好友', '添加到桌面', '玫瑰瓷',
     '鸿蒙小猫', '全完成额外 +20']) {
     assert.ok(html.includes(s), s);
@@ -1693,10 +1692,12 @@ test('面板数据：探活四线/等级进度/任务/答题/徽章/邀请链接
   assert.ok(d.lines.lines.every((l) => 'availability' in l));
   assert.equal(d.sites_pending, true);
   assert.equal(d.level.points, 0);
-  assert.equal(d.tasks.tasks.length, 4);
+  assert.equal(d.tasks.tasks.length, 2);
+  assert.ok(!d.tasks.tasks.some((t) => t.key === 'fetch'), '取源任务已删');
+  assert.ok(!d.tasks.tasks.some((t) => t.key === 'signin'), '签到任务已删');
   assert.equal(d.quiz.questions.length, 3);
   assert.equal(d.quiz.answered, false);
-  assert.equal(d.badges.length, 10);
+  assert.equal(d.badges.length, 9);
   assert.match(d.invite.link, /start=inv_/);
   assert.equal(d.stats.join_days, 1);
 });
@@ -1709,19 +1710,14 @@ test('今日任务+答题：积分真实落账、重复不重奖、全完成额�
     { id: 42, first_name: '测' }, now);
   const act = async (body) => (await handleRequest(
     req('/api/task', { initData, ...body }), env, deps)).json();
-  // 没签到领签到任务拒。
+  // 签到任务已删，旧客户端领签到任务拒；签到保活本身不动。
   assert.equal((await act({ action: 'task', key: 'signin' })).reason,
-    'not_done');
+    'bad_action');
   await handleRequest(req('/api/checkin', { initData }), env, deps);
-  let r = await act({ action: 'task', key: 'signin' });
+  let r = await act({ action: 'task', key: 'hall' });
   assert.equal(r.gained, 5);
-  assert.equal(r.points, 12 + 5);
-  r = await act({ action: 'task', key: 'signin' });
-  assert.equal(r.gained, 0, '重复领不重奖');
-  r = await act({ action: 'task', key: 'hall' });
-  assert.equal(r.gained, 5);
-  r = await act({ action: 'task', key: 'fetch' });
-  assert.equal(r.gained, 10);
+  assert.equal((await act({ action: 'task', key: 'fetch' })).reason,
+    'bad_action', '取源已删旧客户端拒');
   // 答题全对：3*5 + 任务 5 + 全完成 20。
   // 题目答案不外泄（面板数据无 right），断言结算区间。
   const q = await (await handleRequest(req('/api/quiz',
@@ -2772,4 +2768,31 @@ test('手动旧ID重装激活：设备标识变了持码激活本机顶旧记录
     env.TG_AUTH.map.has('device:olddevicebeforeuninstall1'), false);
   assert.equal(JSON.parse(env.TG_AUTH.map.get('act:ABCD234567'))
     .device_id, 'hmnewstabledevice000000000001');
+});
+
+test('观看排行：上报女优作品按次数排行带库内线路', () => {
+  let board = {};
+  const body = { actresses: [{ name: '波多野結衣', avatar: 'https://img/a.jpg' }],
+    work: { code: 'ipx-001', title: '作品一', cover: 'https://img/c.jpg',
+      play_url: 'https://cdn/x.m3u8', play_from: '8k影库',
+      headers: { Referer: 'https://ref/', 'X-Bad': 'no' } } };
+  board = applyWatchReport(board, body, 100);
+  board = applyWatchReport(board, body, 200);
+  board = applyWatchReport(board, { actresses: [{ name: '三上悠亜' }],
+    work: { code: 'SSIS-002', title: '作品二', play_url: 'https://cdn/y.mp4' } }, 300);
+  const view = watchRankView(board);
+  assert.equal(view.actresses[0].name, '波多野結衣');
+  assert.equal(view.actresses[0].count, 2);
+  assert.equal(view.works[0].code, 'IPX-001');
+  assert.equal(view.works[0].count, 2);
+  assert.equal(view.works[0].play_url, 'https://cdn/x.m3u8');
+  assert.deepEqual(view.works[0].headers, { Referer: 'https://ref/' });
+  assert.ok(PANEL_HTML.includes('观看排行'));
+  assert.ok(PANEL_HTML.includes('id="watch-player"'));
+  assert.ok(!PANEL_HTML.includes('站点大厅'));
+  assert.ok(!PANEL_HTML.includes('取源'), '取源已删');
+  assert.ok(!PANEL_HTML.includes('fetchSource'));
+  assert.ok(PANEL_HTML.includes('mp-library'), '自动化观影演员库在');
+  assert.ok(PANEL_HTML.includes("page === 'mp' ? 'mp-library' : 'site-list'"),
+    '播放器卡搬到当前页');
 });

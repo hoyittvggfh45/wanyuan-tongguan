@@ -48,6 +48,7 @@ import '../services/library_store.dart';
 import '../services/native_player.dart';
 import '../services/pip_window.dart';
 import '../services/playback_fallback.dart';
+import '../actress/cross_play_fallback.dart';
 import '../services/player_tracks.dart';
 import '../services/subtitle_sub_convert.dart';
 import '../services/subtitle_online.dart';
@@ -165,6 +166,13 @@ class PlayerPage extends StatefulWidget {
   /// 网页线（[HongguoFallback]），测试可注入假实现。
   final Future<EpisodeSource?> Function(Chapter episode)? hongguoFallback;
 
+  /// 点播演员库互通换链注入缝（测试用）：本页线路全失效时
+  /// 按番号取互通线路（数据库在前、在线搜索在后）。缺省走
+  /// [crossPlayLines] 真查库加在线搜。
+
+  final Future<List<CrossPlayLine>> Function(String code)?
+  crossFallbackLoader;
+
   /// 互动发表层的可注入实现（默认走真实接口）。测试注入用，与
   /// [danmakuFetcher] 同一套缝。
   final PlayletInteractionPosting? interactionPosting;
@@ -197,6 +205,7 @@ class PlayerPage extends StatefulWidget {
     this.downloader,
     this.store,
     this.hongguoFallback,
+    this.crossFallbackLoader,
   });
 
   @override
@@ -288,6 +297,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 已试判死的集下标（无 flag 直链集换备选记账，防来回弹）。
   final Set<int> _triedEpisodeIndexes = <int>{};
+
+  /// 点播演员库互通换链（2026-12-20 用户令）：本页线路全
+  /// 失效后按番号查演员库数据库线路、再在线搜索同番号线
+  /// 路逐条续播。队列按集取一次，试过的地址记账不回锅，
+  /// 队列耗尽才落报错。
+  final List<CrossPlayLine> _crossQueue = <CrossPlayLine>[];
+  final Set<String> _crossTriedUrls = <String>{};
+  String? _crossFetchedFor;
+  bool _crossFetching = false;
+  (String, CrossPlayLine)? _crossOverride;
 
   /// 首帧看门狗（F1）：create 后 arm、首帧到即解除；到期未出首帧
   /// 以 FirstFrameTimeoutException 走 _fail。此前这一段完全无界：
@@ -485,6 +504,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }());
     _sources = EpisodeSourceCache(
       loader: (episode) async {
+        // 互通换链命中的集：直接播互通线路（带原头经本地
+        // 代理加工），不回原站取流。
+        final cross = _crossOverride;
+        if (cross != null && cross.$1 == episode.itemId) {
+          final line = cross.$2;
+          return EpisodeSource(
+            await prepCrossPlayUrl(line),
+            '',
+            const [],
+            null,
+            const [],
+            line.headers,
+            line.url,
+          );
+        }
         // 这部剧先前已经证明番茄取不到、靠红果兜上的，就别再空等番茄那条：
         // 直接先问红果，红果也给不出才回番茄主线重试一遍。
         if (widget.contentLoader == null &&
@@ -2330,22 +2364,41 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     widget.onSourceFailed?.call(widget.eps[_index]);
     if (_retrySilently()) return;
     if (_tryPostDisplayDecoderFallback()) return;
-    // 自动换备选线路：静默阶梯走完还没出画，集表里有别的线路
-    // 就切过去同序号集再试（网盘/avdb 线被盾时不卡死在一条线）。
-    if (!_hasDisplayed && !_switchingSeries) {
-      _triedLineFlags.add(episodeLineFlag(widget.eps[_index].itemId));
-      _triedEpisodeIndexes.add(_index);
-      final alternate = alternateLineEpisodeIndex(
-        [for (final ep in widget.eps) ep.itemId],
-        _index,
-        _triedLineFlags,
-        triedIndexes: _triedEpisodeIndexes,
-      );
-      if (alternate != null) {
-        unawaited(_selectEpisode(alternate));
-        return;
+    // 自动换备选线路（2026-12-20 用户令全部区域线路失效自动
+    // 切换）：出画前失败、已出画中途失效都切集表里下一条没
+    // 试过的线路同序号集续播，位置带过去；全部线路试完才落
+    // 报错。快播完（剩 5 秒内）报错不换线，免得片尾反复重开。
+    if (!_switchingSeries) {
+      final position = _player?.position ?? Duration.zero;
+      final duration = _player?.duration ?? Duration.zero;
+      final nearEnd =
+          duration > Duration.zero &&
+          position > Duration.zero &&
+          duration - position <= const Duration(seconds: 5);
+      if (!nearEnd) {
+        _triedLineFlags.add(episodeLineFlag(widget.eps[_index].itemId));
+        _triedEpisodeIndexes.add(_index);
+        final alternate = alternateLineEpisodeIndex(
+          [for (final ep in widget.eps) ep.itemId],
+          _index,
+          _triedLineFlags,
+          triedIndexes: _triedEpisodeIndexes,
+        );
+        if (alternate != null) {
+          if (position > Duration.zero) {
+            _listenResume = (alternate, position);
+          }
+          unawaited(_persistProgress());
+          unawaited(_selectEpisode(alternate, autoLineSwitch: true));
+          return;
+        }
       }
     }
+    // 互通换链：本页线路全试完仍有番号可查时，先按番号
+    // 查演员库数据库线路、再在线搜索同番号线路续播（点播
+    // 在线链死切库链、演员库全屏库链死切在线链同一口径）；
+    // 互通队列也耗尽才落下面报错。
+    if (!_switchingSeries && _tryCrossFallback(error, generation)) return;
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
     // 失败报告在拆播放器前冻结：重试与切集都不能改掉这次失败的现场
@@ -2386,6 +2439,75 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _initVideo = false;
       _playing = false;
     });
+  }
+
+
+  /// 互通换链尝试：有番号且（队列还有线 / 还没为本集取
+  /// 过互通线）时接管这次失败，异步取线后逐条续播；接
+  /// 管回 true，_fail 不落报错。队列取空/耗尽时把原失败
+  /// 交回 _fail 落报错（_crossFetchedFor 已记，不再重取
+  /// 形成死循环）。
+  bool _tryCrossFallback(Object error, int generation) {
+    if (_crossFetching || widget.eps.isEmpty) return false;
+    final episode = widget.eps[_index];
+    final code = crossPlayCode(
+      title: widget.title,
+      id: '${episode.title} ${episode.itemId} ${widget.bookId}',
+    );
+    if (code == null) return false;
+    if (_crossQueue.isEmpty && _crossFetchedFor == episode.itemId) {
+      return false;
+    }
+    final position = _player?.position ?? Duration.zero;
+    final duration = _player?.duration ?? Duration.zero;
+    if (duration > Duration.zero &&
+        position > Duration.zero &&
+        duration - position <= const Duration(seconds: 5)) {
+      return false;
+    }
+    _crossFetching = true;
+    unawaited(() async {
+      try {
+        if (_crossFetchedFor != episode.itemId) {
+          _crossFetchedFor = episode.itemId;
+          final current = _currentSource;
+          if (current != null) {
+            _crossTriedUrls.add(current.url);
+            if (current.originalUrl.isNotEmpty) {
+              _crossTriedUrls.add(current.originalUrl);
+            }
+          }
+          final loader = widget.crossFallbackLoader;
+          final lines = loader != null
+              ? await loader(code)
+              : await crossPlayLines(code, excludeUrls: _crossTriedUrls);
+          for (final line in lines) {
+            if (!_crossTriedUrls.contains(line.url) &&
+                !_crossQueue.any((row) => row.url == line.url)) {
+              _crossQueue.add(line);
+            }
+          }
+        }
+      } catch (_) {
+        // 互通取线失败当队列为空，落回原报错。
+      } finally {
+        _crossFetching = false;
+      }
+      if (!mounted || !_current(generation)) return;
+      if (_crossQueue.isEmpty) {
+        _fail(error, generation);
+        return;
+      }
+      final line = _crossQueue.removeAt(0);
+      _crossTriedUrls.add(line.url);
+      _crossOverride = (episode.itemId, line);
+      if (position > Duration.zero) {
+        _listenResume = (_index, position);
+      }
+      unawaited(_persistProgress());
+      await _loadVideo(refresh: true, autoplay: _lastAutoplay, silent: true);
+    }());
+    return true;
   }
 
   /// 会话内切软解（A6 的 decoderSoft 步）：只改内存里的解码偏好
@@ -2662,7 +2784,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return _history.save(history, watchedSeconds: seconds);
   }
 
-  Future<void> _selectEpisode(int index, {int? expectedGeneration}) {
+  Future<void> _selectEpisode(
+    int index, {
+    int? expectedGeneration,
+    bool autoLineSwitch = false,
+  }) {
     if (!mounted ||
         _switchingSeries ||
         index < 0 ||
@@ -2670,6 +2796,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         index == _index ||
         (expectedGeneration != null && !_current(expectedGeneration))) {
       return Future<void>.value();
+    }
+    // 手动切集重新计换线账：此前判死的线路不挡新一轮自动切换。
+    if (!autoLineSwitch) {
+      _triedLineFlags.clear();
+      _triedEpisodeIndexes.clear();
+      _crossQueue.clear();
+      _crossTriedUrls.clear();
+      _crossFetchedFor = null;
+      _crossOverride = null;
     }
     setState(() {
       _index = index;
@@ -3283,10 +3418,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // 改道进阅读器后逐章取流仍可能回 parse=1 章节页：章节页
         // 地址在错误里，抓页抽正文、抽不到离屏 WebView 渲染再抽，
         // 组 novel:// 载荷回阅读器，不再报需要壳解析。
-        var html = await sniffPageHtml(
-          error.pageUrl,
-          headers: error.headers,
-        );
+        var html = await sniffPageHtml(error.pageUrl, headers: error.headers);
         var text = extractNovelTextFromHtml(html);
         if (!looksLikeNovelText(text)) {
           try {

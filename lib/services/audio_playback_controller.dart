@@ -224,6 +224,7 @@ class _AudioPlaybackController extends ChangeNotifier
         .registerFlushHandler(_persistProgress);
     NativePlayer.setRemoteCommandHandler(
       onAction: _handleRemoteAction,
+      onSeek: (position) => unawaited(_seekTo(position)),
       onBecomingNoisy: _handleBecomingNoisy,
     );
     unawaited(AudioPreferences.instance.load());
@@ -457,6 +458,11 @@ class _AudioPlaybackController extends ChangeNotifier
     switch (action) {
       case 'playPause':
         unawaited(_togglePlayback());
+      // 锁屏发明确 play/pause：按意图幂等，已在播不误暂停、已暂停不误播。
+      case 'play':
+        if (!_wantPlay) unawaited(_togglePlayback());
+      case 'pause':
+        if (_wantPlay) unawaited(_togglePlayback());
       case 'prev':
         if (_index > 0) unawaited(_openChapter(_index - 1));
       case 'next':

@@ -241,6 +241,81 @@ class NoopImportForegroundBridge extends ImportForegroundBridge {
   }) async {}
 }
 
+/// 前台保活引用计数（2026-12-21 用户令：数据库导入时后台
+/// 切换软件界面到其他界面导入会失败）。
+///
+/// 定根：原生前台服务只有一个、通知也只有一条，此前各承载
+/// 方（统一导入、爬取）各自 start/stop——谁先收尾谁把服务
+/// 停掉，另一件还在跑的任务瞬间失去保活；更糟的是「拷贝
+/// 收件文件→认库→导入」这种分段流程，段与段之间若停一次
+/// 服务，用户这时已切到后台，安卓 12+ 不许从后台再启动前
+/// 台服务，下一段就裸奔、被容器暂停/杀掉，导入失败。
+///
+/// 本类把 start/stop 收成引用计数：第一个持有者才真正
+/// start，最后一个释放才真正 stop（并换结果通知）。分段
+/// 流程每段各 acquire/release 一次，段间计数不归零、服务
+/// 不停，切后台/切界面全程有原生承载＋唤醒锁。
+class ImportKeepAlive {
+  ImportKeepAlive(this._bridge);
+
+  /// 生产共用实例：统一导入、任务控制器（.sql/直导/磁力/
+  /// 表格/导出/认库）、爬取、页面拷贝段全走这一个计数。
+  static final ImportKeepAlive shared = ImportKeepAlive(
+    MethodChannelImportForegroundBridge(),
+  );
+
+  final ImportForegroundBridge _bridge;
+  var _holders = 0;
+
+  /// 当前持有者数（测试与定性日志用）。
+  int get holders => _holders;
+  bool get held => _holders > 0;
+
+  /// 持有保活：首个持有者真正启动前台服务；后续持有者只
+  /// 刷新通知文本（服务已在跑，不重复 start）。
+  Future<void> acquire(String text, {String? title}) async {
+    _holders++;
+    if (_holders == 1) {
+      await _bridge.start(text, title: title);
+    } else {
+      await _bridge.update(text, -1);
+    }
+  }
+
+  /// 进度刷新（桥内自带节流）。
+  Future<void> update(String text, double fraction) =>
+      _bridge.update(text, fraction);
+
+  /// 释放保活：最后一个持有者释放时才停服务并换结果通知；
+  /// 还有别人在跑时只减计数，绝不停服务。
+  Future<void> release({
+    required bool success,
+    required String text,
+    String? resultOk,
+    String? resultFail,
+  }) async {
+    if (_holders > 0) _holders--;
+    if (_holders == 0) {
+      await _bridge.stop(
+        success: success,
+        text: text,
+        resultOk: resultOk,
+        resultFail: resultFail,
+      );
+    }
+  }
+
+  Future<bool> confirmRunning() => _bridge.confirmRunning();
+
+  bool? get lastStartDelivered {
+    final bridge = _bridge;
+    if (bridge is MethodChannelImportForegroundBridge) {
+      return bridge.lastStartDelivered;
+    }
+    return null;
+  }
+}
+
 /// 导入服务：进程级单例，持有任务状态机、取消标志、未完成
 /// 标记与前台服务桥。页面只订阅 [state] 与发起任务。
 class ImportJobService {
@@ -251,14 +326,16 @@ class ImportJobService {
     Future<List<String>> Function()? stagingPathsProvider,
   }) : _supportDirectoryProvider =
            supportDirectoryProvider ?? getApplicationSupportDirectory,
-       _foreground = foreground ?? MethodChannelImportForegroundBridge(),
+       _keepAlive = foreground == null
+           ? ImportKeepAlive.shared
+           : ImportKeepAlive(foreground),
        // ignore: prefer_initializing_formals
        _stagingPathsProvider = stagingPathsProvider;
 
   static final ImportJobService instance = ImportJobService();
 
   final Future<Directory> Function() _supportDirectoryProvider;
-  final ImportForegroundBridge _foreground;
+  final ImportKeepAlive _keepAlive;
 
   /// 中断时要清的 staging 路径提供者（生产由分发器依赖算出；
   /// 测试可注入）。缺省按已知口径扫支持目录与导入库同目录。
@@ -340,7 +417,7 @@ class ImportJobService {
     // 不与导入/读库抢 sqflite 通道。
     DbWriteGate.importRunning = true;
     await _writeMarker(sourceName);
-    unawaited(_foreground.start('正在导入数据库：$sourceName'));
+    unawaited(_keepAlive.acquire('正在导入数据库：$sourceName'));
     // 前台服务起没起来异步确认（回执＋轮询服务自报）：结果
     // 存 foregroundConfirmed 并写 AppLog，全程 fail-soft、
     // 不挡导入（见 _confirmForeground）。
@@ -371,7 +448,7 @@ class ImportJobService {
             sourceName: sourceName,
           );
           unawaited(
-            _foreground.update(
+            _keepAlive.update(
               '${progress.phaseLabel}…已处理 ${progress.statements} 条',
               progress.fraction,
             ),
@@ -393,7 +470,7 @@ class ImportJobService {
       state.value = terminal;
       await _persistLastResult(terminal);
       unawaited(
-        _foreground.stop(
+        _keepAlive.release(
           success: outcome.ok,
           text: outcome.ok ? '数据库导入完成' : '数据库导入失败',
         ),
@@ -412,7 +489,7 @@ class ImportJobService {
       );
       state.value = terminal;
       await _persistLastResult(terminal);
-      unawaited(_foreground.stop(success: false, text: '数据库导入失败'));
+      unawaited(_keepAlive.release(success: false, text: '数据库导入失败'));
     } finally {
       DbWriteGate.importRunning = false;
     }
@@ -430,7 +507,7 @@ class ImportJobService {
         if (attempt > 0) {
           await Future<void>.delayed(const Duration(milliseconds: 250));
         }
-        if (await _foreground.confirmRunning()) {
+        if (await _keepAlive.confirmRunning()) {
           foregroundConfirmed = true;
           AppLog.i('import_job', '前台服务已确认在跑（第 ${attempt + 1} 次轮询）');
           return;
@@ -447,13 +524,7 @@ class ImportJobService {
     }
   }
 
-  String _deliveredText() {
-    final bridge = _foreground;
-    if (bridge is MethodChannelImportForegroundBridge) {
-      return '${bridge.lastStartDelivered}';
-    }
-    return 'n/a';
-  }
+  String _deliveredText() => '${_keepAlive.lastStartDelivered ?? 'n/a'}';
 
   /// 用户取消：只置服务持有的取消标志，各导入器在执行间隙
   /// 检查后自行收尾（半成品不生效的先验后换口径不变）。

@@ -19,6 +19,7 @@ import '../services/library_store.dart';
 import '../services/loopback_preheat.dart';
 import '../services/mdk_subtitle_overlay.dart';
 import '../services/mounted_subtitle_kernel.dart';
+import '../services/playback_fallback.dart';
 import '../services/playback_resume.dart';
 import '../services/player_history.dart';
 import '../services/player_kernel.dart';
@@ -155,6 +156,9 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   // 观影心跳：只计有效时长（暂停/缓冲/位置不前进/seek 跳变不计）。
   final WatchHeartbeat _heartbeat = WatchHeartbeat();
   int _loadGeneration = 0;
+  final Set<String> _triedLineFlags = <String>{};
+  final Set<int> _triedEpisodeIndexes = <int>{};
+  (int, Duration)? _lineSwitchResume;
   bool _disposed = false;
 
   /// 片头片尾：与短剧播放页 / MPV 页同一份落盘偏好（按剧存秒数、
@@ -398,8 +402,12 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     await IntroOutroSkipStore.saveEnabled(true);
   }
 
-  Future<void> _loadEpisode(int index) async {
+  Future<void> _loadEpisode(int index, {bool autoLineSwitch = false}) async {
     if (index < 0 || index >= widget.eps.length) return;
+    if (!autoLineSwitch) {
+      _triedLineFlags.clear();
+      _triedEpisodeIndexes.clear();
+    }
     final generation = ++_loadGeneration;
     await _persistProgress();
     if (_disposed || generation != _loadGeneration) return;
@@ -468,6 +476,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
         AppLog.w('mdk', 'MDK 初始化失败', error: error, stack: stack);
         if (_disposed || generation != _loadGeneration) return;
         _evictFailedSource(episode);
+        if (_tryAlternateLine()) return;
         setState(() {
           _loading = false;
           _errorText = '视频加载失败，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
@@ -500,12 +509,39 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
       AppLog.w('mdk', 'MDK 起播失败', error: error, stack: stack);
       if (_disposed || generation != _loadGeneration) return;
       _evictFailedSource(episode);
+      if (_tryAlternateLine()) return;
       setState(() {
         _loading = false;
         _errorText = '视频加载失败，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';
         _errorSuggestsExo = true;
       });
     }
+  }
+
+  /// 线路失效自动切换（2026-12-20 用户令全部区域）：当前线
+  /// 判死切下一条没试过的线路同序号集，位置带过去续播；
+  /// 全部试完回 false 交既有报错。快播完不换线。
+  bool _tryAlternateLine() {
+    if (_disposed || _index < 0 || _index >= widget.eps.length) return false;
+    if (_duration > Duration.zero &&
+        _position > Duration.zero &&
+        _duration - _position <= const Duration(seconds: 5)) {
+      return false;
+    }
+    _triedLineFlags.add(episodeLineFlag(widget.eps[_index].itemId));
+    _triedEpisodeIndexes.add(_index);
+    final alternate = alternateLineEpisodeIndex(
+      [for (final ep in widget.eps) ep.itemId],
+      _index,
+      _triedLineFlags,
+      triedIndexes: _triedEpisodeIndexes,
+    );
+    if (alternate == null) return false;
+    if (_position > Duration.zero) {
+      _lineSwitchResume = (alternate, _position);
+    }
+    unawaited(_loadEpisode(alternate, autoLineSwitch: true));
+    return true;
   }
 
   /// 失败逐出：页内取址缓存与页外解析缓存（站源）一起逐出本集，
@@ -520,6 +556,8 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   /// （集对上才套位置、看完不续）读本机历史——与另两页同一套
   /// PlaybackResume.resumePositionForEpisode。
   Duration? _resumeStartFor(int index) {
+    final anchor = _lineSwitchResume;
+    if (anchor != null && anchor.$1 == index) return anchor.$2;
     if (index == widget.startIndex && widget.startPosition != null) {
       return widget.startPosition;
     }
@@ -540,6 +578,7 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
       if (_index >= 0 && _index < widget.eps.length) {
         _evictFailedSource(widget.eps[_index]);
       }
+      if (_tryAlternateLine()) return;
       if (_errorText == null) {
         setState(() {
           _errorText = '播放中断了，可能是网络不稳定或这条线路暂时不可用，可以重试或切回 EXO 播放';

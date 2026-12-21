@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/drama_playback.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/hgtv_content.dart';
 import 'package:http/http.dart' as http;
@@ -278,7 +279,35 @@ void main() {
     await expectLater(client.search('   '), throwsStateError);
   });
 
-  test('播放走网页播放页地址加 360p 兜底由红果客户端承担', () async {
+  test('播放先走官方签名取流，网页播放页加 360p 只作兜底', () async {
+    var webRequests = 0;
+    String? officialVid;
+    final officialClient = HgtvContentClient(
+      MockClient((_) async {
+        webRequests++;
+        return http.Response('not found', 404);
+      }),
+      null,
+      null,
+      null,
+      (videoId) async {
+        officialVid = videoId;
+        return const DramaPlaySource(
+          url: 'https://cdn.test/official.mp4',
+          keyHex: '0123456789abcdef0123456789abcdef',
+        );
+      },
+    );
+    final official = await officialClient.playSource(
+      const DramaSiteEpisode(videoId: '111', title: '第1集', seriesId: '123'),
+    );
+    expect(officialVid, '111');
+    expect(webRequests, 0);
+    expect(official.url, 'https://cdn.test/official.mp4');
+    expect(official.keyHex, '0123456789abcdef0123456789abcdef');
+  });
+
+  test('官方签名取流失败后网页播放页地址加 360p 兜底由红果客户端承担', () async {
     final client = HgtvContentClient(
       MockClient((request) async {
         if (request.url.path.contains('/player/')) {

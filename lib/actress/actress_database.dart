@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:sqflite/sqflite.dart';
 
@@ -132,6 +133,11 @@ class WorkPlayLinkUpdate {
   final String coverUrl;
 }
 
+bool _isRotatingCoverUrl(String url) =>
+    isLoadableAvatarUrl(url) ||
+    url.startsWith('data:image/') ||
+    url.startsWith('proxy://');
+
 abstract class ActressDatabase {
   /// 名册人物合并入库：按任一名字变体键命中即合并，否则新建。
   /// 名字含硬线词时返回 null（整人剔除）。
@@ -216,6 +222,16 @@ abstract class ActressDatabase {
   });
 
   Future<int> countWorks(int personId, {String? category, String? videoTag});
+
+  /// 随机抽该人物作品封面（素人头像轮换用，2026-12-21 用户令
+  /// 「素人头像随机从素人作品里随机5000个视频列表封面轮换
+  /// 显示」）：只取有播放链接、未被排除且封面地址可加载的
+  /// 作品，同址去重，最多 [limit] 张。默认空集，测试替身与
+  /// 不支持的库不用实现；真实库与内存库各自实现同一口径。
+  Future<List<String>> randomWorkCoverUrlsForPerson(
+    int personId, {
+    int limit = 5000,
+  }) async => const [];
 
   /// 多库合并去重用：该人名下全部作品的（番号，播放链接）键集合
   ///（键形如 `番号键|有效播放地址`，番号键是归一化后的番号
@@ -739,6 +755,34 @@ String actressWorkExclusionSql({required bool slim, String alias = 'v'}) =>
 /// [actressWorkExclusionSql] 的参数（与谓词同进同出）。
 List<Object?> actressWorkExclusionArgs({required bool slim}) =>
     slim ? const [] : [...actressExcludedTypeNames];
+
+/// 有播放链接才显示（2026-12-20 用户令「没有播放链接先不要
+/// 显示有播放链接才显示出来」）：8k 新合并进库的作品播放链接
+/// 还没爬下来时整批挂在女优作品列表里，点开全是暂无可播
+/// 线路。作品列表/计数只回带非空播放链接的行
+/// （video_play_urls 任一行非空，磁力行也算有链接、详情能
+/// 走网盘；完整库另认 m3u8_url/vod_play_url 列），链接爬到
+/// 合并进库后自动出现，不删库数据。与查询层
+/// ActressLibraryDbFallback._hasPlayLinkSql、片库
+/// _hasPlayLinkPredicate 同口径。完整库不保证有播放地址表，
+/// 调用方先探表再传 [hasPlayUrlsTable]。
+String actressHasPlayLinkSql({
+  required bool slim,
+  bool hasPlayUrlsTable = true,
+  String alias = 'v',
+}) {
+  final parts = <String>[
+    if (hasPlayUrlsTable)
+      'EXISTS (SELECT 1 FROM video_play_urls pu '
+          'WHERE pu.vod_id = $alias.vod_id '
+          "AND TRIM(COALESCE(pu.play_url, '')) <> '')",
+    if (!slim) ...[
+      "TRIM(COALESCE($alias.m3u8_url, '')) <> ''",
+      "TRIM(COALESCE($alias.vod_play_url, '')) <> ''",
+    ],
+  ];
+  return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
+}
 
 /// MissAV 框架筛人的集合条件（2026-11-29）：一个 MissAV
 /// 分类映射到的库主分类名集合 + 厂牌键集合，名下有任一主
@@ -1295,6 +1339,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   Database? _probeDb;
   bool? _probeHasRollup;
   bool? _probeHasVideoTag;
+  bool? _probeHasPlayUrls;
   bool? _probeHasSex;
   bool? _probeHasActresses;
   bool? _probeSlim;
@@ -1303,6 +1348,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     _probeDb = null;
     _probeHasRollup = null;
     _probeHasVideoTag = null;
+    _probeHasPlayUrls = null;
     _probeHasSex = null;
     _probeHasActresses = null;
     _probeSlim = null;
@@ -1399,6 +1445,19 @@ class SqfliteActressDatabase implements ActressDatabase {
         'SELECT COUNT(*) AS c FROM actress_rollup',
       );
       result = ((rows.first['c'] as num?)?.toInt() ?? 0) > 0;
+      if (result) {
+        // v4 前汇总的 works 数全部关联作品（含无播放链接），
+        // 与详情 countWorks 不一致；重建没成功（只读等）时
+        // 不认旧汇总，名单走回退现算有链接口径。
+        final meta = await db.rawQuery(
+          "SELECT value FROM actress_rollup_meta WHERE key = 'signature' "
+          'LIMIT 1',
+        );
+        final signature = meta.isEmpty
+            ? ''
+            : (meta.first['value']?.toString() ?? '');
+        result = signature.startsWith('$actressRollupSignatureVersion:');
+      }
     } catch (_) {
       result = false;
     }
@@ -1422,6 +1481,26 @@ class SqfliteActressDatabase implements ActressDatabase {
       result = false;
     }
     if (identical(_probeDb, db)) _probeHasVideoTag = result;
+    return result;
+  }
+
+  /// 库里有没有 video_play_urls 表（完整库不保证有；有播放
+  /// 链接才显示的谓词拼 EXISTS 前先探，见
+  /// [actressHasPlayLinkSql]）。
+  Future<bool> _hasPlayUrlsTable(Database db) async {
+    final cached = _probeHit(db, _probeHasPlayUrls);
+    if (cached != null) return cached;
+    var result = false;
+    try {
+      final rows = await db.rawQuery(
+        "SELECT 1 AS x FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'video_play_urls' LIMIT 1",
+      );
+      result = rows.isNotEmpty;
+    } catch (_) {
+      result = false;
+    }
+    if (identical(_probeDb, db)) _probeHasPlayUrls = result;
     return result;
   }
 
@@ -2088,9 +2167,14 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (!await _hasActressesTable(db)) {
         final name = await _cateIdOfVideoActressRow(db, localId);
         if (name == null) return null;
+        final slim = await _isSlimLibrary(db);
         final rows = await db.rawQuery(
-          'SELECT COUNT(*) AS c FROM video_actress WHERE cate_id = ?',
-          [name],
+          'SELECT COUNT(DISTINCT v.vod_id) AS c FROM video_actress va '
+          'JOIN videos v ON v.vod_id = va.vod_id '
+          'WHERE va.cate_id = ? '
+          'AND ${actressWorkExclusionSql(slim: slim)} '
+          'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))}',
+          [name, ...actressWorkExclusionArgs(slim: slim)],
         );
         return videoLibraryPersonFromRow({
           'id': localId,
@@ -2117,9 +2201,11 @@ class SqfliteActressDatabase implements ActressDatabase {
           "COALESCE(MAX(CASE WHEN a.avatar LIKE '%://%/%' "
           "AND a.avatar NOT LIKE '%/' THEN a.avatar END),'') "
           'AS avatar_url, '
-          'COUNT(va.vod_id) AS works_count '
+          'COUNT(DISTINCT v.vod_id) AS works_count '
           'FROM actresses a '
           'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
+          'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           'WHERE a.name = ? '
           'GROUP BY a.name',
           [localId, name],
@@ -2139,12 +2225,16 @@ class SqfliteActressDatabase implements ActressDatabase {
         'a.cate_id AS cate_id, a.avatar AS avatar_url, '
         '$profileSelect'
         "${hasSex ? 'a.sex AS sex, ' : ''}"
-        'COUNT(va.vod_id) AS works_count '
+        '(SELECT COUNT(DISTINCT v.vod_id) FROM actresses a2 '
+        'JOIN video_actress va ON va.cate_id = a2.cate_id '
+        'JOIN videos v ON v.vod_id = va.vod_id '
+        'WHERE a2.name = a.name '
+        'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))}) '
+        'AS works_count '
         'FROM actresses a '
-        'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
-        'WHERE a.rowid = ? '
-        'GROUP BY a.rowid, a.name, a.avatar',
-        [localId],
+        'WHERE a.rowid = ?',
+        [...actressWorkExclusionArgs(slim: false), localId],
       );
       if (rows.isEmpty) return null;
       return videoLibraryPersonFromRow(rows.first);
@@ -2404,24 +2494,25 @@ class SqfliteActressDatabase implements ActressDatabase {
           ActressSort.nameAsc => 'pc.cate_id ASC',
           ActressSort.recentDesc => 'pc.d DESC, pc.cate_id ASC',
         };
-        // 最近更新排序才 join videos 取 MAX(vod_pubdate)，平时纯走
-        // video_actress(cate_id) 分组（与回退路同一优化，见下）。
-        final perCateSql = sort == ActressSort.recentDesc
-            ? 'SELECT va.cate_id AS cate_id, COUNT(*) AS n, '
-                'MAX(v.vod_pubdate) AS d, MIN(va.rowid) AS first_rowid '
-                'FROM video_actress va '
-                'LEFT JOIN videos v ON v.vod_id = va.vod_id '
-                'GROUP BY va.cate_id'
-            : 'SELECT cate_id AS cate_id, COUNT(*) AS n, '
-                "'' AS d, MIN(rowid) AS first_rowid "
-                'FROM video_actress GROUP BY cate_id';
+        // 作品数与详情同一口径：只数有播放链接的可见作品
+        // （无链接不显示，列表数不许比详情多）。
+        final perCateSql =
+            'SELECT va.cate_id AS cate_id, '
+            'COUNT(DISTINCT v.vod_id) AS n, '
+            "${slim ? "''" : 'MAX(v.vod_pubdate)'} AS d, "
+            'MIN(va.rowid) AS first_rowid '
+            'FROM video_actress va '
+            'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+            'AND ${actressWorkExclusionSql(slim: slim)} '
+            'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
+            'GROUP BY va.cate_id';
         final rows = await db.rawQuery(
           'WITH per_cate AS ($perCateSql) '
           'SELECT pc.first_rowid AS id, pc.cate_id AS display_name, '
           "pc.cate_id AS cate_id, '' AS avatar_url, "
           "pc.n AS works_count, '' AS sex "
           'FROM per_cate pc $where ORDER BY $order LIMIT ? OFFSET ?',
-          [...args, limit, offset],
+          [...actressWorkExclusionArgs(slim: slim), ...args, limit, offset],
         );
         return rows.map(videoLibraryPersonFromRow).toList();
       }
@@ -2628,18 +2719,18 @@ class SqfliteActressDatabase implements ActressDatabase {
       // 瘦身库没有 vod_pubdate：日期恒空、recentDesc 退化成
       // 名字序（last_date 全相等），不许引用缺列。
       final needLatestDate = sort == ActressSort.recentDesc && !slim;
-      // 同名多行（合库后 275 个重名，如森沢かな 3 行）计数
-      // 必须按不同作品去重：旧口径 per_cate 求和把同一作品
-      // 在多个同名行下重复计（森沢かな 显示 3337、实有
-      // 2035）。per_name 直接 COUNT(DISTINCT vod_id)。
-      final perCateSql = needLatestDate
-          ? 'SELECT a2.name AS name, COUNT(DISTINCT va.vod_id) AS n, '
-              'MAX(v.vod_pubdate) AS d FROM video_actress va '
-              'JOIN actresses a2 ON a2.cate_id = va.cate_id '
-              'LEFT JOIN videos v ON v.vod_id = va.vod_id GROUP BY a2.name'
-          : 'SELECT a2.name AS name, COUNT(DISTINCT va.vod_id) AS n, '
-              "'' AS d FROM video_actress va "
-              'JOIN actresses a2 ON a2.cate_id = va.cate_id GROUP BY a2.name';
+      // 同名多行计数按不同作品去重，且只数有播放链接的可见
+      // 作品，与详情 countWorks 同一口径（2026-12-21 列表
+      // 4743 对详情 3045 定根：旧口径把无链接作品也数了）。
+      final perCateSql =
+          'SELECT a2.name AS name, COUNT(DISTINCT v.vod_id) AS n, '
+          "${needLatestDate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
+          'FROM video_actress va '
+          'JOIN actresses a2 ON a2.cate_id = va.cate_id '
+          'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+          'AND ${actressWorkExclusionSql(slim: slim)} '
+          'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
+          'GROUP BY a2.name';
       final rows = await db.rawQuery(
         'WITH per_cate AS ($perCateSql) '
         // 瘦身库 actresses 没有 rowid：id 先回 0，下面按身份
@@ -2656,7 +2747,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         "COALESCE(MAX(COALESCE(pc.d,'')),'') AS last_date "
         'FROM actresses a LEFT JOIN per_cate pc ON pc.name = a.name '
         '$where GROUP BY a.name ORDER BY $order LIMIT ? OFFSET ?',
-        [...args, limit, offset],
+        [...actressWorkExclusionArgs(slim: slim), ...args, limit, offset],
       );
       final persons = rows.map(videoLibraryPersonFromRow).toList();
       return slim ? _slimRemapPersonIds(db, persons) : persons;
@@ -3066,6 +3157,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ? " : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')} ' : ''}'
           'ORDER BY v.vod_id ASC '
@@ -3098,6 +3190,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ? " : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
             'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?) ' : ''}"
@@ -3146,6 +3239,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ?" : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')}' : ''}',
           slimArgs,
@@ -3164,6 +3258,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ?" : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
             'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?)' : ''}",
@@ -3181,6 +3276,60 @@ class SqfliteActressDatabase implements ActressDatabase {
       useCategory ? [personId, category] : [personId],
     );
     return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<List<String>> randomWorkCoverUrlsForPerson(
+    int personId, {
+    int limit = 5000,
+  }) =>
+      retryOnceOnClosedDb(
+        () => _randomWorkCoverUrlsForPersonImpl(personId, limit: limit),
+      );
+
+  Future<List<String>> _randomWorkCoverUrlsForPersonImpl(
+    int personId, {
+    required int limit,
+  }) async {
+    if (limit <= 0) return const [];
+    final db = await _open();
+    final List<Map<String, Object?>> rows;
+    if (_videoLibraryMode) {
+      final slim = await _isSlimLibrary(db);
+      final cateIds = await _videoCateIdsForPerson(db, personId);
+      if (cateIds.isEmpty) return const [];
+      final inList = _placeholders(cateIds.length);
+      final hasPlayUrls = slim ? true : await _hasPlayUrlsTable(db);
+      rows = await db.rawQuery(
+        'SELECT DISTINCT v.pic_url AS cover_url FROM videos v '
+        'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
+        'WHERE cate_id IN ($inList)) '
+        'AND ${actressWorkExclusionSql(slim: slim)} '
+        'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrls)} '
+        "AND v.pic_url IS NOT NULL AND TRIM(v.pic_url) <> '' "
+        "AND (v.pic_url LIKE 'http://%' OR v.pic_url LIKE 'https://%' "
+        "OR v.pic_url LIKE 'data:image/%' OR v.pic_url LIKE 'proxy://%') "
+        'ORDER BY RANDOM() LIMIT ?',
+        [...cateIds, ...actressWorkExclusionArgs(slim: slim), limit],
+      );
+    } else {
+      rows = await db.rawQuery(
+        'SELECT DISTINCT cover_url FROM works '
+        'WHERE person_id = ? '
+        "AND cover_url IS NOT NULL AND TRIM(cover_url) <> '' "
+        "AND (cover_url LIKE 'http://%' OR cover_url LIKE 'https://%' "
+        "OR cover_url LIKE 'data:image/%' OR cover_url LIKE 'proxy://%') "
+        'ORDER BY RANDOM() LIMIT ?',
+        [personId, limit],
+      );
+    }
+    final seen = <String>{};
+    final covers = <String>[];
+    for (final row in rows) {
+      final url = (row['cover_url'] ?? '').toString().trim();
+      if (_isRotatingCoverUrl(url) && seen.add(url)) covers.add(url);
+    }
+    return covers;
   }
 
   @override
@@ -3329,6 +3478,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
           'WHERE cate_id IN ($inList)) '
           'AND ${actressWorkExclusionSql(slim: true)} '
+          'AND ${actressHasPlayLinkSql(slim: true)} '
           "AND COALESCE(v.category, '') <> '' "
           "GROUP BY COALESCE(v.category, '') "
           'ORDER BY c DESC, name ASC',
@@ -3349,6 +3499,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'WHERE v.vod_id IN (SELECT vod_id FROM video_actress '
         'WHERE cate_id IN ($inList)) '
         'AND ${actressWorkExclusionSql(slim: false)} '
+        'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "AND COALESCE(vc.main_category, '') <> '' "
         // GROUP BY 必须写完整表达式：写别名 name 有歧义（actresses
         // 表也有 name 列），SQLite 会按人名分组、全并成一组。
@@ -4198,16 +4349,21 @@ class SqfliteActressDatabase implements ActressDatabase {
     if (_videoLibraryMode) {
       // 全站叠加逐人轮询：rowid 大于 afterId 的前 limit 人，
       // 按 rowid 升序（与列表排序无关，断点即最后一人 rowid）。
+      final slim = await _isSlimLibrary(db);
       final rows = await db.rawQuery(
         'SELECT a.rowid AS id, a.name AS display_name, '
         'a.cate_id AS cate_id, a.avatar AS avatar_url, '
-        'COUNT(va.vod_id) AS works_count '
+        '(SELECT COUNT(DISTINCT v.vod_id) FROM actresses a2 '
+        'JOIN video_actress va ON va.cate_id = a2.cate_id '
+        'JOIN videos v ON v.vod_id = va.vod_id '
+        'WHERE a2.name = a.name '
+        'AND ${actressWorkExclusionSql(slim: slim)} '
+        'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))}) '
+        'AS works_count '
         'FROM actresses a '
-        'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
         'WHERE a.rowid > ? '
-        'GROUP BY a.rowid, a.name, a.avatar '
         'ORDER BY a.rowid ASC LIMIT ?',
-        [afterId, limit],
+        [...actressWorkExclusionArgs(slim: slim), afterId, limit],
       );
       return rows.map(videoLibraryPersonFromRow).toList();
     }
@@ -4352,11 +4508,14 @@ class SqfliteActressDatabase implements ActressDatabase {
       // （34019，含同名多行/无作品 2853）、personsWithWorks
       // =有作品的不同 cate_id（31166）、works=videos 行数
       // （810299）。头顶明示三数，不再只报有作品人数。
+      final slim = await _isSlimLibrary(db);
+      final hasRollup = await _hasVideoRollup(db);
       final rows = await db.rawQuery(
         'SELECT (SELECT COUNT(*) FROM actresses) AS persons, '
         '(SELECT COUNT(*) FROM videos) AS works, '
-        '${await _hasVideoRollup(db) ? '(SELECT COUNT(*) FROM actress_rollup WHERE works > 0)' : '(SELECT COUNT(DISTINCT cate_id) FROM video_actress)'} '
+        '${hasRollup ? '(SELECT COUNT(*) FROM actress_rollup WHERE works > 0)' : '(SELECT COUNT(DISTINCT a.name) FROM actresses a JOIN video_actress va ON va.cate_id = a.cate_id JOIN videos v ON v.vod_id = va.vod_id WHERE ${actressWorkExclusionSql(slim: slim)} AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))})'} '
         'AS with_works',
+        hasRollup ? const [] : actressWorkExclusionArgs(slim: slim),
       );
       return ActressSyncOverview(
         persons: (rows.first['persons'] as num?)?.toInt() ?? 0,
@@ -4969,6 +5128,23 @@ class MemoryActressDatabase implements ActressDatabase {
           (work) => !useVideoTag || _workHasVideoTag(work, wantedTag),
         )
         .length;
+  }
+
+  @override
+  Future<List<String>> randomWorkCoverUrlsForPerson(
+    int personId, {
+    int limit = 5000,
+  }) async {
+    if (limit <= 0) return const [];
+    final seen = <String>{};
+    final covers = <String>[
+      for (final work in _works.values)
+        if (work.personId == personId &&
+            _isRotatingCoverUrl(work.coverUrl.trim()) &&
+            seen.add(work.coverUrl.trim()))
+          work.coverUrl.trim(),
+    ]..shuffle(math.Random());
+    return covers.take(limit).toList();
   }
 
   @override

@@ -11,6 +11,7 @@ import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
 import '../services/live_speed_tracker.dart';
 import '../services/native_player.dart';
+import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/player_system_ui.dart';
@@ -70,6 +71,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   List<StreamSubscription<dynamic>> _subs = [];
   int _generation = 0;
   int _route = 0;
+  final Set<int> _triedRoutes = <int>{};
   bool _initVideo = true;
   String? _error;
 
@@ -141,6 +143,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _bufferWatchdog?.cancel();
     _bufferWatchdog = Timer(_bufferStallLimit, () {
       if (!_isCurrentLoad(generation, player)) return;
+      if (_tryNextRoute()) return;
       if (mounted) {
         setState(() {
           _error = '直播信号停滞：超过 15 秒没有新画面，请重新连接或换一个频道';
@@ -156,7 +159,24 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _bufferWatchdog = null;
   }
 
-  Future<void> _loadChannel(int index, {bool keepRoute = false}) async {
+  /// 线路失效自动切换（2026-12-20 用户令全部区域）：当前线
+  /// 判死切下一条没试过的线路，全试完回 false 交报错卡。
+  bool _tryNextRoute() {
+    if (!mounted || _channels.isEmpty) return false;
+    _triedRoutes.add(_route);
+    final next = nextUntriedRoute(_route, _channel.urls.length, _triedRoutes);
+    if (next == null) return false;
+    _route = next;
+    unawaited(_loadChannel(_index, keepRoute: true, autoRouteSwitch: true));
+    return true;
+  }
+
+  Future<void> _loadChannel(
+    int index, {
+    bool keepRoute = false,
+    bool autoRouteSwitch = false,
+  }) async {
+    if (!autoRouteSwitch) _triedRoutes.clear();
     final generation = ++_generation;
     final channel = _channels[index];
     _sleepTimer.clearSleepPaused();
@@ -216,12 +236,13 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       await player.play();
       // 切频道/切线路新建的播放器带上当前倍速（1x 时不调）与静音。
       if (_rate != 1) await player.setRate(_rate);
-      if (_muted) await player.setVolume(0);
+      await player.setVolume(_muted ? 0 : 1);
       if (!_isCurrentLoad(generation, player)) return;
       if (mounted) setState(() {});
     } catch (error) {
       if (!_isCurrentLoad(generation, player)) return;
       _disarmBufferWatchdog();
+      if (_tryNextRoute()) return;
       if (mounted) {
         setState(() {
           _error = error.toString();
@@ -271,6 +292,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       player.errorStream.listen((error) {
         if (_isCurrentLoad(generation, player) && mounted) {
           _disarmBufferWatchdog();
+          if (_tryNextRoute()) return;
           setState(() {
             _error = error.toString();
             _initVideo = false;

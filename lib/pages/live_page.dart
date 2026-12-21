@@ -15,6 +15,7 @@ import '../services/midnight_gate.dart';
 import '../services/live_subscriptions.dart';
 import '../services/live_store.dart';
 import '../services/native_player.dart';
+import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
@@ -173,6 +174,7 @@ class _LivePageState extends State<LivePage> {
   /// 内嵌播放当前线路（频道 urls 的下标）：三列网格的线路列
   /// 点按切换；切频道时回 0。进全屏时经 startRoute 传给全屏页。
   int _route = 0;
+  final Set<int> _triedRoutes = <int>{};
 
   /// 触控层（点播同款）：点画面显隐、3 秒无操作自动隐藏；
   /// 暂停时常显（中央播放钮不能藏，用户 2026-12-15 令直播
@@ -227,6 +229,10 @@ class _LivePageState extends State<LivePage> {
     _sleepTimer.pausePlayback = _pauseInlineHandler;
     LiveSubscriptionStore.instance.addListener(_subscriptionsChanged);
     MidnightGate.activated.addListener(_onAdultGateChanged);
+    // 进页先读门控落盘值：启动链把 load 延后与站点库装载
+    // 同程，覆盖装首进直播时 activated 仍是默认关，成人
+    // 内置源整表被藏。ensureLoaded 读到后经监听刷新恢复。
+    unawaited(MidnightGate.ensureLoaded());
     unawaited(_store.load());
     // 睡眠定时默认时长：设置里配了默认档，进直播自动起算
     //（计时器已在跑时不重置，见 live_settings.dart）。
@@ -307,7 +313,19 @@ class _LivePageState extends State<LivePage> {
   /// 合集/成人订阅）立即切到可见默认源，不许成人频道继续
   /// 挂着播；收藏表同步刷新。开 18 不擅自切源。
   void _onAdultGateChanged() {
-    if (!mounted || MidnightGate.activated.value) return;
+    if (!mounted) return;
+    if (MidnightGate.activated.value) {
+      // 门控落盘值延后读到（覆盖装首启进直播页时 activated
+      // 还是默认关）：成人内置源此前被整表藏掉只剩哔哩哔哩，
+      // 开启到达必须刷新可见表并切回内置默认源，不许停在
+      // 「直播源没了」状态等用户重进页面。
+      setState(() {});
+      if (_source.id == 'bilibili' &&
+          LiveSources.defaultSource.id != 'bilibili') {
+        unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
+      }
+      return;
+    }
     final sub = _subscriptionFor(_source.id);
     if (_source.adult || (sub?.adult ?? false)) {
       unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
@@ -982,6 +1000,7 @@ class _LivePageState extends State<LivePage> {
     await LiveSources.ensureBuiltinLoaded(
       force: true,
     ).timeout(const Duration(seconds: 3), onTimeout: () {});
+    await MidnightGate.ensureLoaded();
     if (!mounted) return;
     final adultOn = MidnightGate.activated.value;
     final visibleSubs = [
@@ -1225,6 +1244,10 @@ class _LivePageState extends State<LivePage> {
     _bufferWatchdog?.cancel();
     _bufferWatchdog = Timer(_bufferStallLimit, () {
       if (!_isCurrentPlayer(generation, player)) return;
+      if ((_channel == null || liveDrmForChannel(_channel!) == null) &&
+          _tryNextRoute()) {
+        return;
+      }
       if (mounted) {
         setState(() {
           // DRM 频道本就不起播、不会走到这里；万一判定口径变化
@@ -1254,7 +1277,26 @@ class _LivePageState extends State<LivePage> {
   /// 内嵌起播：[route] 指定线路（缺省时同频道沿用当前线路、
   /// 换频道回线路 0）；[overrideUrl] 是回看起播用的现成地址，
   /// 给了就直接播它、不再按线路取址。
-  Future<void> _loadInline(int index, {int? route, String? overrideUrl}) async {
+  /// 线路失效自动切换（2026-12-20 用户令全部区域）：当前线
+  /// 判死切下一条没试过的线路，全试完回 false 交报错卡。
+  /// 回看 overrideUrl 起播不走线路表，不自动切。
+  bool _tryNextRoute() {
+    final channel = _channel;
+    if (!mounted || channel == null) return false;
+    _triedRoutes.add(_route);
+    final next = nextUntriedRoute(_route, channel.urls.length, _triedRoutes);
+    if (next == null) return false;
+    unawaited(_loadInline(_index, route: next, autoRouteSwitch: true));
+    return true;
+  }
+
+  Future<void> _loadInline(
+    int index, {
+    int? route,
+    String? overrideUrl,
+    bool autoRouteSwitch = false,
+  }) async {
+    if (!autoRouteSwitch) _triedRoutes.clear();
     if (_channels.isEmpty) return;
     _sleepTimer.clearSleepPaused();
     final generation = ++_playerGeneration;
@@ -1323,7 +1365,7 @@ class _LivePageState extends State<LivePage> {
       await player.play();
       // 切频道/切线路新建的播放器带上当前倍速与静音。
       if (_rate != 1) await player.setRate(_rate);
-      if (_muted) await player.setVolume(0);
+      await player.setVolume(_muted ? 0 : 1);
       if (!_isCurrentPlayer(generation, player)) return;
       if (mounted) {
         setState(() => _playing = true);
@@ -1332,6 +1374,7 @@ class _LivePageState extends State<LivePage> {
     } catch (error) {
       if (!_isCurrentPlayer(generation, player)) return;
       _disarmBufferWatchdog();
+      if (overrideUrl == null && _tryNextRoute()) return;
       if (mounted) {
         setState(() {
           _playerError = error.toString();
@@ -1388,6 +1431,7 @@ class _LivePageState extends State<LivePage> {
       player.errorStream.listen((error) {
         if (_isCurrentPlayer(generation, player) && mounted) {
           _disarmBufferWatchdog();
+          if (_tryNextRoute()) return;
           setState(() {
             _playerError = error.toString();
             _initVideo = false;

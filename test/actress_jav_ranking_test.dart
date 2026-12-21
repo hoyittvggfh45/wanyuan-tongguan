@@ -179,8 +179,61 @@ void main() {
     );
     expect(find.textContaining('女优榜 > 波多野結衣'), findsOneWidget);
     expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-tab-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
     expect(find.textContaining('MIDA-817'), findsWidgets);
     expect(find.byType(BackButton), findsNothing);
+    // 点击榜单在原页面显示女优头像与作品，不跳页面；
+    // 只留面包屑一个返回，不带详情页返回行。
+    expect(
+      find.byKey(const ValueKey('jav-ranking-drill-back')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('actress-detail-inline-back')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('actress-ranking-inline-header')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('actress-ranking-inline-avatar')),
+      findsOneWidget,
+    );
+    // 头像也不跳转：点头像仍停在当前榜单页内显示。
+    await tester.tap(
+      find.byKey(const ValueKey('actress-ranking-inline-avatar')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('actress-ranking-inline-avatar')),
+      findsOneWidget,
+    );
+    expect(find.byType(BackButton), findsNothing);
+    // 原榜单网格保活（Offstage），返回不丢状态与滚动位置。
+    expect(
+      find.byKey(const ValueKey('jav-rank-person-0'), skipOffstage: false),
+      findsOneWidget,
+    );
+
+    // 作品也不跳转：点作品在当前榜单页下方显示作品详情，
+    // 顶部搜索与页签不变；作品返回只回女优头像与作品。
+    await tester.tap(find.textContaining('MIDA-817').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-detail-back')), findsOneWidget);
+    expect(find.byType(BackButton), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('work-detail-back')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('actress-ranking-inline-avatar')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('MIDA-817'), findsWidgets);
 
     await tester.tap(find.byKey(const ValueKey('jav-ranking-drill-back')));
     await tester.pumpAndSettle();

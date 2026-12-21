@@ -291,6 +291,36 @@ class TgGroupAuth {
     return res?['ok'] == true;
   }
 
+  /// 观看排行上报（2026-12-20 用户令：机器人面板站点大厅改为
+  /// 用户观看某某女优某某作品来排行，面板支持播放器播放）：
+  /// 女优作品真出画后带绑定凭证上报女优/作品/库内播放线路，
+  /// 面板按观看次数排行、点作品用库内线路在面板播放器直接播。
+  /// 未绑定/失败静默回 false，不挡播放。
+  Future<bool> reportWatch({
+    required List<Map<String, String>> actresses,
+    required Map<String, dynamic> work,
+  }) async {
+    var credential = _credentialRaw;
+    if (credential == null || credential.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        credential = prefs.getString(_kCredential);
+      } catch (_) {}
+    }
+    if (credential == null || credential.isEmpty) return false;
+    final res = await _post(
+      '/api/watch-report',
+      {
+        'device_id': await deviceId(),
+        'credential': credential,
+        'actresses': actresses,
+        'work': work,
+      },
+      continueReasons: const {'bad_credential', 'unbound', 'not_member'},
+    );
+    return res?['ok'] == true;
+  }
+
   /// 自动化观影云端任务（段德收磁力/面板/RSS/番号/同步）：
   /// 带绑定凭证拉待执行任务，未绑定回空表。
   Future<List<Map<String, dynamic>>> mpPendingTasks() async {
@@ -1231,10 +1261,14 @@ class TgGroupAuth {
       _unlockRoute = 'hash';
       _setState(TgAuthState.unlocked);
     } else {
-      // 全手动（2026-12-19 用户令）：无有效凭证只出鉴权页，
-      // 不自动跳面板、不轮询、不自动认绑定；用户手动打开面板
-      // 复制 ID、粘贴验证绑定。
+      // 绑定恢复自动（2026-12-20 用户令「重装没有自动取回
+      // 云端绑定信息」）：无缓存凭证先按稳定设备 ID 联网
+      // /check 取回云端绑定（服务端认 device↔tg 下发凭证
+      // 与 activation_id 自动写入），免每次更新/重装手动
+      // 输入注册 ID。取回失败/真未绑定才出鉴权页手动绑定；
+      // 不自动注册、不自动签到，全手动口径其余不变。
       _setState(_tgId == null ? TgAuthState.unbound : TgAuthState.locked);
+      unawaited(checkNow());
     }
     return state.value;
   }

@@ -1,5 +1,6 @@
 package com.hongmeng.fanqie
 
+import kotlin.math.roundToInt
 import android.Manifest
 import android.app.Activity
 import android.app.ForegroundServiceStartNotAllowedException
@@ -163,13 +164,20 @@ class NativePlayerPlugin internal constructor(
             }
         }
 
-        fun dispatchNotificationAction(action: String) {
+        fun dispatchNotificationAction(action: String, positionMs: Long? = null) {
             instance?.let { plugin ->
                 plugin.handler.post {
                     if (plugin.attachedToEngine) {
                         plugin.methodChannel.invokeMethod(
                             "onNotificationAction",
-                            mapOf("action" to action)
+                            if (positionMs == null) {
+                                mapOf("action" to action)
+                            } else {
+                                mapOf(
+                                    "action" to action,
+                                    "positionMs" to positionMs
+                                )
+                            }
                         )
                     }
                 }
@@ -414,31 +422,42 @@ class NativePlayerPlugin internal constructor(
     private fun gestureLevels(): Map<String, Any>? {
         val currentActivity = activity ?: return null
         return try {
+            // 档位换算策略已移 Dart（热更新可改，原生移出批 2026-12-21）：
+            // 这里只回设备原值，brightness/volume 旧字段保留给旧 Dart 兼容。
             val windowBrightness = currentActivity.window.attributes.screenBrightness
-            val brightness = if (windowBrightness >= 0f) {
-                windowBrightness.coerceIn(NativeGestureLevels.BRIGHTNESS_FLOOR, 1f)
-            } else {
-                val raw = Settings.System.getInt(
-                    currentActivity.contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS,
-                    128
-                )
-                NativeGestureLevels.normaliseBrightness(raw)
-            }
+            val rawBrightness = Settings.System.getInt(
+                currentActivity.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                128
+            )
             val audio = currentActivity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val maxVolume = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
-            val volume = if (audio != null && maxVolume > 0) {
-                NativeGestureLevels.volumeFraction(
-                    audio.getStreamVolume(AudioManager.STREAM_MUSIC),
-                    maxVolume
-                )
+            val volumeIndex = if (audio != null && maxVolume > 0) {
+                audio.getStreamVolume(AudioManager.STREAM_MUSIC)
             } else {
-                0.0
+                0
             }
             mapOf(
-                "brightness" to brightness.toDouble(),
-                "volume" to volume,
-                "volumeSteps" to maxVolume
+                "windowBrightness" to windowBrightness.toDouble(),
+                "rawBrightness" to rawBrightness,
+                "volumeIndex" to volumeIndex,
+                "volumeSteps" to maxVolume,
+                "brightness" to (if (windowBrightness >= 0f) {
+                    windowBrightness.coerceIn(0.02f, 1f)
+                } else {
+                    val scale = when {
+                        rawBrightness <= 255 -> 255f
+                        rawBrightness <= 1023 -> 1023f
+                        rawBrightness <= 2047 -> 2047f
+                        else -> 4095f
+                    }
+                    (rawBrightness.coerceAtLeast(0) / scale).coerceIn(0.02f, 1f)
+                }).toDouble(),
+                "volume" to if (maxVolume > 0) {
+                    volumeIndex.coerceIn(0, maxVolume).toDouble() / maxVolume
+                } else {
+                    0.0
+                }
             )
         } catch (error: Throwable) {
             Log.w(TAG, "read gesture levels failed", error)
@@ -453,7 +472,7 @@ class NativePlayerPlugin internal constructor(
         if (originalWindowBrightness == null) {
             originalWindowBrightness = attributes.screenBrightness
         }
-        attributes.screenBrightness = value.coerceIn(NativeGestureLevels.BRIGHTNESS_FLOOR, 1f)
+        attributes.screenBrightness = value.coerceIn(0f, 1f)
         currentActivity.window.attributes = attributes
     }
 
@@ -466,7 +485,7 @@ class NativePlayerPlugin internal constructor(
         currentActivity.window.attributes = attributes
     }
 
-    private fun applyMediaVolume(value: Float) {
+    private fun applyMediaVolume(value: Float, volumeIndex: Int? = null) {
         val audio = activity?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         if (maxVolume <= 0) return
@@ -476,7 +495,10 @@ class NativePlayerPlugin internal constructor(
         try {
             audio.setStreamVolume(
                 AudioManager.STREAM_MUSIC,
-                NativeGestureLevels.volumeIndex(value, maxVolume),
+                // Dart 已量化到设备档位时直接用下标；老 Dart 只给百分比时
+                // 原生按同一取整兜底。
+                volumeIndex?.coerceIn(0, maxVolume)
+                    ?: (value.coerceIn(0f, 1f) * maxVolume).roundToInt(),
                 0
             )
         } catch (error: Throwable) {
@@ -601,7 +623,7 @@ class NativePlayerPlugin internal constructor(
 
             "setMediaVolume" -> {
                 val value = call.requiredArgument<Number>("value", result)?.toFloat() ?: return
-                applyMediaVolume(value)
+                applyMediaVolume(value, call.argument<Number>("volumeIndex")?.toInt())
                 result.success(null)
             }
 
@@ -1958,23 +1980,24 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         .build()
     val builder = ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
-    if (options.audioOnly) {
-        // 听书后台不杀（2026-12-18 定根）：此前播放器没设 wake mode、
-        // 没声明音频属性/焦点，息屏后 CPU 与网络休眠、缓冲耗尽自动停，
-        // 前台保活服务也没持唤醒锁。WAKE_MODE_NETWORK 让 ExoPlayer 在
-        // 播放期间自持 CPU+Wi-Fi 锁；音频属性声明媒体用途并接管焦点，
-        // 系统才按媒体播放对待、不当普通后台进程回收。
-        builder
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setAudioAttributes(
-                Media3AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-    }
+    // 全区音频（2026-12-20 用户报152直播没有声音/很多没有声音）：
+    // 视频播放器此前没声明音频属性/焦点，卓易通容器里被其他
+    // 焦点持有者压住时画面在播却无声。全部播放器声明媒体
+    // 用途并接管焦点（静音预览 volume=0 时 ExoPlayer 不抢
+    // 焦点），听书内容类型 speech、视频 movie。
+    builder
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setAudioAttributes(
+            Media3AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(
+                    if (options.audioOnly) C.AUDIO_CONTENT_TYPE_SPEECH
+                    else C.AUDIO_CONTENT_TYPE_MOVIE
+                )
+                .build(),
+            true
+        )
+        .setHandleAudioBecomingNoisy(true)
     return builder.build()
 }
 

@@ -25,7 +25,7 @@ void main() {
       jsonEncode({
         'sites': [
           {'id': 'hgtv', 'name': 'HGTV', 'zone': 'short'},
-          {'id': 'huangdou', 'name': '黄豆', 'zone': 'short'},
+          {'id': 'huangju', 'name': '黄剧', 'zone': 'short'},
           {'id': 'hgtvmirror', 'name': '红果镜像', 'zone': 'short'},
           {'id': 'hongguo', 'name': '红果', 'zone': 'short'},
           {'id': 'original', 'name': '番茄短剧', 'zone': 'short'},
@@ -60,8 +60,8 @@ void main() {
   });
 
   test('非核心短剧模块照常可卸载', () async {
-    await BuiltinSiteModules.uninstall('huangdou');
-    expect(BuiltinSiteModules.contains('huangdou'), isFalse);
-    expect(BuiltinSiteModules.isUninstalled('huangdou'), isTrue);
+    await BuiltinSiteModules.uninstall('huangju');
+    expect(BuiltinSiteModules.contains('huangju'), isFalse);
+    expect(BuiltinSiteModules.isUninstalled('huangju'), isTrue);
   });
 }

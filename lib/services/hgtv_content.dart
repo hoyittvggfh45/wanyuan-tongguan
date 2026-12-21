@@ -201,9 +201,7 @@ DramaSiteDetail parseHgtvAppDetail(
     final video = _asMap(raw);
     final videoId = _firstString(video, ['vid']);
     final index = int.tryParse(_firstString(video, ['vid_index']));
-    if (index == null ||
-        index < 1 ||
-        !RegExp(r'^\d+$').hasMatch(videoId)) {
+    if (index == null || index < 1 || !RegExp(r'^\d+$').hasMatch(videoId)) {
       throw StateError('HGTV App 分集编号或视频 ID 无效');
     }
     final owner = _firstString(video, ['series_id']);
@@ -265,6 +263,8 @@ String _hgtvDeviceId(Random random) {
 
 class HgtvContentClient implements DramaSiteContentClient {
   final http.Client _client;
+  final HongguoOfficialPlayLoader? _officialPlayLoader;
+  final bool _officialPlayEnabled;
 
   /// 本客户端定格的匿名身份：构造时定格，整个生命周期不变——
   /// 同一轮里目录/详情/搜索与签名用的 device_id 完全一致，
@@ -282,7 +282,10 @@ class HgtvContentClient implements DramaSiteContentClient {
     Random? random,
     HongguoAnonIdentity? identity,
     HongguoIdentityService? identityService,
+    HongguoOfficialPlayLoader? officialPlayLoader,
   ]) : _client = client ?? http.Client(),
+       _officialPlayLoader = officialPlayLoader,
+       _officialPlayEnabled = officialPlayLoader != null || client == null,
        _identityService = identity != null
            ? null
            : (identityService ??
@@ -402,8 +405,7 @@ class HgtvContentClient implements DramaSiteContentClient {
         continue;
       }
       if (response.statusCode != 200) {
-        final httpError =
-            StateError('红果 App 接口 HTTP ${response.statusCode}');
+        final httpError = StateError('红果 App 接口 HTTP ${response.statusCode}');
         lastError = httpError;
         if (response.statusCode >= 400 && response.statusCode < 500) {
           HongguoRouteSync.shared.onPlaybackFailure();
@@ -448,10 +450,7 @@ class HgtvContentClient implements DramaSiteContentClient {
     await _identityService?.markRejected();
   }
 
-  Future<HgtvLandpage> _landpage(
-    _HgtvCategory category,
-    int appPage,
-  ) async {
+  Future<HgtvLandpage> _landpage(_HgtvCategory category, int appPage) async {
     final offset = appPage <= 1 ? 0 : (appPage - 2) * 100 + 20;
     final limit = appPage <= 1 ? 20 : 100;
     final genre = category.genre.isEmpty ? <String>[] : [category.genre];
@@ -513,10 +512,9 @@ class HgtvContentClient implements DramaSiteContentClient {
     Map<String, dynamic>? decoded;
     Object? appError;
     try {
-      decoded = await _appPost(
-        '/novel/player/video_detail/v1/',
-        {'series_id': seriesId},
-      );
+      decoded = await _appPost('/novel/player/video_detail/v1/', {
+        'series_id': seriesId,
+      });
     } catch (error) {
       appError = error;
     }
@@ -524,8 +522,7 @@ class HgtvContentClient implements DramaSiteContentClient {
       try {
         return parseHgtvAppDetail(decoded, seriesId);
       } catch (error) {
-        if (error is StateError &&
-            error.message == 'HGTV App 未返回完整分集') {
+        if (error is StateError && error.message == 'HGTV App 未返回完整分集') {
           final web = await _webDetail(seriesId);
           if (web != null) return web;
         }
@@ -539,7 +536,11 @@ class HgtvContentClient implements DramaSiteContentClient {
 
   Future<DramaSiteDetail?> _webDetail(String seriesId) async {
     try {
-      return await HgtvMirrorContentClient(_client).detail(seriesId);
+      // allowFull=false 断递归：镜像全集路又问 HGTV 详情，
+      // HGTV 失败再回镜像会无限套娃挂死。
+      return await HgtvMirrorContentClient(
+        _client,
+      ).detail(seriesId, allowFull: false);
     } catch (_) {
       return null;
     }
@@ -577,6 +578,16 @@ class HgtvContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async {
+    // 目录/详情本就走签名 App 接口，取流同样先走官方签名阶梯；
+    // 此前直接转红果网页线，签名只用在详情、没用在取流
+    // （2026-12-21 用户问官方签名取流定根）。官方拿不到才退网页兜底，
+    // 兜底客户端注入了 http 不会重复试官方。
+    final official = await tryHongguoOfficialSignedPlaySource(
+      episode,
+      loader: _officialPlayLoader,
+      enabled: _officialPlayEnabled,
+    );
+    if (official != null) return official;
     return HongguoContentClient(_client).playSource(episode);
   }
 

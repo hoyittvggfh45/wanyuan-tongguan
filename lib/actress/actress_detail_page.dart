@@ -54,6 +54,7 @@ class ActressDetailPage extends StatefulWidget {
     this.javdbClient,
     this.embedded = false,
     this.onClose,
+    this.worksOnly = false,
   });
 
   /// 当前页内嵌形态（2026-12-16 用户令：所有视频列表点女优
@@ -62,6 +63,13 @@ class ActressDetailPage extends StatefulWidget {
   /// 返回名单行（[onClose] 关内嵌、回原列表，滚动位置不丢）。
   final bool embedded;
   final VoidCallback? onClose;
+
+  /// 榜单页内下钻形态（2026-12-21 用户再令「点击榜单显示
+  /// 女优头像不跳转页面」）：宿主顶部搜索与页签不变，下方
+  /// 显示女优头像、名字与作品网格；不塞整页女优详情的
+  /// 返回行与分类行，避免虽未推路由、看起来仍像跳新页面。
+  /// 仅与 [embedded] 同用。
+  final bool worksOnly;
 
   final int localId;
   final AppRepository repository;
@@ -140,6 +148,10 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 详情页正在打开（点卡已推作品详情页、还没弹回）：防双击
   /// 连点推两个详情页。_playWork 推页前置 true，弹回后置 false。
   var _openingDetail = false;
+
+  /// 榜单页内作品详情：点作品不推路由，在当前榜单页下方
+  /// 显示作品详情与页内播放，关掉回女优头像与作品网格。
+  Widget? _inlineWorkDetail;
 
   /// 已加载的数据库作品数（翻页 offset 用它，不用 _works.length——
   /// _works 里还混着 JavDB 补的作品，用它当 offset 会跳过数据库作品）。
@@ -762,26 +774,47 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       }
     }
     if (!mounted) return;
+    Widget buildWorkDetail({required bool embedded}) => playableVodId != null
+        ? ActressWorkDetailPage.local(
+            key: ValueKey(
+              'ranking-inline-work-${currentWork.id}-${currentWork.codeKey}',
+            ),
+            vodId: playableVodId,
+            fallback: ActressLibraryDbFallback.shared,
+            repository: widget.repository,
+            embedded: embedded,
+            onClose: embedded
+                ? () => setState(() => _inlineWorkDetail = null)
+                : null,
+          )
+        : ActressWorkDetailPage.byCode(
+            key: ValueKey(
+              'ranking-inline-work-${currentWork.id}-${currentWork.codeKey}',
+            ),
+            code: currentWork.codeDisplay.isNotEmpty
+                ? currentWork.codeDisplay
+                : currentWork.codeKey,
+            title: currentWork.displayTitle,
+            poster: currentWork.coverUrl,
+            fallback: ActressLibraryDbFallback.shared,
+            repository: widget.repository,
+            embedded: embedded,
+            onClose: embedded
+                ? () => setState(() => _inlineWorkDetail = null)
+                : null,
+          );
+    // 榜单作品也不跳转（2026-12-21 用户令）：当前榜单页
+    // 下方直接显示作品详情，顶部搜索与页签不变。
+    if (widget.worksOnly) {
+      setState(() => _inlineWorkDetail = buildWorkDetail(embedded: true));
+      return;
+    }
     _openingDetail = true;
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           settings: const RouteSettings(name: 'detail'),
-          builder: (_) => playableVodId != null
-              ? ActressWorkDetailPage.local(
-                  vodId: playableVodId,
-                  fallback: ActressLibraryDbFallback.shared,
-                  repository: widget.repository,
-                )
-              : ActressWorkDetailPage.byCode(
-                  code: currentWork.codeDisplay.isNotEmpty
-                      ? currentWork.codeDisplay
-                      : currentWork.codeKey,
-                  title: currentWork.displayTitle,
-                  poster: currentWork.coverUrl,
-                  fallback: ActressLibraryDbFallback.shared,
-                  repository: widget.repository,
-                ),
+          builder: (_) => buildWorkDetail(embedded: false),
         ),
       );
     } finally {
@@ -867,7 +900,11 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
             : CustomScrollView(
                 controller: _scrollController,
                 slivers: [
-                  SliverToBoxAdapter(child: _buildHeader(person, colors)),
+                  SliverToBoxAdapter(
+                    child: widget.worksOnly
+                        ? _buildRankingInlineHeader(person)
+                        : _buildHeader(person, colors),
+                  ),
                   // 分类标签筛选（2026-11-20 用户令新增）：另起一行，
                   // 与头顶“无码”“推荐”人物标签无关。只显示该女优
                   // 作品里实际存在的分类；无分类的作品只在“全部”
@@ -875,9 +912,9 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                   // 2026-12-12 分类切换修复：胶囊行只看分类表，
                   // 不看当前作品是否为空——分类×标签筛出 0 部时
                   // 胶囊行此前整行消失，用户切不回全部。
-                  if (_categories.isNotEmpty)
+                  if (!widget.worksOnly && _categories.isNotEmpty)
                     SliverToBoxAdapter(child: _buildCategoryFilter()),
-                  if (_works.isNotEmpty)
+                  if (!widget.worksOnly && _works.isNotEmpty)
                     SliverToBoxAdapter(child: _worksTitle(person)),
                   // 播放地址池一直不显示（2026-11-20 用户定：内置
                   // 播放源不能让别人看出来），只做后台点播用（只读
@@ -981,6 +1018,13 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       ],
     );
     if (widget.embedded) {
+      if (widget.worksOnly) {
+        return ColoredBox(
+          key: const ValueKey('actress-detail-inline'),
+          color: AvStyle.bg,
+          child: _inlineWorkDetail ?? body,
+        );
+      }
       return ColoredBox(
         key: const ValueKey('actress-detail-inline'),
         color: AvStyle.bg,
@@ -1067,6 +1111,50 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
     );
   }
 
+  /// 榜单页内下钻头像行：点击榜单后在原页面显示女优头像、
+  /// 名字和作品数，下方接作品网格；顶部搜索与页签由宿主
+  /// 保持不变，不推路由、不跳页面。
+  Widget _buildRankingInlineHeader(ActressPerson person) {
+    final total = _headerTotal > 0 ? _headerTotal : person.displayWorks;
+    return Padding(
+      key: const ValueKey('actress-ranking-inline-header'),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
+        children: [
+          ActressAvatar(
+            key: const ValueKey('actress-ranking-inline-avatar'),
+            avatarUrl: person.avatarUrl,
+            name: person.displayName,
+            radius: 36,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  person.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AvStyle.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '共 $total 部',
+                  style: TextStyle(color: AvStyle.dim, fontSize: 13.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeader(ActressPerson person, ColorScheme colors) {
     // 2026-11-26 照 AvPlay 女优详情页截图：大圆形头像在左，
     // 右边竖排本名 / 别名 / 「N 部影片」（部数取库里实际存数
@@ -1124,8 +1212,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                     // 头像旁女优信息行（2026-12-18 用户令）：
                     // 年龄/出道年/身高/三围，有真实资料才显、
                     // 缺的隐藏不编造，全缺整行不出。
-                    if (actressProfileInfoLine(person.about)
-                        .isNotEmpty)
+                    if (actressProfileInfoLine(person.about).isNotEmpty)
                       Text(
                         actressProfileInfoLine(person.about),
                         style: TextStyle(

@@ -61,14 +61,11 @@ Future<void> _seedRegistry() async {
     'juhe_custom_sources': jsonEncode([
       _seed('shaofu', '🔞少妇·短剧AV'),
       _seed('uudj', '🔞UU短剧'),
-      _seed('aidj', '🔞AI短剧AV'),
       _seed('aiduanju', '🔞AI短剧网'),
       _seed('aimove', '🔞新黄果短剧'),
       _seed('aisxpc', '🔞Ai小视频┃短剧'),
       _seed('aihi', '🔞AIHI短剧'),
       _seed('aipornx', '🔞AiPorn短剧'),
-      _seed('yaguo', '芽果'),
-      _seed('aiyinhang', '🔞AI淫航'),
       _seed('sexaix', '🔞幻影AI'),
       _seed('xandaskday', '🔞AI不用钱'),
       _seed('huangguomanju', '🔞黄果漫剧'),
@@ -107,7 +104,6 @@ void main() {
     for (final bare in [
       'shaofu',
       'uudj',
-      'aidj',
       'aiduanju',
       'aimove',
       'aisxpc',
@@ -177,10 +173,8 @@ void main() {
       'hongguo',
       'hgtv',
       'hgtvmirror',
-      'huangdou',
       'huangju',
       'yeguo',
-      'yaguo',
       'maoguo',
       'fanguo',
       'guanguo',
@@ -191,12 +185,10 @@ void main() {
       'wangguo',
       'faguo',
       'wuguo',
-      'huangdou_yh',
       'hddj',
       'hgdj',
       'aihi',
       'aipornx',
-      'aiyinhang',
       'sexaix',
       // 2026-11-09 复核补的漏站：AI不用钱（纯 AI 短剧，名字不带短剧）、
       // 黄果漫剧（纯漫剧，名字带「漫剧」）、七猫短剧与黄果短剧App
@@ -306,8 +298,8 @@ void main() {
       expect(isFilmVideoSite(entry.$1, entry.$2), isFalse, reason: entry.$1);
     }
     // 种子/jar 行 id 先归一化再判，不再只靠名字兜底。
-    expect(isFilmVideoSite('seed_yaguo', '芽果'), isFalse);
-    expect(isFilmVideoSite('seed_aiyinhang', '🔞AI淫航'), isFalse);
+    expect(isFilmVideoSite('seed_niuguo', '牛果'), isFalse);
+    expect(isFilmVideoSite('seed_youguo', '🔞柚果'), isFalse);
     expect(isFilmVideoSite('seed_sexaix', '🔞幻影AI'), isFalse);
     expect(isFilmVideoSite('jar:zakatv:ZakaHddj', '🔞黄豆短剧'), isFalse);
     expect(isFilmVideoSite('seed_xojav', '🔞XOJAV'), isTrue);

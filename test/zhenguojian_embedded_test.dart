@@ -21,7 +21,6 @@ void main() {
     'luguo': '🔞露果',
     'liuguo': '🔞榴果',
     'liguo': '🔞荔果',
-    'ningguo': '🔞柠果',
   };
 
   List<dynamic> rosterStations() {
@@ -29,7 +28,7 @@ void main() {
     return (jsonDecode(raw) as Map<String, dynamic>)['stations'] as List;
   }
 
-  test('真果鉴 6 站在站点库名单里齐全：py 型、🔞 名', () {
+  test('真果鉴 5 站在站点库名单里齐全：py 型、🔞 名', () {
     final stations = rosterStations();
     for (final e in newStations.entries) {
       final rows = stations
@@ -43,7 +42,7 @@ void main() {
     }
   });
 
-  test('真果鉴 6 站归短剧区且在 drama 裸表里', () {
+  test('真果鉴 5 站归短剧区且在 drama 裸表里', () {
     for (final e in newStations.entries) {
       expect(shortDramaSiteIds.contains(e.key), isTrue, reason: e.key);
       final rows = dramaSites.where((s) => s.id == e.key).toList();
@@ -52,12 +51,13 @@ void main() {
     }
   });
 
-  test('真果鉴 6 站按登记顺序追加在成人分档表里（原表尾位置）', () {
+  test('真果鉴 5 站按登记顺序追加在成人分档表里（原表尾位置）', () {
     // 本批落表时 6 站就在表尾（下标 275～280）；2026-11-28 对齐
-    // 补齐又在其后追加 96 站，6 站位置不变、只是不再居表尾，
-    // 故按原下标断言连续同序。
+    // 补齐又在其后追加 96 站，位置不变。柠果 2026-12-21 审计
+    // 失效已删不带进整包，成人分档表只作分类口径保留其位。
     final segment = adultVideoSiteOrder.sublist(275, 281);
-    expect(segment, newStations.keys.toList());
+    expect(segment.take(5), newStations.keys.toList());
+    expect(segment[5], 'ningguo');
     for (final id in newStations.keys) {
       expect(isAdultVideoSiteId(id), isTrue, reason: id);
     }

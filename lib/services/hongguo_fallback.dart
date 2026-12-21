@@ -38,7 +38,7 @@ class HongguoFallback {
   HongguoFallback({
     DramaSiteContentClient? client,
     this.totalBudget = const Duration(seconds: 25),
-  }) : _client = client ?? HongguoContentClient();
+  }) : _client = client ?? HongguoContentClient.webOnly();
 
   final DramaSiteContentClient _client;
 
