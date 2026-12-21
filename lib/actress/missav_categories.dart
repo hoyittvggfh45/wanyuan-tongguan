@@ -186,6 +186,93 @@ List<CatalogCategory> hsckDbCategoryRow(
   ];
 }
 
+/// 数据库标签/分类首页分类（2026-12-21 用户截图令「演员
+/// 库首页根据数据库标签和分类新增这些分类」）：截图是别
+/// 库（actress-db）的 type_name 21 分类，瘦身库没有
+/// type_name 维度，按现库实查的分类名 + 标签关键词证据重
+/// 建同名分类摆进首页分类行——点开本地取数走分类名集合
+/// OR 标签关键词（有播放链接才出同口径）。「中文字幕」
+/// 首页 MissAV 框架里已有，不重复摆。证据全无的库不摆
+/// 空类（见 [dbHomeCategoryRow]）。
+class DbHomeCategory {
+  const DbHomeCategory(this.name, this.categoryNames, this.tagKeywords);
+
+  /// 首页显示名（截图分类名）。
+  final String name;
+
+  /// 库分类名证据（videos.category / 主分类，任一命中归属）。
+  final List<String> categoryNames;
+
+  /// 标签关键词证据（videos.tags / video_tag 含关键词归属）。
+  final List<String> tagKeywords;
+
+  /// 首页分类行 id（dbcat: 前缀，与 main:/missav: 隔开）。
+  String get rowId => 'dbcat:$name';
+}
+
+/// 截图分类集（原序，中文字幕已在框架里不重复）。
+const kDbHomeCategories = <DbHomeCategory>[
+  DbHomeCategory('成人影片', ['有码', '无码', '日本有码', '日本无码', '有码中文字幕', '无码中文字幕'], []),
+  DbHomeCategory(
+    '国产精品',
+    ['国产精品', '国产视频', '国产原创', '国产', '国产剧情', '国产自拍'],
+    ['国产精品'],
+  ),
+  DbHomeCategory('无码专区', ['无码专区', '无码', '日本无码', '无码中文字幕', '中字无码'], ['无码专区']),
+  DbHomeCategory(
+    '卡通动漫',
+    ['卡通动漫', '动漫', '动漫剧情', '激情动漫', '成人动漫', '动漫原创'],
+    ['卡通动漫', '动漫'],
+  ),
+  DbHomeCategory('伦理三级', ['伦理三级', '三级', '三级伦理', '伦理影片'], ['伦理三级']),
+  DbHomeCategory('巨乳美乳', ['巨乳美乳', '巨乳', '巨乳系列', '童颜巨乳', '美乳巨乳'], ['巨乳', '美乳']),
+  DbHomeCategory('群交淫乱', ['群交淫乱', '多人群交'], ['群交', '淫乱']),
+  DbHomeCategory('欧美性爱', ['欧美性爱', '欧美高清', '欧美', '欧美无码'], ['欧美性爱']),
+  DbHomeCategory('亚洲有码', ['日本有码', '有码中文字幕', '亚洲有码原创', '日韩精品'], ['亚洲有码']),
+  DbHomeCategory('制服丝袜', ['制服丝袜', '丝袜', '丝袜OL', '长腿丝袜', '制服诱惑'], ['制服', '丝袜']),
+  DbHomeCategory(
+    '国产传媒',
+    [
+      '国产传媒',
+      '麻豆传媒',
+      '杏吧传媒',
+      '糖心VLOG',
+      '星空无限传媒',
+      '蜜桃传媒',
+      '果冻传媒',
+      '天美传媒',
+      '爱豆传媒',
+    ],
+    ['国产传媒'],
+  ),
+  DbHomeCategory('角色扮演', ['cosplay', '角色剧情'], ['角色扮演', 'cosplay', 'コスプレ']),
+];
+
+/// 按名查数据库首页分类（rowId 形如 `dbcat:<名>` 也认）。
+DbHomeCategory? dbHomeCategoryOf(String id) {
+  final name = id.startsWith('dbcat:') ? id.substring('dbcat:'.length) : id;
+  for (final category in kDbHomeCategories) {
+    if (category.name == name) return category;
+  }
+  return null;
+}
+
+/// 由当前库主分类清单挑出实有的数据库首页分类行：证据分
+/// 类名任一在库里条数>0 才摆（标签证据只扩取数、不单独
+/// 决定摆不摆，免得为摆行先跑全库标签聚合）；只带名字不
+/// 带计数——分类+标签并集条数要全库现算才准，不拿两份
+/// 聚合相加冒充。
+List<CatalogCategory> dbHomeCategoryRow(
+  Iterable<({String name, int count})> mains,
+) {
+  final counts = {for (final row in mains) row.name.trim(): row.count};
+  return [
+    for (final category in kDbHomeCategories)
+      if (category.categoryNames.any((name) => (counts[name] ?? 0) > 0))
+        CatalogCategory(category.rowId, category.name),
+  ];
+}
+
 /// 黄色仓库 8 子分类在挂载库里的别名（2026-12-21 用户
 /// 截图令「国产里面怎么会混进日本电影」）：点库分类时挂
 /// 载段此前不带分类名、整库混排，东岛影集的日本有码作
@@ -211,6 +298,11 @@ Set<String> hsckDbCategoryMatchNames(String categoryName) {
     normalizeAvCategoryName(name),
     for (final alias in kHsckDbCategoryAliases[name] ?? const <String>[])
       normalizeAvCategoryName(alias),
+    // 数据库首页分类（dbcat:）挂载段同口径对账：证据分类
+    // 名任一命中即归属，不整库混排。
+    for (final evidence
+        in dbHomeCategoryOf(name)?.categoryNames ?? const <String>[])
+      normalizeAvCategoryName(evidence),
   }..remove('');
 }
 

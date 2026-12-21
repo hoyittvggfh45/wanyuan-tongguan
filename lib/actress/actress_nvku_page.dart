@@ -276,6 +276,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 合库分类直接摆分类行尾带条数，老库没有不摆空类）。
   var _hsckCats = const <CatalogCategory>[];
 
+  /// 当前库实有的数据库标签/分类首页分类行（2026-12-21
+  /// 用户截图令按数据库标签和分类新增截图分类，见
+  /// [dbHomeCategoryRow]）。
+  var _dbCats = const <CatalogCategory>[];
+
   var _mapping = const MissavMapping(
     mainsByTid: {},
     brandsByTid: {},
@@ -782,21 +787,25 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }) {
     final newMapping = _mappingFromCategories(mains: mains, locals: local);
     final changed = newMapping.signature != _mapping.signature;
-    final hsckCats = hsckDbCategoryRow([
+    final mainRows = [
       for (final cat in mains)
         if (cat.id.startsWith('main:'))
           (
             name: cat.id.substring('main:'.length).trim(),
             count: _countOfName(cat.name),
           ),
-    ]);
+    ];
+    final hsckCats = hsckDbCategoryRow(mainRows);
+    final dbCats = dbHomeCategoryRow(mainRows);
     setState(() {
       _offline = offline;
       _mapping = newMapping;
       _hsckCats = hsckCats;
+      _dbCats = dbCats;
       if (_category.isEmpty ||
           (missavCategoryOf(_category) == null &&
-              !hsckCats.any((cat) => cat.id == _category))) {
+              !hsckCats.any((cat) => cat.id == _category) &&
+              !dbCats.any((cat) => cat.id == _category))) {
         _category = 'missav:release';
       }
     });
@@ -813,7 +822,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (((category != null &&
                 !kMissavTimeTids.contains(category.tid) &&
                 !kMissavHotTids.contains(category.tid)) ||
-            _category.startsWith('main:')) &&
+            _category.startsWith('main:') ||
+            _category.startsWith('dbcat:')) &&
         _query.isEmpty) {
       unawaited(_loadWorks(reset: true));
     }
@@ -1183,6 +1193,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // （2026-12-21 用户截图令）。搜索态在库分类里同筛。
     final mainName = _category.startsWith('main:')
         ? _category.substring('main:'.length).trim()
+        : _category.startsWith('dbcat:')
+        ? _category.substring('dbcat:'.length).trim()
         : '';
     try {
       final loader = widget.mountedWorksLoader;
@@ -1244,7 +1256,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 磁力入库条目没有分类归属：库分类（main:）里不混排，
     // 免得日本番号磁力混进「国产视频」同类污染；总流/搜索
     // 照常混排。「类型」标签页同理不混。
-    if (_category.startsWith('main:') || _isGenresCategory) return;
+    if (_category.startsWith('main:') ||
+        _category.startsWith('dbcat:') ||
+        _isGenresCategory) {
+      return;
+    }
     try {
       final store = MagnetImportStore.instance;
       await store.ensureLoaded();
@@ -1602,7 +1618,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (_query.isNotEmpty) {
       // 黄色仓库库分类搜索走本地库（分类+关键词同筛），
       // 在线目录不认 main: 分类 id。
-      if (_category.startsWith('main:')) return _fetchLocalPage(page);
+      if (_category.startsWith('main:') || _category.startsWith('dbcat:')) {
+        return _fetchLocalPage(page);
+      }
       try {
         final result = await widget.repository.catalog(
           nvkuSourceId,
@@ -1685,9 +1703,16 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       var videoCategories = const <String>[];
       var brands = const <String>[];
       var titleKeywords = const <String>[];
+      var tagKeywords = const <String>[];
       if (_category.startsWith('main:')) {
         // 黄色仓库库分类：按库分类名直筛（搜索态同筛）。
         videoCategories = [_category.substring('main:'.length)];
+      } else if (_category.startsWith('dbcat:')) {
+        // 数据库标签/分类首页分类（2026-12-21 截图令）：
+        // 分类名证据 OR 标签关键词证据本地取数，搜索态同筛。
+        final dbCat = dbHomeCategoryOf(_category);
+        videoCategories = dbCat?.categoryNames ?? const [];
+        tagKeywords = dbCat?.tagKeywords ?? const [];
       } else if (_query.isNotEmpty) {
         // 搜索的本地兜底：不带分类过滤（与改前同一口径）。
       } else if (category == null || kMissavTimeTids.contains(category.tid)) {
@@ -1718,6 +1743,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         videoCategories: videoCategories,
         brands: brands,
         titleKeywords: titleKeywords,
+        tagKeywords: tagKeywords,
         query: _query,
         // 最近更新本地段＝最近合并过来的（2026-12-21 用户
         // 令）：带最近合并来源线路的作品排前（瘦身库无发
@@ -1745,6 +1771,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 平铺啊」）：不再顶部单独占四行，并入首页分类胶囊行
     // 排最前（带条数），点切筛选不变。
     ..._hsckCats,
+    ..._dbCats,
     ...missavCategoryRow(),
   ];
 
@@ -2664,6 +2691,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       missavCategoryOf(_category)?.name ??
       (_category.startsWith('main:')
           ? _category.substring('main:'.length)
+          : _category.startsWith('dbcat:')
+          ? _category.substring('dbcat:'.length)
           : '新作上市');
 
   /// 作品区副标题：热门分类按榜单顺序，无码流出标 MissAV

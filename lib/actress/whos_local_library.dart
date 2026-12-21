@@ -600,6 +600,7 @@ class WhosLocalLibrary {
     List<String> videoCategories = const [],
     List<String> brands = const [],
     List<String> titleKeywords = const [],
+    List<String> tagKeywords = const [],
     bool recentMergedFirst = false,
     int page = 1,
     int pageSize = 24,
@@ -649,6 +650,7 @@ class WhosLocalLibrary {
       videoCategories: videoCategories,
       brands: brands,
       titleKeywords: titleKeywords,
+      tagKeywords: tagKeywords,
       // 最近合并优先只在数据库模式有信号（线路来源）；
       // JSON/资产模式文件序本就是爬取新旧序，不另排。
       recentMergedFirst: recentMergedFirst,
@@ -666,6 +668,7 @@ class WhosLocalLibrary {
     List<String> videoCategories = const [],
     List<String> brands = const [],
     List<String> titleKeywords = const [],
+    List<String> tagKeywords = const [],
   }) async {
     final db = _dbService;
     if (db == null) {
@@ -723,6 +726,7 @@ class WhosLocalLibrary {
       videoCategories: videoCategories,
       brands: brands,
       titleKeywords: titleKeywords,
+      tagKeywords: tagKeywords,
     );
   }
 

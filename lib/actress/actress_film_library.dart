@@ -1193,6 +1193,34 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return parts.isEmpty ? '1=0' : '(${parts.join(' OR ')})';
   }
 
+  /// 标签关键词支（2026-12-21 用户令首页按数据库标签和分
+  /// 类新增分类）：瘦身库标签在 videos.tags 行内文本、含关
+  /// 键词即归属；完整库认 video_tag 标签名含关键词、或
+  /// type_name 本身含关键词（截图分类本就是完整库的
+  /// type_name 维度）。参数随支追加进 [args]。
+  Future<String> _tagKeywordBranch(
+    Database db,
+    List<String> keywords,
+    List<Object?> args,
+  ) async {
+    if (_isSlim) {
+      args.addAll([for (final key in keywords) '%$key%']);
+      return '(${List.filled(keywords.length, 'v.tags LIKE ?').join(' OR ')})';
+    }
+    final parts = <String>[
+      '(${List.filled(keywords.length, 'v.type_name LIKE ?').join(' OR ')})',
+    ];
+    args.addAll([for (final key in keywords) '%$key%']);
+    if (await _hasVideoTagTable(db)) {
+      parts.add(
+        'EXISTS (SELECT 1 FROM video_tag vt WHERE vt.vod_id = v.vod_id '
+        'AND (${List.filled(keywords.length, 'vt.tag_name LIKE ?').join(' OR ')}))',
+      );
+      args.addAll([for (final key in keywords) '%$key%']);
+    }
+    return '(${parts.join(' OR ')})';
+  }
+
   /// 分类谓词（2026-11-27 磁力分类库动态分类）：作品属于某
   /// 分类的口径＝video_category 主分类 ∪ 磁力库来源登记里
   /// 该分类带来的作品。同番号作品在主库已有别的分类时，
@@ -1611,6 +1639,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     List<String> videoCategories = const [],
     List<String> brands = const [],
     List<String> titleKeywords = const [],
+    List<String> tagKeywords = const [],
     bool rankedOnly = false,
     bool recentMergedFirst = false,
     required int offset,
@@ -1638,9 +1667,14 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         for (final key in titleKeywords)
           if (key.trim().isNotEmpty) key.trim().toLowerCase(),
       ];
+      final cleanTagKeywords = [
+        for (final key in tagKeywords)
+          if (key.trim().isNotEmpty) key.trim(),
+      ];
       if (cleanCategories.isNotEmpty ||
           cleanBrands.isNotEmpty ||
-          cleanKeywords.isNotEmpty) {
+          cleanKeywords.isNotEmpty ||
+          cleanTagKeywords.isNotEmpty) {
         final branches = <String>[];
         for (final name in cleanCategories) {
           branches.add('(${await _categoryPredicate(db, name)})');
@@ -1654,6 +1688,9 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         }
         if (cleanKeywords.isNotEmpty) {
           branches.add('(${_titleKeywordBranch(cleanKeywords, args)})');
+        }
+        if (cleanTagKeywords.isNotEmpty) {
+          branches.add(await _tagKeywordBranch(db, cleanTagKeywords, args));
         }
         where.add('(${branches.join(' OR ')})');
       } else {
@@ -1788,6 +1825,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     List<String> videoCategories = const [],
     List<String> brands = const [],
     List<String> titleKeywords = const [],
+    List<String> tagKeywords = const [],
     bool rankedOnly = false,
   }) async {
     try {
@@ -1811,10 +1849,15 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         for (final key in titleKeywords)
           if (key.trim().isNotEmpty) key.trim().toLowerCase(),
       ];
+      final cleanTagKeywords = [
+        for (final key in tagKeywords)
+          if (key.trim().isNotEmpty) key.trim(),
+      ];
       var cleanVideoCategory = videoCategory.trim();
       if (cleanCategories.isNotEmpty ||
           cleanBrands.isNotEmpty ||
-          cleanKeywords.isNotEmpty) {
+          cleanKeywords.isNotEmpty ||
+          cleanTagKeywords.isNotEmpty) {
         cleanVideoCategory = '';
         final branches = <String>[];
         for (final name in cleanCategories) {
@@ -1829,6 +1872,9 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         }
         if (cleanKeywords.isNotEmpty) {
           branches.add('(${_titleKeywordBranch(cleanKeywords, args)})');
+        }
+        if (cleanTagKeywords.isNotEmpty) {
+          branches.add(await _tagKeywordBranch(db, cleanTagKeywords, args));
         }
         where.add('(${branches.join(' OR ')})');
       } else {
