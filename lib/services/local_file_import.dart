@@ -205,6 +205,20 @@ LocalImportKind classifyLocalImportFile(String name, String text) {
   if (ext == 'js') return LocalImportKind.js;
   if (ext == 'html' || ext == 'htm') return LocalImportKind.html;
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    // 大 JSON 先按特征串嗅探，不整份 jsonDecode：海阔规则包动辄
+    // 几 MB，主线程整份解码再解析一遍是导入闪退的一环
+    // （2026-12-22 反馈）。特征明确才走捷径，含糊的照旧整份解码。
+    if (trimmed.length > 512 * 1024 &&
+        !trimmed.contains('bookSourceUrl')) {
+      final head = trimmed.length > 65536
+          ? trimmed.substring(0, 65536)
+          : trimmed;
+      if (head.contains('"find_rule"') ||
+          head.contains('"detail_find_rule"') ||
+          head.contains('hiker://')) {
+        return LocalImportKind.jsonHiker;
+      }
+    }
     final dynamic decoded;
     try {
       decoded = jsonDecode(trimmed);

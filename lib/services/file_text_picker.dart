@@ -43,6 +43,24 @@ Future<({String name, String content})?> pickTextFile({
   return (name: file.name, content: decodePickedText(bytes));
 }
 
+/// 选一个文本文件但不过滤类型；用户取消返回 null。
+///
+/// 直播列表专用（2026-12-22 反馈「直播添加 txt 无法导入」）：安卓按
+/// 扩展名过滤是把扩展名换成 MIME 再筛，txt/m3u 文件从 TG/微信下载
+/// 下来 MIME 常是 octet-stream 或干脆没扩展名，整片灰掉选不中，
+/// 看着像「无法导入」。这里同 [pickRawFiles] 不过滤，选完由调用方
+/// 按内容解析校验，不是播放列表照样报错，不会把错文件当源装上。
+Future<({String name, String content})?> pickTextFileUnfiltered({
+  required String label,
+}) async {
+  final file = await openFile(
+    acceptedTypeGroups: [XTypeGroup(label: label, mimeTypes: const ['*/*'])],
+  );
+  if (file == null) return null;
+  final bytes = await file.readAsBytes();
+  return (name: file.name, content: decodePickedText(bytes));
+}
+
 /// 一次选多个文本文件并读出各自的字节；用户取消返回空列表。
 /// 选文件器本身起不来时原样抛错（调用点弹“选文件失败”）；
 /// 单个文件读不到时只记 error、不掀整批，由批量导入汇总时写清。

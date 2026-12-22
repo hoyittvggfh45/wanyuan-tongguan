@@ -32,6 +32,76 @@ void main() {
 
   const special = 'id &mode=changed#+/中文%';
 
+  test('段评计数请求带 item_version，缺版本上游回不可用码整批消失', () async {
+    // 2026-12-22 反馈「番茄小说段评还是没回来」：计数请求只传
+    // itemId 不带章节版本，上游回 103001 被当无段评静默吞掉。
+    late Uri sent;
+    final transport = MockClient((request) async {
+      sent = request.url;
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'code': 0,
+            'data': {
+              'item_version': 'v9',
+              'data': {
+                '0': {
+                  'count': 12,
+                  'infos': [
+                    {'comment_id': 'a1'},
+                  ],
+                },
+              },
+            },
+          }),
+        ),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    final ideas = await api.chapterIdeas('chapter', itemVersion: 'v9');
+    expect(sent.queryParameters['item_version'], 'v9');
+    expect(ideas.paragraphs.single.count, 12);
+    expect(ideas.paragraphs.single.commentIds, ['a1']);
+  });
+
+  test('段评第一页回空时按 comment_id 直取正文的请求口径', () async {
+    // 2026-12-22 反馈「评论空白」：气泡计数在、面板第一页回空，
+    // 阅读器改走 commentsByIds 兜底，这里锁住请求参数。
+    late Uri sent;
+    final transport = MockClient((request) async {
+      sent = request.url;
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'code': 0,
+            'data': {
+              'common_list_info': {'total': 1},
+              'data_list': [
+                {
+                  'comment': {
+                    'comment_id': 'a1',
+                    'common': {
+                      'content': {'text': '兜底段评'},
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+        ),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    final page = await api.commentsByIds('book', 'chapter', ['a1', 'a2']);
+    expect(sent.queryParameters['group_id'], 'chapter');
+    expect(sent.queryParameters['insert_comment_ids'], 'a1,a2');
+    expect(page.comments.single.text, '兜底段评');
+  });
+
   group('paragraph comments from saved catalogues', () {
     for (final savedVersion in ['', 'saved-version']) {
       test(

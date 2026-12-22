@@ -162,6 +162,31 @@ void main() {
       expect(reloaded.map((s) => s.name), ['本地甲', '本地乙']);
     });
 
+    test('txt 宽容分隔：中文逗号/空格/纯地址/地址在前都能导入', () {
+      // 2026-12-22 反馈「直播添加 txt 无法导入」：用户手里的 txt
+      // 不全是标准「名,地址」，旧解析整份 0 频道。
+      final channels = parseTxtList(
+        '新闻，#genre#\n'
+        '中文逗号台，https://example.com/c1.m3u8\n'
+        '空格台 https://example.com/c2.m3u8\n'
+        'https://example.com/c3.m3u8\n'
+        'https://example.com/c4.m3u8,地址在后台\n',
+      );
+      expect(channels.map((c) => c.title), [
+        '中文逗号台',
+        '空格台',
+        'example.com',
+        '地址在后台',
+      ]);
+      expect(channels.map((c) => c.url), [
+        'https://example.com/c1.m3u8',
+        'https://example.com/c2.m3u8',
+        'https://example.com/c3.m3u8',
+        'https://example.com/c4.m3u8',
+      ]);
+      expect(channels.first.group, '新闻');
+    });
+
     test('远程导入走拉取、命名取主机名、刷新重拉更新快照', () async {
       final store = LiveSubscriptionStore.instance;
       var served = _m3uA;

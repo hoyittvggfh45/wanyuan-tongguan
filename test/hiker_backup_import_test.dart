@@ -54,6 +54,34 @@ void main() {
       expect('${rule['detail_find_rule']}', isNot('None'));
     });
 
+    test('大规则包 JSON 导入不闪退：隔离解析+流式并库，同名替换保 id', () async {
+      // 2026-12-22 反馈「导入海阔规则的 json 会闪退」：几 MB 规则包
+      // 旧路主线程整份解码 + 整库对象读写，峰值内存杀进程。
+      final store = HaikuoStore(rootOverride: root);
+      String pack(String marker) => jsonEncode([
+        for (var i = 0; i < 60; i++)
+          {
+            'title': '大包规则$i',
+            'url': 'hiker://empty',
+            'col_type': 'movie_3',
+            'class_name': '分类',
+            'class_url': 'https://example.com/$i',
+            'find_rule': 'js:${'x' * 12000}$marker$i',
+          },
+      ]);
+      final first = await store.importText(pack('甲'), origin: '文件');
+      expect(first.total, 60);
+      expect((await store.list()).length, 60);
+      final firstIds = {for (final p in first.added) p.name: p.id};
+
+      // 同名新版再导：原位替换、id 不变、不堆重复条目。
+      final second = await store.importText(pack('乙'), origin: '文件');
+      expect(second.total, 60);
+      expect(second.replacedNames.length, 60);
+      expect({for (final p in second.added) p.name: p.id}, firstIds);
+      expect((await store.list()).length, 60);
+    });
+
     test('整库字节走 importBytes：识别出的站带名字、地址、规则形态', () async {
       final store = HaikuoStore(
         rootOverride: root,

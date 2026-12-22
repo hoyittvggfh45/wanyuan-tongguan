@@ -317,7 +317,10 @@ if (tl > 0) {
 // 探针取不到（被墙/超时）不许拖垮整级清洗：按未命中处理。
 ({int statusCode, Map<String, String> headers, String body})? data;
 try {
-data = await fetch(adUrls[0], headers, followRedirects: false);
+// 探针只为防误伤，慢CDN(8k的dadi系实测取清单约7s)不许
+// 把探针等成整级超时降级透传：5s未回按未命中处理。
+data = await fetch(adUrls[0], headers, followRedirects: false)
+.timeout(const Duration(seconds: 5));
 } catch (_) {
 data = null;
 }
@@ -575,7 +578,8 @@ return ss;
 }
 
 /// 拼接贴片级（8k影库同目录广告）：三道强守卫判定，任一不
-/// 满足整级不动——长片（总时长≥300s）才判、正片主体须占
+/// 满足整级不动——长片（总时长≥240s，2026-12-22截图8k-5609771
+/// 总时长293s正片最大块182s旧300/240双门槛全卡住）才判、正片主体须占
 /// 大头、被删总量封顶。短视频/等大块/时长天然多变的清单
 /// 不误删。
 List<String> _splicedAdStage(List<String> ss, List<String> logs) {
@@ -595,7 +599,7 @@ if (s != null) segs.add(s);
 }
 if (segs.length < 20) return ss;
 final totalDur = segs.fold<double>(0, (a, s) => a + s.dur);
-if (totalDur < 300) return ss;
+if (totalDur < 240) return ss;
 
 final drop = <int>{};
 void dropSeg(({int extinf, int url, double dur}) s) {
@@ -619,7 +623,7 @@ dropSeg(s);
 logs.add('拼接贴片级：广告路径标记段 ${marked.length} 条');
 }
 
-// 二、DISCONTINUITY 少数派短块：正片块须≥240s 且占总时长
+// 二、DISCONTINUITY 少数派短块：正片块须≥180s 且占总时长
 // 60%以上；非正片块≤90s 且≤正片块15% 才删（片头/中插
 // 贴片），正片被断点切成的大块一律保留。
 final discIdx = [
@@ -646,7 +650,7 @@ dur: idx.fold<double>(0, (a, k) => a + segs[k].dur),
 }
 if (blocks.length >= 2) {
 final main = blocks.reduce((a, b) => b.dur > a.dur ? b : a);
-if (main.dur >= 240 && main.dur / totalDur >= 0.6) {
+if (main.dur >= 180 && main.dur / totalDur >= 0.6) {
 for (final block in blocks) {
 if (identical(block, main)) continue;
 if (block.dur <= 90 && block.dur <= main.dur * 0.15) {

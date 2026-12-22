@@ -16,7 +16,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // 路由、且偏好关气泡时整批不加载，会让本章评论入口一起消失；气泡
     // 显隐只由布局层按 showParagraphBubbles 控制，不拦数据加载。
     try {
-      final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
+      final ideas = await (loader != null
+          ? loader(chapter.itemId)
+          : _defaultIdeas(chapter));
       if (!mounted || generation != _loadGeneration) return;
       if (chapter.itemId != widget.chapters[_index].itemId) return;
       _setState(() {
@@ -165,8 +167,16 @@ extension _ReaderPageIdeas on _ReaderPageState {
   }
 
   /// Default idea fetch and comment resolution; see [ReaderPage.ideasLoader].
-  Future<ChapterIdeas> _defaultIdeas(String itemId) =>
-      ApiClient.instance.chapterIdeas(itemId);
+  ///
+  /// 段评计数请求必须带章节版本：上游 idea/list 与段评正文同一口径，
+  /// item_version 缺失/为空时回 103001，客户端把不可用码当「本章无段评」
+  /// 静默吞掉，气泡与本章评论入口整批消失（2026-12-22 反馈「段评还是
+  /// 没回来」）。目录里现成的 chapter.version 直接带上，不再只传 itemId。
+  Future<ChapterIdeas> _defaultIdeas(Chapter chapter) =>
+      ApiClient.instance.chapterIdeas(
+        chapter.itemId,
+        itemVersion: chapter.version,
+      );
 
   /// Loads one paragraph's comments.
   ///
@@ -178,14 +188,40 @@ extension _ReaderPageIdeas on _ReaderPageState {
     ParagraphIdeas paragraph,
     String ideaVersion,
     String? cursor,
-  ) {
-    return ApiClient.instance.paragraphComments(
+  ) async {
+    final page = await ApiClient.instance.paragraphComments(
       widget.bookId,
       chapter.itemId,
       itemVersion: chapter.version.isNotEmpty ? chapter.version : ideaVersion,
       paraIndex: paragraph.paraIndex,
       cursor: cursor,
     );
+    // 气泡计数在、第一页却回空（频道口径对不上时上游回 code=0 total=0，
+    // 面板只剩「暂无评论」空白，2026-12-22 反馈「评论空白」）：段评计数
+    // 响应自带 comment_id，改按 id 直取正文兜底，不让有计数的段落开空面板。
+    if (page.comments.isNotEmpty ||
+        cursor != null ||
+        paragraph.commentIds.isEmpty) {
+      return page;
+    }
+    try {
+      final byIds = await ApiClient.instance.commentsByIds(
+        widget.bookId,
+        chapter.itemId,
+        paragraph.commentIds,
+      );
+      if (byIds.comments.isEmpty) return page;
+      return BookCommentPage(
+        comments: byIds.comments,
+        totalCount: byIds.totalCount > 0
+            ? byIds.totalCount
+            : paragraph.count,
+        hasMore: byIds.hasMore,
+        nextOffset: byIds.nextOffset,
+      );
+    } catch (_) {
+      return page;
+    }
   }
 
   /// Loads one comment's replies for the paragraph sheet.

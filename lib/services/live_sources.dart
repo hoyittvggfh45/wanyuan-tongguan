@@ -622,7 +622,11 @@ List<LiveChannel> parseTxtList(
       setters.read(line);
       continue;
     }
-    final comma = line.indexOf(',');
+    // 分隔宽容（2026-12-22 反馈「直播添加 txt 无法导入」）：用户手里的
+    // txt 不全是标准「名,地址」——中文逗号、空格/Tab 分隔、纯地址行、
+    // 地址在前名字在后都常见，旧解析只认半角逗号整份 0 频道报错。
+    var comma = line.indexOf(',');
+    if (comma < 0) comma = line.indexOf('，');
     if (line.contains('#genre#')) {
       setters.clear();
       final name = comma >= 0 ? line.substring(0, comma).trim() : '';
@@ -630,10 +634,35 @@ List<LiveChannel> parseTxtList(
       groupMap(currentGroup);
       continue;
     }
-    if (comma < 0) continue;
-    final name = line.substring(0, comma).trim();
+    String name;
+    String tail;
+    if (comma >= 0) {
+      name = line.substring(0, comma).trim();
+      tail = line.substring(comma + 1).trim();
+      // 地址在前、名字在后：首段是可播地址而尾段不是，交换过来。
+      if (_isPlayableLiveUrl(name) && !_isPlayableLiveUrl(tail)) {
+        final swapped = name;
+        name = tail;
+        tail = swapped;
+      }
+    } else {
+      final spaced = RegExp(
+        r'^(.+?)[\s\t]+((?:https?|rtmps?|rtsp|rtp|udp)://\S+.*)$',
+        caseSensitive: false,
+      ).firstMatch(line);
+      if (spaced != null) {
+        name = spaced.group(1)!.trim();
+        tail = spaced.group(2)!.trim();
+      } else if (_isPlayableLiveUrl(line)) {
+        // 纯地址行：拿主机名当频道名，不整行丢掉。
+        name = Uri.tryParse(line)?.host ?? '';
+        if (name.isEmpty) name = '直播频道';
+        tail = line;
+      } else {
+        continue;
+      }
+    }
     if (name.isEmpty || _isTxtMetaChannel(name)) continue;
-    final tail = line.substring(comma + 1);
     if (currentGroup.isEmpty) currentGroup = defaultGroup;
     final builder = groupMap(
       currentGroup,

@@ -471,12 +471,12 @@ class _LivePageState extends State<LivePage> {
     ({String name, String content})? picked;
     try {
       final picker = liveLocalFilePickerForTest;
+      // 不按扩展名过滤：txt/m3u 从 TG/微信下载下来 MIME 常对不上，
+      // 过滤会整片灰掉选不中（2026-12-22 反馈无法导入 txt）。
+      // 选完按内容解析校验，错文件照样报错。
       picked = picker != null
           ? await picker()
-          : await pickTextFile(
-              label: '直播列表',
-              extensions: ['m3u', 'm3u8', 'txt'],
-            );
+          : await pickTextFileUnfiltered(label: '直播列表');
     } catch (error) {
       if (mounted) {
         setState(() => _importError = '文件读不到：${_importErrorText(error)}');

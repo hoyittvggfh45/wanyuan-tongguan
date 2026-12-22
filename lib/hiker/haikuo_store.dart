@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -137,6 +138,33 @@ class HaikuoStore {
     Future<HaikuoDuplicateDecision> Function(List<HaikuoDuplicate> duplicates)?
     onDuplicates,
   }) async {
+    // 大包/大库走流式并库（2026-12-22 反馈「导入海阔规则的 json 会
+    // 闪退」）：旧路先 list() 把整库读成对象、再 _writeAll 把整库
+    // jsonEncode 成一个大字符串，规则包几 MB 或库里已有几千条时
+    // 峰值内存翻几倍，手机直接杀进程。无重复决策回调（生产口径
+    // 一律同名替换）时改走 mergeJsonEntries 的压缩态 Map 流式落盘，
+    // 结果条目按最终 id 重建（正文保持压缩态、不解压）。
+    if (onDuplicates == null && incoming.isNotEmpty) {
+      final file = await _file;
+      final libraryBytes = await file.exists() ? await file.length() : 0;
+      if (incoming.length > 100 || libraryBytes > 4 * 1024 * 1024) {
+        final entries = <Map<String, dynamic>>[
+          for (final program in incoming)
+            program.toJson()
+              ..['origin'] = origin.isEmpty ? program.origin : origin,
+        ];
+        final merged = await mergeJsonEntriesDetailed(entries);
+        return HaikuoImportResult(
+          added: [
+            for (var i = 0; i < entries.length; i++)
+              HaikuoProgram.fromJson({...entries[i], 'id': merged.ids[i]}),
+          ],
+          updated: const [],
+          notes: notes,
+          replacedNames: merged.replacedNames,
+        );
+      }
+    }
     final existing = await list();
     final byId = {for (final program in existing) program.id: program};
     final byName = <String, HaikuoProgram>{};
@@ -496,7 +524,13 @@ class HaikuoStore {
   /// 要先把整库构造成对象、再 jsonEncode 一个大字符串，手机上直接
   /// 闪退。这里全程只持 Map（正文是 gzip+base64）、一格一格写盘，
   /// 峰值内存跟条目数基本无关。
-  Future<int> mergeJsonEntries(List<Map<String, dynamic>> incoming) async {
+  Future<int> mergeJsonEntries(List<Map<String, dynamic>> incoming) async =>
+      (await mergeJsonEntriesDetailed(incoming)).written;
+
+  /// 同 [mergeJsonEntries]，另回每条入参落库后的最终 id（同名替换
+  /// 沿用旧 id）与被替换的名字，供呈现层定位/提示。
+  Future<({int written, List<String> ids, List<String> replacedNames})>
+  mergeJsonEntriesDetailed(List<Map<String, dynamic>> incoming) async {
     final file = await _file;
     final existing = <Map<String, dynamic>>[];
     if (await file.exists()) {
@@ -525,6 +559,8 @@ class HaikuoStore {
       byName.putIfAbsent('${existing[i]['name']}', () => i);
     }
     var written = 0;
+    final finalIds = <String>[];
+    final replacedNames = <String>[];
     for (final entry in incoming) {
       final id = '${entry['id']}';
       final name = '${entry['name']}';
@@ -535,6 +571,7 @@ class HaikuoStore {
           ...entry,
           'importedAt': existing[sameId]['importedAt'] ?? entry['importedAt'],
         };
+        finalIds.add(id);
         written++;
         continue;
       }
@@ -548,12 +585,15 @@ class HaikuoStore {
           'importedAt': old['importedAt'] ?? entry['importedAt'],
         };
         byId['${old['id']}'] = sameName;
+        finalIds.add('${old['id']}');
+        replacedNames.add(name);
         written++;
         continue;
       }
       existing.add(entry);
       byId[id] = existing.length - 1;
       byName[name] = existing.length - 1;
+      finalIds.add(id);
       written++;
     }
     final temp = File('${file.path}.tmp');
@@ -574,7 +614,7 @@ class HaikuoStore {
     await temp.rename(file.path);
     // 快照作废：下次 list() 从盘上按压缩态重建，不在内存里留明文正文
     _lastKnown = null;
-    return written;
+    return (written: written, ids: finalIds, replacedNames: replacedNames);
   }
 
   /// 导入本地 JSON 文件（.json / .txt / .zip / 口令文本都能吃）。
@@ -600,6 +640,39 @@ class HaikuoStore {
     Future<HaikuoDuplicateDecision> Function(List<HaikuoDuplicate> duplicates)?
     onDuplicates,
   }) async {
+    // 大规则包（纯 JSON/文本、非 db 非 zip）解析挪到隔离线程：
+    // 几 MB JSON 在主线程 jsonDecode + 逐条归一会长时间卡住界面，
+    // 卓易通容器里看着就是闪退（2026-12-22 反馈）。解析结果以
+    // 压缩态条目 Map 回主线程，直接流式并库，不构造整库对象。
+    final isZip =
+        bytes.length > 2 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+    if (onDuplicates == null &&
+        bytes.length > 512 * 1024 &&
+        !isZip &&
+        !isSqliteBytes(bytes)) {
+      final parsed = await Isolate.run(() {
+        final dropped = <String>[];
+        final programs = HaikuoCodec.parseBytes(
+          bytes,
+          origin: origin,
+          dropped: dropped,
+        );
+        return (
+          entries: [for (final program in programs) program.toJson()],
+          notes: dropped,
+        );
+      });
+      final merged = await mergeJsonEntriesDetailed(parsed.entries);
+      return HaikuoImportResult(
+        added: [
+          for (var i = 0; i < parsed.entries.length; i++)
+            HaikuoProgram.fromJson({...parsed.entries[i], 'id': merged.ids[i]}),
+        ],
+        updated: const [],
+        notes: parsed.notes,
+        replacedNames: merged.replacedNames,
+      );
+    }
     final outcome = await _programsFromBytes(bytes, origin: origin);
     return addAll(
       outcome.programs,
@@ -739,6 +812,10 @@ class HaikuoStore {
     }
     // 纯 JSON 直接走解析，不需要联网。
     if (HaikuoCodec.looksLikeJson(trimmed)) {
+      // 大 JSON 同 importBytes：隔离线程解析 + 流式并库，防闪退。
+      if (onDuplicates == null && trimmed.length > 512 * 1024) {
+        return importBytes(utf8.encode(trimmed), origin: origin);
+      }
       final programs = HaikuoCodec.parseText(trimmed, origin: origin);
       return addAll(programs, origin: origin, onDuplicates: onDuplicates);
     }

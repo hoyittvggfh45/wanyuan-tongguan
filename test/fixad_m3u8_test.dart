@@ -235,6 +235,63 @@ seg7.ts
       expect(_segCount(r.text), 100);
     });
 
+    test('8k截图型：master嵌套+广告块前后重复夹正片全删', () async {
+      // 2026-12-22用户截图8k-5609771实取结构：master只指子
+      // 清单，子清单广告块9段25.76s、正片20段60s、同广告块
+      // 原样重复、正片61段181.8s，总293s。旧拼接门槛300/240
+      // 全卡住、清洗整体30s超时慢CDN降级透传，广告原样播。
+      String seg(String dir, String name) =>
+          'https://2612.example.com/$dir/hls/$name.ts';
+      final b = StringBuffer(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n'
+        '#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n'
+        '#EXT-X-KEY:METHOD=NONE\n',
+      );
+      void adBlock() {
+        for (var i = 0; i < 8; i++) {
+          b.writeln('#EXTINF:3,');
+          b.writeln(seg('20261009/ad', 'a$i'));
+        }
+        b.writeln('#EXTINF:1.76,');
+        b.writeln(seg('20261009/ad', 'a8'));
+      }
+
+      void mainBlock(int start, int count, double last) {
+        for (var i = 0; i < count - 1; i++) {
+          b.writeln('#EXTINF:${2.8 + (i % 5) * 0.2},');
+          b.writeln(seg('20261218/main', 'm${start + i}'));
+        }
+        b.writeln('#EXTINF:$last,');
+        b.writeln(seg('20261218/main', 'm${start + count - 1}'));
+      }
+
+      adBlock();
+      b.writeln('#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE');
+      mainBlock(0, 20, 3.0);
+      b.writeln('#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE');
+      adBlock();
+      b.writeln('#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=NONE');
+      mainBlock(20, 61, 3.0);
+      b.writeln('#EXT-X-ENDLIST');
+      const master =
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000\n'
+          '/20261218/main/hls/index.m3u8\n';
+      const url = 'https://2612.example.com/20261218/main/index.m3u8';
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({
+          url: master,
+          'https://2612.example.com/20261218/main/hls/index.m3u8':
+              b.toString(),
+        }),
+      );
+      expect(r.removedTs, 18);
+      expect(_segCount(r.text), 81);
+      expect(r.text, isNot(contains('/ad/')));
+      expect(r.text, contains('/main/'));
+    });
+
     test('直播滚动清单（无 ENDLIST）原样返回', () async {
       const live = '''
 #EXTM3U
@@ -414,8 +471,10 @@ live102.ts
       );
     });
 
-    test('带 Referer 防盗链头：不包 fixad（预览能播详情必须能播）', () async {
+    test('带 Referer 防盗链头：照DS也包 fixad，头保留不放行广告', () async {
       await FixAdPreference.setEnabled(true);
+      await LocalMediaProxy.instance.start();
+      addTearDown(() => LocalMediaProxy.instance.stop());
       final source = EpisodeSource(
         'https://cdn.example.com/v/1.m3u8',
         '',
@@ -427,7 +486,8 @@ live102.ts
         false,
       );
       final out = await FixAdService.instance.applyToSource(source);
-      expect(identical(out, source), isTrue);
+      expect(Uri.parse(out.url).path, '/fixad');
+      expect(out.headers, source.headers);
     });
 
     test('终端兜底：被包裹源失败回告后，下一次取源一次性直连原地址', () async {
@@ -479,6 +539,39 @@ live102.ts
       );
       expect(response.statusCode, 302);
       expect(response.headers.value('location'), contains('/r/'));
+    });
+
+    test('清洗清单带头重写：分片与密钥都进本机代理会话', () async {
+      await LocalMediaProxy.instance.start();
+      addTearDown(() => LocalMediaProxy.instance.stop());
+      const text = '#EXTM3U\n'
+          '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/k.key"\n'
+          '#EXTINF:6,\nhttps://cdn.example.com/v/s01.ts\n#EXT-X-ENDLIST\n';
+      final out = LocalMediaProxy.instance.rewriteCleanedPlaylist(
+        text,
+        const {'Referer': 'https://site.example.com/'},
+        'https://cdn.example.com/v/index.m3u8',
+      );
+      expect(out, contains('/r/'));
+      expect(out, isNot(contains('https://cdn.example.com/v/s01.ts')));
+      expect(out, isNot(contains('https://cdn.example.com/k.key')));
+    });
+
+    test('带头清洗：分片重写本机代理带头转发，不裸链不放行广告', () async {
+      const up = 'https://cdn.example.com/show/ep2.m3u8';
+      FixAdService.fetchOverride = _stubFetch({up: _realistic});
+      final headers = Uri.encodeComponent(
+        jsonEncode({'Referer': 'https://site.example.com/'}),
+      );
+      final response = await getFixAd(
+        '/fixad?url=${Uri.encodeComponent(up)}&headers=$headers',
+      );
+      expect(response.statusCode, 200);
+      final body = await response.transform(utf8.decoder).join();
+      expect(_segCount(body), 12);
+      expect(body, isNot(contains('ads.example.com')));
+      expect(body, contains('/r/'));
+      expect(body, isNot(contains('https://cdn.example.com/show/s01.ts')));
     });
 
     test('正常路径：200 回清洗后清单（前贴已删）', () async {

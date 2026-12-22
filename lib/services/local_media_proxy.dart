@@ -515,6 +515,28 @@ class LocalMediaProxy {
     }
   }
 
+  /// FIXAD 清洗后清单的带头重写（2026-12-22 照鸿蒙DS口径：
+  /// 带Referer/Cookie的线也包fixad清洗，不再整段放行带广告；
+  /// DS是头保留注入播放器分片直连，本树内嵌播放器不吃头，
+  /// 改把清洗清单的分片/密钥地址重写成本机代理会话地址，
+  /// 分片经代理带原头转发，防盗链CDN不403）。清单内地址
+  /// 已由清洗层绝对化，base只作相对残留兜底。服务未起或
+  /// 无头回原文。
+  String rewriteCleanedPlaylist(
+    String text,
+    Map<String, String> headers,
+    String baseUrl,
+  ) {
+    if (_server == null || headers.isEmpty) return text;
+    final token = _randomToken();
+    _sessions[token] = _ProxySession(Map<String, String>.from(headers));
+    _order.add(token);
+    while (_order.length > 200) {
+      _sessions.remove(_order.removeAt(0));
+    }
+    return _rewritePlaylist(text, token, baseUrl);
+  }
+
   String _rewritePlaylist(String text, String token, String baseUrl) {
     final lines = text.split('\n');
     final out = <String>[];

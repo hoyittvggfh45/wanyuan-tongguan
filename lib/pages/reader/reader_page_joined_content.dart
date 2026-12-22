@@ -91,7 +91,10 @@ extension _ReaderJoinedContent on _ReaderPageState {
       return ChapterIdeas.empty;
     }
     try {
-      return await (widget.ideasLoader ?? _defaultIdeas)(chapter.itemId);
+      final loader = widget.ideasLoader;
+      return await (loader != null
+          ? loader(chapter.itemId)
+          : _defaultIdeas(chapter));
     } catch (_) {
       return ChapterIdeas.empty;
     }

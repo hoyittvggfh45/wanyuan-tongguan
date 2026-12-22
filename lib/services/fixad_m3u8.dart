@@ -67,15 +67,17 @@ class FixAdService {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
-  /// 算法整体超时：原版 QJS 池 callTimeout 60s、单次 req 10s；
-  /// 本树移植版单次取数 10s（见 [_httpFetch]），整体以 30s 封顶，
+  /// 算法整体超时：照鸿蒙DS原版 QJS 池 callTimeout 60s（本树
+  /// 此前压到30s，8k的dadi系CDN实测取一份清单约7s、master+
+  /// 子清单+探针三趟串行，手机上轻易撞30s整级降级透传，
+  /// 广告原样播——2026-12-22用户截图8k-5609771去不了广告）。
   /// 超时即走路由闸透传，不让清洗拖住起播。
-  static const _processTimeout = Duration(seconds: 30);
+  static const _processTimeout = Duration(seconds: 60);
 
   // ============ 取数（算法 req 的 Dart 宿主实现） ============
 
   /// 默认取数：dart:io HttpClient（走应用级 HttpOverrides，与全树
-  /// 取数同路）。单次 10s 超时；[followRedirects] 关时不跟随跳转
+  /// 取数同路）。单次 15s 超时；[followRedirects] 关时不跟随跳转
   /// 且保留响应头（302 探针用）。任何失败抛错，由算法/服务层
   /// 按降级口径接住。
   static Future<FixAdFetchResponse> _httpFetch(
@@ -88,7 +90,7 @@ class FixAdService {
     try {
       final request = await client
           .getUrl(Uri.parse(url))
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
       request.followRedirects = followRedirects;
       request.maxRedirects = 5;
       var hasUa = false;
@@ -100,14 +102,14 @@ class FixAdService {
         request.headers.set(HttpHeaders.userAgentHeader, _defaultUserAgent);
       }
       final response = await request.close().timeout(
-        const Duration(seconds: 10),
+        const Duration(seconds: 15),
       );
       final bytes = await response
           .fold<List<int>>(<int>[], (acc, chunk) {
             acc.addAll(chunk);
             return acc;
           })
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
       final flat = <String, String>{};
       response.headers.forEach((name, values) {
         if (values.isNotEmpty) flat[name.toLowerCase()] = values.first;
@@ -172,7 +174,7 @@ class FixAdService {
     final key = '$url\n${jsonEncode(headers)}';
     final hit = _cache[key];
     if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
-      await _writeM3u8(req, hit.$2);
+      await _writeM3u8(req, _withSegmentHeaders(hit.$2, headers, url));
       return;
     }
 
@@ -185,7 +187,7 @@ class FixAdService {
       // （算法侧同谓词已跳过清洗，这里决定不缓存）。
       if (isLivePlaylist(out)) {
         debugPrint('[fixad] live playlist, pass-through: $url');
-        await _writeM3u8(req, out);
+        await _writeM3u8(req, _withSegmentHeaders(out, headers, url));
         return;
       }
       _cache[key] = (DateTime.now(), out);
@@ -200,11 +202,28 @@ class FixAdService {
           '共 ${_fmtSec(result.removedSec)} 秒 ← $url',
         );
       }
-      await _writeM3u8(req, out);
+      await _writeM3u8(req, _withSegmentHeaders(out, headers, url));
     } catch (e) {
       debugPrint('[fixad] degrade to passthrough: $e');
       await _redirectPassthrough(req, url, headers, passthroughUrlFor);
     }
+  }
+
+  /// 带头线的清洗清单分片带头（照鸿蒙DS：带Referer/Cookie
+  /// 也包fixad、头不丢；DS头注入播放器分片直连，本树内嵌
+  /// 播放器不吃头，改分片/密钥地址重写本机代理会话带头
+  /// 转发）。无头原样返回，缓存里存的仍是未重写清洗文本。
+  String _withSegmentHeaders(
+    String text,
+    Map<String, String> headers,
+    String baseUrl,
+  ) {
+    if (headers.isEmpty) return text;
+    return LocalMediaProxy.instance.rewriteCleanedPlaylist(
+      text,
+      headers,
+      baseUrl,
+    );
   }
 
   /// 电视（滚动窗口）清单判定：媒体清单（有 #EXTINF）且无
@@ -355,9 +374,9 @@ class FixAdService {
       if (uri.host == '127.0.0.1' || uri.host == 'localhost') return url;
       if (!isM3u8Url(url)) return url;
       if (isMissavShieldCdnUrl(url)) return url;
-      // 带头线不包fixad:清洗清单分片裸URL无头,防盗链CDN分片403;
-      // 回原址让调用方走本地代理带头转发,能播优先于去广告。
-      if (headers.isNotEmpty) return url;
+      // 带头线照鸿蒙DS也包fixad（2026-12-22）：头随包裹地址
+      // 进清洗取数，清洗清单分片由路由重写本机代理带头转发，
+      // 不再整段放行带广告（此前带头=不去广告）。
       if (_bypassOnce.remove(url)) return url;
       final proxy = LocalMediaProxy.instance;
       if (!await proxy.ensureStarted()) return url;
@@ -392,15 +411,10 @@ class FixAdService {
       if (uri.host == '127.0.0.1' || uri.host == 'localhost') return source;
       if (!isM3u8Url(url)) return source;
       if (isMissavShieldCdnUrl(url)) return source;
-      // 带防盗链头（Referer/Cookie）的线不包 fixad（此前收口
-      // 漏了这道闸）：清洗清单分片裸 URL 无头，CDN 分片 403，
-      // 详情播不了而预览（不过 fixad）能播。纯 UA 不拦。
-      if (source.headers.keys.any(
-        (key) =>
-            key.toLowerCase() == 'referer' || key.toLowerCase() == 'cookie',
-      )) {
-        return source;
-      }
+      // 带防盗链头（Referer/Cookie）照鸿蒙DS也包fixad
+      // （2026-12-22）：头保留在source.headers注入播放器，
+      // 清洗清单分片另由路由重写本机代理带头转发，不403
+      // 也不放行广告。
       // 一次性免包裹（终端兜底已触发）：放行原样并销标记。
       if (_bypassOnce.remove(url)) {
         debugPrint('[fixad] terminal fallback, play raw once: $url');
