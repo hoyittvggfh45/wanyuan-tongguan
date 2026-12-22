@@ -35,10 +35,39 @@ void main() {
       expect(page, contains('actressDynamicClassChips(classes)'));
       expect(page, contains("ValueKey('actress-class-\${cls.name}')"));
       expect(page, contains('className: _className'));
-      expect(page, contains('_dynamicClasses.isEmpty'));
+      expect(page, contains('_setPinnedClass'));
       final db = File('lib/actress/actress_database.dart').readAsStringSync();
       expect(db, contains('COUNT(DISTINCT cate_id)'));
       expect(db, contains('actressClassNameCondition'));
+    });
+
+    test('男优置顶单选与有码无码作品拆分接线在源码里', () {
+      // 2026-12-22 用户截图：搜索索引行男优被动态分类挤到
+      // 横滚末尾不见、有码与日本女优两枚同粉、搜厂商转圈、
+      // 有码/无码/日本女优作品都一样。
+      final page =
+          File('lib/actress/actress_list_page.dart').readAsStringSync();
+      // 男优/国产女优恒置顶、动态行不重复摆。
+      expect(page, contains("_setPinnedClass('男优', ActressSexFilter.male)"));
+      expect(page, contains("cls.name != '男优' && cls.name != '国产女优'"));
+      // 筛选行单选：选性别清分类、选分类清性别。
+      expect(page, contains('_className = \'\';'));
+      expect(page, contains('_sex = ActressSexFilter.all;'));
+      // 厂商清单 Future 只建一次，不在 builder 里重跑聚合。
+      expect(page, contains('final makersFuture = _db.makerFacets();'));
+      expect(page, contains('future: makersFuture'));
+      expect(page, isNot(contains('future: _db.makerFacets()')));
+      // 有码/无码进详情带拆分关键词。
+      expect(page, contains('initialWorkKeyword: _sex.workSplitKeyword'));
+      final detail =
+          File('lib/actress/actress_detail_page.dart').readAsStringSync();
+      expect(detail, contains("'有码作品"));
+      expect(detail, contains("'无码作品"));
+      expect(detail, contains('categoryKeyword:'));
+      final db = File('lib/actress/actress_database.dart').readAsStringSync();
+      // 厂商清单会话缓存单飞。
+      expect(db, contains('_makerFacetsCache'));
+      expect(db, contains('_makerFacetsFuture'));
     });
   });
 }

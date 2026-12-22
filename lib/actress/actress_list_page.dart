@@ -619,7 +619,23 @@ class _ActressListPageState extends State<ActressListPage> {
     try {
       final classes = await _db.actressClasses().timeout(_firstTimeout);
       if (!mounted) return;
-      setState(() => _dynamicClasses = actressDynamicClassChips(classes));
+      setState(() {
+        _dynamicClasses = actressDynamicClassChips(classes);
+        // 男优/国产女优置顶芯片在分类清单读到前点下时走的
+        // 是性别筛选（瘦身库无 sex 列、男优回空）；清单到
+        // 了且库里有该分类，迁到分类筛选，名单自动重拉。
+        final pinned = switch (_sex) {
+          ActressSexFilter.male => '男优',
+          ActressSexFilter.domesticFemale => '国产女优',
+          _ => '',
+        };
+        if (pinned.isNotEmpty &&
+            _dynamicClasses.any((cls) => cls.name == pinned)) {
+          _sex = ActressSexFilter.all;
+          _className = pinned;
+          _reloadAfterFilterChange();
+        }
+      });
     } catch (_) {}
   }
 
@@ -1503,8 +1519,14 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 第一页缓存的 key：筛选条件的全部维度。任一维度变了就是另一个
   /// key。只用于主模式（站源模式有自己的列表，不走这份缓存）。
   String _pageCacheKey() {
-    return [_sex.name, _sort.name, _query, _source.siteId, _makerKey, _className]
-        .join('|');
+    return [
+      _sex.name,
+      _sort.name,
+      _query,
+      _source.siteId,
+      _makerKey,
+      _className,
+    ].join('|');
   }
 
   /// 把刚查回的第一页写进缓存（key 是当前筛选条件）。超过上限时
@@ -1673,12 +1695,18 @@ class _ActressListPageState extends State<ActressListPage> {
     final person = _inlinePerson;
     if (person != null) {
       return ActressDetailPage(
-        key: ValueKey('actress-inline-person-${person.localId}'),
+        key: ValueKey(
+          'actress-inline-person-${person.localId}'
+          '-${_sex.workSplitKeyword ?? ''}',
+        ),
         localId: person.localId,
         repository: widget.repository,
         store: widget.store,
         database: _db,
         siteFilter: _source,
+        // 有码女优/无码女优进来只看该类作品（2026-12-22
+        // 用户令作品分成有码作品和无码作品）。
+        initialWorkKeyword: _sex.workSplitKeyword ?? '',
         fallback: _fallback,
         javdbClient: _javdbClient,
         embedded: true,
@@ -1778,25 +1806,33 @@ class _ActressListPageState extends State<ActressListPage> {
                     selected: _sex == ActressSexFilter.female,
                     onTap: () => _setSex(ActressSexFilter.female),
                   ),
-                  // 男优/国产女优随动态分类出芯片（库分类动态
-                  // 生成）；旧库没有 actress_class 时回退写死
-                  // 两枚，不让分类入口消失。
-                  if (_dynamicClasses.isEmpty) ...[
-                    const SizedBox(width: 8),
-                    AvPill(
-                      key: const ValueKey('actress-sex-male'),
-                      label: '男优',
-                      selected: _sex == ActressSexFilter.male,
-                      onTap: () => _setSex(ActressSexFilter.male),
+                  // 男优/国产女优恒置顶摆在女优后面（2026-12-22
+                  // 用户截图「男优又不见了」：动态分类按人数排，
+                  // 男优 258 人被挤到横滚行最末尾、要滑到底才
+                  // 看得见）。库里有该分类时走分类筛选（瘦身库
+                  // 无 sex 列，性别筛选男优回空、分类表才是真
+                  // 数据），旧库没有分类表回退性别筛选，入口
+                  // 永不消失。
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-male'),
+                    label: '男优',
+                    selected:
+                        _className == '男优' || _sex == ActressSexFilter.male,
+                    onTap: () => _setPinnedClass('男优', ActressSexFilter.male),
+                  ),
+                  const SizedBox(width: 8),
+                  AvPill(
+                    key: const ValueKey('actress-sex-domestic-female'),
+                    label: '国产女优',
+                    selected:
+                        _className == '国产女优' ||
+                        _sex == ActressSexFilter.domesticFemale,
+                    onTap: () => _setPinnedClass(
+                      '国产女优',
+                      ActressSexFilter.domesticFemale,
                     ),
-                    const SizedBox(width: 8),
-                    AvPill(
-                      key: const ValueKey('actress-sex-domestic-female'),
-                      label: '国产女优',
-                      selected: _sex == ActressSexFilter.domesticFemale,
-                      onTap: () => _setSex(ActressSexFilter.domesticFemale),
-                    ),
-                  ],
+                  ),
                   const SizedBox(width: 8),
                   AvPill(
                     key: const ValueKey('actress-sex-censored-female'),
@@ -1811,7 +1847,10 @@ class _ActressListPageState extends State<ActressListPage> {
                     selected: _sex == ActressSexFilter.uncensoredFemale,
                     onTap: () => _setSex(ActressSexFilter.uncensoredFemale),
                   ),
-                  for (final cls in _dynamicClasses) ...[
+                  // 置顶两枚已在前面摆过，动态行不重复摆。
+                  for (final cls in _dynamicClasses.where(
+                    (cls) => cls.name != '男优' && cls.name != '国产女优',
+                  )) ...[
                     const SizedBox(width: 8),
                     AvPill(
                       key: ValueKey('actress-class-${cls.name}'),
@@ -2173,18 +2212,38 @@ class _ActressListPageState extends State<ActressListPage> {
     );
   }
 
+  /// 筛选行单选（2026-12-22 用户截图「搜索索引这样了」：
+  /// 有码女优与日本女优两枚同时粉着，看不出名单到底按哪
+  /// 个筛）：性别档与动态分类同属一行索引，选一枚清另一
+  /// 枚，行里恒只有一枚选中。厂商是独立维度、照旧 AND。
   void _setSex(ActressSexFilter sex) {
-    if (sex == _sex) return;
+    if (sex == _sex && _className.isEmpty) return;
     _saveScrollOffsetForCache();
-    setState(() => _sex = sex);
+    setState(() {
+      _sex = sex;
+      _className = '';
+    });
     _reloadAfterFilterChange();
   }
 
   void _setClass(String className) {
     _saveScrollOffsetForCache();
     // 再点同一枚取消分类筛选回全量。
-    setState(() => _className = _className == className ? '' : className);
+    setState(() {
+      _className = _className == className ? '' : className;
+      _sex = ActressSexFilter.all;
+    });
     _reloadAfterFilterChange();
+  }
+
+  /// 置顶分类芯片（男优/国产女优）：库分类清单里有就走
+  /// 分类筛选，没有（旧库无 actress_class）回退性别筛选。
+  void _setPinnedClass(String className, ActressSexFilter fallback) {
+    if (_dynamicClasses.any((cls) => cls.name == className)) {
+      _setClass(className);
+    } else {
+      _setSex(fallback);
+    }
   }
 
   void _setMaker(String makerKey) {
@@ -2199,6 +2258,11 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 厂牌按作品数倒序在后，带搜索；点一家按厂商筛名单，
   /// 「全部厂商」清筛选。计数现算可能慢，弹窗先出转圈。
   Future<void> _openMakerSheet() async {
+    // 清单 Future 只建一次（2026-12-22 用户截图搜厂商一直
+    // 转圈）：此前 future 写在 FutureBuilder 里，搜索框每
+    // 敲一个字 setSheetState 重建就重跑一趟 72 万行聚合，
+    // 永远等不到结果。库侧另有会话缓存兜底。
+    final makersFuture = _db.makerFacets();
     final picked = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -2230,8 +2294,11 @@ class _ActressListPageState extends State<ActressListPage> {
                         FutureBuilder<
                           List<({String key, String label, int count})>
                         >(
-                          future: _db.makerFacets(),
+                          future: makersFuture,
                           builder: (context, snapshot) {
+                            if (snapshot.hasError) {
+                              return const Center(child: Text('厂商清单读取失败，关掉重试'));
+                            }
                             if (!snapshot.hasData) {
                               return const Center(
                                 child: CircularProgressIndicator(),

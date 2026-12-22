@@ -494,7 +494,7 @@ void main() {
 
       await seed('有码甲', 'female', ['日本有码']);
       await seed('无码乙', 'female', ['无码中文字幕']);
-      await seed('双栖丙', 'female', ['有码', '日本无码']);
+      await seed('双栖丙', 'female', ['有码', '日本无码', '有码中文字幕']);
       await seed('无码男丁', 'male', ['无码']);
       final censored = await db.listPersons(
         sex: ActressSexFilter.censoredFemale,
@@ -519,6 +519,55 @@ void main() {
         ),
         2,
       );
+      // 作品拆分（2026-12-22 用户令：有码女优/无码女优/
+      // 日本女优显示的作品都一样，无码作品就是无码、有码
+      // 就是有码）：名单卡数只数该类作品并按该数排序，
+      // 双栖丙有码 2 部、无码 1 部，两边不再都是全量 3 部。
+      final censoredByWorks = await db.listPersons(
+        sex: ActressSexFilter.censoredFemale,
+        sort: ActressSort.worksDesc,
+        query: '',
+        offset: 0,
+        limit: 10,
+      );
+      expect(censoredByWorks.first.displayName, '双栖丙');
+      expect(censoredByWorks.first.displayWorks, 2);
+      final uncensoredByWorks = await db.listPersons(
+        sex: ActressSexFilter.uncensoredFemale,
+        sort: ActressSort.worksDesc,
+        query: '',
+        offset: 0,
+        limit: 10,
+      );
+      expect(
+        uncensoredByWorks
+            .firstWhere((person) => person.displayName == '双栖丙')
+            .displayWorks,
+        1,
+      );
+      // 详情作品同样拆分：关键词只出该类作品、计数一致。
+      final dualId = censoredByWorks.first.localId;
+      final censoredWorks = await db.worksForPerson(
+        dualId,
+        offset: 0,
+        limit: 10,
+        categoryKeyword: '有码',
+      );
+      expect(censoredWorks.length, 2);
+      expect(
+        censoredWorks.every((work) => work.category.contains('有码')),
+        isTrue,
+      );
+      final uncensoredWorks = await db.worksForPerson(
+        dualId,
+        offset: 0,
+        limit: 10,
+        categoryKeyword: '无码',
+      );
+      expect(uncensoredWorks.length, 1);
+      expect(uncensoredWorks.single.category, '日本无码');
+      expect(await db.countWorks(dualId, categoryKeyword: '有码'), 2);
+      expect(await db.countWorks(dualId, categoryKeyword: '无码'), 1);
     });
 
     test('厂商筛选一本道三路证据与数字番号', () async {

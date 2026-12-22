@@ -149,15 +149,11 @@ String actressCanonicalCode(String raw) {
   s = s.replaceAll(RegExp(r'-{2,}'), '-');
   s = s.replaceAll(RegExp(r'^-+|-+$'), '');
   // FC2 系（可带渠道前缀）：定形 FC2-PPV-数字 / FC2-数字。
-  final fc2Sep = RegExp(
-    r'^(?:0\d{2})?FC2-(PPV-)?(\d{5,7})$',
-  ).firstMatch(s);
+  final fc2Sep = RegExp(r'^(?:0\d{2})?FC2-(PPV-)?(\d{5,7})$').firstMatch(s);
   if (fc2Sep != null) {
     return 'FC2-${fc2Sep.group(1) ?? ''}${fc2Sep.group(2)}';
   }
-  final fc2PpvJoined = RegExp(
-    r'^(?:0\d{2})?FC2PPV(\d{5,7})$',
-  ).firstMatch(s);
+  final fc2PpvJoined = RegExp(r'^(?:0\d{2})?FC2PPV(\d{5,7})$').firstMatch(s);
   if (fc2PpvJoined != null) return 'FC2-PPV-${fc2PpvJoined.group(1)}';
   final fc2Joined = RegExp(r'^(?:0\d{2})?FC2(\d{5,7})$').firstMatch(s);
   if (fc2Joined != null) return 'FC2-${fc2Joined.group(1)}';
@@ -221,10 +217,8 @@ String canonicalAvCodeKey(String code) =>
 /// 等价键集合：{全形键, 规范键}（相同时只一项）。相等类
 /// 判定一律比两个番号的键集合有无交集——前缀形与正番号
 /// 互认，真数字厂牌靠全形键保全形，近似番号不串片。
-Set<String> avCodeMatchKeys(String code) => {
-  normalizeAvCode(code),
-  canonicalAvCodeKey(code),
-}..remove('');
+Set<String> avCodeMatchKeys(String code) =>
+    {normalizeAvCode(code), canonicalAvCodeKey(code)}..remove('');
 
 /// 两番号是否同一部：等价键集合有交集即认（见
 /// [avCodeMatchKeys]）。空键永不认亲。
@@ -311,10 +305,7 @@ String magnetSafeDisplayTitle(String title, String code) {
 ///   な行→N、は行→H、ま行→M、や行→Y、ら行→R、わ行→W，片假名同行）；
 /// - 汉字/数字/其他开头 → 看别名里有没有拉丁或假名开头的名字，有则
 ///   用它的键；都没有 → '#'（未归类组，排在最后）。
-String actressGroupKey(
-  String displayName, [
-  List<String> aliases = const [],
-]) {
+String actressGroupKey(String displayName, [List<String> aliases = const []]) {
   for (final candidate in [displayName, ...aliases]) {
     final key = _groupKeyForFirstChar(candidate);
     if (key != null) return key;
@@ -384,6 +375,17 @@ extension ActressSexFilterCategory on ActressSexFilter {
 
   /// 是否「女优+作品分类」型筛选（性别口径同女优：非确认男优）。
   bool get isFemaleCategory => workCategoryKeyword != null;
+
+  /// 有码/无码作品拆分关键词（2026-12-22 用户令「有码女优
+  /// 要把女优作品分成有码作品和无码作品」）：选有码女优/
+  /// 无码女优时，名单卡作品数只数该类作品、点开详情也只
+  /// 出该类作品，不再两边都是全量数与全量作品。国产女优
+  /// 不在此列（只拆有码/无码），回 null。
+  String? get workSplitKeyword => switch (this) {
+    ActressSexFilter.censoredFemale => '有码',
+    ActressSexFilter.uncensoredFemale => '无码',
+    _ => null,
+  };
 }
 
 /// 女优分类（数据库 actress_class 动态分类，2026-12-22 用户令
@@ -411,9 +413,8 @@ List<ActressClassInfo> actressDynamicClassChips(
     if (name.isEmpty || row.count <= 0) continue;
     if (row.count > (byName[name] ?? 0)) byName[name] = row.count;
   }
-  final out = [
-    for (final e in byName.entries) ActressClassInfo(e.key, e.value),
-  ]..sort((a, b) {
+  final out = [for (final e in byName.entries) ActressClassInfo(e.key, e.value)]
+    ..sort((a, b) {
       final byCount = b.count.compareTo(a.count);
       return byCount != 0 ? byCount : a.name.compareTo(b.name);
     });
@@ -472,14 +473,7 @@ const kActressMakers = <ActressMaker>[
     'tokyohot',
     '东京热',
     brandPrefixes: ['tokyohot'],
-    titleKeywords: [
-      '东京热',
-      '東京熱',
-      '东热',
-      'tokyohot',
-      'tokyo-hot',
-      'tokyo hot',
-    ],
+    titleKeywords: ['东京热', '東京熱', '东热', 'tokyohot', 'tokyo-hot', 'tokyo hot'],
   ),
   ActressMaker(
     'caribbeancom',
@@ -935,7 +929,8 @@ List<ActressPerson> mergeActressPersonsByName(List<ActressPerson> persons) {
       order.add(key);
       continue;
     }
-    final winner = isLoadableAvatarUrl(existing.avatarUrl) ||
+    final winner =
+        isLoadableAvatarUrl(existing.avatarUrl) ||
             !isLoadableAvatarUrl(person.avatarUrl)
         ? existing
         : person;
@@ -965,10 +960,13 @@ List<ActressPerson> mergeActressPersonsByName(List<ActressPerson> persons) {
       fromChaoliu: existing.fromChaoliu || person.fromChaoliu,
       fromWhos: existing.fromWhos || person.fromWhos,
       fromMissav: existing.fromMissav || person.fromMissav,
-      chaoliuId: winner.chaoliuId.isNotEmpty ? winner.chaoliuId : loser.chaoliuId,
+      chaoliuId: winner.chaoliuId.isNotEmpty
+          ? winner.chaoliuId
+          : loser.chaoliuId,
       whosSlug: winner.whosSlug.isNotEmpty ? winner.whosSlug : loser.whosSlug,
-      missavPath:
-          winner.missavPath.isNotEmpty ? winner.missavPath : loser.missavPath,
+      missavPath: winner.missavPath.isNotEmpty
+          ? winner.missavPath
+          : loser.missavPath,
       missavRank: bestRank(existing.missavRank, person.missavRank),
       recommended: existing.recommended || person.recommended,
       rating: winner.rating ?? loser.rating,
@@ -1001,10 +999,7 @@ ActressPerson mergeRosterIntoPerson(
   if (existing == null) {
     final aliases = <String>[];
     final aliasKeys = <String>{actressNameKey(primary)};
-    for (final candidate in [
-      ...variants.skip(1),
-      ...roster.aliases,
-    ]) {
+    for (final candidate in [...variants.skip(1), ...roster.aliases]) {
       if (aliasKeys.add(actressNameKey(candidate))) aliases.add(candidate);
     }
     return ActressPerson(
@@ -1265,10 +1260,7 @@ String videoLibraryVodId(String code) {
 /// whos 用 'whos:' + slug、mjv（潮流）用 'mjv:' + chaoliuId、
 /// MissAV 用 'missav:' + 人物相对路径。原库 29237 行的 cate_id
 /// 就是名字本身（无前缀），新补的行用前缀区分来源。
-String rosterVideoLibraryCateId(
-  ActressRosterSourceId source,
-  String sourceId,
-) {
+String rosterVideoLibraryCateId(ActressRosterSourceId source, String sourceId) {
   final prefix = switch (source) {
     ActressRosterSourceId.whos => 'whos:',
     ActressRosterSourceId.chaoliu => 'mjv:',
@@ -1276,6 +1268,7 @@ String rosterVideoLibraryCateId(
   };
   return '$prefix$sourceId';
 }
+
 VideoLibraryMergeAction videoLibraryMergeAction(
   String? existingPlayUrl,
   String newPlayUrl,

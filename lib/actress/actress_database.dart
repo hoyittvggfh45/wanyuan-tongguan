@@ -28,9 +28,7 @@ class ActressNoExternalDbException implements Exception {
 /// 重读失败文案：没找到外置库时直说，没有“仍用旧库”（没有旧库可留）；
 /// 其它失败（新库打不开）才说留旧库继续用。
 String actressReloadErrorText(String error) =>
-    error.startsWith('还没有导入数据库')
-        ? error
-        : '数据库重读失败：$error（仍用旧库）';
+    error.startsWith('还没有导入数据库') ? error : '数据库重读失败：$error（仍用旧库）';
 
 /// 读库 PRAGMA 组（凡人 2026-11-26 只读化后定版，整搬时按原语义
 /// 补回——凡人旧文件 actress_library_db / actress_db_import /
@@ -261,9 +259,20 @@ abstract class ActressDatabase {
     /// 只取带该作品标签的作品：null/空 = 全部（2026-11-24 标签筛选）。
     /// 与 [category] 是 AND 关系。
     String? videoTag,
+
+    /// 只取分类名含该关键词的作品（2026-12-22 用户令有码/
+    /// 无码作品拆分）：「有码」命中日本有码/有码中文字幕等
+    /// 复合分类，「无码」同理；null/空 = 全部。与 [category]
+    /// 精确分类是 AND 关系，详情页两档互斥使用。
+    String? categoryKeyword,
   });
 
-  Future<int> countWorks(int personId, {String? category, String? videoTag});
+  Future<int> countWorks(
+    int personId, {
+    String? category,
+    String? videoTag,
+    String? categoryKeyword,
+  });
 
   /// 随机抽该人物作品封面（素人头像轮换用，2026-12-21 用户令
   /// 「素人头像随机从素人作品里随机5000个视频列表封面轮换
@@ -431,7 +440,6 @@ abstract class ActressDatabase {
   Future<({bool reloaded, String? error})> reloadIfChanged({
     bool force = false,
   });
-
 
   /// 是不是用户视频库（MYTV/db/女优库.db：actresses + videos +
   /// video_actress + video_category）：是时读走视频库 SQL（人用
@@ -664,10 +672,7 @@ ActressPerson videoLibraryPersonFromRow(Map<String, Object?> row) {
     missavPath: missavPath,
     // 资料列（debut_year 等，missav5 合并带入）归一进 about，
     // 头像旁信息行只认真实资料、缺的隐藏。
-    about: {
-      ...actressProfileAboutFromRow(row),
-      ..._decodeAbout(row['about']),
-    },
+    about: {...actressProfileAboutFromRow(row), ..._decodeAbout(row['about'])},
   );
 }
 
@@ -676,10 +681,7 @@ ActressPerson videoLibraryPersonFromRow(Map<String, Object?> row) {
 /// filmDb 兜底查女优库.db 取直链，不直接用这里的地址）；
 /// vod_play_from 作 site 与 coverSource；pic_url 作 coverUrl；
 /// category 是 COALESCE(main_category, type_name, '')。
-ActressWork videoLibraryWorkFromRow(
-  Map<String, Object?> row,
-  int personId,
-) {
+ActressWork videoLibraryWorkFromRow(Map<String, Object?> row, int personId) {
   final code = (row['code_key'] as String?) ?? '';
   return ActressWork(
     id: (row['id'] as num?)?.toInt() ?? 0,
@@ -792,11 +794,10 @@ const actressExcludedTypeNames = <String>['少女萝莉'];
 /// 「有码」这种大类，按分类排会误伤整类）——瘦身格式本身没有
 /// 可用的排除尺，谓词置空（此事已在批次报告里单列为数据格式
 /// 代价，待主会话裁决，不在本层假装排了）。
-String actressWorkExclusionSql({required bool slim, String alias = 'v'}) =>
-    slim
-        ? '1=1'
-        : '($alias.type_name IS NULL OR $alias.type_name NOT IN '
-              '(${List.filled(actressExcludedTypeNames.length, '?').join(',')}))';
+String actressWorkExclusionSql({required bool slim, String alias = 'v'}) => slim
+    ? '1=1'
+    : '($alias.type_name IS NULL OR $alias.type_name NOT IN '
+          '(${List.filled(actressExcludedTypeNames.length, '?').join(',')}))';
 
 /// [actressWorkExclusionSql] 的参数（与谓词同进同出）。
 List<Object?> actressWorkExclusionArgs({required bool slim}) =>
@@ -927,8 +928,7 @@ Future<bool> detectSlimLibraryDb(Database db) async {
       "SELECT value FROM schema_meta WHERE key = 'format' LIMIT 1",
     );
     if (rows.isNotEmpty) {
-      return rows.first['value']?.toString() ==
-          actressDbSlimLibraryMarker;
+      return rows.first['value']?.toString() == actressDbSlimLibraryMarker;
     }
   } catch (_) {
     // 没有 schema_meta 表：走结构兜底。
@@ -1012,7 +1012,8 @@ String actressSlimNameInTagSql(String outerName) =>
       '$outerName IN (SELECT a9.name FROM videos v9 '
           'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
           'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
-          'WHERE v9.category LIKE ?)',
+          'WHERE v9.category IN (SELECT DISTINCT category '
+          'FROM videos WHERE category LIKE ?))',
       ['%$category%'],
     );
   }
@@ -1027,7 +1028,8 @@ String actressSlimNameInTagSql(String outerName) =>
   '$outerName IN (SELECT a9.name FROM videos v9 '
       'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
       'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
-      'WHERE v9.category LIKE ?)',
+      'WHERE v9.category IN (SELECT DISTINCT category '
+          'FROM videos WHERE category LIKE ?))',
   ['%国产%'],
 );
 
@@ -1039,9 +1041,27 @@ String actressSlimNameInTagSql(String outerName) =>
   '$outerName IN (SELECT a9.name FROM videos v9 '
       'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
       'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
-      'WHERE v9.category LIKE ?)',
+      'WHERE v9.category IN (SELECT DISTINCT category '
+          'FROM videos WHERE category LIKE ?))',
   ['%$keyword%'],
 );
+
+/// 有码/无码作品拆分的分类命中谓词（2026-12-22 用户令）：
+/// 对作品行别名 [alias] 判断分类名含关键词——瘦身库读
+/// category 行内列，完整库读主分类或类型名（须另 JOIN
+/// video_category 别名 vc）。占位符个数与
+/// [actressWorkSplitKeywordArgs] 对齐。
+String actressWorkSplitKeywordSql({required bool slim, String alias = 'v'}) =>
+    slim
+    ? "$alias.category IN (SELECT DISTINCT category "
+          "FROM videos WHERE category LIKE ?)"
+    : "(COALESCE(vc.main_category, '') LIKE ? "
+          "OR COALESCE($alias.type_name, '') LIKE ?)";
+
+List<Object?> actressWorkSplitKeywordArgs({
+  required bool slim,
+  required String keyword,
+}) => ['%$keyword%', if (!slim) '%$keyword%'];
 
 /// 厂商归属谓词（2026-12-18 用户令厂商筛选，见 ActressMaker）：
 /// 对作品行别名 [alias] 拼三路证据 OR——番号厂牌前缀 GLOB
@@ -1250,8 +1270,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     final workingFile = File(filePath);
     var hasWorkingFile = false;
     try {
-      hasWorkingFile =
-          workingFile.existsSync() && workingFile.lengthSync() > 0;
+      hasWorkingFile = workingFile.existsSync() && workingFile.lengthSync() > 0;
     } catch (_) {
       hasWorkingFile = false;
     }
@@ -1262,9 +1281,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       _openedSignature = _signatureOf(workingFile);
       return db;
     }
-    throw const ActressNoExternalDbException(
-      '还没有导入数据库：请在设置里导入 .sql 数据库',
-    );
+    throw const ActressNoExternalDbException('还没有导入数据库：请在设置里导入 .sql 数据库');
   }
 
   /// 读加速安全 PRAGMA（2026-11-25 读库提速第二阶段）：只改本连接
@@ -1308,9 +1325,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     final file = File(filePath);
     if (!file.existsSync() || file.lengthSync() == 0) {
       _videoLibraryMode = false;
-      throw const ActressNoExternalDbException(
-        '还没有导入数据库：请在设置里导入 .sql 数据库',
-      );
+      throw const ActressNoExternalDbException('还没有导入数据库：请在设置里导入 .sql 数据库');
     }
     if (!await _looksLikeVideoLibraryDb(filePath)) {
       _videoLibraryMode = false;
@@ -1357,10 +1372,9 @@ class SqfliteActressDatabase implements ActressDatabase {
       // 人名再取同名 cate_id（与原口径同义：同名多行一起取）。
       final name = await _slimPersonName(db, personRowId);
       if (name == null) return const [];
-      rows = await db.rawQuery(
-        'SELECT cate_id FROM actresses WHERE name = ?',
-        [name],
-      );
+      rows = await db.rawQuery('SELECT cate_id FROM actresses WHERE name = ?', [
+        name,
+      ]);
     } else {
       rows = await db.rawQuery(
         'SELECT cate_id FROM actresses WHERE name = '
@@ -1636,10 +1650,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 没有 actresses 表时按 video_actress 的 rowid 反查 cate_id
   ///（人名）：回退人物的 localId 就是该人 video_actress 行里最小
   /// 的 rowid。
-  Future<String?> _cateIdOfVideoActressRow(
-    Database db,
-    int rowId,
-  ) async {
+  Future<String?> _cateIdOfVideoActressRow(Database db, int rowId) async {
     try {
       final rows = await db.rawQuery(
         'SELECT cate_id FROM video_actress WHERE rowid = ? LIMIT 1',
@@ -1656,10 +1667,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 视频库里一个人名的 cate_id 集合：先按 actresses.rowid 取同名
   /// cate_id；没有 actresses 表的外来库按 rowid 反查 cate_id 再取
   /// 作品（worksForPerson / countWorks / workCategories 共用）。
-  Future<List<String>> _videoCateIdsForPerson(
-    Database db,
-    int personId,
-  ) async {
+  Future<List<String>> _videoCateIdsForPerson(Database db, int personId) async {
     final cateIds = await _videoCateIdsOf(db, personId);
     if (cateIds.isNotEmpty) return cateIds;
     final name = await _cateIdOfVideoActressRow(db, personId);
@@ -1667,8 +1675,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     return [name];
   }
 
-  static String _placeholders(int n) =>
-      List.filled(n, '?').join(', ');
+  static String _placeholders(int n) => List.filled(n, '?').join(', ');
 
   /// 名册性别归一化（潮流实拉名册 s 字段就是 male/female；其它源
   /// 可能给 m/f/男/女）：只认男/女两种确认值，其余一律未知（''），
@@ -1686,10 +1693,16 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// NvkuEntryCache.worksTtl 同口径）；库关闭/换库时清掉，写库
   /// 同步后最多 5 分钟旧榜，与作品第一页缓存同一取舍。只盖视频
   /// 库模式，小库 persons 表那路本来就快，不缓存。
-  final _rankingCache = <ActressSexFilter, ({
-    List<ActressPerson> persons,
-    DateTime savedAt,
-  })>{};
+  final _rankingCache =
+      <ActressSexFilter, ({List<ActressPerson> persons, DateTime savedAt})>{};
+
+  /// 厂商清单会话缓存（2026-12-22 用户截图「搜索索引这样
+  /// 了」：搜厂商弹窗一直转圈）：makerFacets 要对 72 万行
+  /// 作品表做一趟多厂商聚合，弹窗每开一次、搜索框每敲一
+  /// 个字（FutureBuilder 重建）都重跑一遍，永远等不到。
+  /// 结果与在途 Future 都缓存（单飞），换库 close() 清掉。
+  List<({String key, String label, int count})>? _makerFacetsCache;
+  Future<List<({String key, String label, int count})>>? _makerFacetsFuture;
 
   /// 女优库建库/迁移路径：version 4 + onCreate 建五张表 +
   /// onUpgrade v1→v2、v2→v3、v3→v4。只对女优库结构的文件跑。
@@ -1768,7 +1781,19 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// 已知前缀与来源桶前缀 hsck/lsp/magnet/lyt/mdq——那是
   /// 合库来源标记不是厂商）按作品数倒序接在后面。
   @override
-  Future<List<({String key, String label, int count})>> makerFacets() async {
+  Future<List<({String key, String label, int count})>> makerFacets() {
+    final cached = _makerFacetsCache;
+    if (cached != null) return Future.value(cached);
+    return _makerFacetsFuture ??= _makerFacetsImpl().then((rows) {
+      // 空结果不缓存：库还没开好/一时读不到时下次开弹窗重试。
+      if (rows.isNotEmpty) _makerFacetsCache = rows;
+      _makerFacetsFuture = null;
+      return rows;
+    });
+  }
+
+  Future<List<({String key, String label, int count})>>
+  _makerFacetsImpl() async {
     try {
       final db = await _open();
       final slim = _videoLibraryMode && await _isSlimLibrary(db);
@@ -1851,7 +1876,6 @@ class SqfliteActressDatabase implements ActressDatabase {
     }
   }
 
-
   /// 只读探一下：是不是用户视频库（actresses + videos +
   /// video_actress 三张表同时在）。文件损坏/不是 sqlite 时返回
   /// false（调用方再按外来库直接打开，同样打不开就报错，不静默
@@ -1922,10 +1946,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         await _open();
         return (reloaded: true, error: null);
       } catch (_) {
-        return (
-          reloaded: false,
-          error: '还没有导入数据库：请在设置里导入 .sql 数据库',
-        );
+        return (reloaded: false, error: '还没有导入数据库：请在设置里导入 .sql 数据库');
       }
     }
     var walLength = 0;
@@ -2001,7 +2022,6 @@ class SqfliteActressDatabase implements ActressDatabase {
   }
 
   @override
-
   @override
   Future<ActressPerson?> upsertRosterPerson(RosterPerson roster) async {
     final variants = actressNameVariants(roster.name);
@@ -2145,8 +2165,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   }) async {
     final variants = actressNameVariants(name);
     if (variants.isEmpty) return null;
-    if (variants.any(actressTextBlocked) ||
-        tags.any(actressTextBlocked)) {
+    if (variants.any(actressTextBlocked) || tags.any(actressTextBlocked)) {
       return null;
     }
     final db = await _open();
@@ -2429,23 +2448,22 @@ class SqfliteActressDatabase implements ActressDatabase {
     List<String> categoryBrands = const [],
     String maker = '',
     String className = '',
-  }) =>
-      retryOnceOnClosedDb(
-        () => _listPersonsImpl(
-          sex: sex,
-          sort: sort,
-          query: query,
-          offset: offset,
-          limit: limit,
-          tag: tag,
-          category: category,
-          videoTag: videoTag,
-          categoryNames: categoryNames,
-          categoryBrands: categoryBrands,
-          maker: maker,
-          className: className,
-        ),
-      );
+  }) => retryOnceOnClosedDb(
+    () => _listPersonsImpl(
+      sex: sex,
+      sort: sort,
+      query: query,
+      offset: offset,
+      limit: limit,
+      tag: tag,
+      category: category,
+      videoTag: videoTag,
+      categoryNames: categoryNames,
+      categoryBrands: categoryBrands,
+      maker: maker,
+      className: className,
+    ),
+  );
 
   Future<List<ActressPerson>> _listPersonsImpl({
     required ActressSexFilter sex,
@@ -2488,9 +2506,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       final hasSex = await _hasActressSexColumn(db);
       if (!hasSex) {
         if (sex == ActressSexFilter.male) return const [];
-        if ((sex == ActressSexFilter.female ||
-              sex.isFemaleCategory) &&
-            !slim) {
+        if ((sex == ActressSexFilter.female || sex.isFemaleCategory) && !slim) {
           return const [];
         }
       }
@@ -2588,16 +2604,22 @@ class SqfliteActressDatabase implements ActressDatabase {
           ActressSort.recentDesc => 'pc.d DESC, pc.cate_id ASC',
         };
         // 作品数与详情同一口径：只数有播放链接的可见作品
-        // （无链接不显示，列表数不许比详情多）。
+        // （无链接不显示，列表数不许比详情多）；有码/无码
+        // 拆分时只数该类作品（2026-12-22 用户令）。
+        final splitKeyword = sex.workSplitKeyword;
         final perCateSql =
             'SELECT va.cate_id AS cate_id, '
-            'COUNT(DISTINCT v.vod_id) AS n, '
+            '${splitKeyword == null ? 'COUNT(DISTINCT v.vod_id)' : 'COUNT(DISTINCT CASE WHEN '
+                      '${actressWorkSplitKeywordSql(slim: slim)} '
+                      'THEN v.vod_id END)'} AS n, '
             "${slim ? "''" : 'MAX(v.vod_pubdate)'} AS d, "
             'MIN(va.rowid) AS first_rowid '
             'FROM video_actress va '
             'LEFT JOIN videos v ON v.vod_id = va.vod_id '
             'AND ${actressWorkExclusionSql(slim: slim)} '
             'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
+            '${splitKeyword != null && !slim ? 'LEFT JOIN video_category vc '
+                      'ON vc.vod_id = v.vod_id ' : ''}'
             'GROUP BY va.cate_id';
         final rows = await db.rawQuery(
           'WITH per_cate AS ($perCateSql) '
@@ -2605,7 +2627,14 @@ class SqfliteActressDatabase implements ActressDatabase {
           "pc.cate_id AS cate_id, '' AS avatar_url, "
           "pc.n AS works_count, '' AS sex "
           'FROM per_cate pc $where ORDER BY $order LIMIT ? OFFSET ?',
-          [...actressWorkExclusionArgs(slim: slim), ...args, limit, offset],
+          [
+            if (splitKeyword != null)
+              ...actressWorkSplitKeywordArgs(slim: slim, keyword: splitKeyword),
+            ...actressWorkExclusionArgs(slim: slim),
+            ...args,
+            limit,
+            offset,
+          ],
         );
         return rows.map(videoLibraryPersonFromRow).toList();
       }
@@ -2630,14 +2659,20 @@ class SqfliteActressDatabase implements ActressDatabase {
             "r.name IN (SELECT name FROM actresses WHERE sex = 'male')",
           );
         } else if (hasSex &&
-            (sex == ActressSexFilter.female ||
-                sex.isFemaleCategory)) {
+            (sex == ActressSexFilter.female || sex.isFemaleCategory)) {
           conditions.add(
             'r.name NOT IN (SELECT name FROM actresses '
             "WHERE sex = 'male' AND name IS NOT NULL)",
           );
         }
-        if (sex.isFemaleCategory) {
+        // 有码/无码拆分（2026-12-22 用户令）：选有码女优/
+        // 无码女优时卡片作品数只数该类作品并按该数排序，
+        // 不再两边都显全量（截图两边波多野都是 3146 部）。
+        // 聚合子查询一趟算出每人该类有链接作品数，INNER
+        // JOIN 同时完成筛人，替代下面的关键词集合条件；
+        // 国产女优不拆、照旧集合条件。
+        final splitKeyword = sex.workSplitKeyword;
+        if (sex.isFemaleCategory && splitKeyword == null) {
           final keyword = sex.workCategoryKeyword!;
           final (domSql, domArgs) = slim
               ? actressSlimKeywordCategoryCondition('r.name', keyword)
@@ -2655,8 +2690,10 @@ class SqfliteActressDatabase implements ActressDatabase {
           conditions.add(makerSql);
         }
         if (className.isNotEmpty) {
-          final (classSql, classArgs) =
-              actressClassNameCondition('r.name', className);
+          final (classSql, classArgs) = actressClassNameCondition(
+            'r.name',
+            className,
+          );
           args.addAll(classArgs);
           conditions.add(classSql);
         }
@@ -2704,10 +2741,36 @@ class SqfliteActressDatabase implements ActressDatabase {
             ? ''
             : 'WHERE ${conditions.join(' AND ')}';
         final order = switch (sort) {
-          ActressSort.worksDesc => 'r.works DESC, r.name ASC',
+          ActressSort.worksDesc =>
+            splitKeyword == null
+                ? 'r.works DESC, r.name ASC'
+                : 'kw.n DESC, r.name ASC',
           ActressSort.nameAsc => 'r.name ASC',
           ActressSort.recentDesc => 'r.last_date DESC, r.name ASC',
         };
+        // 有码/无码聚合（占位符在 FROM 里、排在 WHERE 参数
+        // 之前，args 拼装顺序与之对齐）。
+        var splitJoin = '';
+        final splitArgs = <Object?>[];
+        if (splitKeyword != null) {
+          final hasPlayUrls = slim ? true : await _hasPlayUrlsTable(db);
+          splitJoin =
+              'JOIN (SELECT a9.name AS name, '
+              'COUNT(DISTINCT v9.vod_id) AS n FROM videos v9 '
+              '${slim ? '' : 'LEFT JOIN video_category vc9 '
+                        'ON vc9.vod_id = v9.vod_id '}'
+              'JOIN video_actress va9 ON va9.vod_id = v9.vod_id '
+              'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+              'WHERE ${actressWorkSplitKeywordSql(slim: slim, alias: 'v9').replaceAll('vc.', 'vc9.')} '
+              'AND ${actressWorkExclusionSql(slim: slim, alias: 'v9')} '
+              'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrls, alias: 'v9')} '
+              'GROUP BY a9.name) kw ON kw.name = r.name ';
+          splitArgs.addAll([
+            '%$splitKeyword%',
+            if (!slim) '%$splitKeyword%',
+            ...actressWorkExclusionArgs(slim: slim),
+          ]);
+        }
         // 2026-11-23：性别未知不再冒充“女”——没有男优行只说明没确认
         // 过，不等于女；女筛（见上）仍按“非男”留人，显示只认确认值。
         final sexExpr = hasSex
@@ -2717,10 +2780,11 @@ class SqfliteActressDatabase implements ActressDatabase {
         final rows = await db.rawQuery(
           'SELECT r.first_rowid AS id, r.name AS display_name, '
           'r.name AS cate_id, r.avatar AS avatar_url, '
-          'r.works AS works_count, $sexExpr '
-          'FROM actress_rollup r $where '
+          "${splitKeyword == null ? 'r.works' : 'kw.n'} AS works_count, "
+          '$sexExpr '
+          'FROM actress_rollup r $splitJoin$where '
           'ORDER BY $order LIMIT ? OFFSET ?',
-          [...args, limit, offset],
+          [...splitArgs, ...args, limit, offset],
         );
         final persons = rows.map(videoLibraryPersonFromRow).toList();
         // 瘦身库：汇总表的 first_rowid 只是导入时编号的占位，
@@ -2736,8 +2800,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("a.sex = 'male'");
       } else if (hasSex &&
-          (sex == ActressSexFilter.female ||
-              sex.isFemaleCategory)) {
+          (sex == ActressSexFilter.female || sex.isFemaleCategory)) {
         conditions.add("COALESCE(NULLIF(a.sex,''),'female') = 'female'");
       }
       if (sex.isFemaleCategory) {
@@ -2758,8 +2821,10 @@ class SqfliteActressDatabase implements ActressDatabase {
         conditions.add(makerSql);
       }
       if (className.isNotEmpty) {
-        final (classSql, classArgs) =
-            actressClassNameCondition('a.name', className);
+        final (classSql, classArgs) = actressClassNameCondition(
+          'a.name',
+          className,
+        );
         args.addAll(classArgs);
         conditions.add(classSql);
       }
@@ -2827,14 +2892,22 @@ class SqfliteActressDatabase implements ActressDatabase {
       // 同名多行计数按不同作品去重，且只数有播放链接的可见
       // 作品，与详情 countWorks 同一口径（2026-12-21 列表
       // 4743 对详情 3045 定根：旧口径把无链接作品也数了）。
+      // 有码/无码拆分：计数只数该类作品（2026-12-22 用户令，
+      // 与汇总表分支同口径）。
+      final splitKeyword = sex.workSplitKeyword;
       final perCateSql =
-          'SELECT a2.name AS name, COUNT(DISTINCT v.vod_id) AS n, '
+          'SELECT a2.name AS name, '
+          '${splitKeyword == null ? 'COUNT(DISTINCT v.vod_id)' : 'COUNT(DISTINCT CASE WHEN '
+                    '${actressWorkSplitKeywordSql(slim: slim)} '
+                    'THEN v.vod_id END)'} AS n, '
           "${needLatestDate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
           'FROM video_actress va '
           'JOIN actresses a2 ON a2.cate_id = va.cate_id '
           'LEFT JOIN videos v ON v.vod_id = va.vod_id '
           'AND ${actressWorkExclusionSql(slim: slim)} '
           'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
+          '${splitKeyword != null && !slim ? 'LEFT JOIN video_category vc '
+                    'ON vc.vod_id = v.vod_id ' : ''}'
           'GROUP BY a2.name';
       final rows = await db.rawQuery(
         'WITH per_cate AS ($perCateSql) '
@@ -2843,7 +2916,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         'SELECT ${slim ? '0' : 'MIN(a.rowid)'} AS id, a.name AS display_name, '
         'a.name AS cate_id, '
         '${hasSex ? "CASE WHEN SUM(CASE WHEN a.sex='male' THEN 1 ELSE 0 END)>0 "
-            "THEN 'male' ELSE '' END" : "''"} AS sex, '
+                  "THEN 'male' ELSE '' END" : "''"} AS sex, '
         // 回退也只认能加载的头像：裸域名（以 / 结尾、无路径）不进
         // MAX 的候选，跨站时 MAX 也不会把裸域名挑出来。
         "COALESCE(MAX(CASE WHEN a.avatar LIKE '%://%/%' "
@@ -2852,7 +2925,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         "COALESCE(MAX(COALESCE(pc.d,'')),'') AS last_date "
         'FROM actresses a LEFT JOIN per_cate pc ON pc.name = a.name '
         '$where GROUP BY a.name ORDER BY $order LIMIT ? OFFSET ?',
-        [...actressWorkExclusionArgs(slim: slim), ...args, limit, offset],
+        [
+          if (splitKeyword != null)
+            ...actressWorkSplitKeywordArgs(slim: slim, keyword: splitKeyword),
+          ...actressWorkExclusionArgs(slim: slim),
+          ...args,
+          limit,
+          offset,
+        ],
       );
       final persons = rows.map(videoLibraryPersonFromRow).toList();
       return slim ? _slimRemapPersonIds(db, persons) : persons;
@@ -2905,6 +2985,32 @@ class SqfliteActressDatabase implements ActressDatabase {
     final where =
         '$sexClause AND $queryClause AND $tagClause AND $categoryClause '
         'AND $makerClause';
+    // 有码/无码拆分（2026-12-22 用户令）：旧结构同样只数
+    // 该类作品、按该数排序，卡片数与详情拆分一致。
+    final splitKeyword = sex.workSplitKeyword;
+    if (splitKeyword != null) {
+      final order = switch (sort) {
+        ActressSort.worksDesc => 'split_works DESC, display_name ASC',
+        ActressSort.nameAsc => 'display_name ASC',
+        ActressSort.recentDesc =>
+          "COALESCE((SELECT MAX(date) FROM works "
+              'WHERE works.person_id = persons.id), '
+              "'') DESC, display_name ASC",
+      };
+      final rows = await db.rawQuery(
+        'SELECT persons.*, '
+        '(SELECT COUNT(*) FROM works w WHERE w.person_id = persons.id '
+        'AND w.category LIKE ?) AS split_works '
+        'FROM persons WHERE $where ORDER BY $order LIMIT ? OFFSET ?',
+        ['%$splitKeyword%', ...args, limit, offset],
+      );
+      return [
+        for (final row in rows)
+          _personFromRow(
+            row,
+          ).copyWith(worksCount: (row['split_works'] as num?)?.toInt() ?? 0),
+      ];
+    }
     final rows = await db.query(
       'persons',
       where: where,
@@ -2924,17 +3030,16 @@ class SqfliteActressDatabase implements ActressDatabase {
     String videoTag = '',
     String maker = '',
     String className = '',
-  }) =>
-      retryOnceOnClosedDb(
-        () => _countPersonsImpl(
-          sex: sex,
-          query: query,
-          tag: tag,
-          videoTag: videoTag,
-          maker: maker,
-          className: className,
-        ),
-      );
+  }) => retryOnceOnClosedDb(
+    () => _countPersonsImpl(
+      sex: sex,
+      query: query,
+      tag: tag,
+      videoTag: videoTag,
+      maker: maker,
+      className: className,
+    ),
+  );
 
   Future<int> _countPersonsImpl({
     required ActressSexFilter sex,
@@ -2955,9 +3060,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       // sex 列时男优回 0；女优只有瘦身库按「非确认男优」放行。
       if (!hasSex) {
         if (sex == ActressSexFilter.male) return 0;
-        if ((sex == ActressSexFilter.female ||
-              sex.isFemaleCategory) &&
-            !slim) {
+        if ((sex == ActressSexFilter.female || sex.isFemaleCategory) && !slim) {
           return 0;
         }
       }
@@ -3043,8 +3146,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("sex = 'male'");
       } else if (hasSex &&
-          (sex == ActressSexFilter.female ||
-              sex.isFemaleCategory)) {
+          (sex == ActressSexFilter.female || sex.isFemaleCategory)) {
         conditions.add("COALESCE(NULLIF(sex,''),'female') = 'female'");
       }
       if (sex.isFemaleCategory) {
@@ -3065,8 +3167,10 @@ class SqfliteActressDatabase implements ActressDatabase {
         conditions.add(makerSql);
       }
       if (className.isNotEmpty) {
-        final (classSql, classArgs) =
-            actressClassNameCondition('actresses.name', className);
+        final (classSql, classArgs) = actressClassNameCondition(
+          'actresses.name',
+          className,
+        );
         args.addAll(classArgs);
         conditions.add(classSql);
       }
@@ -3227,16 +3331,17 @@ class SqfliteActressDatabase implements ActressDatabase {
     required int limit,
     String? category,
     String? videoTag,
-  }) =>
-      retryOnceOnClosedDb(
-        () => _worksForPersonImpl(
-          personId,
-          offset: offset,
-          limit: limit,
-          category: category,
-          videoTag: videoTag,
-        ),
-      );
+    String? categoryKeyword,
+  }) => retryOnceOnClosedDb(
+    () => _worksForPersonImpl(
+      personId,
+      offset: offset,
+      limit: limit,
+      category: category,
+      videoTag: videoTag,
+      categoryKeyword: categoryKeyword,
+    ),
+  );
 
   Future<List<ActressWork>> _worksForPersonImpl(
     int personId, {
@@ -3244,12 +3349,14 @@ class SqfliteActressDatabase implements ActressDatabase {
     required int limit,
     String? category,
     String? videoTag,
+    String? categoryKeyword,
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
       final slim = await _isSlimLibrary(db);
       final useCategory = category != null && category.isNotEmpty;
       final useVideoTag = videoTag != null && videoTag.isNotEmpty;
+      final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
       if (useVideoTag && !slim && !await _hasVideoTagTable(db)) {
         return const [];
       }
@@ -3269,6 +3376,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           ...cateIds,
           ...actressWorkExclusionArgs(slim: true),
           if (useCategory) category,
+          if (useKeyword) '%$categoryKeyword%',
           if (useVideoTag) ...slimTagMatchArgs(videoTag),
           limit,
           offset,
@@ -3285,6 +3393,8 @@ class SqfliteActressDatabase implements ActressDatabase {
           'AND ${actressWorkExclusionSql(slim: true)} '
           'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ? " : ''}"
+          "${useKeyword ? "AND v.category IN (SELECT DISTINCT category "
+                  "FROM videos WHERE category LIKE ?) " : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')} ' : ''}'
           'ORDER BY v.vod_id ASC '
           'LIMIT ? OFFSET ?',
@@ -3335,6 +3445,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         ...cateIds,
         ...actressWorkExclusionArgs(slim: false),
         if (useCategory) category,
+        if (useKeyword) ...['%$categoryKeyword%', '%$categoryKeyword%'],
         if (useVideoTag) videoTag,
         limit,
         offset,
@@ -3352,22 +3463,31 @@ class SqfliteActressDatabase implements ActressDatabase {
         'AND ${actressWorkExclusionSql(slim: false)} '
         'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ? " : ''}"
+        "${useKeyword ? "AND (COALESCE(vc.main_category, '') LIKE ? "
+                  "OR COALESCE(v.type_name, '') LIKE ?) " : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
-            'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?) ' : ''}"
+                  'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?) ' : ''}"
         'ORDER BY v.vod_pubdate DESC, v.vod_id ASC '
         'LIMIT ? OFFSET ?',
         args,
       );
-      return [
-        for (final row in rows) videoLibraryWorkFromRow(row, personId),
-      ];
+      return [for (final row in rows) videoLibraryWorkFromRow(row, personId)];
     }
     if (videoTag != null && videoTag.isNotEmpty) return const [];
     final useCategory = category != null && category.isNotEmpty;
+    final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
     final rows = await db.query(
       'works',
-      where: useCategory ? 'person_id = ? AND category = ?' : 'person_id = ?',
-      whereArgs: useCategory ? [personId, category] : [personId],
+      where: [
+        'person_id = ?',
+        if (useCategory) 'category = ?',
+        if (useKeyword) 'category LIKE ?',
+      ].join(' AND '),
+      whereArgs: [
+        personId,
+        if (useCategory) category,
+        if (useKeyword) '%$categoryKeyword%',
+      ],
       orderBy: 'id ASC',
       limit: limit,
       offset: offset,
@@ -3376,12 +3496,18 @@ class SqfliteActressDatabase implements ActressDatabase {
   }
 
   @override
-  Future<int> countWorks(int personId, {String? category, String? videoTag}) async {
+  Future<int> countWorks(
+    int personId, {
+    String? category,
+    String? videoTag,
+    String? categoryKeyword,
+  }) async {
     final db = await _open();
     if (_videoLibraryMode) {
       final slim = await _isSlimLibrary(db);
       final useCategory = category != null && category.isNotEmpty;
       final useVideoTag = videoTag != null && videoTag.isNotEmpty;
+      final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
       if (useVideoTag && !slim && !await _hasVideoTagTable(db)) return 0;
       final cateIds = await _videoCateIdsForPerson(db, personId);
       if (cateIds.isEmpty) return 0;
@@ -3392,6 +3518,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           ...cateIds,
           ...actressWorkExclusionArgs(slim: true),
           if (useCategory) category,
+          if (useKeyword) '%$categoryKeyword%',
           if (useVideoTag) ...slimTagMatchArgs(videoTag),
         ];
         final slimRows = await db.rawQuery(
@@ -3401,6 +3528,8 @@ class SqfliteActressDatabase implements ActressDatabase {
           'AND ${actressWorkExclusionSql(slim: true)} '
           'AND ${actressHasPlayLinkSql(slim: true)} '
           "${useCategory ? "AND COALESCE(v.category, '') = ?" : ''}"
+          "${useKeyword ? "AND v.category IN (SELECT DISTINCT category "
+                  "FROM videos WHERE category LIKE ?)" : ''}"
           '${useVideoTag ? 'AND ${slimTagMatchSql('v.tags')}' : ''}',
           slimArgs,
         );
@@ -3410,6 +3539,7 @@ class SqfliteActressDatabase implements ActressDatabase {
         ...cateIds,
         ...actressWorkExclusionArgs(slim: false),
         if (useCategory) category,
+        if (useKeyword) ...['%$categoryKeyword%', '%$categoryKeyword%'],
         if (useVideoTag) videoTag,
       ];
       final rows = await db.rawQuery(
@@ -3420,20 +3550,26 @@ class SqfliteActressDatabase implements ActressDatabase {
         'AND ${actressWorkExclusionSql(slim: false)} '
         'AND ${actressHasPlayLinkSql(slim: false, hasPlayUrlsTable: await _hasPlayUrlsTable(db))} '
         "${useCategory ? "AND COALESCE(vc.main_category, '') = ?" : ''}"
+        "${useKeyword ? "AND (COALESCE(vc.main_category, '') LIKE ? "
+                  "OR COALESCE(v.type_name, '') LIKE ?)" : ''}"
         "${useVideoTag ? 'AND EXISTS (SELECT 1 FROM video_tag vt '
-            'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?)' : ''}",
+                  'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?)' : ''}",
         args,
       );
       return (rows.first['c'] as num?)?.toInt() ?? 0;
     }
     if (videoTag != null && videoTag.isNotEmpty) return 0;
     final useCategory = category != null && category.isNotEmpty;
+    final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
     final rows = await db.rawQuery(
-      useCategory
-          ? 'SELECT COUNT(*) AS c FROM works '
-                'WHERE person_id = ? AND category = ?'
-          : 'SELECT COUNT(*) AS c FROM works WHERE person_id = ?',
-      useCategory ? [personId, category] : [personId],
+      'SELECT COUNT(*) AS c FROM works WHERE person_id = ?'
+      '${useCategory ? ' AND category = ?' : ''}'
+      '${useKeyword ? ' AND category LIKE ?' : ''}',
+      [
+        personId,
+        if (useCategory) category,
+        if (useKeyword) '%$categoryKeyword%',
+      ],
     );
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }
@@ -3442,10 +3578,9 @@ class SqfliteActressDatabase implements ActressDatabase {
   Future<List<String>> randomWorkCoverUrlsForPerson(
     int personId, {
     int limit = 5000,
-  }) =>
-      retryOnceOnClosedDb(
-        () => _randomWorkCoverUrlsForPersonImpl(personId, limit: limit),
-      );
+  }) => retryOnceOnClosedDb(
+    () => _randomWorkCoverUrlsForPersonImpl(personId, limit: limit),
+  );
 
   Future<List<String>> _randomWorkCoverUrlsForPersonImpl(
     int personId, {
@@ -3489,9 +3624,11 @@ class SqfliteActressDatabase implements ActressDatabase {
             row['vod_id'].toString(),
       ];
       const chunkSize = 400;
-      for (var start = 0;
-          start < vodIds.length && covers.length < limit;
-          start += chunkSize) {
+      for (
+        var start = 0;
+        start < vodIds.length && covers.length < limit;
+        start += chunkSize
+      ) {
         final chunk = vodIds.skip(start).take(chunkSize).toList();
         collect(
           await db.rawQuery(
@@ -3521,6 +3658,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     }
     return _preferLoadableCoverHosts(covers);
   }
+
   @override
   Future<Set<String>> distinctWorkKeysForName(String name) async {
     final db = await _open();
@@ -3563,11 +3701,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       return {
         for (final row in rows)
           '${normalizeAvCode((row['vod_id'] ?? '').toString())}|'
-              '${extractPlayUrl(
-            (row['m3u8_url']?.toString() ?? '').isNotEmpty
-                ? row['m3u8_url']
-                : row['vod_play_url'],
-          )}',
+              '${extractPlayUrl((row['m3u8_url']?.toString() ?? '').isNotEmpty ? row['m3u8_url'] : row['vod_play_url'])}',
       };
     } catch (_) {
       return const {};
@@ -3658,9 +3792,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   }
 
   @override
-  Future<List<({String name, int count})>> workCategories(
-    int personId,
-  ) async {
+  Future<List<({String name, int count})>> workCategories(int personId) async {
     final db = await _open();
     if (_videoLibraryMode) {
       // 2026-11-22 加载优化：先按 rowid 取同名 cate_id（已索引，
@@ -3829,8 +3961,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       });
       await exec.insert('video_category', {
         'vod_id': vodId,
-        'main_category':
-            entry.category.trim().isEmpty ? null : entry.category,
+        'main_category': entry.category.trim().isEmpty ? null : entry.category,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await _linkVideoActress(exec, vodId, entry.actressName);
       return true;
@@ -3951,8 +4082,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       final actressName = await _videoLibraryActressName(db, personId);
       await db.transaction((txn) async {
         for (final film in films) {
-          if (actressTextBlocked(film.code) ||
-              actressTextBlocked(film.title)) {
+          if (actressTextBlocked(film.code) || actressTextBlocked(film.title)) {
             continue;
           }
           final vodId = videoLibraryVodId(film.code);
@@ -4070,8 +4200,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       // 作地址，否则不换地址）；番号从 codeKey 还原横杠。
       final vodId = videoLibraryVodId(codeKey);
       if (vodId.isEmpty) return false;
-      final playUrl =
-          coverDramaId.startsWith('http') ? coverDramaId : '';
+      final playUrl = coverDramaId.startsWith('http') ? coverDramaId : '';
       final actressName = await _videoLibraryActressName(db, personId);
       var wrote = false;
       await db.transaction((txn) async {
@@ -4111,7 +4240,8 @@ class SqfliteActressDatabase implements ActressDatabase {
         : await db.update(
             'works',
             values,
-            where: 'person_id = ? AND site = ? AND code_key = \'\' '
+            where:
+                'person_id = ? AND site = ? AND code_key = \'\' '
                 'AND title_key = ?',
             whereArgs: [personId, site, titleKey],
           );
@@ -4144,23 +4274,26 @@ class SqfliteActressDatabase implements ActressDatabase {
             results.add(false);
             continue;
           }
-          final playUrl =
-              u.coverDramaId.startsWith('http') ? u.coverDramaId : '';
-          results.add(await _mergeVideoEntry(txn, (
-            vodId: vodId,
-            title: u.title,
-            picUrl: u.coverUrl,
-            playUrl: playUrl,
-            remarks: '',
-            pubdate: u.date,
-            area: '',
-            year: '',
-            content: '',
-            playFrom: u.site,
-            typeName: '',
-            category: '',
-            actressName: actressName,
-          )));
+          final playUrl = u.coverDramaId.startsWith('http')
+              ? u.coverDramaId
+              : '';
+          results.add(
+            await _mergeVideoEntry(txn, (
+              vodId: vodId,
+              title: u.title,
+              picUrl: u.coverUrl,
+              playUrl: playUrl,
+              remarks: '',
+              pubdate: u.date,
+              area: '',
+              year: '',
+              content: '',
+              playFrom: u.site,
+              typeName: '',
+              category: '',
+              actressName: actressName,
+            )),
+          );
         }
       });
       return results;
@@ -4191,7 +4324,8 @@ class SqfliteActressDatabase implements ActressDatabase {
             : await txn.update(
                 'works',
                 values,
-                where: 'person_id = ? AND site = ? AND code_key = \'\' '
+                where:
+                    'person_id = ? AND site = ? AND code_key = \'\' '
                     'AND title_key = ?',
                 whereArgs: [personId, u.site, u.titleKey],
               );
@@ -4770,6 +4904,8 @@ class SqfliteActressDatabase implements ActressDatabase {
     // 2026-11-25 读库提速第二阶段：排行榜缓存也清掉，不让旧库
     // 的榜挂在新库上。
     _rankingCache.clear();
+    _makerFacetsCache = null;
+    _makerFacetsFuture = null;
     // 2026-11-21 视频库：标志也清掉，下次开库由 _openDbAt 重算，
     // 不让旧标志挂在新库上。
     _videoLibraryMode = false;
@@ -4866,8 +5002,7 @@ class MemoryActressDatabase implements ActressDatabase {
   }) async {
     final variants = actressNameVariants(name);
     if (variants.isEmpty) return null;
-    if (variants.any(actressTextBlocked) ||
-        tags.any(actressTextBlocked)) {
+    if (variants.any(actressTextBlocked) || tags.any(actressTextBlocked)) {
       return null;
     }
     ActressPerson? existing;
@@ -5077,21 +5212,35 @@ class MemoryActressDatabase implements ActressDatabase {
           )
           .toList();
     }
-    filtered = filtered.where(
-      // 作品标签：只留有该标签作品的人（与严格库 video_tag
-      // EXISTS 同一口径）。
-      (person) =>
-          videoTag.isEmpty ||
-          _works.values.any(
-            (work) =>
-                work.personId == person.localId &&
-                _workHasVideoTag(work, videoTag),
-          ),
-    ).toList();
+    filtered = filtered
+        .where(
+          // 作品标签：只留有该标签作品的人（与严格库 video_tag
+          // EXISTS 同一口径）。
+          (person) =>
+              videoTag.isEmpty ||
+              _works.values.any(
+                (work) =>
+                    work.personId == person.localId &&
+                    _workHasVideoTag(work, videoTag),
+              ),
+        )
+        .toList();
+    // 有码/无码拆分（2026-12-22 用户令）：计数与排序只认
+    // 该类作品，与 SQL 版同口径。
+    final splitKeyword = sex.workSplitKeyword;
+    int splitCount(ActressPerson person) => splitKeyword == null
+        ? person.displayWorks
+        : _works.values
+              .where(
+                (work) =>
+                    work.personId == person.localId &&
+                    work.category.contains(splitKeyword),
+              )
+              .length;
     switch (sort) {
       case ActressSort.worksDesc:
         filtered.sort((a, b) {
-          final works = b.displayWorks.compareTo(a.displayWorks);
+          final works = splitCount(b).compareTo(splitCount(a));
           if (works != 0) return works;
           return a.displayName.compareTo(b.displayName);
         });
@@ -5119,7 +5268,11 @@ class MemoryActressDatabase implements ActressDatabase {
     return filtered
         .skip(offset)
         .take(limit)
-        .map(_withLiveWorksCount)
+        .map(
+          (person) => splitKeyword == null
+              ? _withLiveWorksCount(person)
+              : person.copyWith(worksCount: splitCount(person)),
+        )
         .toList();
   }
 
@@ -5240,8 +5393,7 @@ class MemoryActressDatabase implements ActressDatabase {
       counts[name] = (counts[name] ?? 0) + 1;
     }
     final out = [
-      for (final entry in counts.entries)
-        (name: entry.key, count: entry.value),
+      for (final entry in counts.entries) (name: entry.key, count: entry.value),
     ]..sort((a, b) => b.count.compareTo(a.count));
     return out;
   }
@@ -5297,9 +5449,7 @@ class MemoryActressDatabase implements ActressDatabase {
       clean[entry.key] = entry.value;
     }
     if (clean.isEmpty) return;
-    _persons[personId] = person.copyWith(
-      about: {...clean, ...person.about},
-    );
+    _persons[personId] = person.copyWith(about: {...clean, ...person.about});
   }
 
   @override
@@ -5309,33 +5459,42 @@ class MemoryActressDatabase implements ActressDatabase {
     required int limit,
     String? category,
     String? videoTag,
+    String? categoryKeyword,
   }) async {
     final useCategory = category != null && category.isNotEmpty;
     final useVideoTag = videoTag != null && videoTag.isNotEmpty;
+    final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
     final wantedTag = videoTag ?? '';
-    final works = _works.values
-        .where((work) => work.personId == personId)
-        .where((work) => !useCategory || work.category == category)
-        .where(
-          (work) => !useVideoTag || _workHasVideoTag(work, wantedTag),
-        )
-        .toList()
-      ..sort((a, b) => a.id.compareTo(b.id));
+    final works =
+        _works.values
+            .where((work) => work.personId == personId)
+            .where((work) => !useCategory || work.category == category)
+            .where(
+              (work) => !useKeyword || work.category.contains(categoryKeyword),
+            )
+            .where((work) => !useVideoTag || _workHasVideoTag(work, wantedTag))
+            .toList()
+          ..sort((a, b) => a.id.compareTo(b.id));
     if (offset >= works.length) return const [];
     return works.skip(offset).take(limit).toList();
   }
 
   @override
-  Future<int> countWorks(int personId, {String? category, String? videoTag}) async {
+  Future<int> countWorks(
+    int personId, {
+    String? category,
+    String? videoTag,
+    String? categoryKeyword,
+  }) async {
     final useCategory = category != null && category.isNotEmpty;
     final useVideoTag = videoTag != null && videoTag.isNotEmpty;
+    final useKeyword = categoryKeyword != null && categoryKeyword.isNotEmpty;
     final wantedTag = videoTag ?? '';
     return _works.values
         .where((work) => work.personId == personId)
         .where((work) => !useCategory || work.category == category)
-        .where(
-          (work) => !useVideoTag || _workHasVideoTag(work, wantedTag),
-        )
+        .where((work) => !useKeyword || work.category.contains(categoryKeyword))
+        .where((work) => !useVideoTag || _workHasVideoTag(work, wantedTag))
         .length;
   }
 
@@ -5374,9 +5533,7 @@ class MemoryActressDatabase implements ActressDatabase {
   }
 
   @override
-  Future<List<({String name, int count})>> workCategories(
-    int personId,
-  ) async {
+  Future<List<({String name, int count})>> workCategories(int personId) async {
     final counts = <String, int>{};
     for (final work in _works.values) {
       if (work.personId != personId) continue;
@@ -5384,8 +5541,7 @@ class MemoryActressDatabase implements ActressDatabase {
       counts[work.category] = (counts[work.category] ?? 0) + 1;
     }
     final out = [
-      for (final entry in counts.entries)
-        (name: entry.key, count: entry.value),
+      for (final entry in counts.entries) (name: entry.key, count: entry.value),
     ];
     out.sort((a, b) {
       final byCount = b.count.compareTo(a.count);
@@ -5433,12 +5589,11 @@ class MemoryActressDatabase implements ActressDatabase {
   /// 列表卡片与详情头顶的 worksCount 一律以 works 表实时行数为准，
   /// 读时现算，不拿存着的 worksCount 字段充数；显示数与
   /// countWorks() 永远是同一份数。
-  ActressPerson _withLiveWorksCount(ActressPerson person) =>
-      person.copyWith(
-        worksCount: _works.values
-            .where((work) => work.personId == person.localId)
-            .length,
-      );
+  ActressPerson _withLiveWorksCount(ActressPerson person) => person.copyWith(
+    worksCount: _works.values
+        .where((work) => work.personId == person.localId)
+        .length,
+  );
 
   @override
   Future<void> upsertWorks(
@@ -5470,9 +5625,7 @@ class MemoryActressDatabase implements ActressDatabase {
       }
       if (existing != null) {
         if (existing.category.isEmpty && film.category.isNotEmpty) {
-          _works[existing.id] = existing.copyWith(
-            category: film.category,
-          );
+          _works[existing.id] = existing.copyWith(category: film.category);
         }
         continue;
       }
@@ -5606,9 +5759,7 @@ class MemoryActressDatabase implements ActressDatabase {
         title: sameSite.title.isEmpty && title.isNotEmpty
             ? title
             : sameSite.title,
-        date: sameSite.date.isEmpty && date.isNotEmpty
-            ? date
-            : sameSite.date,
+        date: sameSite.date.isEmpty && date.isNotEmpty ? date : sameSite.date,
       );
       _refreshWorksCount(personId);
       return;
@@ -5630,9 +5781,7 @@ class MemoryActressDatabase implements ActressDatabase {
           title: anySite.title.isEmpty && title.isNotEmpty
               ? title
               : anySite.title,
-          date: anySite.date.isEmpty && date.isNotEmpty
-              ? date
-              : anySite.date,
+          date: anySite.date.isEmpty && date.isNotEmpty ? date : anySite.date,
         );
       } else {
         if (anySite.coverUrl.isEmpty) {
@@ -5709,9 +5858,7 @@ class MemoryActressDatabase implements ActressDatabase {
               (person) =>
                   person.hasSource(source) &&
                   _filmsState['${person.localId}:${source.name}'] == true &&
-                  !_works.values.any(
-                    (work) => work.personId == person.localId,
-                  ),
+                  !_works.values.any((work) => work.personId == person.localId),
             )
             .toList()
           ..sort((a, b) => a.localId.compareTo(b.localId));

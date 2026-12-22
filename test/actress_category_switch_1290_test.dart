@@ -25,8 +25,10 @@ class _SwitchDb extends MemoryActressDatabase {
     required int limit,
     String? category,
     String? videoTag,
+    String? categoryKeyword,
   }) async {
-    if (category != null && category == failCategory) {
+    if ((category != null && category == failCategory) ||
+        (categoryKeyword != null && categoryKeyword == failCategory)) {
       throw StateError('模拟查询超时');
     }
     return super.worksForPerson(
@@ -35,6 +37,7 @@ class _SwitchDb extends MemoryActressDatabase {
       limit: limit,
       category: category,
       videoTag: videoTag,
+      categoryKeyword: categoryKeyword,
     );
   }
 }
@@ -88,19 +91,19 @@ void main() {
     expect(find.textContaining('010111-577'), findsWidgets);
 
     // 有码：无码那部消失。
-    await tester.tap(find.byKey(const ValueKey('actress-category-有码（2）')));
+    await tester.tap(find.byKey(const ValueKey('actress-category-有码作品（2）')));
     await tester.pumpAndSettle();
     expect(find.textContaining('MIDA-817'), findsWidgets);
     expect(find.textContaining('010111-577'), findsNothing);
 
     // 无码：只剩无码那部。
-    await tester.tap(find.byKey(const ValueKey('actress-category-无码（1）')));
+    await tester.tap(find.byKey(const ValueKey('actress-category-无码作品（1）')));
     await tester.pumpAndSettle();
     expect(find.textContaining('010111-577'), findsWidgets);
     expect(find.textContaining('MIDA-817'), findsNothing);
 
     // 切回全部恢复全量。
-    await tester.tap(find.byKey(const ValueKey('actress-category-全部')));
+    await tester.tap(find.byKey(const ValueKey('actress-category-全部作品')));
     await tester.pumpAndSettle();
     expect(find.textContaining('MIDA-817'), findsWidgets);
     expect(find.textContaining('010111-577'), findsWidgets);
@@ -114,7 +117,7 @@ void main() {
     await _pumpDetail(tester, db, localId);
     db.failCategory = '有码';
 
-    await tester.tap(find.byKey(const ValueKey('actress-category-有码（2）')));
+    await tester.tap(find.byKey(const ValueKey('actress-category-有码作品（2）')));
     await tester.pumpAndSettle();
 
     // 旧网格（全部）留着，失败提示出现，刷新遮罩已撤。

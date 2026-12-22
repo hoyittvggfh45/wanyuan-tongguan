@@ -49,6 +49,7 @@ class ActressDetailPage extends StatefulWidget {
     required this.database,
     this.siteFilter = ActressSiteFilter.all,
     this.initialTag = '',
+    this.initialWorkKeyword = '',
     this.fallback,
     this.filmDb,
     this.verifyFetch,
@@ -84,6 +85,12 @@ class ActressDetailPage extends StatefulWidget {
   /// 列表只留带该标签的作品；页内可点“标签”换标签、点“清除”取消。
   /// 只活在本页实例里，返回列表页后列表页自己的筛选不受影响。
   final String initialTag;
+
+  /// 列表页传来的有码/无码作品拆分（2026-12-22 用户令
+  /// 「有码女优要把女优作品分成有码作品和无码作品」）：
+  /// '有码'/'无码' 时进页只出该类作品，分类行三档
+  /// 全部作品/有码作品/无码作品可切换；空 = 全部。
+  final String initialWorkKeyword;
 
   /// 测试注入：DB 行加载器；不传时现建。
   @visibleForTesting
@@ -145,6 +152,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 永远对得上，不留「选中了有码、列表还是全部」的假象。
   String? _appliedCategory;
   var _appliedTag = '';
+  var _appliedKeyword = '';
 
   /// 详情页正在打开（点卡已推作品详情页、还没弹回）：防双击
   /// 连点推两个详情页。_playWork 推页前置 true，弹回后置 false。
@@ -172,6 +180,15 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 活在本页实例里）。与头顶“无码”“推荐”人物标签无关，另起一行。
   String? _selectedCategory;
   var _categories = <({String name, int count})>[];
+
+  /// 有码/无码作品拆分档：'' = 全部作品，'有码'/'无码' =
+  /// 只出分类名含该词的作品。与精确分类互斥（选一档清
+  /// 另一档），初始值来自列表页 initialWorkKeyword。
+  var _workKeyword = '';
+
+  /// 有码/无码各多少部（分类行三档带数，读不到留空不编）。
+  int? _censoredCount;
+  int? _uncensoredCount;
 
   /// 作品标签筛选（2026-11-24 标签筛选）：'' = 全部；其余只留带该
   /// 标签的作品，与分类是 AND 关系。初始值来自列表页传来的
@@ -209,6 +226,8 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
     super.initState();
     _selectedTag = widget.initialTag;
     _appliedTag = widget.initialTag;
+    _workKeyword = widget.initialWorkKeyword;
+    _appliedKeyword = widget.initialWorkKeyword;
     _scrollController.addListener(_onScroll);
     _bootstrap();
   }
@@ -280,8 +299,23 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       final categories = await widget.database
           .workCategories(person.localId)
           .timeout(_loadMoreTimeout);
+      // 有码/无码拆分数与分类清单同节律取，失败留空。
+      int? censored;
+      int? uncensored;
+      try {
+        censored = await widget.database
+            .countWorks(person.localId, categoryKeyword: '有码')
+            .timeout(_loadMoreTimeout);
+        uncensored = await widget.database
+            .countWorks(person.localId, categoryKeyword: '无码')
+            .timeout(_loadMoreTimeout);
+      } catch (_) {}
       if (!mounted || generation != _generation) return;
-      setState(() => _categories = categories);
+      setState(() {
+        _categories = categories;
+        _censoredCount = censored;
+        _uncensoredCount = uncensored;
+      });
     } catch (_) {
       // 分类读不到：胶囊区留空，作品不受影响。
     }
@@ -475,6 +509,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       final seq = ++_loadSeq;
       final category = _selectedCategory;
       final tag = _selectedTag;
+      final keyword = _workKeyword;
       final videoTag = tag.isEmpty ? null : tag;
       // 首次进页显示全屏转圈；切换分类时保留旧网格，等新数据到了
       // 再换，不闪“暂无作品”；但盖刷新遮罩（见 _refreshing）。
@@ -501,10 +536,16 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
               limit: _pageSize,
               category: category,
               videoTag: videoTag,
+              categoryKeyword: keyword.isEmpty ? null : keyword,
             )
             .timeout(_firstPageTimeout);
         final filteredTotal = await widget.database
-            .countWorks(person.localId, category: category, videoTag: videoTag)
+            .countWorks(
+              person.localId,
+              category: category,
+              videoTag: videoTag,
+              categoryKeyword: keyword.isEmpty ? null : keyword,
+            )
             .timeout(_firstPageTimeout);
         if (!mounted || generation != _generation || seq != _loadSeq) {
           return;
@@ -516,9 +557,10 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
           _filteredTotal = filteredTotal;
           _appliedCategory = category;
           _appliedTag = tag;
+          _appliedKeyword = keyword;
           // 无筛选时头顶总数就是数据库总数（JavDB 补上后在
           // _supplementJavdbWorks 里再加）；选了分类/标签不改头顶总数。
-          if (category == null && tag.isEmpty) {
+          if (category == null && tag.isEmpty && keyword.isEmpty) {
             _headerTotal = filteredTotal;
           }
           _hasMore = works.length < filteredTotal;
@@ -542,6 +584,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
           // 旧的，用户看就是「切换没变」。
           _selectedCategory = _appliedCategory;
           _selectedTag = _appliedTag;
+          _workKeyword = _appliedKeyword;
           if (_works.isEmpty) _worksError = _shortLoadError(e);
         });
         if (_works.isNotEmpty) {
@@ -564,6 +607,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
             limit: _pageSize,
             category: _appliedCategory,
             videoTag: _appliedTag.isEmpty ? null : _appliedTag,
+            categoryKeyword: _appliedKeyword.isEmpty ? null : _appliedKeyword,
           )
           .timeout(_loadMoreTimeout);
       if (!mounted || generation != _generation || seq != _loadSeq) {
@@ -607,6 +651,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
     if (client == null || person == null) return;
     if (_selectedCategory != null ||
         _selectedTag.isNotEmpty ||
+        _workKeyword.isNotEmpty ||
         _javdbWorksCount > 0) {
       return;
     }
@@ -619,7 +664,11 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       return;
     }
     if (!mounted || generation != _generation || seq != _loadSeq) return;
-    if (_selectedCategory != null || _selectedTag.isNotEmpty) return;
+    if (_selectedCategory != null ||
+        _selectedTag.isNotEmpty ||
+        _workKeyword.isNotEmpty) {
+      return;
+    }
     final fresh = javdbMoviesNotInLocal(
       movies,
       _works.map((work) => work.codeKey),
@@ -665,6 +714,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       limit: _works.length + 60,
       category: _selectedCategory,
       videoTag: _worksVideoTag,
+      categoryKeyword: _workKeyword.isEmpty ? null : _workKeyword,
     );
     for (final candidate in works) {
       if (work.id != 0 && candidate.id == work.id) return candidate;
@@ -892,7 +942,11 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                   // 2026-12-12 分类切换修复：胶囊行只看分类表，
                   // 不看当前作品是否为空——分类×标签筛出 0 部时
                   // 胶囊行此前整行消失，用户切不回全部。
-                  if (!widget.worksOnly && _categories.isNotEmpty)
+                  if (!widget.worksOnly &&
+                      (_categories.isNotEmpty ||
+                          _censoredCount != null ||
+                          _uncensoredCount != null ||
+                          _workKeyword.isNotEmpty))
                     SliverToBoxAdapter(child: _buildCategoryFilter()),
                   if (!widget.worksOnly && _works.isNotEmpty)
                     SliverToBoxAdapter(child: _worksTitle(person)),
@@ -1341,10 +1395,25 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
                 selected: false,
                 onTap: () => _setTag(''),
               ),
+            // 有码/无码作品三档（2026-12-22 用户令作品分成
+            // 有码作品和无码作品）：恒摆在精确分类前面，带
+            // 各自部数；与精确分类互斥、恒一枚选中。
             _categoryChip(
-              label: '全部',
-              selected: _selectedCategory == null,
-              onTap: () => _selectCategory(null),
+              label: '全部作品',
+              selected: _selectedCategory == null && _workKeyword.isEmpty,
+              onTap: () => _selectWorkKeyword(''),
+            ),
+            _categoryChip(
+              label: _censoredCount == null ? '有码作品' : '有码作品（$_censoredCount）',
+              selected: _workKeyword == '有码',
+              onTap: () => _selectWorkKeyword('有码'),
+            ),
+            _categoryChip(
+              label: _uncensoredCount == null
+                  ? '无码作品'
+                  : '无码作品（$_uncensoredCount）',
+              selected: _workKeyword == '无码',
+              onTap: () => _selectWorkKeyword('无码'),
             ),
             for (final category in _categories)
               _categoryChip(
@@ -1444,8 +1513,23 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   }
 
   Future<void> _selectCategory(String? category) async {
-    if (_selectedCategory == category) return;
-    setState(() => _selectedCategory = category);
+    if (_selectedCategory == category && _workKeyword.isEmpty) return;
+    setState(() {
+      _selectedCategory = category;
+      _workKeyword = '';
+    });
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    await _loadPage(reset: true);
+  }
+
+  /// 有码/无码作品三档切换：选档清精确分类，全部作品两
+  /// 档都清回全量。
+  Future<void> _selectWorkKeyword(String keyword) async {
+    if (_workKeyword == keyword && _selectedCategory == null) return;
+    setState(() {
+      _workKeyword = keyword;
+      _selectedCategory = null;
+    });
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     await _loadPage(reset: true);
   }

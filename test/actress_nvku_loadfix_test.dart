@@ -89,6 +89,7 @@ class _FakeDb implements ActressDatabase {
     required int limit,
     String? category,
     String? videoTag,
+    String? categoryKeyword,
   }) async => const [];
 
   @override
@@ -96,6 +97,7 @@ class _FakeDb implements ActressDatabase {
     int personId, {
     String? category,
     String? videoTag,
+    String? categoryKeyword,
   }) async => 0;
 
   @override
