@@ -150,10 +150,6 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
   /// 连点推两个详情页。_playWork 推页前置 true，弹回后置 false。
   var _openingDetail = false;
 
-  /// 榜单页内作品详情：点作品不推路由，在当前榜单页下方
-  /// 显示作品详情与页内播放，关掉回女优头像与作品网格。
-  Widget? _inlineWorkDetail;
-
   /// 已加载的数据库作品数（翻页 offset 用它，不用 _works.length——
   /// _works 里还混着 JavDB 补的作品，用它当 offset 会跳过数据库作品）。
   var _dbWorksCount = 0;
@@ -775,23 +771,13 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       }
     }
     if (!mounted) return;
-    Widget buildWorkDetail({required bool embedded}) => playableVodId != null
+    Widget buildWorkDetail() => playableVodId != null
         ? ActressWorkDetailPage.local(
-            key: ValueKey(
-              'ranking-inline-work-${currentWork.id}-${currentWork.codeKey}',
-            ),
             vodId: playableVodId,
             fallback: ActressLibraryDbFallback.shared,
             repository: widget.repository,
-            embedded: embedded,
-            onClose: embedded
-                ? () => setState(() => _inlineWorkDetail = null)
-                : null,
           )
         : ActressWorkDetailPage.byCode(
-            key: ValueKey(
-              'ranking-inline-work-${currentWork.id}-${currentWork.codeKey}',
-            ),
             code: currentWork.codeDisplay.isNotEmpty
                 ? currentWork.codeDisplay
                 : currentWork.codeKey,
@@ -799,23 +785,16 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
             poster: currentWork.coverUrl,
             fallback: ActressLibraryDbFallback.shared,
             repository: widget.repository,
-            embedded: embedded,
-            onClose: embedded
-                ? () => setState(() => _inlineWorkDetail = null)
-                : null,
           );
-    // 榜单作品也不跳转（2026-12-21 用户令）：当前榜单页
-    // 下方直接显示作品详情，顶部搜索与页签不变。
-    if (widget.worksOnly) {
-      setState(() => _inlineWorkDetail = buildWorkDetail(embedded: true));
-      return;
-    }
+    // 榜单作品点开进详情页播放界面（2026-12-22 用户截图
+    // 令，覆盖 2026-12-21 作品也不跳转）：女优头像下钻
+    // 仍当前页显示作品网格，点作品推整页详情播放。
     _openingDetail = true;
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           settings: const RouteSettings(name: 'detail'),
-          builder: (_) => buildWorkDetail(embedded: false),
+          builder: (_) => buildWorkDetail(),
         ),
       );
     } finally {
@@ -1027,7 +1006,7 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
         return ColoredBox(
           key: const ValueKey('actress-detail-inline'),
           color: AvStyle.bg,
-          child: _inlineWorkDetail ?? body,
+          child: body,
         );
       }
       return ColoredBox(

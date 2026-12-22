@@ -26,6 +26,15 @@ FixAdFetcher _stubFetch(Map<String, String> routes) {
   };
 }
 
+/// 真 HttpClient（flutter_test 假 HttpClient 回 400，既有路由
+/// 用例在本机同败）：新用例走 runZoned 拿真客户端打回环。
+HttpClient _realClient() => HttpOverrides.runZoned(
+  () => HttpClient(),
+  createHttpClient: (context) => _RealHttpOverrides().createHttpClient(context),
+);
+
+class _RealHttpOverrides extends HttpOverrides {}
+
 int _segCount(String m3u8) =>
     m3u8.split('\n').where((l) => l.contains('#EXTINF')).length;
 
@@ -97,7 +106,11 @@ void main() {
   group('算法夹具（金标准对照）', () {
     test('smoke1：等大块不误删（防误删总闸）', () async {
       const url = 'http://h/v.m3u8';
-      final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: _smoke1}));
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: _smoke1}),
+      );
       expect(r.removedTs, 0);
       expect(_segCount(r.text), 6);
       expect(r.text, contains('ccc.ts'));
@@ -145,7 +158,11 @@ seg7.ts
 #EXT-X-ENDLIST
 ''';
       const url = 'https://cdn.example.com/v/playlist.m3u8';
-      final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: body}));
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: body}),
+      );
       expect(_segCount(r.text), 7 - r.removedTs);
       expect(r.text, contains('URI="https://cdn.example.com/v/key2.bin"'));
     });
@@ -282,8 +299,7 @@ seg7.ts
         const {},
         fetch: _stubFetch({
           url: master,
-          'https://2612.example.com/20261218/main/hls/index.m3u8':
-              b.toString(),
+          'https://2612.example.com/20261218/main/hls/index.m3u8': b.toString(),
         }),
       );
       expect(r.removedTs, 18);
@@ -306,7 +322,11 @@ live101.ts
 live102.ts
 ''';
       const url = 'http://h/live.m3u8';
-      final r = await fixAdM3u8Ai(url, const {}, fetch: _stubFetch({url: live}));
+      final r = await fixAdM3u8Ai(
+        url,
+        const {},
+        fetch: _stubFetch({url: live}),
+      );
       expect(r.removedTs, 0);
       expect(_segCount(r.text), 3);
       expect(r.text, contains('live100.ts'));
@@ -340,7 +360,10 @@ live102.ts
       expect(wrapped, isNotNull);
       final uri = Uri.parse(wrapped!);
       expect(uri.path, '/fixad');
-      expect(uri.queryParameters['url'], 'https://cdn.example.com/v/1.m3u8?token=ab');
+      expect(
+        uri.queryParameters['url'],
+        'https://cdn.example.com/v/1.m3u8?token=ab',
+      );
       final headers =
           jsonDecode(uri.queryParameters['headers']!) as Map<String, dynamic>;
       expect(headers['User-Agent'], 'UA');
@@ -349,7 +372,11 @@ live102.ts
 
     test('非 m3u8 返回 null', () {
       expect(
-        FixAdService.wrapFixAdUrl('https://cdn.example.com/v/1.mp4', const {}, 9978),
+        FixAdService.wrapFixAdUrl(
+          'https://cdn.example.com/v/1.mp4',
+          const {},
+          9978,
+        ),
         isNull,
       );
       expect(FixAdService.isM3u8Url('https://x/v.M3U8?a=1'), isTrue);
@@ -544,14 +571,13 @@ live102.ts
     test('清洗清单带头重写：分片与密钥都进本机代理会话', () async {
       await LocalMediaProxy.instance.start();
       addTearDown(() => LocalMediaProxy.instance.stop());
-      const text = '#EXTM3U\n'
+      const text =
+          '#EXTM3U\n'
           '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/k.key"\n'
           '#EXTINF:6,\nhttps://cdn.example.com/v/s01.ts\n#EXT-X-ENDLIST\n';
-      final out = LocalMediaProxy.instance.rewriteCleanedPlaylist(
-        text,
-        const {'Referer': 'https://site.example.com/'},
-        'https://cdn.example.com/v/index.m3u8',
-      );
+      final out = LocalMediaProxy.instance.rewriteCleanedPlaylist(text, const {
+        'Referer': 'https://site.example.com/',
+      }, 'https://cdn.example.com/v/index.m3u8');
       expect(out, contains('/r/'));
       expect(out, isNot(contains('https://cdn.example.com/v/s01.ts')));
       expect(out, isNot(contains('https://cdn.example.com/k.key')));
@@ -574,12 +600,132 @@ live102.ts
       expect(body, isNot(contains('https://cdn.example.com/show/s01.ts')));
     });
 
+    test('ADN-424 型：master 嵌套+异目录贴片9段26秒全删', () async {
+      // 2026-12-22 用户截图：作品榜 ADN-424 lsp 线片头
+      // 开元棋牌贴片没跳过。实取清单形态：master 指子清单，
+      // 子清单头 9 段异目录（/20261216/…）共 26.067 秒，
+      // DISCONTINUITY 后正片同目录 3 秒段。算法本体须全删。
+      const master = 'https://lsbbf2.example.com/20230910/oS7JEHPJ/index.m3u8';
+      const subUrl =
+          'https://lsbbf2.example.com/20230910/oS7JEHPJ/1000kb/hls/index.m3u8';
+      final adDurs = [5.0, 2.5, 2.5, 2.5, 2.5, 5.0, 2.5, 2.5, 1.067];
+      final b = StringBuffer(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n',
+      );
+      for (var i = 0; i < adDurs.length; i++) {
+        b.writeln('#EXTINF:${adDurs[i]},');
+        b.writeln('/20261216/Mfknki3X/870kb/hls/ad$i.ts');
+      }
+      b.writeln('#EXT-X-DISCONTINUITY');
+      for (var i = 0; i < 120; i++) {
+        b.writeln('#EXTINF:3.0,');
+        b.writeln('/20230910/oS7JEHPJ/1000kb/hls/main$i.ts');
+      }
+      b.writeln('#EXT-X-ENDLIST');
+      final r = await fixAdM3u8Ai(
+        master,
+        const {},
+        fetch: _stubFetch({
+          master:
+              '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n'
+              '/20230910/oS7JEHPJ/1000kb/hls/index.m3u8\n',
+          subUrl: b.toString(),
+        }),
+      );
+      expect(r.removedTs, 9);
+      expect(r.removedSec, closeTo(26.1, 0.05));
+      expect(r.text, isNot(contains('Mfknki3X')));
+      expect(_segCount(r.text), 120);
+    });
+
+    test('取清单失败重试一次：首取抛错次取成功照常清洗', () async {
+      const up = 'https://cdn.example.com/show/retry.m3u8';
+      var calls = 0;
+      final r = await fixAdM3u8Ai(
+        up,
+        const {},
+        fetch: (url, headers, {required followRedirects}) async {
+          calls++;
+          if (calls == 1) throw StateError('boom');
+          return (
+            statusCode: 200,
+            headers: const <String, String>{},
+            body: _realistic,
+          );
+        },
+      );
+      expect(calls, greaterThanOrEqualTo(2));
+      expect(r.text, isNot(contains('ads.example.com')));
+    });
+
+    test('HEAD 探针不透传原链：跑清洗回头、随后 GET 命中缓存', () async {
+      const up = 'https://cdn.example.com/show/head.m3u8';
+      FixAdService.fetchOverride = _stubFetch({up: _realistic});
+      await LocalMediaProxy.instance.start();
+      final port = LocalMediaProxy.instance.port!;
+      final client = _realClient();
+      final headReq = await client.headUrl(
+        Uri.parse(
+          'http://127.0.0.1:$port/fixad?url=${Uri.encodeComponent(up)}',
+        ),
+      );
+      headReq.followRedirects = false;
+      final headRes = await headReq.close();
+      expect(headRes.statusCode, 200);
+      expect(headRes.headers.value('location'), isNull);
+      final getReq = await client.getUrl(
+        Uri.parse(
+          'http://127.0.0.1:$port/fixad?url=${Uri.encodeComponent(up)}',
+        ),
+      );
+      getReq.followRedirects = false;
+      final response = await getReq.close();
+      expect(response.statusCode, 200);
+      final body = await response.transform(utf8.decoder).join();
+      expect(body, isNot(contains('ads.example.com')));
+    });
+
+    test('预清洗：applyToUrl prewarmFirst 先清洗进缓存', () async {
+      await FixAdPreference.setEnabled(true);
+      await LocalMediaProxy.instance.start();
+      addTearDown(() => LocalMediaProxy.instance.stop());
+      const up = 'https://cdn.example.com/show/prewarm.m3u8';
+      var fetches = 0;
+      FixAdService.fetchOverride =
+          (url, headers, {required followRedirects}) async {
+            fetches++;
+            return (
+              statusCode: 200,
+              headers: const <String, String>{},
+              body: _realistic,
+            );
+          };
+      final wrapped = await FixAdService.instance.applyToUrl(
+        up,
+        const {},
+        prewarmFirst: true,
+      );
+      expect(FixAdService.isWrappedUrl(wrapped), isTrue);
+      expect(FixAdService.isWrappedUrl(up), isFalse);
+      expect(fetches, greaterThanOrEqualTo(1));
+      // 预清洗已进缓存：路由请求不再取上游。
+      final before = fetches;
+      final port = LocalMediaProxy.instance.port!;
+      final client = _realClient();
+      final req = await client.getUrl(Uri.parse(wrapped));
+      req.followRedirects = false;
+      final res = await req.close();
+      expect(res.statusCode, 200);
+      final body = await res.transform(utf8.decoder).join();
+      expect(body, isNot(contains('ads.example.com')));
+      expect(fetches, before);
+      expect(port, isPositive);
+    });
+
     test('正常路径：200 回清洗后清单（前贴已删）', () async {
       const up = 'https://cdn.example.com/show/ep1.m3u8';
       FixAdService.fetchOverride = _stubFetch({up: _realistic});
-      final response = await getFixAd(
-        '/fixad?url=${Uri.encodeComponent(up)}',
-      );
+      final response = await getFixAd('/fixad?url=${Uri.encodeComponent(up)}');
       expect(response.statusCode, 200);
       final body = await response.transform(utf8.decoder).join();
       expect(_segCount(body), 12);

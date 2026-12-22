@@ -668,7 +668,11 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
       return;
     }
     if (!mounted) return;
-    var url = await FixAdService.instance.applyToUrl(plan.url, plan.headers);
+    var url = await FixAdService.instance.applyToUrl(
+      plan.url,
+      plan.headers,
+      prewarmFirst: true,
+    );
     if (url == plan.url && plan.headers.isNotEmpty) {
       url = await LocalMediaProxy.instance.register(
         targetUrl: plan.url,

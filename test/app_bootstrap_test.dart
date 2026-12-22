@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/library_store.dart';
-import 'package:hive_ce/hive.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -51,7 +51,8 @@ void main() {
         home: app.AppBootstrap(
           initializer: () async {
             attempts++;
-            await LibraryStore.instance.init();
+            // 开箱是真文件 I/O，fake-async 区里不会完成，走 runAsync。
+            await tester.runAsync(() => LibraryStore.instance.init());
             if (attempts == 1) throw StateError('transient startup failure');
           },
           child: const Text('ready'),
@@ -59,10 +60,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('无法读取本地数据'), findsOneWidget);
+    // 界面先行：失败只顶横幅，主界面照常在下面。
+    expect(find.textContaining('无法读取本地数据'), findsOneWidget);
+    expect(find.text('ready'), findsOneWidget);
     expect(history.get('kept'), record);
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('无法读取本地数据'), findsNothing);
     expect(find.text('ready'), findsOneWidget);
     expect(attempts, 2);
     expect(history.get('kept'), record);
@@ -72,7 +76,7 @@ void main() {
     );
   });
 
-  testWidgets('bootstrap mounts business pages only after a successful retry', (
+  testWidgets('bootstrap mounts pages immediately, failure banner retries', (
     tester,
   ) async {
     final first = Completer<void>();
@@ -86,21 +90,24 @@ void main() {
         ),
       ),
     );
-    expect(find.text('ready'), findsNothing);
+    // 界面先行：装载未完主界面已挂，不整屏转圈。
+    expect(find.text('ready'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(attempts, 1);
     first.completeError(StateError('cannot open stored data'));
     await tester.pump();
-    expect(find.text('无法读取本地数据'), findsOneWidget);
-    final button = tester.widget<OutlinedButton>(find.byType(OutlinedButton));
+    expect(find.textContaining('无法读取本地数据'), findsOneWidget);
+    expect(find.text('ready'), findsOneWidget);
+    final button = tester.widget<TextButton>(find.byType(TextButton));
     button.onPressed!();
     button.onPressed!();
     await tester.pump();
     expect(attempts, 2);
-    expect(find.text('ready'), findsNothing);
+    expect(find.text('ready'), findsOneWidget);
     retry.complete();
     await tester.pump();
     expect(find.text('ready'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('无法读取本地数据'), findsNothing);
   });
 
   testWidgets('disposing a pending bootstrap ignores its late completion', (
@@ -139,7 +146,7 @@ void main() {
     );
     await tester.pump();
     expect(backendStarted, isTrue);
-    expect(find.text('ready'), findsNothing);
+    expect(find.text('ready'), findsOneWidget);
     localInit.complete();
     await tester.pump();
     expect(find.text('ready'), findsOneWidget);
@@ -199,14 +206,15 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.text('无法读取本地数据'), findsOneWidget);
+    expect(find.textContaining('无法读取本地数据'), findsOneWidget);
+    expect(find.text('ready'), findsOneWidget);
     expect(find.textContaining('private-storage-path'), findsNothing);
     expect(attempts, 1);
     await tester.tap(find.text('重试'));
     await tester.pump();
     await tester.pump();
     expect(attempts, 2);
-    expect(find.text('无法读取本地数据'), findsOneWidget);
+    expect(find.textContaining('无法读取本地数据'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

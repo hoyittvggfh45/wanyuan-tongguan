@@ -133,16 +133,47 @@ Future<void> main() async {
     // 在 StartupGate 后跑，失败显错误与重试，永不白屏。
     runApp(
       StartupGate(
-        boot: _bootSequence,
+        boot: _bootOnce,
         child: const ProviderScope(child: FqApp()),
       ),
     );
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 
-/// 启动装配（StartupGate 后执行，首帧已绘）：每步带超时，
-/// 任何一步死等都进错误页重试，不再白屏。
+/// 启动装配单飞：StartupGate 与本地数据装载共用同一程，
+/// 界面先挂、装配后台跑（2026-12-22 用户令启动直接进
+/// 界面）；失败清掉单飞，错误页/横幅重试真重跑。
+Future<void>? _bootFuture;
+Future<void> _bootOnce() {
+  final running = _bootFuture;
+  if (running != null) return running;
+  final future = _bootSequence();
+  _bootFuture = future;
+  unawaited(
+    future.then<void>(
+      (_) {},
+      onError: (_) {
+        if (identical(_bootFuture, future)) _bootFuture = null;
+      },
+    ),
+  );
+  return future;
+}
+
+/// 启动装配（后台执行，主界面已先挂载）：每步带超时，
+/// 任何一步死等都进错误页重试，不再白屏、不挡界面。
 Future<void> _bootSequence() async {
+  // TG 鉴权状态最先后台判定：界面先行后，未绑定/锁定时
+  // 鉴权页要尽快盖上，不让主界面先露一截；已绑定缓存
+  // 凭证判定只是读偏好，很快。本地数据装载里还会再调
+  // 一次同口径（幂等，联网复查有单飞合并）。
+  unawaited(() async {
+    try {
+      await TgGroupAuth.instance.ensureStartupState().timeout(
+        const Duration(seconds: 8),
+      );
+    } catch (_) {}
+  }());
   // sqflite 线程池扩 8（12.90 定根）：必须在任何开库之前设；
   // 失败/超时不挡启动（退回单线程老行为）。
   try {
@@ -819,9 +850,12 @@ class _FqAppState extends State<FqApp> {
   );
 }
 
-/// Opens local data before any page can access LibraryStore's boxes. Failed
-/// initialization is retryable without clearing or replacing the user's data.
-/// See .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md.
+/// 本地数据后台装载（2026-12-22 用户令：启动读取本地数据
+/// 不要出现、直接进软件界面后台一直挂着）：主界面首帧即
+/// 挂载，本地箱在后台开；各页对未就绪箱有防护（空态/
+/// 就绪信号刷新），装载真失败只顶横幅重试，不整屏拦。
+/// Failed initialization is retryable without clearing or
+/// replacing the user's data.
 ///
 /// When [backendStarter] is provided, the backend starts concurrently with
 /// local-data init instead of waiting for it (the two chains are independent:
@@ -847,7 +881,6 @@ class AppBootstrap extends StatefulWidget {
 
 class _AppBootstrapState extends State<AppBootstrap> {
   bool _initializing = false;
-  bool _ready = false;
   bool _failed = false;
   Future<void>? _backendFuture;
 
@@ -858,36 +891,26 @@ class _AppBootstrapState extends State<AppBootstrap> {
   }
 
   Future<void> _initialize() async {
-    if (_initializing || _ready) return;
-    setState(() {
-      _initializing = true;
-      _failed = false;
-    });
-    // Start the backend before awaiting local data (see class doc): the
-    // two chains run concurrently; a retry must not start it twice.
+    if (_initializing) return;
+    _initializing = true;
+    if (mounted && _failed) setState(() => _failed = false);
+    // 本地服务与本地数据并行后台起（两链独立）；重试不重起。
     _backendFuture ??= widget.backendStarter?.call();
-    // Attach a no-op error handler so a backend failure is never reported
-    // as an unhandled async error if RootShell never mounts to await the
-    // same future (e.g. local-data init keeps failing). RootShell awaiting
-    // the original future still observes the error.
+    // 后端失败由 RootShell 横幅呈现，这里只防未处理异步错误。
     unawaited(_backendFuture?.then<void>((_) {}, onError: (_) {}));
     try {
-      // 装载超时先挂主界面（150重构）：本地数据20秒没装完
-      // 不再整屏转圈卡死，界面先出可交互，装载在后台续跑，
-      // 各箱就绪后页面按 revision/缓存刷新；真失败才错误页。
-      var timedOut = false;
-      await (widget.initializer ?? _initializeLocalData)().timeout(
-        const Duration(seconds: 20),
-        onTimeout: () => timedOut = true,
-      );
-      if (timedOut) {
-        AppLog.w('startup', '本地数据装载超时，先挂主界面后台续跑');
-      }
-      if (mounted) setState(() => _ready = true);
+      // 默认路先等启动装配（鉴权门解锁出 boot 配置）再开
+      // 本地箱，承重口径不变；等待全在后台，界面已先出。
+      await (widget.initializer ??
+          () async {
+            await _bootOnce();
+            await _initializeLocalData();
+          })();
+      startupLocalDataReady.value = true;
+      if (mounted && _failed) setState(() => _failed = false);
     } catch (_) {
-      // 这里不写日志：启动失败发生在持久化开启之前，而 AppLog 的写入会排到
-      // 那条尚未完成的 I/O 之后（test/app_bootstrap_test.dart 的失败路径用例
-      // 因此会挂到超时）。失败本身已经由界面的重试入口与 runZonedGuarded 呈现。
+      // 不写日志（同旧口径：持久化未开时日志 I/O 会排队
+      // 挂住失败路径）；失败由横幅重试与 runZonedGuarded 呈现。
       if (mounted) setState(() => _failed = true);
     } finally {
       _initializing = false;
@@ -896,42 +919,30 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
   @override
   Widget build(BuildContext context) {
-    if (_ready) return widget.child;
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_failed)
-                  Icon(
-                    LucideIcons.triangle_alert,
-                    color: Theme.of(context).colorScheme.error,
-                  )
-                else
-                  const CircularProgressIndicator(),
-                const SizedBox(height: 16),
-                Text(_failed ? '无法读取本地数据' : '正在读取本地数据…'),
-                if (_failed) ...[
-                  const SizedBox(height: 8),
-                  // 旧文案写「请检查设备可用空间」是误导：这道门失败
-                  // 的真实原因多为数据目录/密钥/偏好等平台存储异常，
-                  // 与空间无关（20261129 真机实报：空间剩 100 多 GB
-                  // 照样挡门）。文案只说事实：暂时打不开、请重试。
-                  const Text('本地数据暂时无法打开，请重试。', textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  OutlinedButton(
-                    onPressed: _initialize,
-                    child: const Text('重试'),
-                  ),
+    // 界面先行：装载中不整屏转圈，主界面直接可用；真失败
+    // 只在顶部压一条横幅给重试，界面照常在下面。
+    if (!_failed) return widget.child;
+    return Column(
+      children: [
+        Material(
+          color: Theme.of(context).colorScheme.errorContainer,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(
+                children: [
+                  const Icon(LucideIcons.triangle_alert, size: 18),
+                  const SizedBox(width: 8),
+                  const Expanded(child: Text('无法读取本地数据，本地数据暂时无法打开')),
+                  TextButton(onPressed: _initialize, child: const Text('重试')),
                 ],
-              ],
+              ),
             ),
           ),
         ),
-      ),
+        Expanded(child: widget.child),
+      ],
     );
   }
 }
@@ -1039,8 +1050,15 @@ class _RootShellState extends State<RootShell>
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     MidnightGate.activated.addListener(_onAdultToggleChanged);
+    // 本地数据后台装载就绪后整壳重画一遍：降级横幅判定、
+    // 各页本地段（书架/历史/收藏）按真箱刷新。
+    startupLocalDataReady.addListener(_onLocalDataReady);
     unawaited(_bottomNavPrefs.load());
     _startBackend();
+  }
+
+  void _onLocalDataReady() {
+    if (mounted) setState(() {});
   }
 
   void _onDramaChromeChanged() {
@@ -1087,6 +1105,7 @@ class _RootShellState extends State<RootShell>
     _backendStarting = true;
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
+      startupBackendReady.value = true;
       if (mounted) {
         setState(() {
           _backendReady = true;
@@ -1295,6 +1314,7 @@ class _RootShellState extends State<RootShell>
   @override
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
+    startupLocalDataReady.removeListener(_onLocalDataReady);
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     _homeScroll.dispose();
     _flipController.dispose();
@@ -1303,23 +1323,11 @@ class _RootShellState extends State<RootShell>
 
   @override
   Widget build(BuildContext context) {
-    // 本地服务起不来也不整页拦死：还没出结果时只显示加载；一旦失败就进
-    // 主界面、顶一条横幅提示部分功能不可用（见 [_degradedShell]），失败
-    // 原因仍留在横幅里，重试点下去重新拉起核心。
+    // 本地服务后台启动（2026-12-22 用户令直接进界面）：
+    // 没起好也不整屏「正在启动本地服务」，主界面先出，
+    // 各页按自己的加载态等；真失败才顶横幅（[_degradedShell]），
+    // 失败原因留在横幅里，重试点下去重新拉起核心。
     final backendDegraded = !_backendReady && _backendError != null;
-    if (!_backendReady && !backendDegraded) {
-      return _BootLoading(
-        label: '正在启动本地服务...',
-        action: TextButton.icon(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const CachedBooksPage()),
-          ),
-          icon: const Icon(LucideIcons.download),
-          label: const Text('离线阅读'),
-        ),
-      );
-    }
     final Widget shell;
     if (isWindowsDesktop) {
       shell = ValueListenableBuilder<int>(
@@ -1707,77 +1715,5 @@ class _RootShellState extends State<RootShell>
     }
     final wrapped = _localDataDegraded ? _localDataDegradedShell(shell) : shell;
     return backendDegraded ? _degradedShell(wrapped) : wrapped;
-  }
-}
-
-/// 启动/加载页（2026-12-04 用户令）：原来是个转圈，用户要「图标里的人物
-/// 头像胶卷跟着转」——改成把 App 图标裁成圆盘慢慢旋，像胶卷盘在卷，底下
-/// 一行文案；「离线阅读」这类入口原样挂在文案下面。
-///
-/// 透明圆裁 + 匀速旋转，不闪、不吃内存：图标是包内资源，一次解码复用。
-class _BootLoading extends StatefulWidget {
-  const _BootLoading({required this.label, this.action});
-
-  /// 文案：读盘/起服务两种。
-  final String label;
-
-  /// 文案下面的入口（启动服务时是「离线阅读」），没有就不占位。
-  final Widget? action;
-
-  @override
-  State<_BootLoading> createState() => _BootLoadingState();
-}
-
-class _BootLoadingState extends State<_BootLoading>
-    with SingleTickerProviderStateMixin {
-  // 9 秒一圈：看得见在转，又不至于转得人心慌。
-  late final AnimationController _spin = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 9),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _spin.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                RotationTransition(
-                  turns: _spin,
-                  child: ClipOval(
-                    child: Image.asset(
-                      'assets/images/app_logo.webp',
-                      width: 132,
-                      height: 132,
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.medium,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  widget.label,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                if (widget.action != null) widget.action!,
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }

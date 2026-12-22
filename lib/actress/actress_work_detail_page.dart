@@ -604,6 +604,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   String? _playError;
   final _autoTried = <String>{};
   bool _switchingLine = false;
+
+  /// 去广告包裹地址起播超时已同线重试包裹一次的线路 id：
+  /// 清洗慢被超时打断时先重试包裹（清洗多半已进缓存），
+  /// 不直接回退带广告原链；再失败才走终端兜底。
+  final _wrappedTimeoutRetried = <String>{};
   static bool _stillCaptureBusy = false;
   var _watchReported = false;
   var _browseReported = false;
@@ -2187,12 +2192,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 截帧另起一台 mpv 同流播放：正式播放中不叠第二台解码器，
     // 全局只许一路截帧（2026-12-22 国产点开退出叠加项）。
     // 等正式播放停下最多 20 秒，等不到跳过截帧留空剧照区。
-    for (var i = 0;
-        i < 40 &&
-            mounted &&
-            (PreviewPlayerBudget.instance.formalActive.value > 0 ||
-                _stillCaptureBusy);
-        i++) {
+    for (
+      var i = 0;
+      i < 40 &&
+          mounted &&
+          (PreviewPlayerBudget.instance.formalActive.value > 0 ||
+              _stillCaptureBusy);
+      i++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     if (!mounted ||
@@ -2713,7 +2720,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               headers: missavShieldHeaders(headers),
             );
           }
-          final cleaned = await FixAdService.instance.applyToUrl(url, headers);
+          final cleaned = await FixAdService.instance.applyToUrl(
+            url,
+            headers,
+            prewarmFirst: true,
+          );
           if (cleaned != url) return cleaned;
           if (headers.isEmpty) return url;
           return LocalMediaProxy.instance.register(
@@ -2895,6 +2906,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final playingLine = _lines
         .where((row) => row.id == _playingLineId)
         .firstOrNull;
+    if (playingTarget != null &&
+        playingLine != null &&
+        message.contains('起播超时') &&
+        FixAdService.isWrappedUrl(_playingUrl) &&
+        _wrappedTimeoutRetried.add(playingLine.id)) {
+      unawaited(
+        _startPlayback(
+          playingLine,
+          playingTarget,
+        ).whenComplete(() => _switchingLine = false),
+      );
+      return;
+    }
     if (playingTarget != null &&
         playingLine != null &&
         FixAdService.instance.noteWrappedFailed(_playingUrl)) {

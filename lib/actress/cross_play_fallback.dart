@@ -195,6 +195,7 @@ Future<String> prepCrossPlayUrl(CrossPlayLine line) async {
   final cleaned = await FixAdService.instance.applyToUrl(
     line.url,
     line.headers,
+    prewarmFirst: true,
   );
   if (cleaned != line.url) return cleaned;
   if (line.headers.isEmpty) return line.url;

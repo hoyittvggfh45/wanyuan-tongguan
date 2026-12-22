@@ -250,11 +250,6 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
   var _loading = true;
   var _generation = 0;
 
-  /// 作品榜点卡当前页详情（2026-12-21 用户令作品也不
-  /// 跳转）：内嵌时不推路由，详情盖在榜单网格上方，
-  /// 返回只回作品榜。
-  Widget? _inlineDetail;
-
   @override
   void initState() {
     super.initState();
@@ -343,38 +338,27 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
   }
 
   void _openEntry(FilmRankEntry entry) {
-    Widget detail({required bool embedded}) =>
-        entry.fromLibraryRanking && entry.vodId.isNotEmpty
-        ? ActressWorkDetailPage.local(
-            key: ValueKey('film-ranking-inline-${entry.vodId}'),
-            vodId: entry.vodId,
-            fallback: ActressLibraryDbFallback.shared,
-            repository: widget.repository,
-            embedded: embedded,
-            onClose: embedded
-                ? () => setState(() => _inlineDetail = null)
-                : null,
-          )
-        : ActressWorkDetailPage.byCode(
-            key: ValueKey('film-ranking-inline-${entry.code}'),
-            code: entry.code,
-            title: entry.title,
-            poster: entry.coverUrl,
-            fallback: ActressLibraryDbFallback.shared,
-            repository: widget.repository,
-            embedded: embedded,
-            onClose: embedded
-                ? () => setState(() => _inlineDetail = null)
-                : null,
-          );
-    if (widget.embedded) {
-      setState(() => _inlineDetail = detail(embedded: true));
-      return;
-    }
+    // 榜单视频点开进详情页播放界面（2026-12-22 用户截图
+    // 令：榜单视频列表点击播放没有进详情页播放界面）：
+    // 内嵌榜单也推整页详情，不再盖在榜单网格上方播——
+    // 顶部搜索/页签还压着不像详情页。女优头像下钻仍
+    // 当前页（榜单入口不跳页口径不变），只作品进详情。
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: 'detail'),
-        builder: (_) => detail(embedded: false),
+        builder: (_) => entry.fromLibraryRanking && entry.vodId.isNotEmpty
+            ? ActressWorkDetailPage.local(
+                vodId: entry.vodId,
+                fallback: ActressLibraryDbFallback.shared,
+                repository: widget.repository,
+              )
+            : ActressWorkDetailPage.byCode(
+                code: entry.code,
+                title: entry.title,
+                poster: entry.coverUrl,
+                fallback: ActressLibraryDbFallback.shared,
+                repository: widget.repository,
+              ),
       ),
     );
   }
@@ -416,15 +400,7 @@ class _FilmRankingPageState extends State<FilmRankingPage> {
         Expanded(child: _buildBody(colors)),
       ],
     );
-    if (widget.embedded) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          Offstage(offstage: _inlineDetail != null, child: body),
-          if (_inlineDetail != null) _inlineDetail!,
-        ],
-      );
-    }
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
         title: const Row(

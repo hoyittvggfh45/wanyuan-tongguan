@@ -279,6 +279,13 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 道作品、名单里就有素人）。
   var _makerKey = '';
 
+  /// 动态女优分类（2026-12-22 爱威奶女优分类动态展示）：
+  /// 分类清单从库 actress_class 现读（_dynamicClasses），壳
+  /// 不写死；选中的分类名空 = 不筛，一人多分类名单去重
+  /// 一张卡（库侧按名字归并）。
+  var _className = '';
+  var _dynamicClasses = const <ActressClassInfo>[];
+
   // 名单页分类片行已于 2026-12-02 按用户令整栏摘除：名单
   // 恒为全量、不再有分类筛选维度（分类作品页仍由演员库首
   // 页/详情页直达，不经本页）。
@@ -359,7 +366,8 @@ class _ActressListPageState extends State<ActressListPage> {
       _query.isEmpty &&
       _sex != ActressSexFilter.male &&
       !_sex.isFemaleCategory &&
-      _makerKey.isEmpty;
+      _makerKey.isEmpty &&
+      _className.isEmpty;
 
   /// 兜底加载器是不是本页自己建的：是才按绑定结果改它的本地
   /// 目录；测试注入的实例不动（注入的假目录优先）。
@@ -606,6 +614,13 @@ class _ActressListPageState extends State<ActressListPage> {
     } catch (_) {
       // 总览读不到：头顶人数留空，不堵名单、不弹错。
     }
+    // 动态分类芯片与总览同节律现读：库里有什么分类摆什么，
+    // 读不到/旧库没表就不摆动态芯片，不堵名单。
+    try {
+      final classes = await _db.actressClasses().timeout(_firstTimeout);
+      if (!mounted) return;
+      setState(() => _dynamicClasses = actressDynamicClassChips(classes));
+    } catch (_) {}
   }
 
   /// 名单进程级缓存的 key 前缀：库实例身份 + 换库/数据代次
@@ -1268,6 +1283,7 @@ class _ActressListPageState extends State<ActressListPage> {
               offset: 0,
               limit: _pageSize,
               maker: _makerKey,
+              className: _className,
             )
             .timeout(_firstTimeout);
         _rawOffset = raw.length;
@@ -1311,6 +1327,7 @@ class _ActressListPageState extends State<ActressListPage> {
             offset: _rawOffset,
             limit: _pageSize,
             maker: _makerKey,
+            className: _className,
           )
           .timeout(_nextTimeout);
       _rawOffset += raw.length;
@@ -1486,7 +1503,8 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 第一页缓存的 key：筛选条件的全部维度。任一维度变了就是另一个
   /// key。只用于主模式（站源模式有自己的列表，不走这份缓存）。
   String _pageCacheKey() {
-    return [_sex.name, _sort.name, _query, _source.siteId, _makerKey].join('|');
+    return [_sex.name, _sort.name, _query, _source.siteId, _makerKey, _className]
+        .join('|');
   }
 
   /// 把刚查回的第一页写进缓存（key 是当前筛选条件）。超过上限时
@@ -1760,20 +1778,25 @@ class _ActressListPageState extends State<ActressListPage> {
                     selected: _sex == ActressSexFilter.female,
                     onTap: () => _setSex(ActressSexFilter.female),
                   ),
-                  const SizedBox(width: 8),
-                  AvPill(
-                    key: const ValueKey('actress-sex-male'),
-                    label: '男优',
-                    selected: _sex == ActressSexFilter.male,
-                    onTap: () => _setSex(ActressSexFilter.male),
-                  ),
-                  const SizedBox(width: 8),
-                  AvPill(
-                    key: const ValueKey('actress-sex-domestic-female'),
-                    label: '国产女优',
-                    selected: _sex == ActressSexFilter.domesticFemale,
-                    onTap: () => _setSex(ActressSexFilter.domesticFemale),
-                  ),
+                  // 男优/国产女优随动态分类出芯片（库分类动态
+                  // 生成）；旧库没有 actress_class 时回退写死
+                  // 两枚，不让分类入口消失。
+                  if (_dynamicClasses.isEmpty) ...[
+                    const SizedBox(width: 8),
+                    AvPill(
+                      key: const ValueKey('actress-sex-male'),
+                      label: '男优',
+                      selected: _sex == ActressSexFilter.male,
+                      onTap: () => _setSex(ActressSexFilter.male),
+                    ),
+                    const SizedBox(width: 8),
+                    AvPill(
+                      key: const ValueKey('actress-sex-domestic-female'),
+                      label: '国产女优',
+                      selected: _sex == ActressSexFilter.domesticFemale,
+                      onTap: () => _setSex(ActressSexFilter.domesticFemale),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   AvPill(
                     key: const ValueKey('actress-sex-censored-female'),
@@ -1788,6 +1811,15 @@ class _ActressListPageState extends State<ActressListPage> {
                     selected: _sex == ActressSexFilter.uncensoredFemale,
                     onTap: () => _setSex(ActressSexFilter.uncensoredFemale),
                   ),
+                  for (final cls in _dynamicClasses) ...[
+                    const SizedBox(width: 8),
+                    AvPill(
+                      key: ValueKey('actress-class-${cls.name}'),
+                      label: cls.name,
+                      selected: _className == cls.name,
+                      onTap: () => _setClass(cls.name),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   AvPill(
                     key: const ValueKey('actress-maker-filter'),
@@ -2145,6 +2177,13 @@ class _ActressListPageState extends State<ActressListPage> {
     if (sex == _sex) return;
     _saveScrollOffsetForCache();
     setState(() => _sex = sex);
+    _reloadAfterFilterChange();
+  }
+
+  void _setClass(String className) {
+    _saveScrollOffsetForCache();
+    // 再点同一枚取消分类筛选回全量。
+    setState(() => _className = _className == className ? '' : className);
     _reloadAfterFilterChange();
   }
 

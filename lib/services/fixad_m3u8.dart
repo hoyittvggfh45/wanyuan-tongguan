@@ -171,8 +171,14 @@ class FixAdService {
     } catch (_) {
       headers = const {};
     }
-    // 非 GET（HEAD 等）不跑清洗，直接透传
-    if (req.method != 'GET') {
+    // HEAD 探针（MPV/ffmpeg 起播前常见）不许 302 透传原链：
+    // 播放器跟随跳转后可能直接拿原始地址播，广告整段回来
+    // （2026-12-22 用户截图 ADN-424 MPV 播出开元棋牌贴片，
+    // 151/152 去广告没问题）。HEAD 照常跑清洗进缓存、只回
+    // 头不回体，随后 GET 命中缓存即出清洗清单。其他非 GET
+    // 方法仍透传。
+    final headOnly = req.method == 'HEAD';
+    if (req.method != 'GET' && !headOnly) {
       await _redirectPassthrough(req, url, headers, passthroughUrlFor);
       return;
     }
@@ -180,7 +186,11 @@ class FixAdService {
     final key = '$url\n${jsonEncode(headers)}';
     final hit = _cache[key];
     if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
-      await _writeM3u8(req, _withSegmentHeaders(hit.$2, headers, url));
+      await _writeM3u8(
+        req,
+        _withSegmentHeaders(hit.$2, headers, url),
+        headOnly: headOnly,
+      );
       return;
     }
 
@@ -195,7 +205,11 @@ class FixAdService {
       // （算法侧同谓词已跳过清洗，这里决定不缓存）。
       if (isLivePlaylist(out)) {
         debugPrint('[fixad] live playlist, pass-through: $url');
-        await _writeM3u8(req, _withSegmentHeaders(out, headers, url));
+        await _writeM3u8(
+          req,
+          _withSegmentHeaders(out, headers, url),
+          headOnly: headOnly,
+        );
         return;
       }
       _cache[key] = (DateTime.now(), out);
@@ -210,7 +224,11 @@ class FixAdService {
           '共 ${_fmtSec(result.removedSec)} 秒 ← $url',
         );
       }
-      await _writeM3u8(req, _withSegmentHeaders(out, headers, url));
+      await _writeM3u8(
+        req,
+        _withSegmentHeaders(out, headers, url),
+        headOnly: headOnly,
+      );
     } catch (e) {
       debugPrint('[fixad] degrade to passthrough: $e');
       await _redirectPassthrough(req, url, headers, passthroughUrlFor);
@@ -299,15 +317,20 @@ class FixAdService {
   static String _fmtSec(double sec) =>
       sec % 1 == 0 ? '${sec.toInt()}' : sec.toStringAsFixed(1);
 
-  Future<void> _writeM3u8(HttpRequest req, String body) async {
+  Future<void> _writeM3u8(
+    HttpRequest req,
+    String body, {
+    bool headOnly = false,
+  }) async {
     req.response
       ..statusCode = 200
       ..headers.set(
         HttpHeaders.contentTypeHeader,
         'application/vnd.apple.mpegurl',
       )
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-    req.response.write(body);
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache')
+      ..headers.set(HttpHeaders.contentLengthHeader, utf8.encode(body).length);
+    if (!headOnly) req.response.write(body);
     await req.response.close();
   }
 
@@ -367,6 +390,16 @@ class FixAdService {
     int port,
   ) => isM3u8Url(url) ? buildFixAdUrl(url, headers, port) : null;
 
+  /// 地址是否本服务包裹的 /fixad 地址（播放器起播超时放宽
+  /// 口径：清洗可能还在跑，不许 30 秒判死回退带广告原链）。
+  static bool isWrappedUrl(String? url) {
+    if (url == null) return false;
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.host == '127.0.0.1' || uri.host == 'localhost') &&
+        uri.path == '/fixad';
+  }
+
   /// 已包裹地址 → 原始地址（终端兜底的标记反查表，上限 64 条，
   /// 与取源缓存容量同量级，溢出淘汰最旧）。
   final _wrappedRaw = <String, String>{};
@@ -410,7 +443,47 @@ class FixAdService {
   /// EpisodeSourceCache、直链原样递播放器，本地库 m3u8 的贴片
   /// 广告段（棋牌广告+「下一个旋转手」烧字）每部都在。守卫与
   /// [applyToSource] 同口径，不命中原样回地址，绝不挡起播。
-  Future<String> applyToUrl(String url, Map<String, String> headers) async {
+  /// 起播前预清洗：先把清洗跑完进缓存再把包裹地址递播放器。
+  /// 此前包裹地址直接递播放器，清洗在播放器请求 /fixad 时
+  /// 才跑，慢 CDN 取 master+子清单+探针三趟串行轻易超过
+  /// 内嵌播放器 30 秒起播超时，超时报错走终端兜底同线回退
+  /// 原始直链——广告整段回来（2026-12-22 用户截图 ADN-424，
+  /// 并报 151/152 去广告没问题）。预清洗与播放器随后请求
+  /// 共用 _inflight/_cache，不重复算；预算内没跑完也不挡
+  /// 起播，播放器请求接同一在途清洗继续等（包裹地址起播
+  /// 超时另已放宽）。清洗失败静默：路由闸透传口径不变。
+  Future<void> prewarm(
+    String url,
+    Map<String, String> headers, {
+    Duration budget = const Duration(seconds: 25),
+  }) async {
+    final key = '$url\n${jsonEncode(headers)}';
+    final hit = _cache[key];
+    if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
+      return;
+    }
+    try {
+      final result = await (_inflight[key] ??= _process(
+        url,
+        headers,
+      )).timeout(budget).whenComplete(() => _inflight.remove(key));
+      if (!isLivePlaylist(result.text)) {
+        _cache[key] = (DateTime.now(), result.text);
+        while (_cache.length > _cacheMax) {
+          _cache.remove(_cache.keys.first);
+        }
+      }
+    } catch (_) {
+      // 预清洗失败/超预算不挡起播：播放器请求 /fixad 时
+      // 路由闸按既有口径透传或接在途清洗。
+    }
+  }
+
+  Future<String> applyToUrl(
+    String url,
+    Map<String, String> headers, {
+    bool prewarmFirst = false,
+  }) async {
     try {
       if (!await FixAdPreference.load()) return url;
       if (!url.startsWith('http')) return url;
@@ -432,6 +505,7 @@ class FixAdService {
       while (_wrappedRaw.length > 64) {
         _wrappedRaw.remove(_wrappedRaw.keys.first);
       }
+      if (prewarmFirst) await prewarm(url, headers);
       return wrapped;
     } catch (e) {
       debugPrint('[fixad] applyToUrl skipped: $e');

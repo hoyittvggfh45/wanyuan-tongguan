@@ -6,6 +6,8 @@ import 'package:fqapp/actress/actress_models.dart';
 import 'package:fqapp/actress/actress_play.dart';
 import 'package:fqapp/actress/actress_film_library.dart';
 import 'package:fqapp/actress/actress_film_ranking_page.dart';
+import 'package:fqapp/actress/actress_work_detail_page.dart';
+import 'package:fqapp/actress/watch_rank.dart';
 import 'package:fqapp/actress/actress_widgets.dart';
 import 'package:fqapp/actress/actress_crosssite_probe.dart';
 import 'package:fqapp/actress/actress_adapter_http.dart';
@@ -1082,17 +1084,11 @@ void main() {
 
     // 用例「详情页作品按卡片网格展示」已删除（2026-11-30 整搬批测试处置）：整搬后人物详情页作品区是移植版自有卡片（不再是 DramaTile），此断言随旧页退役。
 
-
     // 用例「详情页点卡库里无地址报库里暂无播放地址」已删除（2026-11-30 整搬批测试处置）：整搬后点卡落作品详情页（ActressWorkDetailPage），无地址的全灭中文原因在作品详情页出（其自有全灭用例覆盖），页内直报形态随旧页退役。
-
 
     test('影片榜组装：库内榜单优先、人气补齐去重限每人3部', () {
       ActressPerson person(String name, {int works = 0, int? rank}) =>
-          ActressPerson(
-            displayName: name,
-            worksCount: works,
-            missavRank: rank,
-          );
+          ActressPerson(displayName: name, worksCount: works, missavRank: rank);
       ActressWork work(String code, {String date = ''}) => ActressWork(
         personId: 1,
         codeKey: code,
@@ -1103,11 +1099,7 @@ void main() {
       );
       final entries = buildFilmRanking(
         ranked: const [
-          FilmLibraryEntry(
-            vodId: 'aaa-001',
-            title: '库内榜首',
-            code: 'AAA-001',
-          ),
+          FilmLibraryEntry(vodId: 'aaa-001', title: '库内榜首', code: 'AAA-001'),
         ],
         candidates: [
           // 人气低但作品多：排在人气高者之后。
@@ -1183,5 +1175,38 @@ void main() {
       );
     });
 
+    testWidgets('内嵌作品榜点卡推整页详情（不盖在榜单上方播）', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FilmRankingPage(
+              repository: repository,
+              store: store,
+              database: db,
+              embedded: true,
+              rankedLoader: () async => const [
+                FilmLibraryEntry(
+                  vodId: 'top-001',
+                  title: '库内榜首片',
+                  code: 'TOP-001',
+                ),
+              ],
+              watchRankLoader: () async => WatchRankData(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const ValueKey('film-rank-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(ActressWorkDetailPage), findsOneWidget);
+      // 退回榜单并推进时钟，收掉详情页竞速/看门狗定时器。
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      nav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 90));
+    });
   });
 }

@@ -51,6 +51,7 @@ import '../widgets/film_strip/film_site_strip.dart';
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/home/home_cell_renderers.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/startup_gate.dart' show startupLocalDataReady;
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../cloud_drive/cloud_drive_client.dart' show CloudDriveContentClient;
@@ -1230,6 +1231,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       _historyListenable = store.historyListenable
         ..addListener(_onLocalDataChanged);
     }
+    // 界面先行（2026-12-22）：本地箱可能还没开好，装载
+    // 就绪后补订阅历史变更并刷新继续阅读行。
+    startupLocalDataReady.addListener(_onStartupLocalDataReady);
     // 关闭「继续阅读」是个持久化开关，加载完成后要重画这一行。
     HomeContinuePreferences.instance.dismissedId.addListener(
       _onLocalDataChanged,
@@ -1308,6 +1312,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (mounted) setState(() {});
   }
 
+  void _onStartupLocalDataReady() {
+    if (!mounted) return;
+    final store = LibraryStore.instance;
+    if (_historyListenable == null && store.isInitialized) {
+      _historyListenable = store.historyListenable
+        ..addListener(_onLocalDataChanged);
+    }
+    setState(() {});
+  }
+
   void _onHeroGateChanged() {
     if (!mounted) return;
     if (!MidnightGate.activated.value) {
@@ -1347,6 +1361,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _onLocalDataChanged,
     );
     MidnightGate.activated.removeListener(_onHeroGateChanged);
+    startupLocalDataReady.removeListener(_onStartupLocalDataReady);
     // 外部传入的控制器归壳层所有，这里不能释放。
     if (widget.scrollController == null) _scroll.dispose();
     super.dispose();

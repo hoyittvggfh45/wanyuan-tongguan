@@ -4,13 +4,23 @@ import 'package:flutter/material.dart';
 
 import '../services/app_variant.dart';
 
-/// 启动兜底门（2026-12-12 12.95 白屏定根后新增）。
+/// 本地数据后台装载完成信号（2026-12-22 用户令启动直接进
+/// 界面）：界面先挂、装载后台跑，各页靠此信号在数据就绪后
+/// 补订阅/刷新，不再整屏等「正在读取本地数据」。
+final startupLocalDataReady = ValueNotifier<bool>(false);
+
+/// 本地服务（后端核心）后台启动完成信号：同上，界面不等
+/// 「正在启动本地服务」，就绪后各页自行刷新。
+final startupBackendReady = ValueNotifier<bool>(false);
+
+/// 启动兜底门（2026-12-12 12.95 白屏定根后新增；2026-12-22
+/// 用户令改界面先行：启动读取本地数据/本地服务不要出现，
+/// 直接进软件界面后台一直挂着）。
 ///
-/// 根因：旧版 main() 在 runApp 之前串行 await 鉴权拉取
-/// （仓库 3 次×8 秒 + CF 3 次×8 秒），源站被删/限流时首帧
-/// 迟迟不绘，用户只看到白屏约 30~50 秒。12.96 已删 feed
-/// 鉴权，但「首帧前死等异步」这个形态必须根除：先 runApp
-/// 画启动页，装配在门后跑，失败显错误与重试，永不白屏。
+/// 主界面首帧即挂载，装配（鉴权自检/运行时准备）全后台跑；
+/// 只有装配真失败才盖错误页重试（鉴权判定篡改在装配内
+/// 直接退出，不靠此门拦界面；TG 鉴权页由主界面内层按
+/// 鉴权状态盖，口径不变）。
 class StartupGate extends StatefulWidget {
   const StartupGate({super.key, required this.boot, required this.child});
 
@@ -25,7 +35,6 @@ class StartupGate extends StatefulWidget {
 }
 
 class _StartupGateState extends State<StartupGate> {
-  bool _ready = false;
   Object? _error;
   bool _running = false;
 
@@ -39,14 +48,10 @@ class _StartupGateState extends State<StartupGate> {
     if (_running) return;
     _running = true;
     if (mounted) {
-      setState(() {
-        _error = null;
-        _ready = false;
-      });
+      setState(() => _error = null);
     }
     try {
       await widget.boot();
-      if (mounted) setState(() => _ready = true);
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -56,46 +61,57 @@ class _StartupGateState extends State<StartupGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_ready) return widget.child;
     final error = _error;
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      home: Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    kAppDisplayName,
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 20),
-                  if (error == null) ...[
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
-                    const Text('正在启动…'),
-                  ] else ...[
-                    const Icon(Icons.error_outline, size: 36),
-                    const SizedBox(height: 16),
-                    const Text('启动失败，请重试。', textAlign: TextAlign.center),
-                    const SizedBox(height: 8),
-                    Text(
-                      '$error',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 12),
+    // 界面先行：装配未完也直接显主界面（后台一直挂着装载），
+    // 不再整屏「正在启动…」；装配真失败才盖错误页重试。
+    return Stack(
+      alignment: Alignment.topLeft,
+      textDirection: TextDirection.ltr,
+      children: [
+        widget.child,
+        if (error != null)
+          Positioned.fill(
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              home: Scaffold(
+                body: SafeArea(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            kAppDisplayName,
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          const Icon(Icons.error_outline, size: 36),
+                          const SizedBox(height: 16),
+                          const Text('启动失败，请重试。', textAlign: TextAlign.center),
+                          const SizedBox(height: 8),
+                          Text(
+                            '$error',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 16),
+                          OutlinedButton(
+                            onPressed: _run,
+                            child: const Text('重试'),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 16),
-                    OutlinedButton(onPressed: _run, child: const Text('重试')),
-                  ],
-                ],
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+      ],
     );
   }
 }

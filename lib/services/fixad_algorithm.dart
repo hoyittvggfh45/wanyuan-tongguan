@@ -134,8 +134,16 @@ final logs = <String>[];
 var m3u8Url = url;
 
 Future<String> reqContent(String u, {required bool followRedirects}) async {
+// 取清单失败重试一次再抛：慢/抖 CDN 单次超时就整级降级
+// 透传、广告原样播（2026-12-22 用户截图 ADN-424 lsp 线
+// 片头贴片没跳过，算法本体对该清单形态实测能删 9 段）。
+try {
 final res = await fetch(u, headers, followRedirects: followRedirects);
 return res.body;
+} catch (_) {
+final res = await fetch(u, headers, followRedirects: followRedirects);
+return res.body;
+}
 }
 
 var m3u8 = await reqContent(m3u8Url, followRedirects: true);

@@ -386,6 +386,40 @@ extension ActressSexFilterCategory on ActressSexFilter {
   bool get isFemaleCategory => workCategoryKeyword != null;
 }
 
+/// 女优分类（数据库 actress_class 动态分类，2026-12-22 用户令
+/// 「爱威奶女优分类动态展示」）：分类名与人数全从库里现读，
+/// 壳里不写死名单——以后合库标了新分类名，筛选条自动多一枚
+/// 芯片。爱威奶站方类型（日本AV/VR女友/国产麻豆/素人女友/
+/// 国籍模特/SWAG/of博主/AI明星）随 yk99 入库，一人可多分类，
+/// 名单按名字归并去重、一人一张卡。
+class ActressClassInfo {
+  const ActressClassInfo(this.name, this.count);
+  final String name;
+  final int count;
+}
+
+/// 动态分类芯片口径（2026-12-22 用户口径：顶部一行按数据
+/// 库分类动态生成，日本AV已在库里归日本女优、国产麻豆归
+/// 国产女优、其余照原名）：空名与零人数去掉，同名去重留
+/// 人数大的，按人数倒序、同数按名字。纯函数，单测直验。
+List<ActressClassInfo> actressDynamicClassChips(
+  Iterable<ActressClassInfo> rows,
+) {
+  final byName = <String, int>{};
+  for (final row in rows) {
+    final name = row.name.trim();
+    if (name.isEmpty || row.count <= 0) continue;
+    if (row.count > (byName[name] ?? 0)) byName[name] = row.count;
+  }
+  final out = [
+    for (final e in byName.entries) ActressClassInfo(e.key, e.value),
+  ]..sort((a, b) {
+      final byCount = b.count.compareTo(a.count);
+      return byCount != 0 ? byCount : a.name.compareTo(b.name);
+    });
+  return out;
+}
+
 /// 厂商筛选（2026-12-18 用户令「素人哪些有一本道 厂商也给我
 /// 筛选出来」+「还有一些前面是数字的番号」+「是数字番号的
 /// 演员」）：库里没有厂商列（missav5 瘦身库 videos 只有

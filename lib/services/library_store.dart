@@ -125,8 +125,27 @@ class LibraryStore implements ReaderStore {
   @visibleForTesting
   int historySnapshotBuilds = 0;
 
+  /// init 单飞（界面先行后写入可能赶在开箱前）：写队列先
+  /// 等开箱完成再落盘，不丢不崩；init 完成清单飞，降级
+  /// 重试照常重跑。
+  Future<void>? _initFuture;
+  bool _boxesReady = false;
+
+  Future<void> _awaitInit() async {
+    // init 内部自己走写队列（迁移/保留旧媒体）不能等自己。
+    if (Zone.current[#libraryStoreInit] == true) return;
+    final running = _initFuture;
+    if (running == null || _boxesReady) return;
+    try {
+      await running;
+    } catch (_) {}
+  }
+
   Future<void> _serialize(Future<void> Function() action) {
-    final write = _writes.then<void>((_) => action());
+    final write = _writes.then<void>((_) async {
+      await _awaitInit();
+      await action();
+    });
     // Return a failure to its caller without poisoning subsequent mutations.
     _writes = write.catchError((Object _) {});
     return write;
@@ -134,7 +153,10 @@ class LibraryStore implements ReaderStore {
 
   /// 与 [_serialize] 同一条队列，但把结果返回给调用方（删除要报条数）。
   Future<T> _serializeResult<T>(Future<T> Function() action) {
-    final write = _writes.then<T>((_) => action());
+    final write = _writes.then<T>((_) async {
+      await _awaitInit();
+      return action();
+    });
     _writes = write.then<void>((_) {}).catchError((Object _) {});
     return write;
   }
@@ -154,7 +176,25 @@ class LibraryStore implements ReaderStore {
   bool _initDegraded = false;
   bool get initDegraded => _initDegraded;
 
-  Future<void> init() async {
+  Future<void> init() {
+    final running = _initFuture;
+    if (running != null) return running;
+    final future = runZoned(_init, zoneValues: {#libraryStoreInit: true});
+    _initFuture = future;
+    unawaited(
+      future.then<void>(
+        (_) {
+          if (identical(_initFuture, future)) _initFuture = null;
+        },
+        onError: (_) {
+          if (identical(_initFuture, future)) _initFuture = null;
+        },
+      ),
+    );
+    return future;
+  }
+
+  Future<void> _init() async {
     _writes = Future<void>.value();
     _localHistoryCount = null;
     if (_initDegraded) {
@@ -198,8 +238,10 @@ class LibraryStore implements ReaderStore {
       );
       _initDegraded = true;
       await _openDegradedBoxes();
+      _boxesReady = true;
       return;
     }
+    _boxesReady = true;
     // 真箱恢复后清掉降级临时箱文件（会话临时数据不回灌真箱）。
     unawaited(_deleteDegradedDir());
   }
@@ -220,7 +262,10 @@ class LibraryStore implements ReaderStore {
   Future<void> _openDegradedBoxes() async {
     final dir = await EncryptedHive.degradedFallbackDir(segment: 'library');
     _histBox = await Hive.openBox<dynamic>(_histBoxName, path: dir.path);
-    _readTimeBox = await Hive.openBox<dynamic>(_readTimeBoxName, path: dir.path);
+    _readTimeBox = await Hive.openBox<dynamic>(
+      _readTimeBoxName,
+      path: dir.path,
+    );
     _watchedBox = await Hive.openBox<dynamic>(_watchedBoxName, path: dir.path);
   }
 
@@ -356,6 +401,8 @@ class LibraryStore implements ReaderStore {
   }
 
   List<Map<String, dynamic>> historySnapshot() {
+    // 界面先行：箱未开好先回空，就绪信号触发页面刷新补上。
+    if (!_boxesReady) return const [];
     historySnapshotBuilds++;
     final byIdentity = <(String, String), Map<String, dynamic>>{};
     for (final key in _histBox.keys) {
@@ -525,6 +572,8 @@ class LibraryStore implements ReaderStore {
 
   @override
   Future<Map<String, dynamic>?> historyEntry(String id) async {
+    await _awaitInit();
+    if (!_boxesReady) return null;
     final entry = _histBox.get(id);
     return _historyRecord(entry, id: id);
   }
@@ -592,6 +641,8 @@ class LibraryStore implements ReaderStore {
   @override
   Future<Set<String>> watchedEpisodeIds(String id) async {
     if (id.isEmpty) return <String>{};
+    await _awaitInit();
+    if (!_boxesReady) return <String>{};
     final raw = _watchedBox.get(id);
     if (raw is Map) return raw.keys.map((key) => key.toString()).toSet();
     // 旧数据兼容：早期若写成 List<String> 也认。
@@ -728,6 +779,7 @@ class LibraryStore implements ReaderStore {
   }
 
   Map<String, Map<String, double>> readTimeSnapshot() {
+    if (!_boxesReady) return const {};
     final out = <String, Map<String, double>>{};
     for (final key in _readTimeBox.keys) {
       final days = _readTimeRecord(_readTimeBox.get(key));
@@ -808,6 +860,7 @@ class LibraryStore implements ReaderStore {
   /// The media kind recorded with each read-time identity, when known. Used by
   /// statistics to open read-time-only rows with the right content type.
   Map<String, String> readTimeKindSnapshot() {
+    if (!_boxesReady) return const {};
     final out = <String, String>{};
     for (final key in _readTimeBox.keys) {
       final raw = _readTimeBox.get(key);

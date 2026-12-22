@@ -156,6 +156,18 @@ List<String> _preferLoadableCoverHosts(List<String> covers) {
   return [...preferred, ...rest];
 }
 
+/// 动态分类筛人条件（按名字集合先行）：挂了该分类的人名集合，
+/// 一人多分类/同名多行都只进集合一次，名单按名字归并一张卡。
+(String, List<Object?>) actressClassNameCondition(
+  String nameExpr,
+  String className,
+) => (
+  '$nameExpr IN (SELECT a9.name FROM actress_class ac9 '
+      'JOIN actresses a9 ON a9.cate_id = ac9.cate_id '
+      'WHERE ac9.class_name = ? AND a9.name IS NOT NULL)',
+  [className],
+);
+
 abstract class ActressDatabase {
   /// 名册人物合并入库：按任一名字变体键命中即合并，否则新建。
   /// 名字含硬线词时返回 null（整人剔除）。
@@ -199,6 +211,12 @@ abstract class ActressDatabase {
     /// 分类筛选 AND 关系（素人桶名下有一本道作品时，厂商筛
     /// 一本道名单里就有素人）。
     String maker = '',
+
+    /// 动态女优分类名（actress_class.class_name，爱威奶类型
+    /// 等）：只留挂了该分类的人，一人多分类也只出一张卡
+    /// （按名字归并去重）。空 = 不筛；库里没有 actress_class
+    /// 表时选了分类回空，不暗地里回未过滤名单。
+    String className = '',
   });
 
   /// 人物总数（与 [listPersons] 同一过滤口径，含 [videoTag]）。
@@ -208,7 +226,13 @@ abstract class ActressDatabase {
     String tag = '',
     String videoTag = '',
     String maker = '',
+    String className = '',
   });
+
+  /// 库里动态女优分类清单（actress_class 现读：分类名+去重
+  /// 人数，人数倒序）。没有该表的库回空，筛选条就不摆动态
+  /// 芯片（旧库不报错）。默认空集，测试替身不用实现。
+  Future<List<ActressClassInfo>> actressClasses() async => const [];
 
   /// 排行榜全量取数（榜内 Dart 侧按综合分排，读本地不联网）。
   Future<List<ActressPerson>> allPersonsForRanking({
@@ -1576,6 +1600,39 @@ class SqfliteActressDatabase implements ActressDatabase {
     return result;
   }
 
+  Future<bool> _hasActressClassTable(Database db) async {
+    try {
+      final rows = await db.rawQuery('PRAGMA table_info(actress_class)');
+      return rows.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 动态女优分类清单：actress_class 现读分组，去重人数倒序。
+  @override
+  Future<List<ActressClassInfo>> actressClasses() async {
+    if (!_videoLibraryMode) return const [];
+    try {
+      final db = await _open();
+      if (!await _hasActressClassTable(db)) return const [];
+      final rows = await db.rawQuery(
+        'SELECT class_name AS name, COUNT(DISTINCT cate_id) AS c '
+        'FROM actress_class GROUP BY class_name ORDER BY c DESC, name ASC',
+      );
+      return [
+        for (final r in rows)
+          if ((r['name']?.toString().trim() ?? '').isNotEmpty)
+            ActressClassInfo(
+              r['name'].toString().trim(),
+              (r['c'] as num?)?.toInt() ?? 0,
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// 没有 actresses 表时按 video_actress 的 rowid 反查 cate_id
   ///（人名）：回退人物的 localId 就是该人 video_actress 行里最小
   /// 的 rowid。
@@ -2371,6 +2428,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
     String maker = '',
+    String className = '',
   }) =>
       retryOnceOnClosedDb(
         () => _listPersonsImpl(
@@ -2385,6 +2443,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           categoryNames: categoryNames,
           categoryBrands: categoryBrands,
           maker: maker,
+          className: className,
         ),
       );
 
@@ -2400,10 +2459,15 @@ class SqfliteActressDatabase implements ActressDatabase {
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
     String maker = '',
+    String className = '',
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
       final slim = await _isSlimLibrary(db);
+      // 动态分类：没有 actress_class 表的库筛不出，选了回空。
+      if (className.isNotEmpty && !await _hasActressClassTable(db)) {
+        return const [];
+      }
       // 2026-11-24 标签筛选：没有 video_tag 表的库筛不出带标签的
       // 作品，选了标签直接回空（不抛错、不暗地里回未过滤的列表）。
       // 瘦身库例外：它没有 video_tag 表是格式使然，标签在
@@ -2465,6 +2529,13 @@ class SqfliteActressDatabase implements ActressDatabase {
           );
           args.addAll(makerArgs);
           conditions.add(makerSql);
+        }
+        if (className.isNotEmpty) {
+          args.add(className);
+          conditions.add(
+            'pc.cate_id IN (SELECT cate_id FROM actress_class '
+            'WHERE class_name = ?)',
+          );
         }
         if (category.isNotEmpty) {
           args.add(category);
@@ -2583,6 +2654,12 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.addAll(makerArgs);
           conditions.add(makerSql);
         }
+        if (className.isNotEmpty) {
+          final (classSql, classArgs) =
+              actressClassNameCondition('r.name', className);
+          args.addAll(classArgs);
+          conditions.add(classSql);
+        }
         if (category.isNotEmpty) {
           final (categorySql, categoryArgs) = slim
               ? actressSlimCategoryCondition('r.name', category)
@@ -2680,6 +2757,12 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.addAll(makerArgs);
         conditions.add(makerSql);
       }
+      if (className.isNotEmpty) {
+        final (classSql, classArgs) =
+            actressClassNameCondition('a.name', className);
+        args.addAll(classArgs);
+        conditions.add(classSql);
+      }
       if (category.isNotEmpty) {
         // 该人有该分类的作品才留：分类口径与 workCategories 同
         // 一份（COALESCE(main_category, type_name, '')），点分类
@@ -2775,8 +2858,9 @@ class SqfliteActressDatabase implements ActressDatabase {
       return slim ? _slimRemapPersonIds(db, persons) : persons;
     }
     // 旧 persons/works 结构没有 video_tag 表：选了作品标签筛不出，
-    // 回空，不暗地里回未过滤的列表。
-    if (videoTag.isNotEmpty) return const [];
+    // 回空，不暗地里回未过滤的列表。动态分类同理没有
+    // actress_class 表，选了回空。
+    if (videoTag.isNotEmpty || className.isNotEmpty) return const [];
     final args = <Object?>[];
     // 子句按 sex → query → tag → category 的顺序逐个拼，args
     // 的追加顺序必须与最终 SQL 里占位符的出现顺序一致。
@@ -2839,6 +2923,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     String tag = '',
     String videoTag = '',
     String maker = '',
+    String className = '',
   }) =>
       retryOnceOnClosedDb(
         () => _countPersonsImpl(
@@ -2847,6 +2932,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           tag: tag,
           videoTag: videoTag,
           maker: maker,
+          className: className,
         ),
       );
 
@@ -2856,10 +2942,14 @@ class SqfliteActressDatabase implements ActressDatabase {
     String tag = '',
     String videoTag = '',
     String maker = '',
+    String className = '',
   }) async {
     final db = await _open();
     if (_videoLibraryMode) {
       final slim = await _isSlimLibrary(db);
+      if (className.isNotEmpty && !await _hasActressClassTable(db)) {
+        return 0;
+      }
       final hasSex = await _hasActressSexColumn(db);
       // 性别口径与 listPersons 一字不差（见那边的注释）：无
       // sex 列时男优回 0；女优只有瘦身库按「非确认男优」放行。
@@ -2904,6 +2994,13 @@ class SqfliteActressDatabase implements ActressDatabase {
           );
           args.addAll(makerArgs);
           conditions.add(makerSql);
+        }
+        if (className.isNotEmpty) {
+          args.add(className);
+          conditions.add(
+            'video_actress.cate_id IN (SELECT cate_id FROM '
+            'actress_class WHERE class_name = ?)',
+          );
         }
         if (tag.isNotEmpty) {
           // 2026-11-24 册别筛按视频主分类计数（guochang 口径，
@@ -2967,6 +3064,12 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.addAll(makerArgs);
         conditions.add(makerSql);
       }
+      if (className.isNotEmpty) {
+        final (classSql, classArgs) =
+            actressClassNameCondition('actresses.name', className);
+        args.addAll(classArgs);
+        conditions.add(classSql);
+      }
       if (tag.isNotEmpty) {
         // 2026-11-24 册别筛按视频主分类计数（guochang 口径，
         // 见 listPersons 无 actresses 表分支的注释）。
@@ -2996,6 +3099,7 @@ class SqfliteActressDatabase implements ActressDatabase {
       );
       return (rows.first['c'] as num?)?.toInt() ?? 0;
     }
+    if (className.isNotEmpty) return 0;
     final args = <Object?>[];
     final baseWhere =
         '${_sexWhere(sex, args)} AND ${_queryWhere(query, args)} '
@@ -4913,7 +5017,9 @@ class MemoryActressDatabase implements ActressDatabase {
     List<String> categoryNames = const [],
     List<String> categoryBrands = const [],
     String maker = '',
+    String className = '',
   }) async {
+    if (className.isNotEmpty) return const [];
     var filtered = _filtered(
       sex: sex,
       query: query,
@@ -5024,7 +5130,9 @@ class MemoryActressDatabase implements ActressDatabase {
     String tag = '',
     String videoTag = '',
     String maker = '',
+    String className = '',
   }) async {
+    if (className.isNotEmpty) return 0;
     var persons = _filtered(sex: sex, query: query, tag: tag);
     if (maker.isNotEmpty) {
       persons = persons
@@ -5053,6 +5161,9 @@ class MemoryActressDatabase implements ActressDatabase {
         )
         .length;
   }
+
+  @override
+  Future<List<ActressClassInfo>> actressClasses() async => const [];
 
   /// 内存库厂商清单：已知厂商按作品现算计数，分类厂商与
   /// 未知厂牌接在后面（与 SQL 版同一口径）。

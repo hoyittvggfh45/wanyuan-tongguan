@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/widgets/startup_gate.dart';
 
 void main() {
-  testWidgets('装配未完先画启动页不白屏，完成后进主界面', (tester) async {
+  testWidgets('装配未完直接进主界面后台装载，不显启动页', (tester) async {
     final gate = Completer<void>();
     await tester.pumpWidget(
       StartupGate(
@@ -14,14 +14,15 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('正在启动…'), findsOneWidget);
-    expect(find.text('鸿蒙视界'), findsOneWidget);
+    // 2026-12-22 用户令：启动直接进界面，装配后台挂着。
+    expect(find.text('正在启动…'), findsNothing);
+    expect(find.text('主界面'), findsOneWidget);
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.text('主界面'), findsOneWidget);
   });
 
-  testWidgets('装配失败显错误与重试，重试成功进主界面', (tester) async {
+  testWidgets('装配失败盖错误页重试，重试成功撤页回主界面', (tester) async {
     var attempts = 0;
     await tester.pumpWidget(
       StartupGate(

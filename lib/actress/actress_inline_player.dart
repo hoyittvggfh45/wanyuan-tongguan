@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/long_press_seek.dart';
 import '../services/native_player.dart' show NativePlayer;
 import '../services/pip_window.dart';
@@ -475,10 +476,18 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
         _fail('播放失败：这条线路打不开，可能已失效或网络不通', stamp);
       }),
     );
-    _loadTimer = Timer(widget.loadTimeout, () {
-      if (!mounted || stamp != _stamp || _firstFrame) return;
-      _fail('起播超时，这条线路可能已失效', stamp);
-    });
+    // 去广告包裹地址起播超时放宽到 75 秒：清洗整体超时
+    // 60 秒（照 DS），30 秒判死会走终端兜底回退带广告
+    // 原链（2026-12-22 用户截图 ADN-424 贴片没跳过）。
+    _loadTimer = Timer(
+      FixAdService.isWrappedUrl(widget.url)
+          ? const Duration(seconds: 75)
+          : widget.loadTimeout,
+      () {
+        if (!mounted || stamp != _stamp || _firstFrame) return;
+        _fail('起播超时，这条线路可能已失效', stamp);
+      },
+    );
     try {
       final textureId = await player.create(
         widget.url,
