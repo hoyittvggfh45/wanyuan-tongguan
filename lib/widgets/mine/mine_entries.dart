@@ -5,6 +5,7 @@ import '../../actress/actress_db_manage_page.dart';
 import '../../pages/cached_books_page.dart';
 import '../../pages/fav_dashboard_page.dart';
 import '../../pages/cached_dramas_page.dart';
+import '../../pages/download_manager_page.dart';
 import '../../pages/follow_page.dart';
 import '../../pages/library_backup_page.dart';
 import '../../services/follow_store.dart';
@@ -90,6 +91,14 @@ Future<void> _showCacheChoices(BuildContext context) async {
     title: '离线缓存',
     contentPadding: EdgeInsets.zero,
     children: [
+      MineEntryRow(
+        icon: LucideIcons.download,
+        label: '下载管理',
+        onTap: () {
+          Navigator.pop(context);
+          _push(context, const DownloadManagerPage());
+        },
+      ),
       MineEntryRow(
         icon: LucideIcons.book_open,
         label: '小说离线缓存',

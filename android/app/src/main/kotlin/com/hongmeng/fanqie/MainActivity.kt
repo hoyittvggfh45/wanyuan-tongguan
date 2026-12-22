@@ -3,6 +3,10 @@ package com.hongmeng.fanqie
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Bundle
+import android.view.Display
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -34,8 +38,114 @@ class MainActivity : FlutterActivity() {
     // cloudscraper 会话取原始字节（playback 主链路在 Dart，见
     // local_media_proxy.dart）。取流是批量小请求，用固定线程池。
     private var cfFetchChannel: MethodChannel? = null
+    private var refreshRateChannel: MethodChannel? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
     private val cfFetchExecutor = java.util.concurrent.Executors.newFixedThreadPool(2)
     private val cfFetchMain = android.os.Handler(android.os.Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        registerDisplayRefreshRateListener()
+        requestHighRefreshRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 回前台时重新评估：用户可能刚在系统设置里改了刷新率或省电策略。
+        requestHighRefreshRate()
+        notifyRefreshRateChanged()
+    }
+
+    override fun onDestroy() {
+        displayListener?.let { listener ->
+            try {
+                (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                    ?.unregisterDisplayListener(listener)
+            } catch (_: Throwable) {
+                // 忽略反注册失败。
+            }
+        }
+        displayListener = null
+        super.onDestroy()
+    }
+
+    // 向系统请求当前分辨率下最高刷新率的显示模式。仅设置本窗口偏好
+    // （preferredDisplayModeId），不改系统设置、不改分辨率；系统仍可按
+    // 省电/温控等策略把它压回更低刷新率。(上游 6fcbec73a1，sync30)
+    private fun requestHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val currentDisplay = currentDisplayOrNull() ?: return
+            val currentMode = currentDisplay.mode ?: return
+            val modes = currentDisplay.supportedModes.map { mode ->
+                DisplayRefreshRate.Mode(
+                    id = mode.modeId,
+                    width = mode.physicalWidth,
+                    height = mode.physicalHeight,
+                    refreshRate = mode.refreshRate.toDouble(),
+                )
+            }
+            val targetId =
+                DisplayRefreshRate.selectMode(modes, currentMode.modeId) ?: return
+            val attributes = window.attributes
+            if (attributes.preferredDisplayModeId == targetId) return
+            attributes.preferredDisplayModeId = targetId
+            window.attributes = attributes
+        } catch (_: Throwable) {
+            // 个别 ROM 的 Display/Mode 接口会抛异常；刷新率只是优化，失败保持系统默认。
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayOrNull(): Display? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display
+        else windowManager.defaultDisplay
+
+    /** 当前默认显示器的实时刷新率（Hz）；拿不到返回 null。 */
+    private fun currentRefreshRate(): Double? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val rate = currentDisplayOrNull()?.refreshRate?.toDouble() ?: return null
+            if (rate.isFinite() && rate > 0.0) rate else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // Dart 的 Display.refreshRate 是引擎启动快照，后续模式变化不会推到
+    // Dart；这里把当前刷新率主动推给 Dart 侧 DisplayRefreshRate。
+    private fun notifyRefreshRateChanged() {
+        val channel = refreshRateChannel ?: return
+        val rate = currentRefreshRate() ?: return
+        try {
+            channel.invokeMethod("refreshRateChanged", rate)
+        } catch (_: Throwable) {
+            // 通道尚未就绪/引擎已销毁：Dart 侧下次 getRefreshRate 会再取。
+        }
+    }
+
+    private fun registerDisplayRefreshRateListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val manager =
+                getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {}
+
+                override fun onDisplayRemoved(displayId: Int) {}
+
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        notifyRefreshRateChanged()
+                    }
+                }
+            }
+            manager.registerDisplayListener(listener, null)
+            displayListener = listener
+        } catch (_: Throwable) {
+            // 个别 ROM 的 DisplayManager 监听注册失败不影响主流程。
+        }
+    }
 
     override fun getFlutterShellArgs(): FlutterShellArgs = super.getFlutterShellArgs().also {
         // Runs before the engine/FlutterLoader starts; configureFlutterEngine is
@@ -119,6 +229,19 @@ class MainActivity : FlutterActivity() {
 
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
+        refreshRateChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "fqapp/display_refresh_rate",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "getRefreshRate") {
+                    result.success(currentRefreshRate())
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
+
         volumeChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "fqapp/volume-key",
@@ -185,6 +308,8 @@ class MainActivity : FlutterActivity() {
         coreRestartChannel = null
         cfFetchChannel?.setMethodCallHandler(null)
         cfFetchChannel = null
+        refreshRateChannel?.setMethodCallHandler(null)
+        refreshRateChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

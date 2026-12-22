@@ -11,6 +11,7 @@ import '../reader_theme.dart';
 import 'reader_settings_state.dart';
 import 'reader_typography_settings.dart';
 import 'reader_settings_widgets.dart';
+import 'reader_text_color_picker.dart';
 
 /// Actions that close both settings sheets before opening their destination.
 enum ReaderMoreSettingsResult { textReplacement, listeningSource }
@@ -501,11 +502,62 @@ class _ReaderMoreSettingsSheetState
       );
     }
 
+    final isCustom =
+        selected != null &&
+        !ReaderPreferences.narrationHighlightPresets.contains(selected);
     return Wrap(
       children: [
         dot(null),
         for (final argb in ReaderPreferences.narrationHighlightPresets)
           dot(argb),
+        // 自定义取色盘（上游 ab08feeb8f，sync30）：HSV 点选 + 手动色号，
+        // 保留透明度；恢复默认 = 回到自动派生色。
+        Padding(
+          padding: EdgeInsets.only(right: _compactForm ? 0 : 10),
+          child: InkWell(
+            key: const ValueKey('reader-narration-color-custom'),
+            borderRadius: BorderRadius.circular(18),
+            onTap: () async {
+              final result = await showReaderColorPickerSheet(
+                context,
+                title: '高亮颜色',
+                initialColor: Color(
+                  selected ?? ReaderPreferences.narrationHighlightPresets.first,
+                ),
+                allowAlpha: true,
+                resetLabel: '恢复自动',
+              );
+              if (result == null || !mounted) return;
+              _apply(
+                (current) => result.resetToDefault
+                    ? current.copyWith(autoNarrationHighlightColor: true)
+                    : current.copyWith(
+                        narrationHighlightColor: result.color!.toARGB32(),
+                      ),
+              );
+            },
+            child: Container(
+              width: _compactForm ? 48 : 26,
+              height: _compactForm ? 48 : 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: isCustom ? Color(selected) : null,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isCustom
+                      ? preset.textColor
+                      : preset.textColor.withValues(alpha: 0.25),
+                  width: isCustom ? 2 : 1,
+                ),
+              ),
+              child: Icon(
+                LucideIcons.palette,
+                size: 13,
+                color: preset.textColor,
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }

@@ -25,6 +25,7 @@ import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/playlet_comment.dart';
 import '../models/rank.dart';
+import '../models/real_drama_feed.dart';
 import '../models/related_series.dart';
 import '../models/reader_video_match.dart';
 import '../models/category_front.dart';
@@ -2089,6 +2090,44 @@ class ApiClient {
   ///
   /// `tabType` 传当前频道的 `tab_type`；`lastTabType` 传上次选中频道的
   /// `tab_type`（官方存 SP `last_tab_type`，无值 -1），服务端用它算
+  /// 真人剧频道榜单流：复用 `GET /api/v1/recommend/series-feed` 对应上游
+  /// `bookmall/cell/change/v`（`cell_id=7470092475068071998`、`tab_type=26`、
+  /// `selected_items=playlet`），支持二级榜单切换、三级题材筛选参数透传
+  /// 以及基于 `offset` + `session_id` + `filter_ids` 的连续翻页。
+  /// (Upstream 494bffa473, sync30.)
+  Future<RealDramaPageResult> realDramaFeed({
+    String boardId = kDefaultRealDramaBoardId,
+    String? panelSelectedItem,
+    int offset = 0,
+    String? sessionId,
+    List<String> filterIds = const [],
+  }) async {
+    final trimmedFilterIds = filterIds.length > 120
+        ? filterIds.sublist(filterIds.length - 120)
+        : filterIds;
+    final url = _url('/api/v1/recommend/series-feed', {
+      'cell_id': kRealDramaCellId,
+      'tab_type': '$kRealDramaTabType',
+      'selected_items': kRealDramaSelectedItem,
+      if (boardId.isNotEmpty) 'sub_selected_items': boardId,
+      if (panelSelectedItem != null && panelSelectedItem.isNotEmpty)
+        'panel_selected_items': panelSelectedItem,
+      'client_template': '2',
+      'client_req_type': '2',
+      'offset': '$offset',
+      'unlimited_selector_change_type': offset > 0 ? '1' : '2',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+      if (trimmedFilterIds.isNotEmpty) 'filter_ids': trimmedFilterIds.join(','),
+    });
+    final r = await _get(url);
+    final statusCode = r.statusCode;
+    final bodyBytes = r.bodyBytes;
+    return Isolate.run(() {
+      final payload = _decodeEnvelope(statusCode, bodyBytes);
+      return parseRealDramaPage(payload, currentOffset: offset);
+    });
+  }
+
   /// `tab_index` 续接用户位置。
   Future<ChannelTable> channelTabs({
     int tabType = 16,

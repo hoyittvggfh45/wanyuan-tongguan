@@ -88,6 +88,12 @@ class _RankPageState extends State<RankPage> {
       _loading = true;
       _error = null;
     });
+    // 启动闸门已不等可选缓存：预热在途时先等它结束再读缓存目录/榜单。
+    final pendingWarmUp = _cache.pendingWarmUp;
+    if (pendingWarmUp != null) {
+      await pendingWarmUp;
+      if (!mounted || generation != _generation) return;
+    }
     var catalog = RankCatalog.empty;
     try {
       catalog = await (widget.catalogLoader ?? _defaultCatalog)();

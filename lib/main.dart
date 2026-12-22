@@ -13,6 +13,7 @@ import 'widgets/reader/reader_material_localizations.dart';
 import 'widgets/system_insets_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
+import 'services/display_refresh_rate.dart';
 import 'services/drama_detail_cache.dart';
 import 'services/drama_site_content.dart';
 import 'services/midnight_gate.dart';
@@ -364,6 +365,31 @@ Future<void> _initializeLocalData() async {
     }
   }());
 
+  // 可选缓存/离线箱不挡启动闸门（上游 6fcbec73a1，sync30）：
+  // 先发起、不等待；首页/榜单首次读缓存前会 await pendingWarmUp，
+  // 冷启动仍能拿到快照。失败仍由 optional() 吞错留日志。
+  DisplayRefreshRate.install();
+  unawaited(
+    Future.wait<void>([
+      optional(() async {
+        HomeFeedCache.hiveReady = true;
+        await HomeFeedCache.instance.warmUp();
+      }),
+      optional(() async {
+        RankCache.hiveReady = true;
+        await RankCache.instance.warmUp();
+      }),
+      // 六板块 24 小时节流闸同理（活树独有）：开箱失败只是退化为每次真加载；
+      // isFresh 读点自带 _ensureBox 等在途开箱，不等启动闸门也不丢节流。
+      optional(() async {
+        SectionRefreshGate.hiveReady = true;
+        await SectionRefreshGate.instance.warmUp();
+      }),
+      optional(HiveDramaDownloadStore.instance.warmUp),
+      optional(HiveAudioDownloadStore.instance.warmUp),
+    ]),
+  );
+
   // 全部本地箱降级装载（150重构）：书架/历史/收藏任一箱
   // 卡住或损坏只退化该功能，不再整屏「正在读取本地数据」
   // 卡死；每箱8秒超时。
@@ -389,24 +415,6 @@ Future<void> _initializeLocalData() async {
       await SwipeGuideStore.instance.init();
       // SwipeGuideStore 自己把「不可用」当成「未显示」处理。
     }),
-    // 首页 feed 的冷启动缓存也是可选数据：打不开就当没有缓存，
-    // 首页退化为先加载再显示，其余行为不变。
-    optional(() async {
-      HomeFeedCache.hiveReady = true;
-      await HomeFeedCache.instance.warmUp();
-      // HomeFeedCache 自己把「不可用」当成「没有缓存」处理。
-    }),
-    // 六板块 24 小时节流闸同理：开箱失败只是退化为每次真加载。
-    optional(() async {
-      SectionRefreshGate.hiveReady = true;
-      await SectionRefreshGate.instance.warmUp();
-    }),
-    // 榜单缓存同理：开箱失败只是退化为每次现拉。
-    optional(() async {
-      RankCache.hiveReady = true;
-      await RankCache.instance.warmUp();
-      // RankCache 自己把「不可用」当成「没有缓存」处理。
-    }),
     // 官方播放页开关（PlayerBottomStyleConfig / 清屏反转 / 横屏锁）随同一份
     // 运行时配置读取；读不到就用默认值，不能拖住启动。两者的 load 内部
     // 已各自吞错，这里再包一层 optional，把「不拖启动」从约定变成结构
@@ -417,12 +425,6 @@ Future<void> _initializeLocalData() async {
     // 解码器偏好必须先进内存：`NativePlayer.create` 在起播路径上直接读它，
     // 不能在那里再 await 读盘（见 DecoderPreferenceCache 的说明）。
     optional(DecoderPreferenceCache.load),
-    // 离线缓存的记录箱启动即打开：播放器的离线命中只在 box 就绪时才查
-    // （避免运行中途首次 openBox 失败产生游离异步错误）。可选数据，失败
-    // 只退化为「本会话不查离线」。
-    optional(HiveDramaDownloadStore.instance.warmUp),
-    // 听书音频离线记录箱：与短剧箱分开，同样只在就绪时才查离线命中。
-    optional(HiveAudioDownloadStore.instance.warmUp),
   ]);
   // 听书后台播放开关：异步读取 SharedPreferences，失败退化为默认开启。
   unawaited(AudioPreferences.instance.load());

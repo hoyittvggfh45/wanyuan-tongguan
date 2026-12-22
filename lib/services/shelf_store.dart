@@ -4,6 +4,7 @@ import 'package:hive_ce/hive.dart';
 import '../models/media_item.dart';
 import 'play_route_save.dart' show playRouteHeadersOf;
 import 'app_log.dart';
+import 'cover_url_expiry.dart';
 import 'encrypted_hive.dart';
 
 /// One 加入书架 record.
@@ -367,6 +368,69 @@ class ShelfStore {
     }
     if (changed > 0) _revision.value++;
     return changed;
+  }
+
+  /// 回填已有书架记录缺失的书名/封面/作者（如导入时无详情元数据的书），
+  /// 不覆盖已有真实值（上游 9e2da301；本地无 edited-fields 体系）。
+  ///
+  /// 封面例外（上游 14be739fb7）：带 `x-expires` 的签名 CDN 封面过期/
+  /// 临期时自动换新；[refreshCover] 为 true（详情/更新探测拿到的新鲜
+  /// 元数据）时，上游资产 URL 变化也更新。本地封面文件永不被远程覆盖。
+  Future<bool> backfillMetadata(
+    MediaItem item, {
+    String? title,
+    String? cover,
+    String? author,
+    bool refreshCover = false,
+    DateTime? now,
+  }) async {
+    final box = _openBox;
+    if (box == null) return false;
+    // 活树存量记录可能落在 legacy/alternate 键上（containsItem 同口径认），
+    // 回填要写回实际命中的那把键，不然封面刷新对老记录静默失效。
+    String? key;
+    for (final candidate in [
+      keyOf(item),
+      ?_legacyScopedKey(item),
+      ..._alternateVideoKeys(item),
+    ]) {
+      if (box.get(candidate) is Map) {
+        key = candidate;
+        break;
+      }
+    }
+    if (key == null) return false;
+    final old = box.get(key) as Map;
+    final next = Map<String, dynamic>.from(old);
+    var changed = false;
+    void maybeFill(String field, String? incoming) {
+      final value = incoming?.trim() ?? '';
+      if (value.isEmpty || (field == 'title' && value == '未知作品')) return;
+      final current = next[field]?.toString().trim() ?? '';
+      final missing =
+          current.isEmpty || (field == 'title' && current == '未知作品');
+      if (!missing) return;
+      next[field] = value;
+      changed = true;
+    }
+
+    maybeFill('title', title);
+    final incomingCover = cover?.trim() ?? '';
+    final currentCover = next['cover']?.toString().trim() ?? '';
+    if (shouldReplaceShelfCover(
+      currentCover,
+      incomingCover,
+      allowReplaceValid: refreshCover,
+      now: now,
+    )) {
+      next['cover'] = incomingCover;
+      changed = true;
+    }
+    maybeFill('author', author);
+    if (!changed) return false;
+    await box.put(key, next);
+    _revision.value++;
+    return true;
   }
 
   /// 撤销「移出书架」：把记录按**原 addedAt** 写回（`_recordOf` 含 addedAt

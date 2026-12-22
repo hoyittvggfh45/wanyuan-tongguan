@@ -41,6 +41,7 @@ import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'content_filter_page.dart';
+import 'download_manager_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
@@ -310,6 +311,15 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, setState) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryBackupPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.download,
+            title: '下载管理',
+            subtitle: '小说 / 听书 / 短剧下载任务统一暂停、继续与重试',
+            onTap: (context, setState) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const DownloadManagerPage()),
             ),
           ),
           SettingsItem(

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../../models/book_comment.dart';
 import '../../models/book_detail.dart';
 import '../../services/poster_cache.dart';
+import '../author_liked_badge.dart';
+import '../comment_byline.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
@@ -90,6 +92,7 @@ class DetailReviews extends StatelessWidget {
                   _PreviewReview(
                     key: ValueKey('detail_review_${displayed[i].id}'),
                     comment: displayed[i],
+                    bookAuthorId: detail?.author.id ?? '',
                   ),
                 ],
               ],
@@ -107,8 +110,13 @@ class DetailReviews extends StatelessWidget {
 /// 「全部书评」 sheet, not in the preview.
 class _PreviewReview extends StatelessWidget {
   final BookComment comment;
+  final String bookAuthorId;
 
-  const _PreviewReview({super.key, required this.comment});
+  const _PreviewReview({
+    super.key,
+    required this.comment,
+    required this.bookAuthorId,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -127,28 +135,40 @@ class _PreviewReview extends StatelessWidget {
               _avatar(palette),
               const SizedBox(width: 8),
               Flexible(
-                child: Text(
-                  comment.userName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.ink,
-                    fontSize: 12,
-                    height: 1.5,
+                child: CommentByline(
+                  name: Text(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.ink,
+                      fontSize: 12,
+                      height: 1.5,
+                    ),
                   ),
+                  userId: comment.userId,
+                  bookAuthorId: bookAuthorId,
+                  trailing: [
+                    // sync18: upstream d4e977a2 (PR #616 follow-up)。
+                    if (comment.authorLiked)
+                      AuthorLikedBadge(
+                        key: ValueKey(
+                          'detail_preview_author_liked_${comment.id}',
+                        ),
+                        mutedColor: palette.muted,
+                      ),
+                    if (comment.score > 0)
+                      Text(
+                        '★ $scoreLabel',
+                        style: TextStyle(
+                          color: palette.muted,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              if (comment.score > 0) ...[
-                const SizedBox(width: 8),
-                Text(
-                  '★ $scoreLabel',
-                  style: TextStyle(
-                    color: palette.muted,
-                    fontSize: 12,
-                    height: 1.5,
-                  ),
-                ),
-              ],
             ],
           ),
           const SizedBox(height: 4),

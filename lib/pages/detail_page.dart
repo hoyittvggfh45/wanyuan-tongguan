@@ -369,6 +369,20 @@ class _DetailPageState extends State<DetailPage> {
           : null;
       _loading = false;
     });
+    final loadedDetail = _bookDetail;
+    if (loadedDetail != null &&
+        ShelfStore.instance.isReady &&
+        ShelfStore.instance.containsItem(widget.item)) {
+      unawaited(
+        ShelfStore.instance.backfillMetadata(
+          widget.item,
+          title: loadedDetail.title,
+          cover: loadedDetail.cover,
+          author: loadedDetail.author.name,
+          refreshCover: true,
+        ),
+      );
+    }
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
     unawaited(_maybeAutoPlayVideo());
@@ -381,6 +395,17 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || generation != _loadGeneration) return;
     if (series.value case final SeriesDetail loaded) {
       setState(() => _series = loaded);
+      if (loaded.cover.isNotEmpty &&
+          ShelfStore.instance.isReady &&
+          ShelfStore.instance.containsItem(widget.item)) {
+        unawaited(
+          ShelfStore.instance.backfillMetadata(
+            widget.item,
+            cover: loaded.cover,
+            refreshCover: true,
+          ),
+        );
+      }
     }
   }
 
@@ -1220,6 +1245,7 @@ class _DetailPageState extends State<DetailPage> {
       bookId: _contentId,
       title: _bookDetail?.title ?? widget.item.title,
       initialComments: _comments,
+      bookAuthorId: _bookDetail?.author.id ?? '',
       replyLoader: _replyLoader(_contentId),
       loader: _commentsLoader(),
     );

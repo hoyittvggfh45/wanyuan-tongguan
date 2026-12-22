@@ -87,7 +87,26 @@ class HomeFeedCache {
   /// bootstrap; a failure leaves [load] returning null and the feed simply
   /// starts cold. Memoized state is reset first, so a caller that closed the
   /// underlying Hive directory (tests do) reopens cleanly.
-  Future<void> warmUp() async {
+  Future<void> warmUp() {
+    final inFlight = _warmUpInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _warmUp().whenComplete(() {
+      if (identical(_warmUpInFlight, future)) _warmUpInFlight = null;
+    });
+    _warmUpInFlight = future;
+    return future;
+  }
+
+  Future<void>? _warmUpInFlight;
+
+  /// [warmUp] 仍在进行时返回该 Future；未开始或已结束时为 null。
+  /// 启动闸门不再等待可选缓存，首次读取快照前先 await 它，
+  /// 冷启动仍能拿到缓存快照，不被骨架/网络结果抢跑。
+  /// (Upstream 6fcbec73a1, sync30.)
+  Future<void>? get pendingWarmUp => _warmUpInFlight;
+
+  Future<void> _warmUp() async {
     _box = null;
     _opening = null;
     if (!hiveReady) return;

@@ -8,6 +8,7 @@
 /// (a ready-made `2.6万人点评` label).
 library;
 
+import 'comment_identity.dart';
 import 'comment_image.dart';
 
 /// One book review.
@@ -24,6 +25,7 @@ class BookComment {
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
+    this.authorLiked = false,
     this.userId = '',
     this.groupId = '',
   });
@@ -43,6 +45,11 @@ class BookComment {
   final String userName;
   final String userAvatar;
   final bool isAuthor;
+
+  /// 书籍作者给这条评论点过赞：段评看 `user_action.author_digg_time`，
+  /// 书评看 `has_author_digg`。官方在昵称后挂一个「作者赞过」小标，
+  /// 与「本书作者」身份标签分开（sync30 评论身份）。
+  final bool authorLiked;
   final String userId;
   final String groupId;
 
@@ -99,6 +106,8 @@ class BookComment {
     if (text.isEmpty && imageUrls.isEmpty) return null;
     final user = raw['user_info'];
     final userMap = user is Map ? user : const {};
+    final base = userMap['base_info'];
+    final baseMap = base is Map ? base : const {};
     return BookComment(
       id: _string(raw['comment_id']),
       text: text,
@@ -109,8 +118,10 @@ class BookComment {
       readSeconds: _int(raw['read_duration']),
       createdAt: _timestamp(raw['create_timestamp']),
       userName: _string(userMap['user_name']),
+      userId: commentUserId(baseMap, userMap),
       userAvatar: parseCommentAvatarUrl(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
+      authorLiked: _authorLikedOf(raw),
     );
   }
 }
@@ -259,9 +270,10 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     userName: _string(baseMap['user_name']),
     userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
-    userId: _string(
-      baseMap['user_id_str'] ?? baseMap['user_id'] ?? userMap['user_id'],
-    ),
+    authorLiked: _authorLikedOf(comment),
+    // The legacy paragraph response repeats the book author's ID in
+    // user_id_str on every row. Only user_id identifies the person posting.
+    userId: commentUserId(baseMap, userMap),
     groupId: _string(comment['group_id'] ?? commonMap['group_id']),
   );
 }
@@ -293,6 +305,23 @@ String formatCount(int value) {
   }
   final text = (value / 100000000).toStringAsFixed(1);
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}亿';
+}
+
+bool _flag(dynamic value) {
+  if (value == null) return false;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  final text = '$value'.trim();
+  return text.isNotEmpty && text != '0' && text.toLowerCase() != 'false';
+}
+
+/// 作者是否赞过这条评论：段评 `user_action.author_digg_time`（0/缺省
+/// 表示没点过），书评扁平字段 `has_author_digg`；两种都接受。
+bool _authorLikedOf(dynamic raw) {
+  if (raw is! Map) return false;
+  if (_flag(raw['has_author_digg'])) return true;
+  final action = raw['user_action'];
+  return action is Map && _flag(action['author_digg_time']);
 }
 
 /// Upstream timestamps are seconds; tolerate milliseconds as well.

@@ -55,6 +55,8 @@ import '../widgets/site_grid_dialog.dart';
 import '../services/app_theme.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/home/home_media_card.dart';
+import '../widgets/real_drama_channel_view.dart';
+import 'real_drama_provider.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/long_press_seek_indicator.dart';
 import '../widgets/player/playlet_danmaku_layer.dart';
@@ -101,7 +103,15 @@ import '../widgets/xp/xp_window_kit.dart';
 ///
 /// Note: 频道映射与取证的完整理由 — 见
 /// .agents/notes/implemented/feature/2026-09-20-official-drama-tab.md
-enum DramaChannelSource { feed, history, shelf, adult, adultFeed, site }
+enum DramaChannelSource {
+  feed,
+  realDrama,
+  history,
+  shelf,
+  adult,
+  adultFeed,
+  site,
+}
 
 /// 「成人」频道的本地类型值：官方 `BookstoreTabType` 里没有这一档，
 /// 负数避开官方值域（2/4/8/16/18/24/30），只作频道身份与 SP 记忆用；
@@ -150,6 +160,17 @@ class DramaChannel {
       serverType != kChannelVideo;
 }
 
+/// 「真人剧」频道定义：复用 `/api/v1/recommend/series-feed` 的真人短剧榜单源
+/// （`cell_id=7470092475068071998`, `tab_type=26`, `selected_items=playlet`）。
+/// (Upstream 494bffa473, sync30.)
+const DramaChannel kRealDramaChannel = DramaChannel(
+  label: '真人剧',
+  tabIndex: 0,
+  kind: 'video',
+  source: DramaChannelSource.realDrama,
+  serverType: kChannelRealDrama,
+);
+
 final dramaChannels = <DramaChannel>[
   DramaChannel(
     label: '推荐',
@@ -169,6 +190,7 @@ final dramaChannels = <DramaChannel>[
     kind: 'manju',
     serverType: kChannelDynamicComic,
   ),
+  kRealDramaChannel,
   // 本地频道（服务端表里没有）：成人短剧站的跨站混合推荐，数据源与
   // 门禁见 `drama_adult_channel.dart`。在静态表里先占位，进不进频道条
   // 由 `adultGatedChannels` 按门禁后的池子决定（池子空整档摘掉）。
@@ -324,6 +346,8 @@ DramaChannel? serverChannelOf(ChannelTab tab) {
         kind: 'manju',
         serverType: tab.type,
       );
+    case kChannelRealDrama:
+      return kRealDramaChannel;
     case kChannelRecent:
       return DramaChannel(
         label: label('最近'),
@@ -951,10 +975,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
                 // 「成人」是本地档（负数类型值），上报时回落官方推荐类型。
                 tabType:
                     current.serverType == null ||
-                        current.serverType == kChannelAdultDrama
+                        current.serverType == kChannelAdultDrama ||
+                        current.serverType == kChannelRealDrama
                     ? kChannelVideoFeed
                     : current.serverType!,
-                lastTabType: DramaChannelPreferences.lastType,
+                lastTabType:
+                    DramaChannelPreferences.lastType == kChannelRealDrama
+                    ? -1
+                    : DramaChannelPreferences.lastType,
               ));
     } catch (_) {
       return;
@@ -973,6 +1001,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (mapped.length < 2 || !isSeriesmallStrip) return;
     // 服务端表里没有「成人」档：按门禁把本地档插回漫剧之后（池子空
     // 则整表不带它）。下面的选中续接与默认下标都读 gated 表。
+    // 服务端短剧条带不包含独立的「真人剧」榜单入口，插在首个本地频道前。
+    if (!mapped.any((c) => c.source == DramaChannelSource.realDrama)) {
+      final localIdx = mapped.indexWhere(
+        (c) =>
+            c.source == DramaChannelSource.history ||
+            c.source == DramaChannelSource.shelf,
+      );
+      if (localIdx >= 0) {
+        mapped.insert(localIdx, kRealDramaChannel);
+      } else {
+        mapped.add(kRealDramaChannel);
+      }
+    }
     final gated = adultGatedChannels(mapped, _adultPoolHasSites());
     final previous = _channels.isEmpty ? null : _channels[_channel];
     // 频道换了之后下标可能越界。默认选中按三级取：tab_type 对等续接
@@ -1119,9 +1160,16 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 这张卡是不是混入的成人站点推荐（按取数时登记的 id 认，不解析 id 格式）。
   bool _isAdultMixItem(MediaItem item) => _adultMixById.containsKey(item.id);
 
+  /// 视频流/看剧频道允许保留被精准识别为 `manju`（如 `content_type == 1004`）的
+  /// 可播条目，让页面展示 AI/漫剧标识而不静默丢卡；漫剧频道仍只展示 `manju`。
+  bool _matchesChannelKind(DramaChannel channel, MediaItem item) =>
+      channel.kind == 'video'
+      ? isVideoKind(item.kind)
+      : item.kind == channel.kind;
+
   List<MediaItem> _visibleItems(HomeState state) {
     final items = state.items
-        .where((item) => item.kind == _current.kind)
+        .where((item) => _matchesChannelKind(_current, item))
         .toList(growable: false);
     // 实验版成人档只出成人随机条目，原始短剧档只出原始流，不互混。
     if (_isAdultFeed) return _adultMixItems;
@@ -1580,6 +1628,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // silently load a feed nobody asked for.
     if (channel.isFeed) {
       ref.read(dramaProvider.notifier).selectTab(channel.tabIndex);
+    } else if (channel.source == DramaChannelSource.realDrama) {
+      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
     }
     // 切到推荐频道时首轮混入取数（已取过/正在取/非推荐频道都是 no-op，
     // 换频道不重挑，只在打开与下拉刷新时重挑）。
@@ -1644,6 +1694,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
   }
 
   Future<void> _refresh() {
+    if (_current.source == DramaChannelSource.realDrama) {
+      return ref.read(realDramaProvider.notifier).refresh();
+    }
     // 下拉刷新重挑一轮混入（随机换站换片）；非推荐频道是 no-op。
     unawaited(_loadAdultMix(force: true));
     if (_isAdultFeed) {
@@ -2425,6 +2478,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
     if (channel.isFeed) {
       return _feed(state, items);
+    }
+    if (channel.source == DramaChannelSource.realDrama) {
+      return RealDramaChannelView(
+        active: channel == _current,
+        topInset: MediaQuery.paddingOf(context).top + _topChromeHeight + 10,
+        bottomInset: _effectiveBottomInset(context),
+        onOpenItem: (item) => unawaited(_openPlayer(item)),
+      );
     }
     if (channel.source == DramaChannelSource.adult) {
       // 落点直达本档时（冷启动恢复），首帧后把首轮取数起掉；

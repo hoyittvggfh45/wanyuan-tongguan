@@ -709,6 +709,17 @@ class HomeNotifier extends Notifier<HomeState> {
       );
       return;
     }
+    // 启动闸门已不等可选缓存：预热在途时先等它结束再读快照，保持冷启动
+    // 仍先展示缓存页，而不是被骨架/网络结果抢跑。(sync30 6fcbec73a1)
+    final pendingWarmUp = _feedCache?.pendingWarmUp;
+    if (pendingWarmUp != null) {
+      await pendingWarmUp;
+      if (!ref.mounted ||
+          generation != _generation ||
+          state.tabIndex != tabIndex) {
+        return;
+      }
+    }
     // 六板块 24 小时节流（2026-12-14 用户令）：非手动打开时，24 小时
     // 内真刷新过且落盘快照还在，直接出快照不拉网络；满 24 小时 /
     // 没记录 / 快照空或损坏才往下真加载。手动刷新不进这里，真拉后

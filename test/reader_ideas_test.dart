@@ -288,9 +288,9 @@ void main() {
           ],
         ),
       );
-      expect(find.text('作者'), findsOneWidget);
+      expect(find.text('本书作者'), findsOneWidget);
       expect(
-        tester.getTopLeft(find.text('作者')).dy,
+        tester.getTopLeft(find.text('本书作者')).dy,
         lessThan(tester.getTopLeft(find.text('作者留言')).dy),
       );
     });

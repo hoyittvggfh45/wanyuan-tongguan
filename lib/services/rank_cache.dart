@@ -61,8 +61,7 @@ class RankCache {
     final box = _box;
     if (box != null) return box;
     try {
-      return _box =
-          await (_opening ??= EncryptedHive.openBox(_hive, _boxName));
+      return _box = await (_opening ??= EncryptedHive.openBox(_hive, _boxName));
     } on Object {
       _opening = null;
       rethrow;
@@ -71,7 +70,26 @@ class RankCache {
 
   /// Opens the box ahead of the first load. Called (and awaited) from app
   /// bootstrap; a failure leaves every load returning null.
-  Future<void> warmUp() async {
+  Future<void> warmUp() {
+    final inFlight = _warmUpInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _warmUp().whenComplete(() {
+      if (identical(_warmUpInFlight, future)) _warmUpInFlight = null;
+    });
+    _warmUpInFlight = future;
+    return future;
+  }
+
+  Future<void>? _warmUpInFlight;
+
+  /// [warmUp] 仍在进行时返回该 Future；未开始或已结束时为 null。
+  /// 启动闸门不再等待可选缓存，首次读取快照前先 await 它，
+  /// 冷启动仍能拿到缓存快照，不被骨架/网络结果抢跑。
+  /// (Upstream 6fcbec73a1, sync30.)
+  Future<void>? get pendingWarmUp => _warmUpInFlight;
+
+  Future<void> _warmUp() async {
     _box = null;
     _opening = null;
     if (!hiveReady) return;
@@ -86,10 +104,7 @@ class RankCache {
     final catalog = RankCatalog.fromJson(raw);
     return catalog == null
         ? null
-        : RankCatalogSnapshot(
-            catalog: catalog,
-            savedAt: _savedAt(raw),
-          );
+        : RankCatalogSnapshot(catalog: catalog, savedAt: _savedAt(raw));
   });
 
   RankBoardSnapshot? loadBoard({
