@@ -237,7 +237,7 @@ extension _AudioListeningLayout on _AudioPageState {
                                         : AudioAdvanceBanner(
                                             seconds: seconds,
                                             onCancel: () =>
-                                                _cancelAdvanceCountdown(c),
+                                                _cancelAdvanceByUser(c),
                                           ),
                                   ),
                                   Padding(

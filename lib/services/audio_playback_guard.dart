@@ -60,13 +60,35 @@ void _startSleepTicker(_AudioPlaybackController c) {
   });
 }
 
+/// 立即打开下一章连播（无倒计时窗口）。
+///
+/// 后台没有可取消的界面，3 秒窗口只剩风险：章末若先报暂停，原生释放
+/// 唤醒锁、通知变可划除，卓易通容器随即冻结进程，Dart 倒计时定时器
+/// 走不完，听书就停在章末（用户切其他软件后台播一集就停）。后台章末、
+/// 倒计时中切后台、回前台发现章已播完待连播，都走这里无缝接上。
+void _advanceToNextChapter(_AudioPlaybackController c) {
+  _cancelAdvanceCountdown(c);
+  if (c._closed || c._index + 1 >= c._chapters.length) return;
+  // 标记自动连播：打开失败走 autonext 重试（丢预取缓存退避重开），
+  // 不与手动切章失败一样直接上屏停播。
+  c._autoNextIndex = c._index + 1;
+  c._autoNextAttempts = 0;
+  unawaited(c._openChapter(c._index + 1, autoNext: true));
+}
+
 /// 启动连播倒计时；归零后打开下一章。
+///
+/// 倒计时窗口是前台给用户取消的机会；后台直接无缝连播，不等定时器。
 void _beginAdvanceCountdown(
   _AudioPlaybackController c, {
   int seconds = kAdvanceCountdownSeconds,
 }) {
   _cancelAdvanceCountdown(c);
   if (c._closed || seconds <= 0) return;
+  if (!c._appActive) {
+    _advanceToNextChapter(c);
+    return;
+  }
   c._advanceRemaining = seconds;
   c._advanceCountdown.value = seconds;
   c._advanceTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -85,13 +107,7 @@ void _beginAdvanceCountdown(
     c._advanceRemaining = null;
     c._advanceCountdown.value = null;
     if (c._closed) return;
-    if (c._index + 1 < c._chapters.length) {
-      // 标记自动连播：打开失败走 autonext 重试（丢预取缓存退避重开），
-      // 不与手动切章失败一样直接上屏停播。
-      c._autoNextIndex = c._index + 1;
-      c._autoNextAttempts = 0;
-      unawaited(c._openChapter(c._index + 1, autoNext: true));
-    }
+    _advanceToNextChapter(c);
   });
 }
 
@@ -102,6 +118,37 @@ void _cancelAdvanceCountdown(_AudioPlaybackController c) {
   c._advanceRemaining = null;
   if (c._advanceCountdown.value != null) {
     c._advanceCountdown.value = null;
+  }
+}
+
+/// 用户点「取消连播」：倒计时作废，播放意图一并清掉。
+///
+/// 连播空窗里意图是保留的（保活不报暂停）；只取消倒计时不清意图的话，
+/// 之后点播放钮会被当成暂停、第一下没反应，回前台补接也会误连播。
+void _cancelAdvanceByUser(_AudioPlaybackController c) {
+  _cancelAdvanceCountdown(c);
+  if (c._closed) return;
+  c._update(() => c._wantPlay = false);
+  c._syncForeground();
+}
+
+/// 章已播完、连播意图还在却没在倒计时（倒计时被其他媒体挂起的暂停
+/// 顺带取消、或后台冻结错过了定时器）：补上连播，不停在章末。
+void _maybeResumeAdvance(_AudioPlaybackController c, {bool immediate = false}) {
+  if (c._closed ||
+      !c._completed ||
+      !c._wantPlay ||
+      !c._autoAdvance ||
+      c._sleepAtChapterEnd ||
+      c._advanceRemaining != null ||
+      c._autoNextIndex != null ||
+      c._index + 1 >= c._chapters.length) {
+    return;
+  }
+  if (immediate) {
+    _advanceToNextChapter(c);
+  } else {
+    _beginAdvanceCountdown(c);
   }
 }
 
@@ -137,10 +184,18 @@ void _handleChapterCompleted(
   int generation,
 ) {
   if (c._closed || c._completed) return;
-  final shouldAdvance = c._wantPlay && c._autoAdvance;
+  // 将要连播时播放意图不许清：旧逻辑章末先清意图、向前台服务报暂停，
+  // 原生释放唤醒锁后容器冻结进程，3 秒倒计时走不完，后台播一集就停。
+  // 意图保留到下一章起播（界面播放态认 _wantPlay && !_completed，
+  // 空窗里仍显播放钮）；听完本章/末章/关连播才真清意图停播。
+  final shouldAdvance =
+      c._wantPlay &&
+      c._autoAdvance &&
+      !c._sleepAtChapterEnd &&
+      c._index + 1 < c._chapters.length;
   c._update(() {
     c._completed = true;
-    c._wantPlay = false;
+    c._wantPlay = shouldAdvance;
     c._position.value = _AudioPlaybackController._boundedPosition(
       player.position,
       c._duration,
@@ -148,7 +203,6 @@ void _handleChapterCompleted(
   });
   c._publishReadAlong();
   c._listenTime.stop();
-  c._syncForeground();
   unawaited(c._persistProgress());
   _onChapterFinished(
     c,
@@ -156,6 +210,9 @@ void _handleChapterCompleted(
     player: player,
     generation: generation,
   );
+  // 连播已排上（倒计时/后台立即开下一章）后再同步保活：空窗里仍报
+  // 播放中钉住唤醒锁，不给容器冻结进程的窗口。
+  c._syncForeground();
   // _openChapter resets completion before its source is ready.
   // The next player's playing event will publish the actual start.
   c._publishListeningSession(playing: false);

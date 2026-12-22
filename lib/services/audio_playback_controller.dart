@@ -426,8 +426,15 @@ class _AudioPlaybackController extends ChangeNotifier
     // 若据此上报暂停，通知变可划除、媒体会话变暂停、原生唤醒锁随之释放，
     // 息屏后 CPU/网络一休眠缓冲耗尽就自动停。加载/缓冲/换章期间只要用户
     // 还想听，就持续上报播放中把前台服务与唤醒锁钉住；真暂停 wantPlay=false。
+    // 连播空窗（章已播完、倒计时/自动开下一章在途）同样报播放中：
+    // 报暂停会让原生释放唤醒锁、通知变可划除，后台进程随即被容器
+    // 冻结，下一章永远开不出来。真停播（末章/听完本章/用户暂停）
+    // 意图已清，这里自然回暂停。
     final isPlaying =
-        _wantPlay && !_suspendedForOtherMedia && !_completed && _error == null;
+        _wantPlay &&
+        !_suspendedForOtherMedia &&
+        _error == null &&
+        (!_completed || _advanceRemaining != null || _autoNextIndex != null);
     unawaited(
       NativePlayer.startListenForeground(
         title: _title,
@@ -521,7 +528,13 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _resumeAfterOtherMedia() async {
     if (!_suspendedForOtherMedia) return;
     _suspendedForOtherMedia = false;
-    if (_closed || !_wantPlay || _completed || _error != null) return;
+    if (_closed || !_wantPlay || _error != null) return;
+    // 挂起恰好落在连播空窗：挂起的暂停顺带取消了倒计时，对方停下后
+    // 补上连播，不停在章末等用户回来点。
+    if (_completed) {
+      _maybeResumeAdvance(this);
+      return;
+    }
     final player = _player;
     if (player == null || !player.isCreated) return;
     // 还在取流加载：加载完成走 _play 时挂起标记已清，会自然起播。
@@ -621,6 +634,14 @@ class _AudioPlaybackController extends ChangeNotifier
       if (!AudioPreferences.instance.backgroundPlayback.value) {
         unawaited(_pauseForOtherMedia());
         unawaited(NativePlayer.stopListenForeground());
+      } else if (_advanceRemaining != null) {
+        // 倒计时窗口里切走：后台没有取消界面，别把连播押在 Dart
+        // 定时器上（容器冻结进程就走不完），立即无缝开下一章。
+        _advanceToNextChapter(this);
+      } else if (_completed && !_suspendedForOtherMedia) {
+        // 章已播完待连播却没在倒计时（被挂起暂停顺带取消等）：切
+        // 后台前立即补接，不把停在章末的状态带进后台。
+        _maybeResumeAdvance(this, immediate: true);
       } else if (_wantPlay && !_completed) {
         // inactive 仍属前台过渡态，此时刷新前台服务还来得及；等 hidden/paused
         // 后再启动会被后台启动限制拒掉。切后台瞬间把保活服务钉死，不等
@@ -634,6 +655,14 @@ class _AudioPlaybackController extends ChangeNotifier
     if (state == AppLifecycleState.resumed) {
       _capsuleUnavailable = false;
       _hideAudioCapsule();
+      // 后台冻结错过了章末连播（定时器没走完/倒计时被取消）：意图
+      // 还在就立即补接下一章，不停在章末。用户取消过连播意图已清，
+      // 不会被误拉起。
+      if (_advanceRemaining != null) {
+        _advanceToNextChapter(this);
+      } else {
+        _maybeResumeAdvance(this, immediate: true);
+      }
     } else if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       unawaited(_maybeShowAudioCapsule());
@@ -868,7 +897,14 @@ class _AudioPlaybackController extends ChangeNotifier
         // 每 5 秒回一次真实位置：系统进度条靠外推前进，缓冲/卡顿时会跑偏。
         // 缓冲中也要心跳刷新保活：旧逻辑只在 playing 时同步，息屏缓冲一久
         // 前台服务/唤醒锁无人续命，系统回收后就自动停播。
-        if (_wantPlay && !_completed) _syncForeground();
+        if (_wantPlay && (!_completed || _advanceRemaining != null)) {
+          _syncForeground();
+        }
+        // 连播空窗心跳补接：倒计时被取消/错过而意图还在时，心跳把
+        // 下一章接上（挂起中不抢，等对方停下走恢复路）。
+        if (_completed && !_suspendedForOtherMedia) {
+          _maybeResumeAdvance(this);
+        }
         // 非自愿暂停看门狗（锁屏黑屏自动暂停）：音频焦点被容器/系统
         // 永久抢走、噪音广播等会让 ExoPlayer 自己暂停，Dart 的
         // wantPlay 仍是真、旧心跳只刷保活不重播，于是锁屏一直停在
