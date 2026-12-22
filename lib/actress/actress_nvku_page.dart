@@ -406,7 +406,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // v7:「最近更新」改本地最近合并+站点在线混合显示
     // (2026-12-21用户令),旧缓存里存的是本地番号序整段
     // +在线沉底的分段首屏,存量缓存须失效重取混合首屏
-    return _worksScope = 'v7|$_dbStamp|$_mountsStamp';
+    // v8:最近合并来源改非静态来源自动认+按来源轮转交错
+    // (2026-12-22用户令每次合并新增都要在最近更新体现,
+    // 瑟瑟漏名单整批看不见),旧缓存首屏没有瑟瑟等新合
+    // 并来源,存量缓存须失效重取
+    return _worksScope = 'v8|$_dbStamp|$_mountsStamp';
   }
 
   /// 把当前首屏（主流＋已接尾段）连分页状态落进缓存。

@@ -109,13 +109,32 @@ bool filmIsStrictVideosSchema(GenericDbSchema schema) {
 }
 
 /// 最近合并来源（播放线路 play_from 标记，2026-12-21
-/// 用户令「最近更新显示本地数据库最近合并过来的」）：这
-/// 些来源是持续增量合库的（8k 每 4 小时一批、瑟影视/
-/// 爱威奶合库标来源），带它们线路的作品就是最近合并过
-/// 来的（新作品或新挂线路）；whos.tv/hsck/lsp/magnet
-/// 等大批量静态来源不在列。新来源开始增量合库时把来源
-/// 名加进来，「最近更新」本地段自动带上。
-const kRecentMergePlayFroms = <String>['8k影库', '瑟影视', '爱威奶'];
+/// 用户令「最近更新显示本地数据库最近合并过来的」、
+/// 2026-12-22 用户令「每次合并的数据库新增的都要在演
+/// 员库首页最近更新这个分类里面体现出来」）：名单顺序
+/// 即合并新旧（越靠前越新，瑟瑟 2026-12-22 合入排最
+/// 前、8k 每 4 小时增量次之），「最近更新」本地段按
+/// 来源轮转交错摆，各来源新批都在首屏露面，不被某一
+/// 来源几千部整段压住。名单外的新合并来源不用改壳：
+/// 只要不是 [kStaticPlayFroms] 的大批量静态来源、也不是
+/// m3u: 导入源，自动认作最近合并来源并排到最前——以
+/// 后每次合库标了新来源名，新增作品/线路自动进最近
+/// 更新。瑟瑟此前不在名单里、整批 2298 条在最近更新
+/// 看不见，就是漏了这一口径。
+const kRecentMergePlayFroms = <String>['瑟瑟', '8k影库', '瑟影视', '爱威奶'];
+
+/// 大批量静态来源（建库时整批灌入、不是增量合并）：带
+/// 它们线路不算最近合并。m3u: 前缀的导入源同口径排除
+/// （见最近合并查询的 NOT LIKE）。
+const kStaticPlayFroms = <String>[
+  'whos.tv',
+  'hsck',
+  'lsp',
+  'magnet',
+  'mdq',
+  'lyt',
+  '',
+];
 
 /// 行内标签解析：瘦身库 videos.tags 是 `|` 分隔、完整库
 /// video_tag 批量 GROUP_CONCAT 是 `,` 分隔，两口径同拆；
@@ -1728,9 +1747,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   /// 本地数据库最近合并过来的」）：瘦身库没有发行日期也
   /// 没有合并时间（WITHOUT ROWID、无时间列），最近合并的
   /// 唯一库内信号是播放线路来源——带最近合并来源线路
-  /// （[kRecentMergePlayFroms]，8k 每 4 小时增量合并、瑟
-  /// 影视/爱威奶合库都标来源）的作品排前面，其余按番号
-  /// 倒序接后；完整库本就按发行日期倒序、新合并的新作
+  /// （非 [kStaticPlayFroms] 静态来源，名单外新合并来源
+  /// 自动认，见 [kRecentMergePlayFroms]）的作品排前面并
+  /// 按来源轮转交错，其余按番号倒序接后；完整库本就按
+  /// 发行日期倒序、新合并的新作
   /// 日期新自然靠前，不另改序。
   Future<List<FilmLibraryEntry>> listLibraryFilms({
     String brand = '',
@@ -1845,50 +1865,90 @@ class FilmLibraryService implements FilmDbFallbackProvider {
           return await _strictRowsWithActresses(slimRows);
         }
         // 最近合并优先（见函数头）：带最近合并来源线路的作
-        // 品整段排前、其余番号倒序接后。两段分开查再拼页
-        // ——单条 CASE+EXISTS 排序要对全库逐行探线路表再
-        // 排序（本机实测 3.9 秒），分段查走 IN 子查询扫一
-        // 遍线路表（实测 0.2 秒级）。段内番号倒序：8k 数字
-        // id 与日期码随合并批次递增，倒序即新合并的靠前
-        // （库里无合并时间，这是能拿到的最近信号，不编造
-        // 时间）。新合并来源合库时把来源名加进
-        // [kRecentMergePlayFroms]。
-        final sourceMarks = List.filled(
-          kRecentMergePlayFroms.length,
+        // 品整段排前、其余番号倒序接后。最近合并来源 =
+        // 非静态来源（[kStaticPlayFroms] 与 m3u: 导入源除
+        // 外全部），新合库标了新来源名自动进来，不用改壳
+        // 加名单（2026-12-22 用户令每次合并新增都要在最
+        // 近更新体现；瑟瑟漏名单整批看不见即此定根）。段
+        // 内按来源轮转交错：每部作品认它最新那个合并来源
+        // （名单外新来源最前、名单内按 [kRecentMergePlayFroms]
+        // 顺序），各来源组内番号倒序、组间逐张轮转——任
+        // 一来源几千部不再整段压住其他来源的新批，首屏
+        // 每家新合并都露面。库里无合并时间，这是能拿到
+        // 的最近信号，不编造时间。两段分开查再拼页，线
+        // 路表每段扫一遍（yk98 真库模拟首屏约 2 秒级，
+        // 首屏有落盘缓存兜底）。
+        final staticMarks = List.filled(
+          kStaticPlayFroms.length,
           '?',
         ).join(', ');
-        final tierPredicate =
-            'v.vod_id IN (SELECT vod_id FROM video_play_urls '
-            'WHERE play_from IN ($sourceMarks))';
-        final tierWhere = where.isEmpty
-            ? 'WHERE $tierPredicate'
-            : '$whereSql AND $tierPredicate';
-        final restWhere = where.isEmpty
-            ? 'WHERE NOT ($tierPredicate)'
-            : '$whereSql AND NOT ($tierPredicate)';
-        final tierArgs = [...args, ...kRecentMergePlayFroms];
+        final recentPred =
+            'play_from NOT IN ($staticMarks) '
+            "AND play_from NOT LIKE 'm3u:%'";
+        final prioCase = [
+          for (var i = 0; i < kRecentMergePlayFroms.length; i++)
+            'WHEN ? THEN ${i + 1}',
+        ].join(' ');
+        final tierJoin =
+            'JOIN (SELECT vod_id, '
+            'MIN(CASE play_from $prioCase ELSE 0 END) AS prio '
+            'FROM video_play_urls WHERE $recentPred '
+            'GROUP BY vod_id) t ON t.vod_id = v.vod_id ';
         final tierCountRows = await db.rawQuery(
-          'SELECT COUNT(*) AS c FROM videos v $tierWhere',
-          tierArgs,
+          'SELECT COUNT(*) AS c FROM videos v '
+          'JOIN (SELECT vod_id FROM video_play_urls '
+          'WHERE $recentPred GROUP BY vod_id) t '
+          'ON t.vod_id = v.vod_id $whereSql',
+          [...kStaticPlayFroms, ...args],
         );
         final tierTotal = (tierCountRows.first['c'] as num?)?.toInt() ?? 0;
         final slimRows = <Map<String, Object?>>[];
         if (offset < tierTotal) {
           slimRows.addAll(
             await db.rawQuery(
-              '$slimSelect$tierWhere '
-              'ORDER BY v.vod_id DESC LIMIT ? OFFSET ?',
-              [...tierArgs, limit, offset],
+              'SELECT vod_id, title, pic_url, '
+              "'' AS m3u8_url, '' AS vod_play_url, "
+              "'' AS vod_play_from, '' AS vod_pubdate, "
+              "'' AS vod_remarks, '' AS type_name, "
+              "'' AS vod_content, main_category, tags FROM ("
+              'SELECT *, ROW_NUMBER() OVER '
+              '(PARTITION BY prio ORDER BY vod_id DESC) AS rn FROM ('
+              'SELECT v.vod_id AS vod_id, v.title AS title, '
+              'v.pic_url AS pic_url, '
+              'v.category AS main_category, v.tags AS tags, '
+              't.prio AS prio FROM videos v $tierJoin$whereSql'
+              ')) ORDER BY rn ASC, prio ASC, vod_id DESC '
+              'LIMIT ? OFFSET ?',
+              [
+                ...kRecentMergePlayFroms,
+                ...kStaticPlayFroms,
+                ...args,
+                limit,
+                offset,
+              ],
             ),
           );
         }
         if (slimRows.length < limit) {
           final restOffset = offset > tierTotal ? offset - tierTotal : 0;
+          final restPred =
+              'NOT EXISTS (SELECT 1 FROM video_play_urls p '
+              'WHERE p.vod_id = v.vod_id AND '
+              'p.play_from NOT IN ($staticMarks) '
+              "AND p.play_from NOT LIKE 'm3u:%')";
+          final restWhere = where.isEmpty
+              ? 'WHERE $restPred'
+              : '$whereSql AND $restPred';
           slimRows.addAll(
             await db.rawQuery(
               '$slimSelect$restWhere '
               'ORDER BY v.vod_id DESC LIMIT ? OFFSET ?',
-              [...tierArgs, limit - slimRows.length, restOffset],
+              [
+                ...args,
+                ...kStaticPlayFroms,
+                limit - slimRows.length,
+                restOffset,
+              ],
             ),
           );
         }
