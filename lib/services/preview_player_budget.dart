@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 /// 同屏预览播放器共享预算：首页 hero + 胶片轮播 + 列表封面预览
@@ -11,6 +13,15 @@ import 'package:flutter/foundation.dart';
 /// 时网格封面仍恒有 6 个；hero 在播时胶片带收紧到 1，
 /// 总并发不超 8 防卡顿发热。弱网降级不变（停留门槛+
 /// 失败冷却在协调器层）。
+///
+/// 闪退防护（2026-12-22 反馈：女优库/短剧/点播打开等一下闪退、
+/// 直播不闪、打开不操作不久闪退）：8 个原生预览解码器各带
+/// 50 秒缓冲，点开详情正式播放器再叠一个，低内存机型被系统
+/// 杀进程。两道闸：①正式视频播放器在场时预览名额全收回
+/// （[formalActive]，详情/全屏/直播起播即停列表预览）；
+/// ②系统内存预警后本会话降档（[pressureReduced]，封面 3、
+/// 总 4），不再按满额建解码器。另预览建播错峰
+/// （[waitPreviewStartSlot]），6 部不同一帧齐建。
 class PreviewPlayerBudget {
   PreviewPlayerBudget._();
   static final PreviewPlayerBudget instance = PreviewPlayerBudget._();
@@ -24,18 +35,42 @@ class PreviewPlayerBudget {
   /// （hero/胶片不在播时也不许封面自己占满总封顶）。
   static const int coverMax = 6;
 
+  /// 内存预警降档后的上限（本会话内不回升，防反复触顶被杀）。
+  static const int reducedMaxTotal = 4;
+  static const int reducedCoverMax = 3;
+
+  /// 预览建播错峰间隔：一部建播后下一部至少隔这么久，
+  /// 防 6 个解码器同帧齐建的内存/编解码峰值。
+  static const Duration previewStartStagger = Duration(milliseconds: 300);
+
   /// hero 当前是否占着一个预览名额（0/1）。
   final ValueNotifier<int> heroActive = ValueNotifier<int>(0);
 
   /// 胶片带当前在播总数（各带按实例聚合上报，封面据此让名额）。
   final ValueNotifier<int> filmStripActive = ValueNotifier<int>(0);
 
+  /// 正式视频播放器在场数（详情/全屏/直播/短剧 feed）：
+  /// >0 时预览名额全收回，正式播放独占解码器与带宽。
+  final ValueNotifier<int> formalActive = ValueNotifier<int>(0);
+
+  /// 本会话是否已收到系统内存预警并降档。
+  final ValueNotifier<bool> pressureReduced = ValueNotifier<bool>(false);
+
   final _stripCounts = <Object, int>{};
+  final _formalPlayers = <Object>{};
   static final _defaultStripKey = Object();
+
+  int get effectiveMaxTotal =>
+      pressureReduced.value ? reducedMaxTotal : maxTotal;
+  int get effectiveCoverMax =>
+      pressureReduced.value ? reducedCoverMax : coverMax;
+  int get effectiveCoverReserve =>
+      pressureReduced.value ? reducedCoverMax : coverReserve;
 
   /// 单条胶片带可占上限（已扣 hero 与封面预留）。
   int get filmStripCap {
-    final cap = maxTotal - heroActive.value - coverReserve;
+    if (formalActive.value > 0) return 0;
+    final cap = effectiveMaxTotal - heroActive.value - effectiveCoverReserve;
     return cap < 0 ? 0 : cap;
   }
 
@@ -49,12 +84,13 @@ class PreviewPlayerBudget {
   }
 
   /// 封面预览可用名额：总上限扣 hero 与胶片带在播，再封顶
-  /// [coverMax]。胶片带守 [filmStripCap] 时恒为 [coverReserve]
+  /// [effectiveCoverMax]。胶片带守 [filmStripCap] 时恒为预留数
   /// （hero 在播时 strip 上限同步收紧，预留不被挤）。
   int get coverCap {
-    final cap = maxTotal - heroActive.value - filmStripActive.value;
+    if (formalActive.value > 0) return 0;
+    final cap = effectiveMaxTotal - heroActive.value - filmStripActive.value;
     if (cap < 0) return 0;
-    return cap > coverMax ? coverMax : cap;
+    return cap > effectiveCoverMax ? effectiveCoverMax : cap;
   }
 
   void setHeroActive(bool active) {
@@ -75,10 +111,70 @@ class PreviewPlayerBudget {
     if (filmStripActive.value != total) filmStripActive.value = total;
   }
 
+  /// 正式视频播放器建成：预览全停让路。按实例记账防重复计数。
+  void formalStarted(Object player) {
+    if (_formalPlayers.add(player)) {
+      formalActive.value = _formalPlayers.length;
+    }
+  }
+
+  void formalStopped(Object player) {
+    if (_formalPlayers.remove(player)) {
+      formalActive.value = _formalPlayers.length;
+    }
+  }
+
+  /// 系统内存预警（Flutter didHaveMemoryPressure / 小米公平内存
+  /// TRIM）：本会话降档并通知各预览面立即收回超额播放器。
+  /// 只降不升——预警说明已贴近查杀线，回升等于再触顶。
+  void noteMemoryPressure() {
+    if (!pressureReduced.value) pressureReduced.value = true;
+  }
+
+  Future<void> _startGate = Future<void>.value();
+  DateTime? _lastStartGrant;
+
+  /// 预览建播错峰闸：调用方取流成功、建原生播放器前 await。
+  /// 串行发放名额，相邻两次发放至少隔 [previewStartStagger]；
+  /// 排队期间调用方自行核对 generation/wanted 是否已失效。
+  int _startQueue = 0;
+
+  Future<void> waitPreviewStartSlot() {
+    // 快速通道：无人排队且距上次发放已过间隔，立即发放，
+    // 不给正常起播平添微任务延迟。
+    final last = _lastStartGrant;
+    if (_startQueue == 0 &&
+        (last == null ||
+            DateTime.now().difference(last) >= previewStartStagger)) {
+      _lastStartGrant = DateTime.now();
+      return Future<void>.value();
+    }
+    _startQueue++;
+    final previous = _startGate;
+    final completer = Completer<void>();
+    _startGate = completer.future;
+    return previous.then((_) async {
+      final last = _lastStartGrant;
+      if (last != null) {
+        final wait = previewStartStagger - DateTime.now().difference(last);
+        if (wait > Duration.zero) await Future<void>.delayed(wait);
+      }
+      _lastStartGrant = DateTime.now();
+      _startQueue--;
+      completer.complete();
+    });
+  }
+
   @visibleForTesting
   void resetForTest() {
     heroActive.value = 0;
     _stripCounts.clear();
     filmStripActive.value = 0;
+    _formalPlayers.clear();
+    formalActive.value = 0;
+    pressureReduced.value = false;
+    _startGate = Future<void>.value();
+    _startQueue = 0;
+    _lastStartGrant = null;
   }
 }

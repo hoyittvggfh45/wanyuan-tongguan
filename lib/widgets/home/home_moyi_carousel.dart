@@ -61,6 +61,7 @@ int heroPreviewNextPage(int page, int count) =>
     count <= 1 ? page : (page + 1) % count;
 
 const Duration kHeroPreviewSettle = Duration(milliseconds: 600);
+
 /// 轮播预览时长（2026-12-12 用户令 10 秒→30 秒，与列表预览同口径）。
 const Duration kHeroPreviewPlay = Duration(seconds: 30);
 const Duration kHeroAutoAdvance = Duration(seconds: 5);
@@ -153,6 +154,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
   HeroPreviewPlayer? _player;
   int _generation = 0;
   bool _appActive = true;
+  bool _routeCurrent = true;
   bool _disposing = false;
 
   /// 已解析取流缓存（源+条目 → 地址）：切张/回卷不重复冷启取流，
@@ -183,6 +185,8 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
       }
     });
     FilmStripPreviewPreferences.instance.enabled.addListener(_onSwitch);
+    PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     _armTimer();
     _schedulePreview();
   }
@@ -215,7 +219,8 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
     // 切回来重新启用时必须重新排预览——initState 时若页面在
     // IndexedStack 后台建成，一次性 settle 定时器已空转掉，
     // 不补排就永远只翻海报（12.71 真机不播定根之二）。
-    if (!TickerMode.valuesOf(context).enabled) {
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!TickerMode.valuesOf(context).enabled || !_routeCurrent) {
       _stopPreview();
     } else if (_phase == HeroPreviewPhase.idle ||
         _phase == HeroPreviewPhase.failed) {
@@ -231,6 +236,20 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
     } else {
       _schedulePreview();
     }
+  }
+
+  void _onBudget() {
+    // 正式播放器在场或内存预警降档：hero 预览立即让路停播。
+    if (PreviewPlayerBudget.instance.formalActive.value > 0 ||
+        PreviewPlayerBudget.instance.pressureReduced.value) {
+      _stopPreview();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    PreviewPlayerBudget.instance.noteMemoryPressure();
+    _stopPreview();
   }
 
   void _onSwitch() {
@@ -376,17 +395,24 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
         _page >= widget.items.length ||
         _phase == HeroPreviewPhase.resolving ||
         _phase == HeroPreviewPhase.playing ||
+        !_routeCurrent ||
+        PreviewPlayerBudget.instance.formalActive.value > 0 ||
         !TickerMode.valuesOf(context).enabled) {
       return;
     }
     final generation = ++_generation;
     final item = widget.items[_page];
+    // 取流期即占名额：旧口径建播时才占，取流期间胶片+封面
+    // 已满，hero 建播瞬间成第 9 个解码器。
+    PreviewPlayerBudget.instance.setHeroActive(true);
     setState(() => _phase = HeroPreviewPhase.resolving);
     _timer?.cancel();
     try {
       final source = await _resolveCached(item);
       if (!mounted || generation != _generation) return;
       if (source == null) return _failPreview();
+      await PreviewPlayerBudget.instance.waitPreviewStartSlot();
+      if (!mounted || generation != _generation) return;
       final player = widget.playerFactory?.call() ?? _NativeHeroPreviewPlayer();
       _player = player;
       PreviewPlayerBudget.instance.setHeroActive(true);
@@ -445,6 +471,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
 
   void _stopPreview({bool keepPhase = false}) {
     _generation++;
+    PreviewPlayerBudget.instance.setHeroActive(false);
     _settleTimer?.cancel();
     _playTimer?.cancel();
     _releasePlayer();
@@ -468,6 +495,8 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
     _disposing = true;
     WidgetsBinding.instance.removeObserver(this);
     FilmStripPreviewPreferences.instance.enabled.removeListener(_onSwitch);
+    PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     _timer?.cancel();
     _stopPreview();
     _pages.dispose();

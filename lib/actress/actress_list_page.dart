@@ -772,9 +772,7 @@ class _ActressListPageState extends State<ActressListPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次'),
-          ),
+          const SnackBar(content: Text('没能读取所选文件：请确认文件就在本机、手机空间够用，再选一次')),
         );
         if (isAllFilesAccessDeniedError(e)) {
           await AllFilesAccessPromptCoordinator.instance.maybeShow(
@@ -845,18 +843,14 @@ class _ActressListPageState extends State<ActressListPage> {
       case ActressDbFileKind.station:
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入'),
-            ),
+            const SnackBar(content: Text('这份是磁力分类库或站点库，请到「数据库管理」页用统一导入口导入')),
           );
         }
         return false;
       case ActressDbFileKind.unknown:
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('认不出这份文件：不是女优库的 .sql / .db 文件，没有导入'),
-            ),
+            const SnackBar(content: Text('认不出这份文件：不是女优库的 .sql / .db 文件，没有导入')),
           );
         }
         return false;
@@ -1986,21 +1980,27 @@ class _ActressListPageState extends State<ActressListPage> {
                     child: IndexedStack(
                       index: inlineWorks == null ? 0 : 1,
                       children: [
-                        Stack(
-                          children: [
-                            _buildList(colors),
-                            // 2026-11-24 切换不重载：筛选切换时旧列表留着当底，
-                            // 只在列表顶露一条细进度条（_refreshing）。
-                            if (_refreshing)
-                              const Positioned(
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                child: LinearProgressIndicator(minHeight: 2),
-                              ),
-                          ],
+                        TickerMode(
+                          enabled: (inlineWorks == null ? 0 : 1) == 0,
+                          child: Stack(
+                            children: [
+                              _buildList(colors),
+                              // 2026-11-24 切换不重载：筛选切换时旧列表留着当底，
+                              // 只在列表顶露一条细进度条（_refreshing）。
+                              if (_refreshing)
+                                const Positioned(
+                                  top: 0,
+                                  left: 0,
+                                  right: 0,
+                                  child: LinearProgressIndicator(minHeight: 2),
+                                ),
+                            ],
+                          ),
                         ),
-                        inlineWorks ?? const SizedBox.shrink(),
+                        TickerMode(
+                          enabled: (inlineWorks == null ? 0 : 1) == 1,
+                          child: inlineWorks ?? const SizedBox.shrink(),
+                        ),
                       ],
                     ),
                   ),

@@ -418,7 +418,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Offstage(offstage: _drill.isNotEmpty, child: _tabBody()),
+        TickerMode(
+          enabled: _drill.isEmpty,
+          child: Offstage(offstage: _drill.isNotEmpty, child: _tabBody()),
+        ),
         if (_drill.isNotEmpty)
           ActressDetailPage(
             key: ValueKey('jav-ranking-drill-${_drill.last.localId}'),

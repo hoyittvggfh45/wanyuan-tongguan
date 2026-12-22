@@ -131,12 +131,19 @@ class CoverPreviewCoordinator {
       candidates[entry.key] = (ratio: ratio, dwell: entry.key.dwell(now));
     }
     final picked = moving
-        ? <_CoverPreviewEntry>{
-            for (final entry in candidates.entries)
-              if (entry.key.wanted &&
-                  entry.value.ratio >= kCoverPreviewMinRatio)
-                entry.key,
-          }
+        // 滚动中也封顶：预算收紧（正式播放/内存降档）时超额
+        // 立即收回，旧口径全部 wanted 保留可超上限。
+        ? (candidates.entries
+                  .where(
+                    (entry) =>
+                        entry.key.wanted &&
+                        entry.value.ratio >= kCoverPreviewMinRatio,
+                  )
+                  .toList()
+                ..sort((a, b) => b.value.ratio.compareTo(a.value.ratio)))
+              .take(PreviewPlayerBudget.instance.coverCap)
+              .map((entry) => entry.key)
+              .toSet()
         : coverPreviewPicked(
             candidates: candidates,
             cap: PreviewPlayerBudget.instance.coverCap,
@@ -199,6 +206,7 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
   /// dispose 途中，此时对卸载中元素查祖先（TickerMode/MediaQuery）
   /// 会抛 deactivated ancestor 断言，visibleRatio 不许现查。
   bool _tickerEnabled = true;
+  bool _routeCurrent = true;
   bool _active = true;
   Size _viewportSize = Size.zero;
 
@@ -216,6 +224,8 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
     FilmStripPreviewPreferences.instance.enabled.addListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.filmStripActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     CoverPreviewCoordinator.instance._register(widget.previewId, this);
   }
 
@@ -244,8 +254,12 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    // 详情页压在列表上时几何位置仍在视口内，旧口径预览在
+    // 详情底下继续播、与正式播放器叠解码器（闪退反馈）。
+    // 路由非当前即停播；ModalRoute 依赖变化会回调这里。
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     _viewportSize = MediaQuery.sizeOf(context);
-    if (!_tickerEnabled) {
+    if (!_tickerEnabled || !_routeCurrent) {
       _stop();
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -272,6 +286,14 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
     });
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    // 系统内存预警：立即释放本卡解码器并让预算降档，
+    // 不等系统查杀（闲置不久闪退的一环）。
+    PreviewPlayerBudget.instance.noteMemoryPressure();
+    _stop();
+  }
+
   void _onSwitch() {
     if (!_enabled) _stop();
     CoverPreviewCoordinator.instance._scheduleSync();
@@ -284,7 +306,12 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
 
   @override
   double visibleRatio() {
-    if (!mounted || _disposed || !_active || !_enabled || !_appActive) {
+    if (!mounted ||
+        _disposed ||
+        !_active ||
+        !_enabled ||
+        !_appActive ||
+        !_routeCurrent) {
       return 0;
     }
     if (!_tickerEnabled) return 0;
@@ -334,6 +361,9 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
         CoverPreviewCoordinator.instance._markFailed(widget.previewId);
         return;
       }
+      // 建播错峰：6 部不同一帧齐建解码器（内存峰值）。
+      await PreviewPlayerBudget.instance.waitPreviewStartSlot();
+      if (!mounted || generation != _generation || !_wanted) return;
       final player = NativePlayer(preview: true);
       _player = player;
       await player.create(source.url, source.keyHex);
@@ -343,8 +373,16 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
       }
       await player.setVolume(0);
       await player.play();
-      _loopTimer = Timer.periodic(kFilmStripPreviewLoop, (_) {
+      // 回卷错峰：6 部同批起播旧口径 30 秒一波齐 seek 重拉
+      // 分片；按 id 哈希错开 0–10 秒摊平。
+      final loopOffset = Duration(
+        seconds: widget.previewId.hashCode.abs() % 11,
+      );
+      _loopTimer = Timer(kFilmStripPreviewLoop + loopOffset, () {
         unawaited(player.seek(Duration.zero).catchError((_) {}));
+        _loopTimer = Timer.periodic(kFilmStripPreviewLoop, (_) {
+          unawaited(player.seek(Duration.zero).catchError((_) {}));
+        });
       });
       if (mounted) setState(() {});
     } catch (_) {
@@ -385,6 +423,8 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
     FilmStripPreviewPreferences.instance.enabled.removeListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.filmStripActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     CoverPreviewCoordinator.instance._unregister(widget.previewId, this);
     _stop();
     super.dispose();

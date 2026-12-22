@@ -30,6 +30,7 @@ import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart'
     show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
 import '../services/native_player.dart' show NativePlayer;
+import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
 import '../services/player_history.dart' show PlayerHistory;
 import '../services/playback_resume.dart' show PlaybackResume;
@@ -602,6 +603,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   var _playBusy = false;
   String? _playError;
   final _autoTried = <String>{};
+  bool _switchingLine = false;
+  static bool _stillCaptureBusy = false;
   var _watchReported = false;
   var _browseReported = false;
   var _generation = 0;
@@ -2181,10 +2184,38 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       }
     }
     if (!mounted || target == null) return;
+    // 截帧另起一台 mpv 同流播放：正式播放中不叠第二台解码器，
+    // 全局只许一路截帧（2026-12-22 国产点开退出叠加项）。
+    // 等正式播放停下最多 20 秒，等不到跳过截帧留空剧照区。
+    for (var i = 0;
+        i < 40 &&
+            mounted &&
+            (PreviewPlayerBudget.instance.formalActive.value > 0 ||
+                _stillCaptureBusy);
+        i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (!mounted ||
+        PreviewPlayerBudget.instance.formalActive.value > 0 ||
+        _stillCaptureBusy) {
+      return;
+    }
+    _stillCaptureBusy = true;
+    final captureTarget = target;
     final capturer = widget.stillCapturer ?? const MediaKitStillCapturer();
-    final frames = await capturer
-        .captureFrames(url: target.url, headers: target.headers, count: 5)
-        .timeout(const Duration(seconds: 90), onTimeout: () => const []);
+    final frames = await () async {
+      try {
+        return await capturer
+            .captureFrames(
+              url: captureTarget.url,
+              headers: captureTarget.headers,
+              count: 5,
+            )
+            .timeout(const Duration(seconds: 90), onTimeout: () => const []);
+      } finally {
+        _stillCaptureBusy = false;
+      }
+    }();
     if (!mounted || frames.isEmpty) return;
     final paths = await cache.write(_code, sourceId, frames);
     if (!mounted) return;
@@ -2854,7 +2885,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// （先验活再换）；试过的线都记进 [_autoTried] 不重复
   /// 试，全试完就把错误留在播放器区，不死循环。
   void _onInlinePlaybackError(String message) {
-    if (!mounted) return;
+    if (!mounted || _switchingLine) return;
+    _switchingLine = true;
     // 内嵌 fixad 终端兜底：正在播的是去广告包裹地址且播
     // 报错，先同线以原始直链重试一次（带广告但能播），不
     // 把本地线判死切在线——在线被墙时那等于整部不能播。
@@ -2866,7 +2898,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     if (playingTarget != null &&
         playingLine != null &&
         FixAdService.instance.noteWrappedFailed(_playingUrl)) {
-      unawaited(_startPlayback(playingLine, playingTarget));
+      unawaited(
+        _startPlayback(
+          playingLine,
+          playingTarget,
+        ).whenComplete(() => _switchingLine = false),
+      );
       return;
     }
     final current = _playingLineId;
@@ -2888,7 +2925,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     }
     // 判死当口重挑预约（池状态可能刚被迟到的搜线结果改过）。
     _refreshAutoReservation();
-    unawaited(() async {
+    final switchLoop = () async {
       final attempts = <_Line>[];
       // ① 会话自动预约（预搜落定的最优候选）。
       final reservedId = _autoReservedLineId;
@@ -2971,7 +3008,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         }
       }
       // 全试完：停在当前错误态，等用户点海报重试。
-    }());
+    }();
+    unawaited(switchLoop.whenComplete(() => _switchingLine = false));
   }
 
   /// 全屏（同片库详情页路径）：内嵌播放器点全屏时已先销毁
@@ -3179,63 +3217,69 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         body: IndexedStack(
           index: _inlineActressName == null ? 0 : 1,
           children: [
-            Stack(
-              children: [
-                const Positioned.fill(child: ColoredBox(color: Colors.black)),
-                // 背景图全页面显示（2026-12-13 用户令）：原只铺在
-                // 滚动区上半（contain 顶对齐），选集/推荐区黑底；
-                // 改整页底层 cover 铺满，顶栏/海报区/滚动区全程
-                // 透出同一张背景，滚动到哪背景都在。
-                if (backdrop.isNotEmpty)
-                  Positioned.fill(
-                    key: const ValueKey('work-detail-backdrop'),
-                    child: ActressNetImage(
-                      url: backdrop,
-                      fit: BoxFit.cover,
-                      alignment: Alignment.topCenter,
+            TickerMode(
+              enabled: (_inlineActressName == null ? 0 : 1) == 0,
+              child: Stack(
+                children: [
+                  const Positioned.fill(child: ColoredBox(color: Colors.black)),
+                  // 背景图全页面显示（2026-12-13 用户令）：原只铺在
+                  // 滚动区上半（contain 顶对齐），选集/推荐区黑底；
+                  // 改整页底层 cover 铺满，顶栏/海报区/滚动区全程
+                  // 透出同一张背景，滚动到哪背景都在。
+                  if (backdrop.isNotEmpty)
+                    Positioned.fill(
+                      key: const ValueKey('work-detail-backdrop'),
+                      child: ActressNetImage(
+                        url: backdrop,
+                        fit: BoxFit.cover,
+                        alignment: Alignment.topCenter,
+                      ),
                     ),
-                  ),
-                // 中性黑渐变罩保文字可读：上部透明透出原图，向下
-                // 渐深但背景仍透出，不带红色、不黑死下半页。
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Color(0x59000000),
-                          Color(0x8C000000),
-                        ],
-                        stops: [0.0, 0.45, 1.0],
+                  // 中性黑渐变罩保文字可读：上部透明透出原图，向下
+                  // 渐深但背景仍透出，不带红色、不黑死下半页。
+                  const Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Color(0x59000000),
+                            Color(0x8C000000),
+                          ],
+                          stops: [0.0, 0.45, 1.0],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                SafeArea(
-                  bottom: false,
-                  child: Column(
-                    children: [
-                      _topBar(),
-                      _posterArea(),
-                      Expanded(child: _scrollBody()),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            _inlineActressName == null
-                ? const SizedBox.shrink()
-                : ActressInlineWorks(
-                    key: ValueKey(
-                      'work-detail-inline-actress-$_inlineActressName',
+                  SafeArea(
+                    bottom: false,
+                    child: Column(
+                      children: [
+                        _topBar(),
+                        _posterArea(),
+                        Expanded(child: _scrollBody()),
+                      ],
                     ),
-                    name: _inlineActressName!,
-                    repository: widget.repository,
-                    store: LocalStore.instance,
-                    onClose: () => setState(() => _inlineActressName = null),
                   ),
+                ],
+              ),
+            ),
+            TickerMode(
+              enabled: (_inlineActressName == null ? 0 : 1) == 1,
+              child: _inlineActressName == null
+                  ? const SizedBox.shrink()
+                  : ActressInlineWorks(
+                      key: ValueKey(
+                        'work-detail-inline-actress-$_inlineActressName',
+                      ),
+                      name: _inlineActressName!,
+                      repository: widget.repository,
+                      store: LocalStore.instance,
+                      onClose: () => setState(() => _inlineActressName = null),
+                    ),
+            ),
           ],
         ),
       ),

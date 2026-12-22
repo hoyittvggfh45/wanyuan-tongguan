@@ -85,7 +85,8 @@ class FixAdService {
     Map<String, String> headers, {
     required bool followRedirects,
   }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     SystemProxyService.applyToHttpClient(client);
     try {
       final request = await client
@@ -104,9 +105,14 @@ class FixAdService {
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );
+      // 清单体积上限 2MB：异常/恶意响应全量入内存是闪退叠加项，
+      // 超限抛错走降级透传（正常 m3u8 远小于此）。
       final bytes = await response
           .fold<List<int>>(<int>[], (acc, chunk) {
             acc.addAll(chunk);
+            if (acc.length > 2 * 1024 * 1024) {
+              throw StateError('fixad playlist too large');
+            }
             return acc;
           })
           .timeout(const Duration(seconds: 15));
@@ -179,8 +185,10 @@ class FixAdService {
     }
 
     try {
-      final result = await (_inflight[key] ??= _process(url, headers))
-          .whenComplete(() => _inflight.remove(key));
+      final result = await (_inflight[key] ??= _process(
+        url,
+        headers,
+      )).whenComplete(() => _inflight.remove(key));
       final out = result.text;
       // 电视清单规避：无 #EXT-X-ENDLIST 的滚动窗口不缓存（每次
       // 必须拉实时清单，LRU 会把滚动窗口钉死）、不统计，原文直出
@@ -233,7 +241,44 @@ class FixAdService {
   static bool isLivePlaylist(String m3u8) =>
       m3u8.contains('#EXTINF') && !m3u8.contains('#EXT-X-ENDLIST');
 
+  /// 全局清洗并发闸：换线/重试风暴时不同线路清洗全并行抢
+  /// 带宽 CPU（2026-12-22 闪退反馈）。最多 2 路真清洗，
+  /// 其余排队等名额（同 URL 已由 _inflight 去重）。
+  static const _maxConcurrentClean = 2;
+  int _cleaning = 0;
+  final _cleanWaiters = <Completer<void>>[];
+
+  Future<void> _acquireCleanSlot() async {
+    if (_cleaning < _maxConcurrentClean) {
+      _cleaning++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _cleanWaiters.add(waiter);
+    await waiter.future;
+  }
+
+  void _releaseCleanSlot() {
+    if (_cleanWaiters.isNotEmpty) {
+      _cleanWaiters.removeAt(0).complete();
+    } else if (_cleaning > 0) {
+      _cleaning--;
+    }
+  }
+
   Future<FixAdCleanResult> _process(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    await _acquireCleanSlot();
+    try {
+      return await _processInner(url, headers);
+    } finally {
+      _releaseCleanSlot();
+    }
+  }
+
+  Future<FixAdCleanResult> _processInner(
     String url,
     Map<String, String> headers,
   ) async {
@@ -439,7 +484,9 @@ class FixAdService {
         for (final variant in source.variants)
           EpisodeVariant(
             name: variant.name,
-            url: variant.url.startsWith('http') ? wrap(variant.url) : variant.url,
+            url: variant.url.startsWith('http')
+                ? wrap(variant.url)
+                : variant.url,
             keyHex: variant.keyHex,
             height: variant.height,
           ),

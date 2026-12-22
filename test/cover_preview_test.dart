@@ -127,6 +127,53 @@ void main() {
     });
   });
 
+  group('PreviewPlayerBudget 闪退防护', () {
+    setUp(() => PreviewPlayerBudget.instance.resetForTest());
+    tearDown(() => PreviewPlayerBudget.instance.resetForTest());
+
+    test('正式播放器在场预览名额全收回，注销后恢复', () {
+      final budget = PreviewPlayerBudget.instance;
+      final player = Object();
+      expect(budget.coverCap, 6);
+      expect(budget.filmStripCap, 2);
+      budget.formalStarted(player);
+      budget.formalStarted(player);
+      expect(budget.formalActive.value, 1, reason: '按实例记账不重复');
+      expect(budget.coverCap, 0);
+      expect(budget.filmStripCap, 0);
+      expect(budget.filmStripCapFor(Object()), 0);
+      budget.formalStopped(player);
+      expect(budget.coverCap, 6);
+      expect(budget.filmStripCap, 2);
+    });
+
+    test('内存预警后本会话降档封面3总4', () {
+      final budget = PreviewPlayerBudget.instance;
+      budget.noteMemoryPressure();
+      expect(budget.pressureReduced.value, isTrue);
+      expect(budget.effectiveMaxTotal, PreviewPlayerBudget.reducedMaxTotal);
+      expect(budget.coverCap, PreviewPlayerBudget.reducedCoverMax);
+      expect(budget.filmStripCap, 1);
+      budget.setHeroActive(true);
+      expect(budget.coverCap, PreviewPlayerBudget.reducedCoverMax);
+      expect(budget.filmStripCap, 0);
+    });
+
+    test('预览建播错峰发放间隔', () async {
+      final budget = PreviewPlayerBudget.instance;
+      final sw = Stopwatch()..start();
+      await Future.wait([
+        budget.waitPreviewStartSlot(),
+        budget.waitPreviewStartSlot(),
+        budget.waitPreviewStartSlot(),
+      ]);
+      expect(
+        sw.elapsed,
+        greaterThanOrEqualTo(PreviewPlayerBudget.previewStartStagger * 2),
+      );
+    });
+  });
+
   group('CoverPreviewLayer 触发路径', () {
     setUp(() {
       PreviewPlayerBudget.instance.resetForTest();

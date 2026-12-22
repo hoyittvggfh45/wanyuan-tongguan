@@ -9,6 +9,7 @@ import 'audio_preferences.dart';
 import 'loopback_preheat.dart';
 import 'player_preferences.dart';
 import 'player_tracks.dart';
+import 'preview_player_budget.dart';
 import '../auth/tg_group_auth.dart';
 
 // create 的签名里带 ExternalSubtitle（A8 外挂字幕），随本文件一并
@@ -470,6 +471,12 @@ class NativePlayer {
     int? startMs,
     List<ExternalSubtitle> subtitles,
   ) async {
+    // 正式视频 create 开始即压制预览（不等建成，起播缓冲窗口
+    // 内预览不再叠播）；失败/暂停/销毁注销，入池暂停不长期
+    // 压死列表预览。纯音频/朗读不压制。
+    if (!preview && !audioOnly && !systemTts) {
+      PreviewPlayerBudget.instance.formalStarted(this);
+    }
     // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
     // 服务（本地代理/直播中继）在听、没在听先拉起再取流，避免冷启
     // 首开连接被拒。非回环地址零动作；预热永不抛错、失败照旧取流。
@@ -550,6 +557,7 @@ class NativePlayer {
       return _textureId!;
     } catch (_) {
       _creationFailed = true;
+      PreviewPlayerBudget.instance.formalStopped(this);
       await _releaseNative();
       rethrow;
     }
@@ -569,6 +577,13 @@ class NativePlayer {
 
   Future<void> _setPlayWhenReady(bool value) async {
     if (_disposed) return;
+    if (!preview && !audioOnly && !systemTts) {
+      if (value) {
+        PreviewPlayerBudget.instance.formalStarted(this);
+      } else {
+        PreviewPlayerBudget.instance.formalStopped(this);
+      }
+    }
     final generation = ++_playWhenReadyGeneration;
     final previous = _playWhenReady;
     _updatePlayWhenReady(value);
@@ -1013,6 +1028,7 @@ class NativePlayer {
 
   Future<void> _dispose() async {
     _disposed = true;
+    PreviewPlayerBudget.instance.formalStopped(this);
     if (_createFuture != null && !_createdCompleter.isCompleted) {
       _createdCompleter.completeError(StateError('NativePlayer disposed'));
     }

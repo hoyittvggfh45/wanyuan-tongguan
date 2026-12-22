@@ -2000,9 +2000,22 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     // 第 4 个参数（重缓冲）保持默认——降到 1.5 秒会在吞吐贴着码率时反复
     // resume→stall。前两个是 DefaultLoadControl 的默认缓冲深度，显式写出只为
     // 了让「只改了起播门槛」一眼可见；升级 Media3 时需按新默认值核对。
-    val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
-        .build()
+    // 预览小缓冲（2026-12-22 闪退反馈）：静音预览此前与正式
+    // 播放同为 50 秒缓冲、全码率，8 部同屏缓冲内存数百 MB，
+    // 低内存机被系统杀进程。预览只播片头 30 秒循环，10 秒
+    // 缓冲足够；目标缓冲字节再封顶。原生件随整包，Dart 侧
+    // 名额压制/降档先行走补丁。
+    val loadControl = if (options.preview) {
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(10_000, 10_000, 500, 1_500)
+            .setTargetBufferBytes(4 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+    } else {
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
+            .build()
+    }
     val builder = ExoPlayer.Builder(context, renderers)
         .setLoadControl(loadControl)
     // 全区音频（2026-12-20 用户报152直播没有声音/很多没有声音）：
@@ -2025,7 +2038,19 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         )
         // 听书不让 ExoPlayer 自行噪音暂停（理由见 becomingNoisyReceiver）。
         .setHandleAudioBecomingNoisy(!options.audioOnly && !options.preview)
-    return builder.build()
+    val player = builder.build()
+    if (options.preview) {
+        // 静音预览不解码音轨/字幕轨，视频轨封顶 480p/1.5Mbps：
+        // 卡面只有一百多 dp，全码率解码纯属内存与编解码浪费。
+        player.trackSelectionParameters =
+            player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setMaxVideoSize(854, 480)
+                .setMaxVideoBitrate(1_500_000)
+                .build()
+    }
+    return player
 }
 
 /**

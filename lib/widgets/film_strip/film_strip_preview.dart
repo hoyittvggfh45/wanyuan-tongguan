@@ -160,6 +160,8 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
   bool _dragging = false;
   Timer? _resumeTimer;
   bool _appActive = true;
+  bool _tickerEnabled = true;
+  bool _routeCurrent = true;
 
   /// 正在预览的卡（下标 → 播放器），硬上限 kFilmStripMaxConcurrent。
   final _players = <int, NativePlayer>{};
@@ -185,6 +187,8 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     });
     FilmStripPreviewPreferences.instance.enabled.addListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     _ticker = createTicker(_onTick)..start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients && widget.items.isNotEmpty) {
@@ -224,9 +228,18 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    // 切 tab/进详情后本带不可见：立即停播释放解码器，
+    // 不在后台与正式播放器叠播（2026-12-22 闪退反馈；
+    // 旧实现只在切回时补同步、切走不停）。
+    if (!_tickerEnabled || !_routeCurrent) {
+      _stopAll();
+      return;
+    }
     // 切 tab 回来 TickerMode 重新启用：立即补同步预览，
     // 不等 marquee 下一帧（ticker 本身也被 TickerMode 暂停）。
-    if (TickerMode.valuesOf(context).enabled) {
+    if (_tickerEnabled) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _syncPlayers();
       });
@@ -243,6 +256,12 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     _syncPlayers();
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    PreviewPlayerBudget.instance.noteMemoryPressure();
+    _stopAll();
+  }
+
   void _onSwitch() {
     if (!_enabled) _stopAll();
     if (mounted) setState(() {});
@@ -254,8 +273,9 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     if ((!_enabled && !widget.scrollWithoutPreview) ||
         _dragging ||
         !_appActive ||
-        !_scroll.hasClients ||
-        !TickerMode.valuesOf(context).enabled) {
+        !_tickerEnabled ||
+        !_routeCurrent ||
+        !_scroll.hasClients) {
       return;
     }
     if (widget.items.length < 2) {
@@ -274,7 +294,13 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
   }
 
   void _syncPlayers() {
-    if (!_enabled || !_appActive || !_scroll.hasClients) return;
+    if (!_enabled ||
+        !_appActive ||
+        !_tickerEnabled ||
+        !_routeCurrent ||
+        !_scroll.hasClients) {
+      return;
+    }
     final viewport = _scroll.position.viewportDimension;
     final want = filmStripPlayingIndexes(
       offset: _scroll.offset,
@@ -315,6 +341,17 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
         if (source == null) _failed.add(index);
         return;
       }
+      await PreviewPlayerBudget.instance.waitPreviewStartSlot();
+      // 取流/排队期间预算可能已收紧（正式播放/降档/切页）：
+      // 建播前复查名额，超额不建。
+      if (!mounted ||
+          generation != _generation ||
+          !_tickerEnabled ||
+          !_routeCurrent ||
+          _players.length >=
+              PreviewPlayerBudget.instance.filmStripCapFor(this)) {
+        return;
+      }
       final player = NativePlayer(preview: true);
       _players[index] = player;
       await player.create(source.url, source.keyHex);
@@ -324,9 +361,15 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
       }
       await player.setVolume(0);
       await player.play();
-      _loopTimers[index] = Timer.periodic(kFilmStripPreviewLoop, (_) {
-        unawaited(player.seek(Duration.zero).catchError((_) {}));
-      });
+      _loopTimers[index] = Timer(
+        kFilmStripPreviewLoop + Duration(seconds: index % 7),
+        () {
+          unawaited(player.seek(Duration.zero).catchError((_) {}));
+          _loopTimers[index] = Timer.periodic(kFilmStripPreviewLoop, (_) {
+            unawaited(player.seek(Duration.zero).catchError((_) {}));
+          });
+        },
+      );
       _reportActive();
       if (mounted) setState(() {});
     } catch (_) {
@@ -367,6 +410,8 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     WidgetsBinding.instance.removeObserver(this);
     FilmStripPreviewPreferences.instance.enabled.removeListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     _ticker?.dispose();
     _resumeTimer?.cancel();
     _stopAll();

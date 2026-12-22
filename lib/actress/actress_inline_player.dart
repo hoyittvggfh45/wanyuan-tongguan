@@ -113,6 +113,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   int? _textureId;
   var _firstFrame = false;
   var _startedNotified = false;
+  var _failedStamp = -1;
   var _playing = false;
   var _completed = false;
   var _buffering = true;
@@ -511,7 +512,10 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   }
 
   void _fail(String message, int stamp) {
-    if (!mounted || stamp != _stamp) return;
+    // 每 stamp 只报一次：errorStream 连发+超时+create 异常
+    // 多次回调会起多个换线循环并发试线（闪退反馈）。
+    if (!mounted || stamp != _stamp || stamp == _failedStamp) return;
+    _failedStamp = stamp;
     _loadTimer?.cancel();
     setState(() {
       _error = message;

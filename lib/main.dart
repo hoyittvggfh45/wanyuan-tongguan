@@ -122,6 +122,10 @@ Future<void> main() async {
   // 噪声里。因此整条启动流程收进同一个受保护的 Zone。
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    // 解码图缓存封顶（2026-12-22 闲置闪退反馈）：默认无字节
+    // 上限，多页常驻轮播换图持续涨；封面按卡解码，48MB 足够。
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
+    PaintingBinding.instance.imageCache.maximumSize = 300;
     // 构建异常兜底页：release 默认 ErrorWidget 灰白空块=白屏观感。
     ErrorWidget.builder = startupErrorWidget;
     // 首帧先行（12.95 白屏定根）：旧版 runApp 前串行 await 鉴权

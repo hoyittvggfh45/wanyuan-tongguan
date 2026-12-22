@@ -3508,19 +3508,32 @@ class SqfliteActressDatabase implements ActressDatabase {
   @override
   Future<List<(String, int)>> dbTags() async {
     final db = await _open();
-    if (await _isSlimLibrary(db)) {
-      final slimRows = await db.rawQuery(
-        'SELECT tags FROM videos '
-        "WHERE tags IS NOT NULL AND tags <> ''",
-      );
+    // yk92 起瘦身库也有 video_tag 关联表：优先 GROUP BY 聚合，
+    // 不把 72 万行 tags 拉回 Dart 拆分计数（2026-12-22 闪退
+    // 反馈：进女优库即全量聚合与预览/更新叠峰值）。无表旧库
+    // 分块扫行内 tags 并让出事件循环，不整表物化。
+    if (await _isSlimLibrary(db) && !await _hasVideoTagTable(db)) {
       final counts = <String, int>{};
-      for (final row in slimRows) {
-        final text = row['tags']?.toString() ?? '';
-        for (final part in text.split('|')) {
-          final tag = part.trim();
-          if (tag.isEmpty) continue;
-          counts[tag] = (counts[tag] ?? 0) + 1;
+      var offset = 0;
+      while (true) {
+        final slimRows = await db.rawQuery(
+          'SELECT tags FROM videos '
+          "WHERE tags IS NOT NULL AND tags <> '' "
+          'ORDER BY rowid LIMIT 5000 OFFSET ?',
+          [offset],
+        );
+        if (slimRows.isEmpty) break;
+        offset += slimRows.length;
+        for (final row in slimRows) {
+          final text = row['tags']?.toString() ?? '';
+          for (final part in text.split('|')) {
+            final tag = part.trim();
+            if (tag.isEmpty) continue;
+            counts[tag] = (counts[tag] ?? 0) + 1;
+          }
         }
+        if (slimRows.length < 5000) break;
+        await Future<void>.delayed(Duration.zero);
       }
       final entries = counts.entries.toList()
         ..sort((a, b) {

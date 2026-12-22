@@ -2114,12 +2114,25 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                 child: IndexedStack(
                   index: _tab,
                   children: [
-                    _homeTab(),
-                    _actressTabVisited
-                        ? _actressTab()
-                        : const SizedBox.shrink(),
-                    _localDbVisited ? _localDbTab() : const SizedBox.shrink(),
-                    _rankingVisited ? _rankingTab() : const SizedBox.shrink(),
+                    TickerMode(enabled: (_tab) == 0, child: _homeTab()),
+                    TickerMode(
+                      enabled: (_tab) == 1,
+                      child: _actressTabVisited
+                          ? _actressTab()
+                          : const SizedBox.shrink(),
+                    ),
+                    TickerMode(
+                      enabled: (_tab) == 2,
+                      child: _localDbVisited
+                          ? _localDbTab()
+                          : const SizedBox.shrink(),
+                    ),
+                    TickerMode(
+                      enabled: (_tab) == 3,
+                      child: _rankingVisited
+                          ? _rankingTab()
+                          : const SizedBox.shrink(),
+                    ),
                   ],
                 ),
               ),

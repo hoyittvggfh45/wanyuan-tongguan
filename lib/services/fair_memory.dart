@@ -5,15 +5,18 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 
+import 'preview_player_budget.dart';
+
 /// 小米澎湃 OS 公平运行内存适配（原生侧 `FairMemoryPlugin` 的 Dart 对端）。
 ///
 /// 系统在应用内存触达预警线时发 TRIM 广播，在触达查杀线时发 KILL 广播；
 /// 原生侧转发到这里，处理完返回是否处理成功，原生侧再通过 Binder 回系统
 /// （系统端超时 3 秒，原生侧 2.5 秒无回应会按“未处理”兜底回）。
 ///
-/// - TRIM：只清内存里的解码图（Flutter `imageCache`）。磁盘缓存
-///   （`PosterCache`）、章节缓存、播放器池都不动——磁盘缓存不清，下次读盘
-///   还在；播放器池清了会打断正在播的；章节缓存清了要重下内容。
+/// - TRIM：清内存里的解码图（Flutter `imageCache`），并让预览
+///   播放器预算降档收回超额解码器（2026-12-22 闲置闪退反馈：
+///   只清图不清 8 个预览解码器，系统预警后仍触查杀线）。
+///   磁盘缓存（`PosterCache`）、章节缓存、正式播放器不动。
 /// - KILL：跑登记的刷盘回调。阅读 / 漫画 / 播放页和听书控制器把各自的
 ///   `_persistProgress` 登记进来；各页平时已在翻页 / 定位变化时持续保存，
 ///   这里只是补“被杀前最后一刷”，避免丢最近几秒的进度。
@@ -73,6 +76,7 @@ class FairMemoryService {
   }
 
   void _releaseMemory() {
+    PreviewPlayerBudget.instance.noteMemoryPressure();
     final cache = PaintingBinding.instance.imageCache;
     cache.clear();
     cache.clearLiveImages();
