@@ -56,6 +56,41 @@ const String kBuiltinKtvAsset = 'assets/modules/ktv.vpm';
 /// ktv_cleartext_proxy.dart），升版让已装旧版自动替换。
 const int kBuiltinKtvVersionCode = 28;
 
+/// 模块 dex 完整性校验（用户 2026-12-24 01:23 截图
+/// 「音乐模块打开失败 Didn't find class
+/// org.local.ktv.KtvModule on path: DexPathList[[],...]」）：
+/// DexPathList 为空说明 DexClassLoader 根本没打开 dex——
+/// 手机上已装 classes.dex 已损坏/半装（装卸竞态、进程被
+/// 杀、旧版残留），而此前 installed() 只看文件存在、
+/// ensureBuiltin 只看版本号，坏 dex 永远不重装自愈。
+/// 校验 dex 头：魔数、file_size 与实际长度一致、
+/// header_size=112、SHA-1 签名（偏移 32 起）、adler32
+/// 校验和（偏移 12 起），任一不过即损坏。
+bool isValidModuleDexBytes(List<int> bytes) {
+  if (bytes.length < 112) return false;
+  if (bytes[0] != 0x64 || bytes[1] != 0x65 || bytes[2] != 0x78 ||
+      bytes[3] != 0x0A || bytes[7] != 0) {
+    return false;
+  }
+  int u32(int off) =>
+      bytes[off] |
+      (bytes[off + 1] << 8) |
+      (bytes[off + 2] << 16) |
+      (bytes[off + 3] << 24);
+  if (u32(32) != bytes.length || u32(36) != 112) return false;
+  final sig = sha1.convert(bytes.sublist(32)).bytes;
+  for (var i = 0; i < 20; i++) {
+    if (bytes[12 + i] != sig[i]) return false;
+  }
+  var a = 1;
+  var b = 0;
+  for (var i = 12; i < bytes.length; i++) {
+    a = (a + bytes[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return u32(8) == ((b << 16) | a);
+}
+
 class VpmModuleInfo {
   const VpmModuleInfo({
     required this.id,
@@ -499,8 +534,14 @@ class VpmModuleStore {
         continue;
       }
       if (!await file.exists()) continue;
-      // dex 缺失的半装目录不算已装，界面重新给「安装」。
-      if (!await File('${entity.path}/classes.dex').exists()) continue;
+      // dex 缺失/损坏的半装目录不算已装，界面重新给
+      // 「安装」，内置唱KTV 由 ensureBuiltin 自动重装
+      // 自愈（01:23 截图 DexPathList 为空即坏 dex 被当
+      // 已装打开）。这里只读头 44 字节查魔数与 file_size
+      // 与实际长度一致，不整文件读；内容级损坏由
+      // ensureBuiltin 全校验兜底。
+      final dexFile = File('${entity.path}/classes.dex');
+      if (!await _dexHeaderSane(dexFile)) continue;
       try {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map<String, dynamic>) {
@@ -512,6 +553,29 @@ class VpmModuleStore {
     }
     hasInstalledModules.value = out.isNotEmpty;
     return out;
+  }
+
+  Future<bool> _dexHeaderSane(File dexFile) async {
+    try {
+      final length = await dexFile.length();
+      if (length < 112) return false;
+      final raf = await dexFile.open();
+      try {
+        final head = await raf.read(44);
+        if (head.length < 44) return false;
+        if (head[0] != 0x64 || head[1] != 0x65 || head[2] != 0x78 ||
+            head[3] != 0x0A || head[7] != 0) {
+          return false;
+        }
+        final fileSize =
+            head[32] | (head[33] << 8) | (head[34] << 16) | (head[35] << 24);
+        return fileSize == length;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 模块自带图标落盘路径（底栏模块钮美化用）：清单 icon
@@ -562,7 +626,15 @@ class VpmModuleStore {
       }
       final current = (await installed())[kKtvModuleId];
       if (current != null && current.versionCode >= kBuiltinKtvVersionCode) {
-        return current;
+        // 版本够也要验 dex 本体：坏 dex（01:23 截图
+        // DexPathList 为空、入口类找不到）不重装就永远
+        // 打不开；验不过落到下面从内置资产重装自愈，
+        // data/ 数据目录保留。用户市场装的更新版 dex
+        // 完好时照常不降级。
+        final dexFile = File(await dexPathOf(kKtvModuleId));
+        if (isValidModuleDexBytes(await dexFile.readAsBytes())) {
+          return current;
+        }
       }
       final loader = assetLoader ?? HotAssets.load;
       final data = await loader(kBuiltinKtvAsset);
@@ -651,7 +723,10 @@ class VpmModuleStore {
     await Directory('${dir.path}/data').create(recursive: true);
     // dex 先写临时文件再改名替换：旧 dex 是只读 444，
     // 直接覆盖写会被拒，改名替换只看目录权限。
-    final dexTmp = File('${dir.path}/classes.dex.tmp');
+    // 临时名带唯一后缀：装卸已串行，但市场/导入/自动装
+    // 若有旧代码路径并发写同一 tmp 会互相截断写坏 dex。
+    final stamp = '${DateTime.now().microsecondsSinceEpoch}';
+    final dexTmp = File('${dir.path}/classes.dex.$stamp.tmp');
     await dexTmp.writeAsBytes(pkg.files['classes.dex']!, flush: true);
     final dexFile = File('${dir.path}/classes.dex');
     if (await dexFile.exists()) await dexFile.delete();
@@ -686,7 +761,7 @@ class VpmModuleStore {
     }
     // 原包留档：宿主 env.archive() 给模块自解压原生件
     // 兜底（MusicK extractTo 读包内 lib 条目）。
-    final archiveTmp = File('${dir.path}/package.vpm.tmp');
+    final archiveTmp = File('${dir.path}/package.vpm.$stamp.tmp');
     await archiveTmp.writeAsBytes(bytes, flush: true);
     final archiveFile = File('${dir.path}/package.vpm');
     if (await archiveFile.exists()) await archiveFile.delete();

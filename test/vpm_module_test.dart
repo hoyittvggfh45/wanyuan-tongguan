@@ -18,6 +18,23 @@ import 'package:fqapp/services/vpm_module.dart';
 List<int> _dex() {
   final bytes = List<int>.filled(256, 0);
   bytes.setRange(0, 8, utf8.encode('dex\n035\x00'));
+  void put32(int off, int v) {
+    for (var i = 0; i < 4; i++) {
+      bytes[off + i] = (v >> (8 * i)) & 0xff;
+    }
+  }
+
+  put32(32, bytes.length);
+  put32(36, 112);
+  put32(40, 0x12345678);
+  bytes.setRange(12, 32, sha1.convert(bytes.sublist(32)).bytes);
+  var a = 1;
+  var b = 0;
+  for (final x in bytes.sublist(12)) {
+    a = (a + x) % 65521;
+    b = (b + a) % 65521;
+  }
+  put32(8, (b << 16) | a);
   return bytes;
 }
 
@@ -433,7 +450,7 @@ void main() {
       'lib/widgets/mine/plugin_market_xp.dart',
     ).readAsStringSync();
     expect(flow, contains('kLocalImportExtensions'));
-    expect(mgmt, contains("extensions: ['zip', 'vpm']"));
+    expect(mgmt, contains("extensions: ['zip', 'vpm', 'bin']"));
     expect(market, contains('本地导入 .vpm 模块文件'));
     expect(market, contains('VpmModuleStore.instance.installBytes'));
     // 批量导入链真装 fixture .vpm（path_provider 假通道指临时目录）。
@@ -568,4 +585,61 @@ void main() {
     expect(main, contains('ensureBuiltinKtvModule()'));
     expect(main, contains('assetPath: panJarAsset'));
   });
+  test('唱KTV dex 损坏自动重装自愈（01:23 入口类找不到截图）', () async {
+    // DexPathList 为空=已装 classes.dex 损坏/半装；此前
+    // 只看文件存在+版本号，坏 dex 永远打不开。现行口径：
+    // installed 头校验排除截断 dex，ensureBuiltin 全校验
+    // （签名+adler）不过就从内置资产重装。
+    expect(isValidModuleDexBytes(_dex()), isTrue);
+    final truncated = _dex().sublist(0, 200);
+    expect(isValidModuleDexBytes(truncated), isFalse);
+    final flipped = [..._dex()];
+    flipped[200] ^= 0xff;
+    expect(isValidModuleDexBytes(flipped), isFalse);
+
+    final dir = await Directory.systemTemp.createTemp('vpm_ktv_heal');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = VpmModuleStore(rootOverride: dir);
+    var loads = 0;
+    Future<ByteData> loader(String path) async {
+      loads++;
+      return ByteData.sublistView(
+        Uint8List.fromList(_vpm(versionCode: kBuiltinKtvVersionCode)),
+      );
+    }
+
+    final info = await store.ensureBuiltinKtvModule(assetLoader: loader);
+    expect(info?.id, kKtvModuleId);
+    expect(loads, 1);
+    final dexFile = File(await store.dexPathOf(kKtvModuleId));
+    // 内容损坏但头完好：installed 仍列出，ensure 全校验重装。
+    final corrupted = await dexFile.readAsBytes();
+    corrupted[200] ^= 0xff;
+    await Process.run('chmod', ['644', dexFile.path]);
+    await dexFile.writeAsBytes(corrupted, flush: true);
+    expect((await store.installed()).keys, contains(kKtvModuleId));
+    final healed = await store.ensureBuiltinKtvModule(assetLoader: loader);
+    expect(healed?.id, kKtvModuleId);
+    expect(loads, 2);
+    expect(isValidModuleDexBytes(await dexFile.readAsBytes()), isTrue);
+    // 截断 dex：installed 不再当已装，ensure 重装。
+    await Process.run('chmod', ['644', dexFile.path]);
+    await dexFile.writeAsBytes(truncated, flush: true);
+    expect((await store.installed()).keys, isNot(contains(kKtvModuleId)));
+    final healed2 = await store.ensureBuiltinKtvModule(assetLoader: loader);
+    expect(healed2?.id, kKtvModuleId);
+    expect(loads, 3);
+    expect(isValidModuleDexBytes(await dexFile.readAsBytes()), isTrue);
+    // 原生宿主清 dex-opt 重试与保活视图换代在树。
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/VpmModuleHost.java',
+    ).readAsStringSync();
+    expect(host, contains('清 dex-opt 重试'));
+    final kept = File(
+      'lib/widgets/music_mini_player_host.dart',
+    ).readAsStringSync();
+    expect(kept, contains('_onInstalledRevision'));
+    expect(kept, contains('_viewGeneration'));
+  });
+
 }

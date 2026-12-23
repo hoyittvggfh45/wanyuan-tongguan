@@ -467,7 +467,32 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         DexClassLoader loader = new DexClassLoader(
                 dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
                 null, parent);
-        Class<?> clazz = loader.loadClass(entryClass);
+        Class<?> clazz;
+        try {
+            clazz = loader.loadClass(entryClass);
+        } catch (ClassNotFoundException | NoClassDefFoundError e) {
+            // DexPathList 为空（用户 2026-12-24 01:23 截图
+            // 唱KTV 入口类找不到）多为 dex-opt 里旧 oat
+            // 缓存与现 dex 对不上、加载器整份拒开：清掉
+            // 本模块 dex-opt 后换新加载器重试一次。dex
+            // 本体真损坏时重试仍失败，Dart 侧 ensureBuiltin
+            // 全校验会自动重装自愈，下次打开即好。
+            Log.w(TAG, "模块入口类加载失败，清 dex-opt 重试: "
+                    + moduleId, e);
+            deleteRecursively(optDir);
+            //noinspection ResultOfMethodCallIgnored
+            optDir.mkdirs();
+            loader = new DexClassLoader(
+                    dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
+                    null, parent);
+            try {
+                clazz = loader.loadClass(entryClass);
+            } catch (ClassNotFoundException | NoClassDefFoundError e2) {
+                throw new IllegalStateException(
+                        "模块 dex 已损坏，入口类找不到（" + entryClass
+                                + "），重新打开将自动修复", e2);
+            }
+        }
         Object instance = clazz.getDeclaredConstructor().newInstance();
         if (!(instance instanceof ModuleEntry)) {
             throw new IllegalStateException(
@@ -495,6 +520,16 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         MODULES.put(moduleId, module);
         Log.i(TAG, "VPM 模块已加载: " + moduleId + " entry=" + entryClass);
         return module;
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     /**

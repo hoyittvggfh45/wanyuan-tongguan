@@ -340,10 +340,42 @@ class _MusicModuleKeptViewState extends State<MusicModuleKeptView> {
   String? _dexPath;
   String? _dataDir;
   String? _error;
+  int _viewGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    VpmModuleStore.instance.installedRevision.addListener(
+      _onInstalledRevision,
+    );
+    _load();
+  }
+
+  @override
+  void dispose() {
+    VpmModuleStore.instance.installedRevision.removeListener(
+      _onInstalledRevision,
+    );
+    super.dispose();
+  }
+
+  /// 同模块被重装（坏 dex 自动修复重装、市场覆盖更新）：
+  /// 旧 AndroidView 已是报错页/旧入口，装好后必须换代
+  /// 重建，不然 dex 修好了界面还停在「打开失败」
+  /// （用户 2026-12-24 01:23 截图）。
+  void _onInstalledRevision() {
+    final change = VpmModuleStore.instance.lastInstalledChange.value;
+    if (change == null ||
+        change.moduleId != widget.moduleId ||
+        !change.installed ||
+        !mounted) {
+      return;
+    }
+    setState(() {
+      _info = null;
+      _error = null;
+      _viewGeneration++;
+    });
     _load();
   }
 
@@ -425,6 +457,7 @@ class _MusicModuleKeptViewState extends State<MusicModuleKeptView> {
       );
     } else {
       body = AndroidView(
+        key: ValueKey('vpm-${info.id}-$_viewGeneration'),
         viewType: kVpmModuleViewType,
         creationParams: <String, dynamic>{
           'moduleId': info.id,

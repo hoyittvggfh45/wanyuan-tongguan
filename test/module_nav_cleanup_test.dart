@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/bottom_nav_prefs.dart';
@@ -16,6 +17,29 @@ import 'package:fqapp/widgets/module_builtin_icons.dart';
 // ds_binary_plugin_test 覆盖；本文件钉 MusicBox 已装扫除+
 // 拒装+市场缓存不列、MusicK 同日 21:19 令恢复上架保留、
 // 多聚包 icons/ 图标兜底解析、已装存量内嵌真图标上底栏。
+
+List<int> _validDex() {
+  final bytes = List<int>.filled(256, 0);
+  bytes.setRange(0, 8, utf8.encode('dex\n035\x00'));
+  void put32(int off, int v) {
+    for (var i = 0; i < 4; i++) {
+      bytes[off + i] = (v >> (8 * i)) & 0xff;
+    }
+  }
+
+  put32(32, bytes.length);
+  put32(36, 112);
+  put32(40, 0x12345678);
+  bytes.setRange(12, 32, sha1.convert(bytes.sublist(32)).bytes);
+  var a = 1;
+  var b = 0;
+  for (final x in bytes.sublist(12)) {
+    a = (a + x) % 65521;
+    b = (b + a) % 65521;
+  }
+  put32(8, (b << 16) | a);
+  return bytes;
+}
 
 List<int> _zip(Map<String, List<int>> files) {
   final archive = Archive();
@@ -133,7 +157,7 @@ void main() {
       // 残留目录也不能留在手机里。MusicK 恢复上架，清单与
       // dex 齐全的存量照常保留。
       if (id != 'com.blanktimeline.musicbox') {
-        await File('${dir.path}/classes.dex').writeAsBytes([1, 2, 3]);
+        await File('${dir.path}/classes.dex').writeAsBytes(_validDex());
       }
     }
     final installed = await store.installed();

@@ -15,9 +15,31 @@ import 'package:fqapp/services/vpm_module.dart';
 // 成 .bin，本地选择器此前不放行 .bin。本测钉：选择器三
 // 入口放行 .bin、改名 .bin 的 MusicK 包按内容真装成功。
 
+List<int> _validDex() {
+  final bytes = List<int>.filled(256, 0);
+  bytes.setRange(0, 8, utf8.encode('dex\n035\x00'));
+  void put32(int off, int v) {
+    for (var i = 0; i < 4; i++) {
+      bytes[off + i] = (v >> (8 * i)) & 0xff;
+    }
+  }
+
+  put32(32, bytes.length);
+  put32(36, 112);
+  put32(40, 0x12345678);
+  bytes.setRange(12, 32, sha1.convert(bytes.sublist(32)).bytes);
+  var a = 1;
+  var b = 0;
+  for (final x in bytes.sublist(12)) {
+    a = (a + x) % 65521;
+    b = (b + a) % 65521;
+  }
+  put32(8, (b << 16) | a);
+  return bytes;
+}
+
 List<int> _musickVpm() {
-  final dex = List<int>.filled(256, 0);
-  dex.setRange(0, 8, utf8.encode('dex\n035\x00'));
+  final dex = _validDex();
   final manifest = {
     'id': 'org.jmwpower.musick',
     'name': 'MusicK',
