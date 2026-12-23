@@ -434,19 +434,16 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     return _catalogWithAllFallback(client, categoryId, page);
   }
 
-  /// 伪分类 'all' 空回包兜底（2026-12-18 短剧复查）：登记
-  /// 分类只有「全部」的站（内置种子/jar/Hope）首屏喂 'all'，
-  /// 一批站对 'all' 回空列表或直接抛错，看着就是打不开。
-  /// 空/抛错时取本站真实分类、换首个非 'all' 分类重试一次；
-  /// 真分类也空才如实回空/抛错，不吞站方故障。
+  /// 首屏空回包阶梯兜底：伪分类 'all' 空换真实分类
+  /// （2026-12-18 短剧复查）；真实父分类空换子分类/all
+  /// （2026-12-23 点播暂无内容）。全空才如实回空/抛错。
   Future<DramaSiteCatalogPage> _catalogWithAllFallback(
     DramaSiteContentClient client,
     String categoryId,
     int page,
   ) async {
-    if (page != 1 || (categoryId != 'all' && categoryId.isNotEmpty)) {
-      return client.catalog(categoryId, page);
-    }
+    if (page != 1) return client.catalog(categoryId, page);
+    _fallbackCategoryId = null;
     DramaSiteCatalogPage? first;
     Object? firstError;
     try {
@@ -455,16 +452,41 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     } catch (e) {
       firstError = e;
     }
+    // 阶梯候选：all 空换真实分类；真实分类（父分类）空先换
+    // 子分类、再换 all 首页（2026-12-23 点播截图：黄色仓库
+    // jar 站首分类父分类回空、胶卷带走 all 有货、网格暂无
+    // 内容）。至多试 4 个防慢站超时叠加。
+    var candidates = <String>[
+      if (categoryId != 'all' && categoryId.isNotEmpty) 'all',
+    ];
     try {
       final categories = await client.categories();
-      for (final category in categories) {
-        if (category.id.isEmpty || category.id == 'all') continue;
-        if (category.id == 'author') continue;
-        final retry = await client.catalog(category.id, page);
-        if (retry.items.isNotEmpty) return retry;
+      if (categoryId == 'all' || categoryId.isEmpty) {
+        candidates = [
+          for (final c in categories)
+            if (c.id.isNotEmpty && c.id != 'all' && c.id != 'author') c.id,
+        ];
+      } else {
+        candidates = [
+          for (final c in categories)
+            if (c.parentId == categoryId && c.id.isNotEmpty) c.id,
+          'all',
+        ];
       }
     } catch (_) {
-      if (firstError != null) throw firstError;
+      // 分类表取不到仍试 all 首页候选。
+    }
+    for (final candidate in candidates.take(4)) {
+      if (candidate == categoryId) continue;
+      try {
+        final retry = await client.catalog(candidate, page);
+        if (retry.items.isNotEmpty) {
+          _fallbackCategoryId = candidate;
+          return retry;
+        }
+      } catch (_) {
+        // 单个候选失败继续下一候选。
+      }
     }
     if (first != null) return first;
     throw firstError ?? StateError('该站源当前不可用');
@@ -551,11 +573,15 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   DramaSiteCatalogPage? _prefetchedPage;
   int _prefetchedForPage = 0;
 
+  /// 首屏阶梯兜底实际命中的分类（父分类空→子分类/all）：
+  /// 翻页/预取跟它走，不再回原空分类取第 2 页空转。
+  String? _fallbackCategoryId;
+
   void _prefetchNext(int nextPage) {
     final client = _client;
     if (client == null || !_hasMore || _prefetchedForPage == nextPage) return;
     _prefetchedForPage = nextPage;
-    _catalog(client, _effectiveCategoryId, nextPage)
+    _catalog(client, _fallbackCategoryId ?? _effectiveCategoryId, nextPage)
         .then((page) {
           if (mounted && _page + 1 == nextPage) {
             _prefetchedPage = page;
@@ -884,10 +910,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _loadMoreFailed = false;
     });
     final gen = _loadGen;
-    final categoryId = _effectiveCategoryId;
+    final categoryId = _fallbackCategoryId ?? _effectiveCategoryId;
     try {
       final page = await _catalog(client, categoryId, _page + 1);
-      if (!mounted || gen != _loadGen || categoryId != _effectiveCategoryId) {
+      if (!mounted ||
+          gen != _loadGen ||
+          categoryId != (_fallbackCategoryId ?? _effectiveCategoryId)) {
         return;
       }
       final fresh = _dedupe(page.items);

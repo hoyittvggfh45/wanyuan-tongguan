@@ -1,9 +1,10 @@
 // 聚多星页：拉起本地 Go 后端（127.0.0.1:2577）后 WebView 打开，
-// 刷剧/阅听页内播放走后端流代理。音乐模式已剔除。
+// 刷剧/阅听点集点章走 DS 宿主桥进原生播放/阅读（见
+// ds_plugin_page.dart DsBackendWebView）。音乐模式已剔除。
 import 'package:flutter/material.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/juduoxing_service.dart';
+import 'ds_plugin_page.dart';
 
 class JuduoxingPage extends StatefulWidget {
   const JuduoxingPage({super.key});
@@ -13,7 +14,7 @@ class JuduoxingPage extends StatefulWidget {
 }
 
 class _JuduoxingPageState extends State<JuduoxingPage> {
-  WebViewController? _controller;
+  bool _ready = false;
   String? _error;
 
   @override
@@ -29,11 +30,10 @@ class _JuduoxingPageState extends State<JuduoxingPage> {
       setState(() => _error = JuduoxingService.instance.lastError ?? '聚多星启动失败');
       return;
     }
-    final controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(Colors.black);
-    await controller.loadRequest(Uri.parse(JuduoxingService.homeUrl));
-    if (mounted) setState(() => _controller = controller);
+    setState(() {
+      _ready = true;
+      _error = null;
+    });
   }
 
   @override
@@ -61,9 +61,13 @@ class _JuduoxingPageState extends State<JuduoxingPage> {
                 ),
               ),
             )
-          : _controller == null
-              ? const Center(child: CircularProgressIndicator())
-              : WebViewWidget(controller: _controller!),
+          : !_ready
+          ? const Center(child: CircularProgressIndicator())
+          : const DsBackendWebView(
+              homeUrl: JuduoxingService.homeUrl,
+              backendOrigin: 'http://127.0.0.1:2577',
+              bridgeId: 'juduoxing',
+            ),
     );
   }
 }

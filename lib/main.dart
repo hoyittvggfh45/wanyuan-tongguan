@@ -55,6 +55,8 @@ import 'widgets/xp/import_progress_mini_bar.dart';
 import 'widgets/xp/minimized_windows.dart';
 import 'widgets/startup_gate.dart';
 import 'pages/bottom_nav_manage_page.dart';
+import 'pages/ds_plugin_page.dart';
+import 'services/ds_binary_plugin.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
 import 'services/hot_update.dart';
@@ -972,6 +974,12 @@ class _RootShellState extends State<RootShell>
 
   /// 底栏编辑态（长按页签进入）：拖动排序、点角标隐藏。
   bool _editingNav = false;
+
+  /// 已装 DS 模块的底栏钮（2026-12-23 用户令：三个模块
+  /// 安装了在导航栏新增、短剧进短剧区/多媒体组、阅听进
+  /// 阅读组）：装/卸即时增减，没装不占位。
+  Map<String, List<BottomNavModuleTab>> _moduleTabs = const {};
+  Map<String, String> _moduleTitles = const {};
   bool _backendReady = false;
 
   /// 3D 翻转切换的控制器（游戏已摘，当前恒为 0，翻转动画不再触发）。
@@ -1055,8 +1063,42 @@ class _RootShellState extends State<RootShell>
     // 本地数据后台装载就绪后整壳重画一遍：降级横幅判定、
     // 各页本地段（书架/历史/收藏）按真箱刷新。
     startupLocalDataReady.addListener(_onLocalDataReady);
+    DsBinaryPluginStore.instance.installedRevision.addListener(
+      _onDsModulesChanged,
+    );
     unawaited(_bottomNavPrefs.load());
+    unawaited(_loadDsModules());
     _startBackend();
+  }
+
+  void _onDsModulesChanged() => unawaited(_loadDsModules());
+
+  Future<void> _loadDsModules() async {
+    try {
+      final installed = await DsBinaryPluginStore.instance.installed();
+      if (!mounted) return;
+      setState(() {
+        _moduleTabs = bottomNavModuleTabs([
+          for (final info in installed.values) (id: info.id, title: info.title),
+        ]);
+        _moduleTitles = {
+          for (final info in installed.values) info.id: info.title,
+        };
+      });
+    } catch (_) {
+      // 模块目录读不出不挡主界面，底栏只是不摆模块钮。
+    }
+  }
+
+  void _openDsModule(String pluginId) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DsPluginPage(
+          pluginId: pluginId,
+          title: _moduleTitles[pluginId] ?? pluginId,
+        ),
+      ),
+    );
   }
 
   void _onLocalDataReady() {
@@ -1318,6 +1360,9 @@ class _RootShellState extends State<RootShell>
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
     startupLocalDataReady.removeListener(_onLocalDataReady);
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
+    DsBinaryPluginStore.instance.installedRevision.removeListener(
+      _onDsModulesChanged,
+    );
     _homeScroll.dispose();
     _flipController.dispose();
     super.dispose();
@@ -1435,6 +1480,8 @@ class _RootShellState extends State<RootShell>
                 _selectTab(_pageTabIds.indexOf('drama'));
               },
               navState: _bottomNavPrefs.state,
+              moduleTabs: _moduleTabs,
+              onSelectModule: _openDsModule,
             )
           : EditableBottomNavBar(
               showLabels: true,

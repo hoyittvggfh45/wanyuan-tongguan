@@ -31,8 +31,12 @@ class _AllEmptyClient extends DramaSiteContentClient {
   ];
 
   @override
-  Future<DramaSiteDetail> detail(String seriesId) async =>
-      DramaSiteDetail(id: seriesId, title: seriesId, cover: '', episodes: const []);
+  Future<DramaSiteDetail> detail(String seriesId) async => DramaSiteDetail(
+    id: seriesId,
+    title: seriesId,
+    cover: '',
+    episodes: const [],
+  );
 
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async =>
@@ -68,4 +72,115 @@ void main() {
     expect(client.seen, containsAllInOrder(['all', 'duanju']));
     expect(find.text('真分类短剧'), findsWidgets);
   });
+
+  testWidgets('父分类空换子分类出列表', (tester) async {
+    final client = _ParentEmptyClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              DramaSiteGrid(
+                siteId: 'jar:fake',
+                categoryId: 'parent',
+                gridWidth: 800,
+                client: client,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(client.seen, containsAllInOrder(['parent', 'child']));
+    expect(find.text('子分类作品'), findsWidgets);
+    expect(find.text('暂无内容'), findsNothing);
+  });
+
+  testWidgets('真实分类空且无子分类换 all 首页', (tester) async {
+    final client = _RealEmptyAllClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              DramaSiteGrid(
+                siteId: 'jar:fake2',
+                categoryId: 'parent',
+                gridWidth: 800,
+                client: client,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(client.seen, containsAllInOrder(['parent', 'all']));
+    expect(find.text('首页作品'), findsWidgets);
+  });
+}
+
+// 2026-12-23 点播截图：黄色仓库 jar 站首分类是父分类，
+// catalog 回空、胶卷带 all 有货，网格整页暂无内容。
+class _ParentEmptyClient extends DramaSiteContentClient {
+  final seen = <String>[];
+  @override
+  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    seen.add(categoryId);
+    if (categoryId == 'child') {
+      return const DramaSiteCatalogPage(
+        items: [DramaSiteItem(id: 'v2', title: '子分类作品', cover: '')],
+        hasMore: false,
+      );
+    }
+    return const DramaSiteCatalogPage(items: [], hasMore: false);
+  }
+
+  @override
+  Future<List<DramaSiteCategory>> categories() async => [
+    const DramaSiteCategory('parent', '日韩AV'),
+    const DramaSiteCategory('child', '日本有码', parentId: 'parent'),
+  ];
+
+  @override
+  Future<DramaSiteDetail> detail(String seriesId) async => DramaSiteDetail(
+    id: seriesId,
+    title: seriesId,
+    cover: '',
+    episodes: const [],
+  );
+
+  @override
+  Future<DramaPlaySource> playSource(DramaSiteEpisode episode) async =>
+      DramaPlaySource(url: '');
+}
+
+class _RealEmptyAllClient extends _ParentEmptyClient {
+  @override
+  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    seen.add(categoryId);
+    if (categoryId == 'all') {
+      return const DramaSiteCatalogPage(
+        items: [DramaSiteItem(id: 'v3', title: '首页作品', cover: '')],
+        hasMore: false,
+      );
+    }
+    return const DramaSiteCatalogPage(items: [], hasMore: false);
+  }
+
+  @override
+  Future<List<DramaSiteCategory>> categories() async => [
+    const DramaSiteCategory('parent', '日韩AV'),
+  ];
 }
