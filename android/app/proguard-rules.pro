@@ -51,6 +51,16 @@
 -keep class com.hongmeng.fanqie.NativeVideoOutput { *; }
 -keep class com.hongmeng.fanqie.ReaderBrightnessSession { *; }
 
+# --- VPM UI 模块宿主 + 热补丁 dex 入口（2026-12-23 MusicBox 适配） -------
+# com.fongmi.vodplus.module.** 是外部模块 dex 按名引用的契约接口，
+# 改名/裁剪即模块加载失败；Entry 由 HotPatchStore.loadDexPlugins
+# 按类名字符串 loadClass（整包后 parent-first 用包内版），
+# VpmModuleHost 与其内部类同理保名，堆栈与通道诊断也可读。
+-keep class com.fongmi.vodplus.module.** { *; }
+-keep class com.hongmeng.hotpatch.Entry { *; }
+-keep class com.hongmeng.hotpatch.VpmModuleHost { *; }
+-keep class com.hongmeng.hotpatch.VpmModuleHost$* { *; }
+
 # --- Flutter embedding ---------------------------------------------------
 # The embedding is reached from the generated registrant and from native code
 # in libflutter.so; keep it whole, as the Flutter release guidance advises.

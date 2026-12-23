@@ -17,6 +17,14 @@
     <!-- 本地数据库公开目录：手机根目录火蚁聚合文件夹，Android 11+ 写根目录
          需全部文件访问权限，用户在系统设置页亲手开一次 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <!-- VPM 音乐模块（2026-12-23 适配 MusicBox）：KTV 麦克风 +
+         本地音乐扫描。热补丁带不了 Manifest，这三项随整包生效；
+         151-154 只吃补丁时模块权限请求被系统直接拒绝、按拒绝态
+         提示不崩，装整包后才真能授权。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32"/>
     <!-- Device identity and reading data stay on-device; see
          .agents/notes/implemented/bug-fix/2026-09-18-home-geometry-and-backup.md -->
     <application

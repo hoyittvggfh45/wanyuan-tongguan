@@ -15,6 +15,7 @@ import 'local_file_import.dart';
 import 'site_category.dart';
 import 'site_recycle_bin.dart';
 import 'site_library.dart';
+import 'vpm_module.dart';
 import 'source_registry.dart';
 import 'sql_text_stream.dart' show importFailureZh;
 
@@ -58,6 +59,10 @@ enum ExternalIntakeRoute {
   /// 安装登记（2026-12-15 用户令直接运行 Hope 插件）。
   hopePlugin,
 
+  /// vpm 音乐模块包（MusicBox）：走 VpmModuleStore 安装，
+  /// 装完在插件市场/底栏多媒体组打开（2026-12-23 用户令）。
+  vpmModule,
+
   /// 数据库文件：走统一导入认库分发链。
   library,
 
@@ -75,6 +80,7 @@ ExternalIntakeRoute routeExternalIntakeFile(
 }) {
   final lowerName = name.toLowerCase();
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
+  if (ext == 'vpm') return ExternalIntakeRoute.vpmModule;
   if (ext == 'idjplugin') return ExternalIntakeRoute.idjPlugin;
   if (looksLikeEncPlugin(lowerName, head)) {
     return ExternalIntakeRoute.encPlugin;
@@ -203,9 +209,11 @@ class ExternalFileIntakeService {
       );
     }
     final head = bytes.length > 512 ? bytes.sublist(0, 512) : bytes;
-    // Hope 包按内容认（zip 里 manifest.json+main.js 或合包套
-    // zip），扩展名随便改也能进对路；认不出才走原分流。
-    final route = looksLikeHopeBundle(bytes)
+    // vpm 音乐模块/Hope 包按内容认（zip 里 manifest.json），
+    // 扩展名随便改也能进对路；认不出才走原分流。
+    final route = looksLikeVpm(bytes)
+        ? ExternalIntakeRoute.vpmModule
+        : looksLikeHopeBundle(bytes)
         ? ExternalIntakeRoute.hopePlugin
         : routeExternalIntakeFile(name, head: head);
     return switch (route) {
@@ -213,6 +221,7 @@ class ExternalFileIntakeService {
       ExternalIntakeRoute.idjPlugin => await _importIdjPlugin(name, bytes),
       ExternalIntakeRoute.encPlugin => await _importEncPlugin(name, bytes),
       ExternalIntakeRoute.hopePlugin => await _importHopePlugin(name, bytes),
+      ExternalIntakeRoute.vpmModule => await _importVpmModule(name, bytes),
       ExternalIntakeRoute.library => await _importLibrary(name, path),
       ExternalIntakeRoute.localJar => ExternalIntakeResult(
         fileName: name,
@@ -346,6 +355,27 @@ class ExternalFileIntakeService {
         fileName: name,
         ok: false,
         message: e is HopePluginFailure ? e.message : 'Hope 插件安装失败',
+      );
+    }
+  }
+
+  Future<ExternalIntakeResult> _importVpmModule(
+    String name,
+    List<int> bytes,
+  ) async {
+    try {
+      final info = await VpmModuleStore.instance.installBytes(bytes);
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: true,
+        message: '已安装音乐模块「${info.name}」，去插件市场或底栏多媒体组打开',
+        siteIds: ['vpm_module:${info.id}'],
+      );
+    } catch (e) {
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: false,
+        message: e is FormatException ? e.message : '音乐模块安装失败',
       );
     }
   }

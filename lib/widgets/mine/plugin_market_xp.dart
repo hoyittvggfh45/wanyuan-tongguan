@@ -11,6 +11,7 @@ import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
 import '../../services/core_market.dart';
 import '../../pages/ds_plugin_page.dart';
+import '../../pages/vpm_module_page.dart';
 import '../../services/fxp/plugin_market_store.dart';
 import '../bottom_nav_style_selector.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -276,6 +277,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       '听书',
       '小说',
       '漫画',
+      '音乐',
       'idj',
       'enc',
     ];
@@ -501,7 +503,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   Widget build(BuildContext context) {
     final visible = _visible;
     final installedEntries = sortMarketEntries(
-      // 音乐全删：存量已装的音乐插件不在已装列表露脸、不计数。
+      // 音乐全删：存量已装的音乐站源不在已装列表露脸、不
+      // 计数；vpm 音乐模块（MusicBox）最新令放行、照常列。
       _entries.where(
         (entry) => _isInstalled(entry) && !entry.isMusicEntry,
       ),
@@ -1525,7 +1528,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? '更新'
                         : installed
-                        ? (entry.isDsBinary ? '打开' : '卸载')
+                        ? (entry.isDsBinary || entry.isVpm ? '打开' : '卸载')
                         : '安装',
                     width: 52,
                     height: 24,
@@ -1540,6 +1543,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : installed
                         ? (entry.isDsBinary
                               ? () => _openDsPlugin(entry)
+                              : entry.isVpm
+                              ? () => unawaited(_openVpmModule(entry))
                               : () => unawaited(_uninstall(entry)))
                         : () => unawaited(_install(entry)),
                   ),
@@ -1547,6 +1552,22 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Future<void> _openVpmModule(MarketPluginEntry entry) async {
+    final moduleId = await _store.vpmModuleIdFor(entry);
+    if (!mounted) return;
+    if (moduleId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('音乐模块还没装好，重新安装后再打开')),
+      );
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => VpmModulePage(moduleId: moduleId, title: entry.name),
       ),
     );
   }
@@ -1652,10 +1673,12 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                           ),
                         ),
                       ],
-                      if (entry.isDsBinary) ...[
+                      if (entry.isDsBinary || entry.isVpm) ...[
                         const SizedBox(width: 8),
                         GestureDetector(
-                          onTap: () => _openDsPlugin(entry),
+                          onTap: () => entry.isVpm
+                              ? unawaited(_openVpmModule(entry))
+                              : _openDsPlugin(entry),
                           child: const Text(
                             '打开',
                             style: TextStyle(

@@ -1,0 +1,81 @@
+package com.fongmi.vodplus.module;
+
+import android.content.Context;
+import android.content.Intent;
+import android.widget.ImageView;
+
+import com.fongmi.vodplus.module.media.ModuleMedia;
+
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.function.Consumer;
+
+/**
+ * VPM 页面宿主服务：模块页经此拿 context、开新页、要权限、
+ * 拉外部 Activity、加载图片、跑后台请求、弹提示、把视频
+ * （MV）交壳播放器。回调一律主线程。
+ */
+public interface PageHost {
+
+    /** Activity context（建 View 用）；无 Activity 时回 applicationContext。 */
+    Context context();
+
+    /** 模块环境（与 attach 注入的是同一个）。 */
+    ModuleEnvironment environment();
+
+    /** 本 PlatformView 的实例标识字符串，openPage 可透传回来。 */
+    String instanceId();
+
+    /** 短提示（Toast）。 */
+    void message(String text);
+
+    /**
+     * 异步加载图片设进 ImageView：支持 http(s)/file/content/data:，
+     * 防串图（同一 ImageView 后发的请求覆盖先发的回设）。
+     */
+    void image(String url, ImageView view);
+
+    /** 线程池执行 callable，主线程回调 success / error。 */
+    <T> void request(Callable<T> callable, Consumer<T> success,
+            Consumer<Throwable> error);
+
+    /** 在本容器页栈 push 新页（route 为模块内页面名）。 */
+    void openPage(String route, String instanceId);
+
+    /**
+     * 申请运行时权限，结果 Map<权限,是否授予> 主线程回调。
+     * 权限未在宿主 Manifest 声明时系统直接拒绝（热补丁带不了
+     * Manifest，声明随整包生效），模块须处理拒绝态。
+     */
+    void permissions(String[] permissions,
+            Consumer<Map<String, Boolean>> callback);
+
+    /** startActivityForResult，结果主线程回调；失败回 RESULT_CANCELED。 */
+    void launch(Intent intent, Consumer<ExternalResult> callback);
+
+    /** 把视频交壳播放器播（如 MV 进壳详情播放器），不占模块页。 */
+    void play(String url, String title);
+
+    /** 本页是否嵌在点播首页（sdk 11）；独立模块页回 false。 */
+    default boolean isVodHome() {
+        return false;
+    }
+
+    /** 打开站源详情（sdk 11）：sourceKey/vodId/标题/封面。 */
+    default void openDetail(String sourceKey, String vodId,
+            String title, String poster) {
+    }
+
+    /** 把模块媒体交宿主播放（sdk 11）：宿主解析起播集后播。 */
+    default void openMedia(ModuleMedia media) {
+    }
+
+    /**
+     * 系统栏配色（sdk 11）：statusBarColor/navigationBarColor
+     * 为 ARGB，lightBars=true 用深色图标；成功回 true。
+     */
+    default boolean systemBars(int statusBarColor,
+            int navigationBarColor, boolean lightBars) {
+        return false;
+    }
+}

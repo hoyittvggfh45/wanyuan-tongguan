@@ -399,23 +399,30 @@ BottomNavGroup? bottomNavGroupFor(String tabId) {
   return null;
 }
 
-/// DS 二进制模块的底栏入口（用户 2026-12-23 截图令：三个
+/// 已装模块的底栏入口（用户 2026-12-23 截图令：三个 DS
 /// 模块安装了应该在导航栏下面新增模块、小说在阅读那边显示、
-/// 短剧模块显示在短剧区）：装了才在对应分组底栏尾部多一颗
-/// 模块钮，点开进模块页；没装不占位。归属按模块 id/名判：
-/// 多聚阅听等阅读类进阅读组，多聚短剧/聚多星等影视类进
-/// 多媒体组（短剧区同组）。
+/// 短剧模块显示在短剧区；同日令适配 MusicBox 音乐模块）：
+/// 装了才在对应分组底栏尾部多一颗模块钮，点开进模块页；
+/// 没装不占位。归属按模块 id/名判：多聚阅听等阅读类进
+/// 阅读组，多聚短剧/聚多星等影视类与 MusicBox 音乐模块
+/// 进多媒体组（短剧区同组）。
 @immutable
 class BottomNavModuleTab {
   const BottomNavModuleTab({required this.id, required this.label});
 
-  /// DS 插件 id（ds_plugins 目录名，如 duojudrama）。
+  /// 模块 id（DS 插件 id 或 vpm 模块 id，如
+  /// duojudrama / com.blanktimeline.musicbox）。
   final String id;
   final String label;
 }
 
 String bottomNavModuleGroupFor(String pluginId, String title) {
   final text = '$pluginId $title'.toLowerCase();
+  // vpm 音乐模块（MusicBox）进多媒体组：id/名带 music/
+  // musicbox/音乐先判，别被阅读类关键词误带走。
+  if (text.contains('music') || title.contains('音乐')) {
+    return 'media';
+  }
   if (pluginId == 'duojuyuetting' ||
       text.contains('yuetting') ||
       title.contains('阅听') ||
@@ -426,13 +433,18 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
   return 'media';
 }
 
-/// 已装 DS 模块 → 分组底栏模块钮（组 id → 钮序）。已知三件
-/// 固定序：多媒体组多聚短剧在前、聚多星在后，阅读组多聚
-/// 阅听；其余 DS 模块按归属排在已知件之后、标题序。
+/// 已装模块（DS + vpm）→ 分组底栏模块钮（组 id → 钮序）。
+/// 已知件固定序：多媒体组多聚短剧、聚多星、MusicBox，
+/// 阅读组多聚阅听；其余模块按归属排在已知件之后、标题序。
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   Iterable<({String id, String title})> installed,
 ) {
-  const knownOrder = ['duojudrama', 'juduoxing', 'duojuyuetting'];
+  const knownOrder = [
+    'duojudrama',
+    'juduoxing',
+    'com.blanktimeline.musicbox',
+    'duojuyuetting',
+  ];
   final items = installed.toList()
     ..sort((a, b) {
       final ai = knownOrder.indexOf(a.id);

@@ -78,12 +78,19 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/dex" "$(dirname "$out")"
+mkdir -p "$work/classes" "$work/dex" "$work/stubs" "$(dirname "$out")"
+
+# CrawlerEngine 引用整包的 catvod Spider 基类：只作编译桩，
+# 不打进 dex（运行时父加载器提供整包那份，防双份类分脑）。
+spider_src="android/app/src/main/java/com/github/catvod/crawler/Spider.java"
+[ -f "$spider_src" ] || { echo "缺 Spider 基类源码: $spider_src" >&2; exit 1; }
+"$javac_bin" --release 8 -encoding UTF-8 \
+  -cp "$android_jar" -d "$work/stubs" "$spider_src"
 
 # Java 8 字节码：旧基线 ART 直接认，不带 invokedynamic 字符串拼接
 # 之外的现代特性依赖（lambda 走 d8 desugar，min-api 24 与 minSdk 同）。
 "$javac_bin" --release 8 -encoding UTF-8 \
-  -cp "$android_jar:$flutter_jar" \
+  -cp "$android_jar:$flutter_jar:$work/stubs" \
   -d "$work/classes" \
   $(find "$src_dir" -name '*.java' | sort)
 
@@ -104,6 +111,24 @@ data = open(path, 'rb').read()
 assert data[:4] == b'dex\n', '不是 dex 魔数'
 assert b'com/hongmeng/hotpatch/Entry' in data, 'dex 里没有入口类'
 assert b'fqapp/hotpatch_dex' in data, 'dex 里没有 ping 通道'
+# VPM 音乐模块宿主（2026-12-23）：宿主类 + 模块契约接口 + 通道
+# 与 viewType 必须同 dex 下发，缺一模块在 151-154 打不开。
+assert b'com/hongmeng/hotpatch/VpmModuleHost' in data, 'dex 里没有 VPM 宿主类'
+assert b'com/fongmi/vodplus/module/ModuleEntry' in data, 'dex 里没有模块接口'
+assert b'com/fongmi/vodplus/module/PageHost' in data, 'dex 里没有 PageHost 接口'
+assert b'fqapp/vpm_module' in data, 'dex 里没有 vpm 通道'
+assert b'fqapp/vpm_module_page' in data, 'dex 里没有 vpm viewType'
+assert b'vpm_module' in data, 'dex ping features 没有 vpm_module'
+# MusicK sdk11 契约（2026-12-23）：缺一模块加载即 NoClassDefFound。
+for cls in (b'com/fongmi/vodplus/module/HostServices',
+            b'com/fongmi/vodplus/module/ModuleSource',
+            b'com/fongmi/vodplus/module/CrawlerEngine',
+            b'com/fongmi/vodplus/module/SourceRequest',
+            b'com/fongmi/vodplus/module/media/MediaResolver',
+            b'com/fongmi/vodplus/module/media/ModuleMedia',
+            b'com/fongmi/vodplus/module/media/ModuleLine',
+            b'com/fongmi/vodplus/module/media/ModuleEpisode'):
+    assert cls in data, 'dex 里没有 ' + cls.decode()
 print(f'hotpatch dex {path} {len(data)} B '
       f'sha256 {hashlib.sha256(data).hexdigest()}')
 PY

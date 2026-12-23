@@ -109,6 +109,20 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // 热补丁 dex 源码同源进整包（2026-12-23 VPM 音乐模块宿主）：
+    // android/hotpatch-dex/src 的 Entry / VpmModuleHost /
+    // com.fongmi.vodplus.module 接口既编热补丁 dex（151-154
+    // 不用整包适配 MusicBox），也编进 APK。整包后补丁 dex 的
+    // 同名类被包内版遮蔽（DexClassLoader parent-first），行为
+    // 一致；VpmModuleHost 由 MainActivity 注册、Entry 加载时
+    // 再注册一份，channel handler 后者覆盖、view factory 先者
+    // 生效，两份靠静态共享状态互通（见 VpmModuleHost 类注释）。
+    sourceSets {
+        getByName("main") {
+            java.srcDirs("src/main/java", "../hotpatch-dex/src")
+        }
+    }
+
     defaultConfig {
         // 测试版身份（2026-12-15 用户令整树覆盖）：HMYS_TEST=1 时
         // 独立包名 com.hongmeng.yingshi + 应用名「鸿蒙影视」免鉴权

@@ -1,0 +1,189 @@
+// vpm 音乐模块页（用户 2026-12-23 令适配 MusicBox 这类
+// 音乐模块）：原生宿主把模块 dex 的 UI 渲染进 PlatformView
+// （viewType=fqapp/vpm_module_page），本页只做三件事——
+// 摆视图、把模块推来的 MV（通道 play{url,title}）送进壳
+// 播放器、返回键先问模块消费（back{viewId}）再关页。
+// 宿主未到本版（ping 不通）或非安卓显中文错误+重试，
+// 不摆空视图假活。
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../models/media_item.dart';
+import '../services/vpm_module.dart';
+import 'player_page.dart';
+
+class VpmModulePage extends StatefulWidget {
+  const VpmModulePage({super.key, required this.moduleId, required this.title});
+
+  final String moduleId;
+  final String title;
+
+  @override
+  State<VpmModulePage> createState() => _VpmModulePageState();
+}
+
+class _VpmModulePageState extends State<VpmModulePage> {
+  static const MethodChannel _channel = MethodChannel(kVpmModuleChannel);
+
+  VpmModuleInfo? _info;
+  String? _dexPath;
+  String? _dataDir;
+  String? _error;
+  int? _viewId;
+  bool _backAsking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _channel.setMethodCallHandler(_onHostCall);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!Platform.isAndroid) {
+      setState(() => _error = '音乐模块只能在安卓上打开，本机暂时用不了');
+      return;
+    }
+    final store = VpmModuleStore.instance;
+    final info = await store.infoOf(widget.moduleId);
+    if (!mounted) return;
+    if (info == null) {
+      setState(() => _error = '「${widget.title}」还没安装，先到插件市场安装后再打开');
+      return;
+    }
+    if (!await vpmHostAvailable()) {
+      if (!mounted) return;
+      setState(() => _error = '本版还没有音乐模块宿主，等热更新补丁到账或升级到最新整包后再打开「${info.name}」');
+      return;
+    }
+    final dexPath = await store.dexPathOf(info.id);
+    final dataDir = await store.dataDirOf(info.id);
+    if (!mounted) return;
+    setState(() {
+      _info = info;
+      _dexPath = dexPath;
+      _dataDir = dataDir;
+      _error = null;
+    });
+  }
+
+  /// native->Dart：模块点 MV 播放推 play{url,title}，
+  /// 进壳播放器页内播（同 DS 插件页 PlayerPage 构造）。
+  Future<dynamic> _onHostCall(MethodCall call) async {
+    if (call.method != 'play') return null;
+    final args = call.arguments;
+    if (args is! Map) return null;
+    final moduleId = '${args['moduleId'] ?? ''}'.trim();
+    if (moduleId.isNotEmpty && moduleId != widget.moduleId) return null;
+    final url = '${args['url'] ?? ''}'.trim();
+    if (url.isEmpty || !mounted) return null;
+    final title = '${args['title'] ?? ''}'.trim().isEmpty
+        ? widget.title
+        : '${args['title']}'.trim();
+    final cover = '${args['cover'] ?? ''}'.trim();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayerPage(
+          bookId: 'vpm:${widget.moduleId}:$url',
+          title: title,
+          cover: cover,
+          eps: [Chapter(itemId: url, title: title, volumeName: '')],
+          startIndex: 0,
+          contentLoader: (chapter) async => {'video_url': chapter.itemId},
+        ),
+      ),
+    );
+    return true;
+  }
+
+  /// 返回先问模块：模块内有子页时 back{viewId} 回 true
+  /// 消费掉、不关页；没消费（或宿主无应答）才真关页。
+  Future<void> _handleBack() async {
+    if (_backAsking) return;
+    _backAsking = true;
+    var consumed = false;
+    final viewId = _viewId;
+    if (viewId != null) {
+      try {
+        consumed =
+            await _channel
+                .invokeMethod<dynamic>('back', {'viewId': viewId})
+                .timeout(const Duration(seconds: 2)) ==
+            true;
+      } catch (_) {
+        consumed = false;
+      }
+    }
+    _backAsking = false;
+    if (!consumed && mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = _info;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(title: Text(widget.title)),
+        body: _error != null
+            ? _VpmErrorBody(
+                error: _error!,
+                onRetry: () {
+                  setState(() => _error = null);
+                  _load();
+                },
+              )
+            : info == null
+            ? const Center(child: CircularProgressIndicator())
+            : AndroidView(
+                viewType: kVpmModuleViewType,
+                creationParams: <String, dynamic>{
+                  'moduleId': info.id,
+                  'dexPath': _dexPath,
+                  'entry': info.entry,
+                  'route': info.desktopRoute,
+                  'dataDir': _dataDir,
+                },
+                creationParamsCodec: const StandardMessageCodec(),
+                onPlatformViewCreated: (viewId) => _viewId = viewId,
+              ),
+      ),
+    );
+  }
+}
+
+class _VpmErrorBody extends StatelessWidget {
+  const _VpmErrorBody({required this.error, required this.onRetry});
+
+  final String error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onRetry, child: const Text('重试')),
+          ],
+        ),
+      ),
+    );
+  }
+}

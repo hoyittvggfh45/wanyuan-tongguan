@@ -56,12 +56,18 @@ import java.util.concurrent.Executors;
  * 通道与活树原生插件同名同口径：dex 加载在原生插件注册之后，
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
+ *
+ * DEX_VERSION 2（2026-12-23）：加 VPM UI 模块宿主
+ * VpmModuleHost（fqapp/vpm_module 通道 + fqapp/vpm_module_page
+ * PlatformView，适配 MusicBox 这类音乐模块），生命周期在此
+ * 转发；整包侧同源编译进 APK 后本类被包内版遮蔽（parent-first），
+ * MainActivity 另注册一份 VpmModuleHost，两份靠静态状态互通。
  */
 public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 1;
+    public static final int DEX_VERSION = 2;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -79,6 +85,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
     private Integer navBarBottomPx;
     private MethodChannel.Result pendingResult;
     private String pendingMode = "pickBookFile";
+    private final VpmModuleHost vpmHost = new VpmModuleHost();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
@@ -97,6 +104,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         pickerChannel = new MethodChannel(binding.getBinaryMessenger(),
                 "fqapp/local_books");
         pickerChannel.setMethodCallHandler(this);
+        vpmHost.onAttachedToEngine(binding);
     }
 
     @Override
@@ -106,6 +114,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         if (refreshChannel != null) refreshChannel.setMethodCallHandler(null);
         if (insetsChannel != null) insetsChannel.setMethodCallHandler(null);
         if (pickerChannel != null) pickerChannel.setMethodCallHandler(null);
+        vpmHost.onDetachedFromEngine(binding);
         ioExecutor.shutdownNow();
     }
 
@@ -114,6 +123,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         activityBinding = binding;
         activity = binding.getActivity();
         binding.addActivityResultListener(this);
+        vpmHost.onAttachedToActivity(binding);
         requestHighRefreshRate();
         registerDisplayListener();
         attachInsetsListener();
@@ -128,12 +138,14 @@ public class Entry implements FlutterPlugin, ActivityAware,
 
     @Override
     public void onDetachedFromActivityForConfigChanges() {
+        vpmHost.onDetachedFromActivityForConfigChanges();
         detachActivity(false);
     }
 
     @Override
     public void onDetachedFromActivity() {
         cancelPending("应用窗口已关闭");
+        vpmHost.onDetachedFromActivity();
         detachActivity(true);
     }
 
@@ -159,7 +171,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 info.put("version", DEX_VERSION);
                 info.put("features", Arrays.asList(
                         "display_refresh_rate", "system_insets",
-                        "pickBookFiles", "pickBookFolder"));
+                        "pickBookFiles", "pickBookFolder", "vpm_module"));
                 result.success(info);
                 break;
             }

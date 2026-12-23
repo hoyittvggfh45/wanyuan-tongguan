@@ -17,6 +17,7 @@ import '../app_update.dart';
 import '../builtin_core_mode.dart';
 import '../crawler_tool_runtime.dart';
 import '../ds_binary_plugin.dart';
+import '../vpm_module.dart';
 import '../builtin_site_modules.dart';
 import '../enc_plugin_store.dart';
 import '../hope_plugin.dart';
@@ -173,6 +174,20 @@ class MarketPluginEntry {
   /// DS 插件 id（pluginId 尾段 = 落盘目录名）。
   String get dsId => pluginId.split('.').last;
 
+  /// vpm 音乐模块包（2026-12-23 用户上传 MusicBox .vpm 令
+  /// 适配添加这种音乐模块）：zip 内 manifest.json kind=ui +
+  /// classes.dex，format='vpm'、pluginId 形态段 vpm 或
+  /// .vpm 直链，装进 VpmModuleStore，打开进模块页。最新令
+  /// 只放行这种 vpm 音乐模块，音乐站点/市场音乐站源仍全删。
+  bool get isVpm =>
+      format == 'vpm' ||
+      fxpKindOfPluginId(pluginId) == 'vpm' ||
+      url.toLowerCase().endsWith('.vpm');
+
+  /// vpm 模块 id 尾段（pluginId 尾段，如 musicbox；完整
+  /// 模块 id 以包内清单为准，装后记账）。
+  String get vpmTail => pluginId.split('.').last;
+
   /// 文本插件包（`.idjplugin`）。
   bool get isIdj =>
       !isFxp &&
@@ -180,7 +195,8 @@ class MarketPluginEntry {
       !isEnc &&
       !isHope &&
       !isCrawlerTool &&
-      !isDsBinary;
+      !isDsBinary &&
+      !isVpm;
 
   /// enc 插件包（`.webox.enc`，2026-12-09 用户令新增 enc 区）。
   bool get isEnc =>
@@ -193,6 +209,7 @@ class MarketPluginEntry {
   /// 插件区，条目按类型归位——idj 文本包进 idj 区、enc 包进 enc
   /// 区，其余按仓库分类。订阅导入的 idj 插件同进 idj 区。
   String get zone {
+    if (isVpm) return '音乐';
     if (isEnc) return 'enc';
     if (isIdj || category == 'idj' || url.endsWith('.idjplugin')) {
       return 'idj';
@@ -202,12 +219,13 @@ class MarketPluginEntry {
 
   /// app/env 是运行时组件不是插件，市场不再列出（分类已删）。
   // 音乐 2026-12-17 用户令全删、2026-12-18 报又添加回来：
-  // 市场 music/音乐分类同 app/env 已删分类，不列不可装不自动更新。
+  // 市场 music/音乐分类同 app/env 已删分类，不列不可装不自动
+  // 更新。2026-12-23 最新令只放行 vpm 音乐模块（MusicBox）：
+  // vpm 条目豁免音乐分类删除，音乐站源照删不复活。
   bool get isRemovedCategory =>
       category == 'app' ||
       category == 'env' ||
-      category == '音乐' ||
-      category == 'music';
+      (!isVpm && (category == '音乐' || category == 'music'));
 
   /// 市场分类筛选（2026-12-15 用户令「新的插件要分类」）：
   /// Hope 新插件单开「Hope插件」专区，与内容分类双归属——
@@ -218,13 +236,14 @@ class MarketPluginEntry {
   /// 明示音乐工具（洛雪同步、Go Music DL 音乐下载这类挂 app
   /// 分类的存量已装包）——音乐全删后已装列表也不许露脸。
   bool get isMusicEntry =>
-      category == '音乐' ||
-      category == 'music' ||
-      name.contains('音乐') ||
-      name.contains('洛雪') ||
-      name.contains('酷我') ||
-      name.contains('网易云') ||
-      pluginId.toLowerCase().contains('music');
+      !isVpm &&
+      (category == '音乐' ||
+          category == 'music' ||
+          name.contains('音乐') ||
+          name.contains('洛雪') ||
+          name.contains('酷我') ||
+          name.contains('网易云') ||
+          pluginId.toLowerCase().contains('music'));
 
   bool matchesMarketCategory(String marketCategory) {
     // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
@@ -251,6 +270,7 @@ class MarketPluginEntry {
     if (isHope) return true;
     if (isCrawlerTool) return true;
     if (isDsBinary) return true;
+    if (isVpm) return true;
     if (isIdj) return true;
     return switch (fxpKind) {
       'py' => const {'影视', '听书', '短剧', '小说', '漫画'}.contains(category),
@@ -518,6 +538,7 @@ bool marketAutoPurgeWholeRefused(String pluginId) {
   return kind == 'sitemod' ||
       kind == 'tool' ||
       kind == 'module' ||
+      kind == 'vpm' ||
       pluginId.split('.').last == 'core';
 }
 
@@ -584,6 +605,10 @@ class PluginMarketStore {
   /// 海阔包装进来的规则 id 账：pluginId → [规则 id]。
   static const String _hikerIdsKey = 'fxp_market_hiker_ids_v1';
 
+  /// vpm 音乐模块装进来的模块 id 账：pluginId → [模块 id]
+  /// （完整 id 以包内清单为准），卸载/打开按账找模块。
+  static const String _vpmIdsKey = 'fxp_market_vpm_ids_v1';
+
   /// 直播包装进来的订阅 id 账：pluginId → [订阅 id]，
   /// 卸载时按账摘订阅（旧版没记账的按 id 尾段兜底匹配）。
   static const String _liveIdsKey = 'fxp_market_live_ids_v1';
@@ -648,8 +673,9 @@ class PluginMarketStore {
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
-  /// 已装记录：pluginId → 装上的版本。
-  Future<Map<String, String>> installedVersions() async {
+  /// 已装账原始记录：pluginId → 装上的版本（读改写走它，
+  /// 对账视图见 [installedVersions]，不把对账结果写回账）。
+  Future<Map<String, String>> _installedVersionsRaw() async {
     final prefs = await _prefs;
     final raw = prefs.getString(_installedKey);
     if (raw == null || raw.isEmpty) return <String, String>{};
@@ -662,6 +688,29 @@ class PluginMarketStore {
       // 记录损坏当没装过：界面会重新给「安装」，不会卡在假已装。
     }
     return <String, String>{};
+  }
+
+  /// 已装记录 + vpm 模块实装对账：本地导入装的音乐模块
+  /// 没走市场账，市场也要认已装（点打开/可更新/可卸载）；
+  /// 按模块 id 与条目 pluginId/尾段对上，版本以实装为准。
+  Future<Map<String, String>> installedVersions() async {
+    final installed = await _installedVersionsRaw();
+    try {
+      final modules = await VpmModuleStore.instance.installed();
+      for (final info in modules.values) {
+        installed[info.id] = info.version;
+        for (final entry in _entries) {
+          if (entry.isVpm &&
+              (entry.pluginId == info.id ||
+                  entry.vpmTail == info.id.split('.').last)) {
+            installed[entry.pluginId] = info.version;
+          }
+        }
+      }
+    } catch (_) {
+      // 模块目录读不出不挡市场已装账。
+    }
+    return installed;
   }
 
   Future<void> _writeInstalled(Map<String, String> value) async {
@@ -989,7 +1038,7 @@ class PluginMarketStore {
           bytes,
           name: entry.name,
         );
-        final installed = await installedVersions();
+        final installed = await _installedVersionsRaw();
         installed[entry.pluginId] = entry.version;
         await _writeInstalled(installed);
         return MarketInstallOutcome(
@@ -1021,7 +1070,7 @@ class PluginMarketStore {
         final missing = manifest.dependencies
             .where((d) => !installed.contains(d))
             .toList();
-        final versions = await installedVersions();
+        final versions = await _installedVersionsRaw();
         versions[entry.pluginId] = entry.version;
         await _writeInstalled(versions);
         return MarketInstallOutcome(
@@ -1042,7 +1091,7 @@ class PluginMarketStore {
       onProgress?.call(0.65, '正在安装 DS 插件…');
       try {
         final info = await DsBinaryPluginStore.instance.installBytes(bytes);
-        final installed = await installedVersions();
+        final installed = await _installedVersionsRaw();
         installed[entry.pluginId] = entry.version;
         await _writeInstalled(installed);
         return MarketInstallOutcome(
@@ -1053,6 +1102,30 @@ class PluginMarketStore {
         return MarketInstallOutcome(
           ok: false,
           message: e is FormatException ? e.message : 'DS 插件安装失败',
+        );
+      }
+    }
+
+    if (entry.isVpm) {
+      onProgress?.call(0.65, '正在安装音乐模块…');
+      try {
+        final info = await VpmModuleStore.instance.installBytes(bytes);
+        final ledger = await _readIdLedger(_vpmIdsKey);
+        ledger[entry.pluginId] = [info.id];
+        await _writeIdLedger(_vpmIdsKey, ledger);
+        final installed = await _installedVersionsRaw();
+        installed[entry.pluginId] = entry.version.isEmpty
+            ? info.version
+            : entry.version;
+        await _writeInstalled(installed);
+        return MarketInstallOutcome(
+          ok: true,
+          message: '已安装音乐模块「${info.name}」，点打开即可使用',
+        );
+      } catch (e) {
+        return MarketInstallOutcome(
+          ok: false,
+          message: e is FormatException ? e.message : '音乐模块安装失败',
         );
       }
     }
@@ -1266,7 +1339,7 @@ class PluginMarketStore {
         await SourceRegistry.instance.refreshAfterCoreModeChange();
       } catch (_) {}
     }
-    final installed = await installedVersions();
+    final installed = await _installedVersionsRaw();
     installed[entry.pluginId] = entry.version;
     await _writeInstalled(installed);
     return MarketInstallOutcome(
@@ -1293,7 +1366,7 @@ class PluginMarketStore {
       await registry.load();
       final result = await registry.hopeStore.installBytes(bytes);
       await registry.syncHopePluginSites();
-      final installed = await installedVersions();
+      final installed = await _installedVersionsRaw();
       installed[entry.pluginId] = entry.version;
       await _writeInstalled(installed);
       final names = result.installed.map((m) => m.name).join('、');
@@ -1322,7 +1395,7 @@ class PluginMarketStore {
       final registry = SourceRegistry.instance;
       await registry.load();
       final plugin = await registry.idjStore.installBundleText(text);
-      final installed = await installedVersions();
+      final installed = await _installedVersionsRaw();
       installed[entry.pluginId] = entry.version;
       await _writeInstalled(installed);
       return MarketInstallOutcome(
@@ -1463,7 +1536,7 @@ class PluginMarketStore {
       }
     } catch (_) {}
     onProgress?.call(0.95, '正在登记站点…');
-    final installed = await installedVersions();
+    final installed = await _installedVersionsRaw();
     installed[entry.pluginId] = entry.version;
     await _writeInstalled(installed);
     return MarketInstallOutcome(
@@ -1672,7 +1745,7 @@ class PluginMarketStore {
     String pluginIdOrTail, {
     String name = '',
   }) async {
-    final installed = await installedVersions();
+    final installed = await _installedVersionsRaw();
     final key = marketInstalledKeyFor(installed.keys, pluginIdOrTail);
     if (key == null || marketAutoPurgeWholeRefused(key)) return null;
     final kind = fxpKindOfPluginId(key);
@@ -1695,6 +1768,25 @@ class PluginMarketStore {
     );
   }
 
+  /// vpm 条目对应的实装模块 id（打开模块页用）：先认装时
+  /// 记账，本地导入装的按 pluginId/尾段对实装目录兜底；
+  /// 没装返回 null，界面给中文提示不假活。
+  Future<String?> vpmModuleIdFor(MarketPluginEntry entry) async {
+    final ledger = await _readIdLedger(_vpmIdsKey);
+    final recorded = ledger[entry.pluginId] ?? const <String>[];
+    if (recorded.isNotEmpty) return recorded.first;
+    try {
+      final modules = await VpmModuleStore.instance.installed();
+      for (final info in modules.values) {
+        if (info.id == entry.pluginId ||
+            info.id.split('.').last == entry.vpmTail) {
+          return info.id;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<MarketInstallOutcome> _uninstallInner(MarketPluginEntry entry) async {
     if (entry.fxpKind == 'module') {
       await ActressModuleGate.setInstalled(false);
@@ -1705,7 +1797,7 @@ class PluginMarketStore {
     if (entry.isHope) {
       await registry.hopeStore.uninstall(entry.hopeId);
       await registry.syncHopePluginSites();
-      final installed = await installedVersions();
+      final installed = await _installedVersionsRaw();
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
       return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
@@ -1713,8 +1805,38 @@ class PluginMarketStore {
     // DS 二进制插件卸载：停后端 + 删落盘目录。
     if (entry.isDsBinary) {
       await DsBinaryPluginStore.instance.uninstall(entry.dsId);
-      final installed = await installedVersions();
+      final installed = await _installedVersionsRaw();
       installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
+    }
+    // vpm 音乐模块卸载：先关模块再删落盘目录，摘账。
+    // 模块 id 先认装时记账，本地导入装的按 pluginId/尾段
+    // 对实装目录兜底。
+    if (entry.isVpm) {
+      final ledger = await _readIdLedger(_vpmIdsKey);
+      var moduleIds = ledger[entry.pluginId] ?? const <String>[];
+      if (moduleIds.isEmpty) {
+        try {
+          final modules = await VpmModuleStore.instance.installed();
+          moduleIds = [
+            for (final info in modules.values)
+              if (info.id == entry.pluginId ||
+                  info.id.split('.').last == entry.vpmTail)
+                info.id,
+          ];
+        } catch (_) {}
+      }
+      for (final moduleId in moduleIds) {
+        await VpmModuleStore.instance.uninstall(moduleId);
+      }
+      ledger.remove(entry.pluginId);
+      await _writeIdLedger(_vpmIdsKey, ledger);
+      final installed = await _installedVersionsRaw();
+      installed.remove(entry.pluginId);
+      for (final moduleId in moduleIds) {
+        installed.remove(moduleId);
+      }
       await _writeInstalled(installed);
       return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
     }
@@ -1735,7 +1857,7 @@ class PluginMarketStore {
       await _writeIdLedger(_siteModuleIdsKey, ledger);
       // 站点库文件是单槽共用：还有别的站点合集/核心包在装
       // 时不删，删了另一包的站点与直播源一起消失。
-      final installedNow = await installedVersions();
+      final installedNow = await _installedVersionsRaw();
       final otherSiteModuleInstalled = installedNow.keys.any(
         (id) =>
             id != entry.pluginId &&
@@ -1764,7 +1886,7 @@ class PluginMarketStore {
         await registry.setFilmSitesUnlocked(false);
         await registry.refreshAfterCoreModeChange();
       } catch (_) {}
-      final installed = await installedVersions();
+      final installed = await _installedVersionsRaw();
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
       return MarketInstallOutcome(
@@ -1855,7 +1977,7 @@ class PluginMarketStore {
     } catch (_) {
       // 落盘目录删失败不挡卸载结论：登记与已装账已经摘除。
     }
-    final installed = await installedVersions();
+    final installed = await _installedVersionsRaw();
     installed.remove(entry.pluginId);
     await _writeInstalled(installed);
     if (removed.isEmpty) {

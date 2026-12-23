@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../hiker/haikuo_store.dart';
 import 'file_text_picker.dart';
 import 'ds_binary_plugin.dart';
+import 'vpm_module.dart';
 import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
@@ -377,6 +378,23 @@ class LocalFileImportService {
                   (name: entry.name, zone: zoneLabelForEntry(entry)),
               ],
               siteIds: [for (final entry in entries) entry.id],
+            ),
+          );
+          continue;
+        }
+        // vpm 音乐模块（MusicBox）按内容认、先于文本判型：
+        // 装进 VpmModuleStore，装完在插件市场/底栏多媒体组
+        // 点开（2026-12-23 用户令适配这种音乐模块）。
+        if (looksLikeVpm(file.bytes!)) {
+          final info = await VpmModuleStore.instance.installBytes(
+            file.bytes!,
+          );
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [(name: info.name, zone: '音乐模块，去插件市场或底栏打开')],
+              siteIds: ['vpm_module:${info.id}'],
             ),
           );
           continue;

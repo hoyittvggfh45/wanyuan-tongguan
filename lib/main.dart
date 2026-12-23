@@ -56,7 +56,9 @@ import 'widgets/xp/minimized_windows.dart';
 import 'widgets/startup_gate.dart';
 import 'pages/bottom_nav_manage_page.dart';
 import 'pages/ds_plugin_page.dart';
+import 'pages/vpm_module_page.dart';
 import 'services/ds_binary_plugin.dart';
+import 'services/vpm_module.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
 import 'services/hot_update.dart';
@@ -980,6 +982,10 @@ class _RootShellState extends State<RootShell>
   /// 阅读组）：装/卸即时增减，没装不占位。
   Map<String, List<BottomNavModuleTab>> _moduleTabs = const {};
   Map<String, String> _moduleTitles = const {};
+
+  /// 已装 vpm 音乐模块 id 集：点模块钮按 id 分流 DS 页/
+  /// VPM 页（MusicBox 进多媒体组，2026-12-23 用户令）。
+  Set<String> _vpmModuleIds = const {};
   bool _backendReady = false;
 
   /// 3D 翻转切换的控制器（游戏已摘，当前恒为 0，翻转动画不再触发）。
@@ -1066,6 +1072,9 @@ class _RootShellState extends State<RootShell>
     DsBinaryPluginStore.instance.installedRevision.addListener(
       _onDsModulesChanged,
     );
+    VpmModuleStore.instance.installedRevision.addListener(
+      _onDsModulesChanged,
+    );
     unawaited(_bottomNavPrefs.load());
     unawaited(_loadDsModules());
     _startBackend();
@@ -1075,15 +1084,21 @@ class _RootShellState extends State<RootShell>
 
   Future<void> _loadDsModules() async {
     try {
-      final installed = await DsBinaryPluginStore.instance.installed();
+      final dsInstalled = await DsBinaryPluginStore.instance.installed();
+      final vpmInstalled = await VpmModuleStore.instance.installed();
       if (!mounted) return;
       setState(() {
         _moduleTabs = bottomNavModuleTabs([
-          for (final info in installed.values) (id: info.id, title: info.title),
+          for (final info in dsInstalled.values)
+            (id: info.id, title: info.title),
+          for (final info in vpmInstalled.values)
+            (id: info.id, title: info.name),
         ]);
         _moduleTitles = {
-          for (final info in installed.values) info.id: info.title,
+          for (final info in dsInstalled.values) info.id: info.title,
+          for (final info in vpmInstalled.values) info.id: info.name,
         };
+        _vpmModuleIds = vpmInstalled.keys.toSet();
       });
     } catch (_) {
       // 模块目录读不出不挡主界面，底栏只是不摆模块钮。
@@ -1091,12 +1106,12 @@ class _RootShellState extends State<RootShell>
   }
 
   void _openDsModule(String pluginId) {
+    final title = _moduleTitles[pluginId] ?? pluginId;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DsPluginPage(
-          pluginId: pluginId,
-          title: _moduleTitles[pluginId] ?? pluginId,
-        ),
+        builder: (_) => _vpmModuleIds.contains(pluginId)
+            ? VpmModulePage(moduleId: pluginId, title: title)
+            : DsPluginPage(pluginId: pluginId, title: title),
       ),
     );
   }
@@ -1361,6 +1376,9 @@ class _RootShellState extends State<RootShell>
     startupLocalDataReady.removeListener(_onLocalDataReady);
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
     DsBinaryPluginStore.instance.installedRevision.removeListener(
+      _onDsModulesChanged,
+    );
+    VpmModuleStore.instance.installedRevision.removeListener(
       _onDsModulesChanged,
     );
     _homeScroll.dispose();
