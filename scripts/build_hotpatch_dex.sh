@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# 热补丁 dex 编译（2026-12-23 用户令「添加这样的热更新和原来的
+# 热更新合并」）：把 android/hotpatch-dex 的 Java 入口编成
+# dex/classes.dex，随原 bundle 热补丁同包下发（libapp/native/
+# exec/dex 并列，清单逐文件哈希签名照旧），151 起基线
+# HotPatchStore DexClassLoader 加载 com.hongmeng.hotpatch.Entry。
+#
+# 用法：scripts/build_hotpatch_dex.sh [输出dex路径]
+# 默认输出 build/hotpatch-dex/classes.dex。CI 在 android-apk.yml
+# 里调本脚本，产物进 fqapp-arm64 artifact 的 hotpatch-dex/，
+# 发布补丁时并入 bundle.zip 的 dex/classes.dex。
+#
+# 依赖定位（环境变量可覆盖）：JAVA_HOME/JAVAC、ANDROID_HOME/
+# ANDROID_SDK_ROOT（platforms/android-*/android.jar 与
+# build-tools/*/d8）、FLUTTER_ROOT/FLUTTER_BIN（flutter.jar）。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+out="${1:-build/hotpatch-dex/classes.dex}"
+src_dir="android/hotpatch-dex/src"
+[ -f "$src_dir/com/hongmeng/hotpatch/Entry.java" ] || {
+  echo "缺 dex 入口源码: $src_dir/com/hongmeng/hotpatch/Entry.java" >&2
+  exit 1
+}
+
+javac_bin="${JAVAC:-}"
+if [ -z "$javac_bin" ] && [ -n "${JAVA_HOME:-}" ]; then
+  javac_bin="$JAVA_HOME/bin/javac"
+fi
+if [ -z "$javac_bin" ]; then
+  javac_bin="$(command -v javac || true)"
+fi
+if [ -z "$javac_bin" ]; then
+  for cand in "$HOME"/workspace/tools/jdk/*/bin/javac; do
+    [ -x "$cand" ] && javac_bin="$cand" && break
+  done
+fi
+[ -n "$javac_bin" ] && [ -x "$javac_bin" ] || {
+  echo "找不到 javac（设 JAVA_HOME 或 JAVAC）" >&2; exit 1; }
+# d8 启动脚本靠 PATH 找 java，与 javac 同目录。
+export PATH="$(dirname "$javac_bin"):$PATH"
+
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$sdk" ]; then
+  for cand in "$HOME/workspace/tools/android-sdk" \
+      /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+    [ -d "$cand/platforms" ] && sdk="$cand" && break
+  done
+fi
+[ -n "$sdk" ] && [ -d "$sdk" ] || {
+  echo "找不到 Android SDK（设 ANDROID_HOME）" >&2; exit 1; }
+
+android_jar="$(ls -d "$sdk"/platforms/android-*/android.jar 2>/dev/null \
+  | sort -V | tail -1 || true)"
+[ -n "$android_jar" ] || { echo "SDK 里没有 platforms/android-*/android.jar" >&2; exit 1; }
+d8_bin="$(ls -d "$sdk"/build-tools/*/d8 2>/dev/null | sort -V | tail -1 || true)"
+[ -n "$d8_bin" ] && [ -x "$d8_bin" ] || {
+  echo "SDK 里没有 build-tools/*/d8" >&2; exit 1; }
+
+flutter_jar="${FLUTTER_JAR:-}"
+if [ -z "$flutter_jar" ]; then
+  roots=()
+  [ -n "${FLUTTER_ROOT:-}" ] && roots+=("$FLUTTER_ROOT")
+  if [ -n "${FLUTTER_BIN:-}" ]; then
+    roots+=("$(cd "$(dirname "$FLUTTER_BIN")/.." && pwd)")
+  fi
+  if command -v flutter >/dev/null 2>&1; then
+    roots+=("$(cd "$(dirname "$(command -v flutter)")/.." && pwd)")
+  fi
+  roots+=("$HOME/workspace/tools/flutter-3.50.0")
+  for root in "${roots[@]}"; do
+    cand="$root/bin/cache/artifacts/engine/android-arm64-release/flutter.jar"
+    [ -f "$cand" ] && flutter_jar="$cand" && break
+  done
+fi
+[ -n "$flutter_jar" ] && [ -f "$flutter_jar" ] || {
+  echo "找不到 flutter.jar（设 FLUTTER_ROOT 或 FLUTTER_JAR）" >&2; exit 1; }
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/classes" "$work/dex" "$(dirname "$out")"
+
+# Java 8 字节码：旧基线 ART 直接认，不带 invokedynamic 字符串拼接
+# 之外的现代特性依赖（lambda 走 d8 desugar，min-api 24 与 minSdk 同）。
+"$javac_bin" --release 8 -encoding UTF-8 \
+  -cp "$android_jar:$flutter_jar" \
+  -d "$work/classes" \
+  $(find "$src_dir" -name '*.java' | sort)
+
+# d8 只把入口类打进 dex；android.jar/flutter.jar 作 --lib 引用不打包，
+# 运行时由基线类加载器（parent）提供。
+"$d8_bin" --release --min-api 24 \
+  --lib "$android_jar" --lib "$flutter_jar" \
+  --output "$work/dex" \
+  $(find "$work/classes" -name '*.class' | sort)
+
+[ -f "$work/dex/classes.dex" ] || { echo "d8 没产出 classes.dex" >&2; exit 1; }
+cp "$work/dex/classes.dex" "$out"
+
+python3 - "$out" <<'PY'
+import hashlib, sys
+path = sys.argv[1]
+data = open(path, 'rb').read()
+assert data[:4] == b'dex\n', '不是 dex 魔数'
+assert b'com/hongmeng/hotpatch/Entry' in data, 'dex 里没有入口类'
+assert b'fqapp/hotpatch_dex' in data, 'dex 里没有 ping 通道'
+print(f'hotpatch dex {path} {len(data)} B '
+      f'sha256 {hashlib.sha256(data).hexdigest()}')
+PY

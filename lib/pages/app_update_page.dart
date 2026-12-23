@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/app_update.dart';
 import '../services/builtin_site_update.dart';
 import '../services/hot_update.dart';
+import '../services/hotpatch_dex.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/settings/settings_widgets.dart';
 
@@ -55,6 +56,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   String? _error;
   ResumableDownloader? _downloader;
   bool _downloaded = false;
+  int? _dexVersion;
 
   bool get _isAndroid {
     try {
@@ -70,6 +72,11 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     _hot.state.addListener(_onHotState);
     _builtinSites.state.addListener(_onHotState);
     _loadCurrent();
+    HotPatchDex.ping().then((version) {
+      if (mounted && version != null) {
+        setState(() => _dexVersion = version);
+      }
+    });
     // 进页自动更新：整包查新版 + 热更新查补丁并自动下载落盘，
     // 用户不用再点检查；失败各自在本页明示、可点检查更新重试。
     _check();
@@ -110,7 +117,10 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             ? '已是最新（基线原码$latestText）'
             : '已是最新（当前补丁${hot.currentPatch}$latestText）',
     };
-    return '$base$checkedText';
+    final dexText = _dexVersion == null
+        ? ''
+        : '\n原生 dex 热更新 v$_dexVersion 已生效（高刷/导航栏/书架多选扫描）';
+    return '$base$dexText$checkedText';
   }
 
   String get _builtinSiteSubtitle {
