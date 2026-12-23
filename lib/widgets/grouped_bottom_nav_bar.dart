@@ -84,6 +84,8 @@ class GroupedBottomNavBar extends StatefulWidget {
     required this.onSelect,
     this.onSelectDrama,
     this.navState = BottomNavState.defaults,
+    this.moduleTabs = const {},
+    this.onSelectModule,
   });
 
   /// 底栏偏好（隐藏集）：首页/阅读等按钮隐藏必须生效
@@ -99,6 +101,13 @@ class GroupedBottomNavBar extends StatefulWidget {
   /// 短剧双入口：true=中间圆钮全屏流，false=组内短剧区列表。
   /// 缺省退回普通 onSelect('drama')。
   final ValueChanged<bool>? onSelectDrama;
+
+  /// 已装 DS 模块钮（组 id → 钮序，2026-12-23 用户令模块
+  /// 装了在导航栏新增、短剧进短剧区/多媒体组、阅听进阅读
+  /// 组）：摆在组内页签尾部，点按回调模块 id 开模块页，
+  /// 不切底栏页签。没装的模块不在表里、不占位。
+  final Map<String, List<BottomNavModuleTab>> moduleTabs;
+  final ValueChanged<String>? onSelectModule;
 
   @override
   State<GroupedBottomNavBar> createState() => _GroupedBottomNavBarState();
@@ -217,6 +226,10 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
                         inGroup: true,
                       ),
                     ),
+                  for (final module
+                      in widget.moduleTabs[group.id] ??
+                          const <BottomNavModuleTab>[])
+                    Expanded(child: _moduleSlot(group, module)),
                 ],
               ),
       ),
@@ -252,6 +265,41 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
               fontSize: 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 组内模块钮：已装 DS 模块（多聚短剧/聚多星/多聚阅听）
+  /// 在所属分组底栏尾部新增，点开模块页，底栏形态不变。
+  Widget _moduleSlot(BottomNavGroup group, BottomNavModuleTab module) {
+    return InkWell(
+      key: Key('grouped_nav_module_${module.id}'),
+      onTap: () => widget.onSelectModule?.call(module.id),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            child: Icon(
+              group.id == 'reading'
+                  ? LucideIcons.book_open
+                  : LucideIcons.clapperboard,
+              size: 26,
+              color: widget.unselectedColor,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            module.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: widget.unselectedColor,
             ),
           ),
         ],

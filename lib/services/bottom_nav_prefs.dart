@@ -399,6 +399,64 @@ BottomNavGroup? bottomNavGroupFor(String tabId) {
   return null;
 }
 
+/// DS 二进制模块的底栏入口（用户 2026-12-23 截图令：三个
+/// 模块安装了应该在导航栏下面新增模块、小说在阅读那边显示、
+/// 短剧模块显示在短剧区）：装了才在对应分组底栏尾部多一颗
+/// 模块钮，点开进模块页；没装不占位。归属按模块 id/名判：
+/// 多聚阅听等阅读类进阅读组，多聚短剧/聚多星等影视类进
+/// 多媒体组（短剧区同组）。
+@immutable
+class BottomNavModuleTab {
+  const BottomNavModuleTab({required this.id, required this.label});
+
+  /// DS 插件 id（ds_plugins 目录名，如 duojudrama）。
+  final String id;
+  final String label;
+}
+
+String bottomNavModuleGroupFor(String pluginId, String title) {
+  final text = '$pluginId $title'.toLowerCase();
+  if (pluginId == 'duojuyuetting' ||
+      text.contains('yuetting') ||
+      title.contains('阅听') ||
+      title.contains('小说') ||
+      title.contains('阅读')) {
+    return 'reading';
+  }
+  return 'media';
+}
+
+/// 已装 DS 模块 → 分组底栏模块钮（组 id → 钮序）。已知三件
+/// 固定序：多媒体组多聚短剧在前、聚多星在后，阅读组多聚
+/// 阅听；其余 DS 模块按归属排在已知件之后、标题序。
+Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
+  Iterable<({String id, String title})> installed,
+) {
+  const knownOrder = ['duojudrama', 'juduoxing', 'duojuyuetting'];
+  final items = installed.toList()
+    ..sort((a, b) {
+      final ai = knownOrder.indexOf(a.id);
+      final bi = knownOrder.indexOf(b.id);
+      if (ai >= 0 || bi >= 0) {
+        return (ai < 0 ? 99 : ai).compareTo(bi < 0 ? 99 : bi);
+      }
+      return a.title.compareTo(b.title);
+    });
+  final out = <String, List<BottomNavModuleTab>>{};
+  for (final item in items) {
+    final group = bottomNavModuleGroupFor(item.id, item.title);
+    out
+        .putIfAbsent(group, () => <BottomNavModuleTab>[])
+        .add(
+          BottomNavModuleTab(
+            id: item.id,
+            label: item.title.trim().isEmpty ? item.id : item.title.trim(),
+          ),
+        );
+  }
+  return out;
+}
+
 /// 实验版返回选择页签可选序列：首页/我的 + 两组子页签全集
 /// （演员库/直播/书架默认隐藏也够得着，页内门禁照常）。
 const List<String> kHmysTabPickerIds = <String>[

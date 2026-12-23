@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 class DsBinaryPluginInfo {
@@ -219,6 +220,10 @@ class DsBinaryPluginStore {
   final Map<String, Process> _processes = {};
   String? lastError;
 
+  /// 已装集合变更计数：装/卸后底栏模块钮即时增减
+  /// （2026-12-23 用户令模块装了在导航栏新增），不用重启。
+  final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
+
   Future<Directory> _root() async {
     final root = _rootOverride ??
         Directory(
@@ -276,6 +281,7 @@ class DsBinaryPluginStore {
     await File(
       '${dir.path}/plugin-info.json',
     ).writeAsString(jsonEncode(info.toJson()), flush: true);
+    installedRevision.value++;
     return info;
   }
 
@@ -283,6 +289,7 @@ class DsBinaryPluginStore {
     await stop(id);
     final dir = await _pluginDir(id);
     if (await dir.exists()) await dir.delete(recursive: true);
+    installedRevision.value++;
   }
 
   Future<bool> _healthy(int port) async {

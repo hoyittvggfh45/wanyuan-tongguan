@@ -13,6 +13,10 @@ use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
 const BOOK_REVIEWS_PATH: &str = "/novel/commentapi/comment/list/";
+/// 段评回退：comment/list 整面 Code=110001（2026-12-23 本机实测，
+/// 气泡计数 idea/list 正常、段评正文恒回未知异常，参数矩阵全败）时
+/// 回退 ugc idea comment_list，返回 data.comments[]。
+const IDEA_COMMENT_LIST_PATH: &str = "/reading/ugc/idea/comment_list/v/";
 const IDEA_LIST_PATH: &str = "/novel/commentapi/idea/list/";
 const COMMENT_REPLIES_PATH: &str = "/novel/commentapi/reply/list/";
 const CHAPTER_SUMMARY_PATH: &str = "/reading/reader/item_summary/mget/v";
@@ -243,32 +247,75 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
             ));
         }
 
+        let group_type = int_default(&params.get_str("group_type"), 1);
+        let para_index = int_default(&params.get_str("para_index"), 0);
+        let item_version = params.get_str("item_version");
+        let count = int_default(&params.get_str("count"), 20);
+        let sort = int_default(&params.get_str("sort"), 1);
+        let cursor = params.get_str("cursor");
         let body = book_review_body(&BookReviewParams {
-            book_id,
+            book_id: book_id.clone(),
             group_id: group_id.clone(),
-            group_type: int_default(&params.get_str("group_type"), 1),
+            group_type,
             comment_source: int_default(&params.get_str("comment_source"), 1),
             comment_type: int_default(&params.get_str("comment_type"), 2),
             server_channel: int_default(&params.get_str("server_channel"), 7),
-            para_index: int_default(&params.get_str("para_index"), 0),
-            item_version: params.get_str("item_version"),
+            para_index,
+            item_version: item_version.clone(),
             insert_ids: split_csv(&params.get_str("insert_comment_ids")),
             item_count: int_default(&params.get_str("item_count"), 0),
-            count: int_default(&params.get_str("count"), 20),
-            sort: int_default(&params.get_str("sort"), 1),
+            count,
+            sort,
             fold_type: int_default(&params.get_str("fold_type"), 1),
-            cursor: params.get_str("cursor"),
+            cursor: cursor.clone(),
         })?;
 
-        Upstream::new(ctx.up.clone())
+        let primary = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 method: Some("POST".to_string()),
                 host: HOST_FQNOVEL.to_string(),
-                path: format!("{BOOK_REVIEWS_PATH}{}/v1", go_path_escape(&group_id)),
+                path: format!("{BOOK_REVIEWS_PATH}{}/v1/", go_path_escape(&group_id)),
                 params: reading724_params(),
                 body: Some(body),
                 headers: dragon_read_json_headers(),
+                ..Default::default()
+            })
+            .await;
+        // 段评（group_type=15）主路整面失败（大写 Code=110001 错误信封
+        // 或请求失败）时回退 ugc idea comment_list；书评等其他口径不回退，
+        // 保持原样透传。分页：cursor 是数字 offset 时透传为 offset。
+        let failed = match &primary {
+            Ok(v) => {
+                v.get("Code").and_then(Value::as_i64).unwrap_or(0) != 0
+                    || v.get("code").and_then(Value::as_i64).unwrap_or(0) != 0
+            }
+            Err(_) => true,
+        };
+        if group_type != 15 || !failed {
+            return primary;
+        }
+        let offset = cursor.trim().parse::<i64>().unwrap_or(0).max(0);
+        let mut qparams = reading724_params();
+        for (k, v) in [
+            ("book_id", book_id),
+            ("item_id", group_id),
+            ("para_index", para_index.to_string()),
+            ("item_version", item_version),
+            ("count", count.to_string()),
+            ("offset", offset.to_string()),
+            ("sort", sort.to_string()),
+        ] {
+            set_param(&mut qparams, k, &v);
+        }
+        Upstream::new(ctx.up.clone())
+            .json(&UpstreamRequestSpec {
+                mode: UpstreamMode::DeviceSigned,
+                method: Some("GET".to_string()),
+                host: HOST_FQNOVEL.to_string(),
+                path: IDEA_COMMENT_LIST_PATH.to_string(),
+                params: qparams,
+                headers: dragon_read_headers(),
                 ..Default::default()
             })
             .await
