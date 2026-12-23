@@ -54,7 +54,9 @@ Future<({String name, String content})?> pickTextFileUnfiltered({
   required String label,
 }) async {
   final file = await openFile(
-    acceptedTypeGroups: [XTypeGroup(label: label, mimeTypes: const ['*/*'])],
+    acceptedTypeGroups: [
+      XTypeGroup(label: label, mimeTypes: const ['*/*']),
+    ],
   );
   if (file == null) return null;
   final bytes = await file.readAsBytes();
@@ -67,14 +69,21 @@ Future<({String name, String content})?> pickTextFileUnfiltered({
 Future<List<PickedTextFile>> pickTextFiles({
   required String label,
   required List<String> extensions,
+  List<String> mimeTypes = const [],
 }) async {
   final files = await openFiles(
-    acceptedTypeGroups: [XTypeGroup(label: label, extensions: extensions)],
+    acceptedTypeGroups: [
+      XTypeGroup(label: label, extensions: extensions, mimeTypes: mimeTypes),
+    ],
   );
   final picked = <PickedTextFile>[];
   for (final file in files) {
     try {
-      picked.add((name: file.name, bytes: await file.readAsBytes(), error: null));
+      picked.add((
+        name: file.name,
+        bytes: await file.readAsBytes(),
+        error: null,
+      ));
     } catch (e) {
       picked.add((name: file.name, bytes: null, error: e.toString()));
     }
@@ -94,7 +103,9 @@ Future<List<({String name, String path})>> pickRawFiles({
   required String label,
 }) async {
   final files = await openFiles(
-    acceptedTypeGroups: [XTypeGroup(label: label, mimeTypes: const ['*/*'])],
+    acceptedTypeGroups: [
+      XTypeGroup(label: label, mimeTypes: const ['*/*']),
+    ],
   );
   return [for (final file in files) (name: file.name, path: file.path)];
 }

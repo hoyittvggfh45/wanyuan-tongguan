@@ -64,6 +64,8 @@ import '../widgets/home/home_shelf.dart';
 import '../widgets/home_shuffle_rail.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
+import '../services/music_mini_player.dart';
+import '../widgets/music_mini_player_host.dart';
 import '../widgets/home/pinned_sliver_header.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'adult_novels_page.dart';
@@ -1226,6 +1228,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     super.initState();
     _alignLockedZone();
     _scroll.addListener(_onScroll);
+    // 所有 vpm 模块内嵌打开请求（市场/底栏/迷你条）：选中
+    // 顶部核心模块区，模块在内容区展开不跳转页面。锁区页不接。
+    _lastInlineTabRequest = MusicMiniPlayerController.instance.inlineTabRequest;
+    MusicMiniPlayerController.instance.addListener(_onInlineTabRequest);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -1355,6 +1361,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   void dispose() {
+    MusicMiniPlayerController.instance.removeListener(_onInlineTabRequest);
     _loadMoreTimer?.cancel();
     _historyListenable?.removeListener(_onLocalDataChanged);
     HomeContinuePreferences.instance.dismissedId.removeListener(
@@ -1365,6 +1372,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 外部传入的控制器归壳层所有，这里不能释放。
     if (widget.scrollController == null) _scroll.dispose();
     super.dispose();
+  }
+
+  int _lastInlineTabRequest = 0;
+
+  void _onInlineTabRequest() {
+    final request = MusicMiniPlayerController.instance.inlineTabRequest;
+    if (request == _lastInlineTabRequest) return;
+    _lastInlineTabRequest = request;
+    if (!mounted || widget.lockedZoneLabel != null) return;
+    final moduleIndex = homeCategories.indexWhere(
+      (c) => c.label == coreModuleHomeCategoryLabel,
+    );
+    if (moduleIndex >= 0) _homeTabs.select(moduleIndex);
   }
 
   void _onScroll() {
@@ -1443,6 +1463,18 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    // 核心模块区进出（用户 2026-12-23 21:20 令 vpm 当做
+    // 核心模块区域）：切走模块档内嵌收起成迷你条保活
+    // 不停播；市场/底栏/迷你条请求内嵌打开时自动选中
+    // 顶部「模块」档。
+    ref.listen(homeProvider.select((s) => s.tabIndex), (prev, next) {
+      final moduleIndex = homeCategories.indexWhere(
+        (c) => c.label == coreModuleHomeCategoryLabel,
+      );
+      if (prev == moduleIndex && next != moduleIndex) {
+        MusicMiniPlayerController.instance.leaveInline();
+      }
+    });
     final state = ref.watch(homeProvider);
     final palette = HomePalette.of(context);
     final categories = _categoriesOf(state);
@@ -2411,6 +2443,26 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (target < 0 || target >= homeCategories.length) {
       return const SizedBox.shrink();
     }
+    // 核心模块区预览不复用缓存 sliver（内嵌 PlatformView 不能
+    // 两处同挂），横滑进来先显占位，落定后内嵌展开。
+    if (homeCategories[target].label == coreModuleHomeCategoryLabel) {
+      return MoyiPageBackground(
+        child: CustomScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: SizedBox(height: _previewContentTop(textScale)),
+            ),
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text('模块', style: TextStyle(color: Colors.white)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final body = _previewBodies[target];
     return MoyiPageBackground(
       child: CustomScrollView(
@@ -2446,6 +2498,20 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
     // 「管理」按钮与未登录空态进入）。主体自带内部滚动（网格），
     // 用 SliverFillRemaining 给它剩余视口高度，不套娃滚动。
+    // 核心模块区：不画书城流，内容区直接内嵌 vpm 模块
+    // （顶栏分类条照常在上方，进模块不跳转页面）；锁区
+    // 页不内嵌。
+    if (widget.lockedZoneLabel == null &&
+        state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == coreModuleHomeCategoryLabel) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: CoreModuleAreaView(onLeaveTab: () => _homeTabs.select(0)),
+        ),
+      ];
+    }
     if (state.tabIndex >= 0 &&
         state.tabIndex < homeCategories.length &&
         homeCategories[state.tabIndex].label == panHomeCategoryLabel) {

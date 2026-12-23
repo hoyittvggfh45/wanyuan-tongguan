@@ -383,7 +383,18 @@ class ActressDbMarketImport {
   /// 速前缀重试（只在还没吐出任何字节时换下一路，半截流
   /// 失败直接整单失败）。状态码不对直接中文失败。
   static Stream<List<int>> _httpChunks(Uri uri) async* {
+    // 库只能走 app（2026-12-23 用户令）：整包先带绑定凭证向
+    // 服务端要私有仓临时签名直链，拿到就下那条；拿不到（未
+    // 绑定/服务端未配）过渡期回落索引公开地址，公开仓整包
+    // 撤下后签名链是唯一路。
+    String? signedUrl;
+    if (uri.path.endsWith('actress_db.exe')) {
+      try {
+        signedUrl = await TgGroupAuth.instance.dbFileUrl('actress_db.exe');
+      } catch (_) {}
+    }
     final candidates = <String>[
+      if (signedUrl != null) signedUrl,
       uri.toString(),
       for (final proxy in kPluginMarketProxies) '$proxy$uri',
     ];

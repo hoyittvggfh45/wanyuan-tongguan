@@ -12,6 +12,7 @@
 // appSupport/vpm_modules/<id>/（classes.dex 只读、assets/、
 // module-info.json、data/ 数据目录更新保留），打开走
 // VpmModulePage 的 PlatformView + MethodChannel 契约。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -20,6 +21,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+
+import 'hot_asset_override.dart';
+import 'ktv_cleartext_proxy.dart';
 
 /// 本壳支持的 vpm 模块 sdk 上限：清单 sdk 高于它拒装，
 /// 不装完打不开假活。
@@ -32,6 +36,25 @@ const String kVpmModuleChannel = 'fqapp/vpm_module';
 /// 模块页 PlatformView 类型，creationParams
 /// {moduleId, dexPath, entry, route, dataDir}。
 const String kVpmModuleViewType = 'fqapp/vpm_module_page';
+
+/// 现行音乐模块唱KTV：曲库内置自动加载只认它。
+const String kKtvModuleId = 'org.local.ktv';
+
+/// 唱KTV 合并内置（用户 2026-12-23 20:43 上传 KTV vpm +
+/// pan jar 令「模块加这个jar一起用的合并内置进去」、20:44
+/// 续令「在线数据库也要」）：唱KTV v3.5（versionCode 27，
+/// 与 pan-v1282 同源）随包 assets 内置，热补丁 bundle 带
+/// assets/modules/ktv.vpm + assets/jars/pan.jar 下发；
+/// 启动自动装模块（缺失或旧版才装，用户已装更新版不动），
+/// 装好即后台预载在线曲库到 files/song.db，与 pan jar 的
+/// FeimaoKtv 站共用同一份库。不用去市场装、不用导入文件。
+const String kBuiltinKtvAsset = 'assets/modules/ktv.vpm';
+
+/// v3.6（versionCode 28，用户 2026-12-23 22:06 报 ktv 没有
+/// 歌曲数据）：dex 内 mysoto 明文域名同长度改指本机代理
+/// 127.0.0.1:1899（壳明文禁令挡模块直连，见
+/// ktv_cleartext_proxy.dart），升版让已装旧版自动替换。
+const int kBuiltinKtvVersionCode = 28;
 
 class VpmModuleInfo {
   const VpmModuleInfo({
@@ -339,6 +362,37 @@ Future<bool> vpmHostAvailable() async {
   }
 }
 
+/// MusicBox 已被唱KTV 替换删除（用户 2026-12-23 18:29 令
+/// 用唱KTV 替换音乐模块、19:29 报导航栏两个音乐模块没有
+/// 删除、19:35 再令删除截图里的 MusicBox）：市场条目已撤，
+/// 已装存量照聚多星墓碑口径扫到即关模块删落盘不进已装表
+/// （底栏钮/市场已装卡随之消失），再装一律拒。MusicK 于
+/// 同日 21:19 用户令「music ck上架」恢复上架，不再墓碑，
+/// 已装存量保留、市场可装。
+bool isRemovedMusicModule(String id, String name) {
+  final text = '$id $name'.toLowerCase();
+  return text.contains('musicbox');
+}
+
+/// 模块推来的 MV/封面链升 https（用户 2026-12-23 20:01
+/// 播放诊断错误码 2007）：MusicK 推的酷狗 MV 是 http 明文
+/// 链，壳 network_security_config 只许本机明文，ExoPlayer
+/// 直接回 ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED(2007) 等不到
+/// 首帧。照评论头像既有口径只换 scheme、路径查询逐字节保留
+/// 走 CDN 的 https 端点；本机后端 127.0.0.1/localhost 明文
+/// 本就放行不动，非 http 链原样。
+String vpmPlayableUrl(String raw) {
+  final url = raw.trim();
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return url;
+  if (uri.host == '127.0.0.1' || uri.host == 'localhost') return url;
+  // 唱KTV mysoto 明文链上游未必有 TLS，改走本机代理
+  // （ktv_cleartext_proxy.dart），不升 https 赌端点。
+  final proxied = ktvProxiedUrl(url);
+  if (proxied != url) return proxied;
+  return 'https${url.substring(4)}';
+}
+
 class VpmModuleStore {
   VpmModuleStore({this._rootOverride, this._closeModule});
 
@@ -380,7 +434,33 @@ class VpmModuleStore {
     final out = <String, VpmModuleInfo>{};
     await for (final entity in root.list()) {
       if (entity is! Directory) continue;
+      final dirId = entity.uri.pathSegments
+          .where((segment) => segment.isNotEmpty)
+          .last;
       final file = File('${entity.path}/module-info.json');
+      // 已删除模块按落盘目录名先扫除：即使 module-info.json
+      // 损坏、缺失或 classes.dex 已丢，也不能把 MusicBox
+      // 的残留目录留在手机里（用户 2026-12-23 19:35 再令
+      // 删除截图里的 MusicBox；MusicK 21:19 令恢复上架保留）。
+      var removed = isRemovedMusicModule(dirId, '');
+      if (!removed && await file.exists()) {
+        try {
+          final decoded = jsonDecode(await file.readAsString());
+          if (decoded is Map<String, dynamic>) {
+            removed = isRemovedMusicModule(
+              '${decoded['id'] ?? ''} ${decoded['entry'] ?? ''}',
+              '${decoded['name'] ?? ''}',
+            );
+          }
+        } catch (_) {}
+      }
+      if (removed) {
+        await closeModule(dirId);
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+        continue;
+      }
       if (!await file.exists()) continue;
       // dex 缺失的半装目录不算已装，界面重新给「安装」。
       if (!await File('${entity.path}/classes.dex').exists()) continue;
@@ -388,7 +468,8 @@ class VpmModuleStore {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map<String, dynamic>) {
           final info = VpmModuleInfo.fromJson(decoded);
-          if (info != null) out[info.id] = info;
+          if (info == null) continue;
+          out[info.id] = info;
         }
       } catch (_) {}
     }
@@ -410,6 +491,87 @@ class VpmModuleStore {
   }
 
   Future<VpmModuleInfo?> infoOf(String id) async => (await installed())[id];
+
+  /// 内置唱KTV 自动装：已装且版本不低于内置版直接返回
+  /// （用户市场装的更新版不降级）；缺失/旧版从内置资产
+  /// （补丁包覆盖层优先、包内兜底）装，installBytes 装好
+  /// 自动触发在线曲库后台预载。资产不在（旧补丁没带
+  /// assets）静默返回 null，下次启动再试，不挡界面。
+  /// [assetLoader] 供单测注入字节。
+  Future<VpmModuleInfo?>? _builtinKtvInFlight;
+
+  Future<VpmModuleInfo?> ensureBuiltinKtvModule({
+    Future<ByteData> Function(String assetPath)? assetLoader,
+  }) {
+    // 启动扫装与装好回调会撞上：共飞一份，不并发重复装。
+    return _builtinKtvInFlight ??= _ensureBuiltinKtvModule(assetLoader)
+        .whenComplete(() => _builtinKtvInFlight = null);
+  }
+
+  Future<VpmModuleInfo?> _ensureBuiltinKtvModule(
+    Future<ByteData> Function(String assetPath)? assetLoader,
+  ) async {
+    // 打开模块/启动扫装都先起本机明文代理，模块曲库与
+    // 播放接口（dex 已改指 127.0.0.1:1899）才有落点。
+    if (_rootOverride == null && Platform.isAndroid) {
+      unawaited(KtvCleartextProxy.instance.start());
+    }
+    try {
+      final current = (await installed())[kKtvModuleId];
+      if (current != null &&
+          current.versionCode >= kBuiltinKtvVersionCode) {
+        return current;
+      }
+      final loader = assetLoader ?? HotAssets.load;
+      final data = await loader(kBuiltinKtvAsset);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      final info = await installBytes(bytes);
+      return info.id == kKtvModuleId ? info : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void>? _ktvDbPreloadInFlight;
+
+  /// 音乐数据库内置自动加载（用户 2026-12-23 20:15 令）：
+  /// 唱KTV 已装时 app 启动/模块装好即通知原生宿主后台预载
+  /// 曲库（模块自己的 ensureDb 在线 DB 整包下载到
+  /// files/song.db，已就绪只探活、本地源选择不覆盖），
+  /// 打开模块直接出歌，不再等用户进去手动点下载、更不
+  /// 用导入数据库文件。约 110MB 曲库不塞进补丁包。宿主
+  /// 未到/通道不通静默，下次启动再试；同批重复触发只跑
+  /// 一份（启动扫装与装好回调会撞上）。
+  Future<void> preloadKtvMusicDb() {
+    if (_rootOverride != null || !Platform.isAndroid) {
+      return Future<void>.value();
+    }
+    return _ktvDbPreloadInFlight ??= () async {
+      try {
+        final info = (await installed())[kKtvModuleId];
+        if (info == null) return;
+        // 模块曲库接口是明文 mysoto、dex 已改指本机代理，
+        // 预载前先把代理起好，不然 ensureDb 请求落空。
+        await KtvCleartextProxy.instance.start();
+        await const MethodChannel(kVpmModuleChannel)
+            .invokeMethod<bool>('ktvDbPreload', {
+              'moduleId': info.id,
+              'dexPath': await dexPathOf(info.id),
+              'entry': info.entry,
+              'dataDir': await dataDirOf(info.id),
+            })
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // 旧基线宿主还没这个口/通道未通：不挡界面，
+        // 打开模块时模块自己 ensureDb 仍会下载。
+      } finally {
+        _ktvDbPreloadInFlight = null;
+      }
+    }();
+  }
 
   /// 通知原生宿主关掉模块（卸载/覆盖更新前）：宿主未到或
   /// 模块没在跑都静默，不挡装卸。
@@ -435,6 +597,9 @@ class VpmModuleStore {
       throw const FormatException('不是音乐模块包（缺 manifest.json kind 含 ui）');
     }
     final info = pkg.info;
+    if (isRemovedMusicModule(info.id, info.name)) {
+      throw const FormatException('MusicBox 已被唱KTV 替换删除，不再安装');
+    }
     await closeModule(info.id);
     final dir = await moduleDir(info.id);
     await dir.create(recursive: true);
@@ -492,6 +657,8 @@ class VpmModuleStore {
       '${dir.path}/module-info.json',
     ).writeAsString(jsonEncode(info.toJson()), flush: true);
     installedRevision.value++;
+    // 唱KTV 刚装好就后台预载曲库，不等第一次打开。
+    if (info.id == kKtvModuleId) unawaited(preloadKtvMusicDb());
     return info;
   }
 

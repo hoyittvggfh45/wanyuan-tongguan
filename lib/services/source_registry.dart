@@ -26,6 +26,8 @@ import 'import_failure_record.dart';
 import 'builtin_core_mode.dart';
 import 'builtin_dr3_sanzhanheyi.dart';
 import 'builtin_shun_audio.dart';
+import 'builtin_native_book_sources.dart';
+import 'native_book_source.dart';
 import 'builtin_site_modules.dart';
 import 'site_library.dart';
 import 'sql_text_stream.dart' show importFailureZh;
@@ -481,6 +483,7 @@ bool isMidnightJarBuiltin(SourceEntry entry) {
       md5: youtubeJarMd5,
     ),
     'one' => (configId: oneJarId, asset: oneJarAsset, md5: oneJarMd5),
+    'pan' => (configId: panJarId, asset: panJarAsset, md5: panJarMd5),
     _ => (configId: id, asset: 'assets/jars/$id.jar', md5: ''),
   };
 }
@@ -967,6 +970,19 @@ class SourceRegistry {
     try {
       await _ensureBuiltinShunAudio();
     } catch (_) {}
+    // native 书源内置（2026-12-23 用户上传两包令内置+自动
+    // 分流）：58 源内嵌本体逐源登记内置区，text/comic/audio
+    // 自动进小说/漫画/听书区。
+    try {
+      await _ensureBuiltinNativeBookSources();
+    } catch (_) {}
+    // 唱KTV 合并内置（2026-12-23 用户令模块+pan jar 一起
+    // 用合并内置、在线数据库也要）：pan jar 内置资产登记
+    // FeimaoKtv 蜘蛛站进内置区，与唱KTV vpm 模块共用
+    // files/song.db 在线曲库，不导入也有。
+    try {
+      await _ensureBuiltinPanKtvJarSite();
+    } catch (_) {}
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
@@ -1171,6 +1187,125 @@ class SourceRegistry {
     if (changed) await _persist();
   }
 
+  /// native 书源内置播种：内嵌 58 源逐源落盘登记内置区
+  /// 常驻，contentType 按源 type 自动分流（小说/漫画/听书），
+  /// 18+ 组打 isAdult 认门控。包哈希戳对上且行齐跳过；
+  /// 手动导入同名同址 native 行摘掉去重，内置顶替。
+  Future<void> _ensureBuiltinNativeBookSources() async {
+    final seeded = _custom
+        .where(
+          (e) =>
+              e.id.startsWith(builtinNativeBookIdPrefix) &&
+              e.extra['builtinNativeHash'] == builtinNativeBookSha256,
+        )
+        .length;
+    if (seeded >= builtinNativeBookCount) return;
+    final sources = builtinNativeBookSources();
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_legado');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final entries = <SourceEntry>[];
+    for (final raw in sources) {
+      if (!isNativeBookSource(raw)) continue;
+      final name = '${raw['name']}';
+      final url = '${raw['url']}';
+      final digest = sha256
+          .convert(utf8.encode('$name|$url'))
+          .toString()
+          .substring(0, 16);
+      final id = '$builtinNativeBookIdPrefix$digest';
+      final file = File('${dir.path}/$id.json');
+      final text = jsonEncode(raw);
+      var fileChanged = true;
+      try {
+        fileChanged = !await file.exists() || await file.readAsString() != text;
+      } catch (_) {}
+      if (fileChanged) await file.writeAsString(text);
+      entries.add(
+        SourceEntry(
+          id: id,
+          name: name,
+          kind: SourceKind.legadoImport,
+          address: url,
+          detail: 'native书源 · 内置',
+          extra: {
+            'path': file.path,
+            'contentType': nativeBookContentTypeKey(raw),
+            'nativeBook': true,
+            'builtin': true,
+            'siteZone': 'builtin',
+            'isAdult': nativeBookIsAdult(raw),
+            'hasExplore': true,
+            'builtinNativeHash': builtinNativeBookSha256,
+          },
+        ),
+      );
+    }
+    if (entries.isEmpty) return;
+    final wantedKeys = {for (final e in entries) '${e.name}|${e.address}'};
+    final next = <SourceEntry>[];
+    for (final row in _custom) {
+      if (row.id.startsWith(builtinNativeBookIdPrefix)) continue;
+      if (row.kind == SourceKind.legadoImport &&
+          row.extra['nativeBook'] == true &&
+          row.extra['builtin'] != true &&
+          wantedKeys.contains('${row.name}|${row.address}')) {
+        continue;
+      }
+      next.add(row);
+    }
+    _custom = [...next, ...entries];
+    for (final entry in entries) {
+      _deletedBuiltin.remove(entry.id);
+      _deletedSeeds.remove(entry.id);
+      _disabledBuiltin.remove(entry.id);
+    }
+    await _persist();
+  }
+
+  /// 唱KTV 合并内置的 pan jar 站播种：登记一条内置区
+  /// jarImport 行（FeimaoKtv 蜘蛛，pan jar 资产落盘走
+  /// JarBridge 内置 jar 路），与唱KTV vpm 模块共用
+  /// files/song.db 在线曲库。contentType 记 video（蜘蛛
+  /// 回 vod 列表），不记 music 免被音乐全删清理误摘——
+  /// 音乐例外只开 vpm 模块与本 KTV 站。已登记且指纹
+  /// 一致不重复落盘；用户开关状态保留。
+  Future<void> _ensureBuiltinPanKtvJarSite() async {
+    final existing = _custom.where((e) => e.id == panKtvSiteId).toList();
+    if (existing.length == 1 &&
+        existing.single.extra['md5'] == panJarMd5 &&
+        existing.single.extra['className'] == panKtvSpiderClass) {
+      return;
+    }
+    final enabled = existing.isEmpty ? true : existing.single.enabled;
+    _custom = [
+      for (final row in _custom)
+        if (row.id != panKtvSiteId) row,
+      SourceEntry(
+        id: panKtvSiteId,
+        name: '唱KTV',
+        kind: SourceKind.jarImport,
+        address: panJarAsset,
+        detail: '内置 jar · $panKtvSpiderClass',
+        enabled: enabled,
+        extra: {
+          'configId': panJarId,
+          'className': panKtvSpiderClass,
+          'jarUrl': 'asset:$panJarAsset',
+          'md5': panJarMd5,
+          'ext': '',
+          'contentType': 'video',
+          'builtin': true,
+          'siteZone': 'builtin',
+          'isAdult': false,
+        },
+      ),
+    ];
+    _deletedBuiltin.remove(panKtvSiteId);
+    _deletedSeeds.remove(panKtvSiteId);
+    await _persist();
+  }
+
   /// 2026-12-06 用户令：tdtg（TG短剧）整套下线。
   ///
   /// 内置源不再随包，老版本已经写进持久化的那条 pyImport 条目在这里
@@ -1302,6 +1437,7 @@ class SourceRegistry {
       if (entry.kind != SourceKind.legadoImport ||
           entry.extra['sqlManaged'] == true ||
           entry.extra['typeManual'] == true ||
+          entry.extra['nativeBook'] == true ||
           entry.extra['legadoTypeVersion'] == legadoTypeDetectVersion) {
         next.add(entry);
         continue;
@@ -2979,6 +3115,36 @@ class SourceRegistry {
     final dir = Directory('${directory.path}/imported_legado');
     if (!await dir.exists()) await dir.create(recursive: true);
     for (final raw in raws) {
+      // native 书源（sourceFormat=native）：按 type 自动分流
+      // 小说/漫画/听书，显式选型才覆盖；音乐源照删不登记。
+      if (isNativeBookSource(raw)) {
+        final name = '${raw['name']}';
+        if (name.contains('音乐')) continue;
+        final type = contentType == ContentType.mixed
+            ? ContentTypeLabel.fromKey(nativeBookContentTypeKey(raw))
+            : contentType;
+        final id = _nextImportId('${entries.length}');
+        final file = File('${dir.path}/$id.json');
+        await file.writeAsString(jsonEncode(raw));
+        entries.add(
+          SourceEntry(
+            id: id,
+            name: name,
+            kind: SourceKind.legadoImport,
+            address: '${raw['url']}',
+            detail: 'native书源 · 已导入',
+            extra: {
+              'path': file.path,
+              'contentType': type.key,
+              if (importZone != null) 'importZone': importZone.key,
+              'nativeBook': true,
+              'isAdult': nativeBookIsAdult(raw),
+              'hasExplore': true,
+            },
+          ),
+        );
+        continue;
+      }
       final source = LegadoSource(raw);
       if (source.name.isEmpty || source.url.isEmpty) continue;
       final type = contentType == ContentType.mixed
@@ -4022,6 +4188,9 @@ class SourceRegistry {
         if (!await file.exists()) return dramaSiteContentClient(siteId);
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) return null;
+        if (custom.extra['nativeBook'] == true || isNativeBookSource(decoded)) {
+          return NativeBookSourceClient(siteId, decoded);
+        }
         return LegadoContentClient(siteId, LegadoSource(decoded));
       }
       if (custom.kind == SourceKind.xbpqImport) {

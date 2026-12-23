@@ -23,6 +23,13 @@ class HomeCategory {
 /// 不写死下标）。
 const panHomeCategoryLabel = '网盘';
 
+/// 首页核心模块区的标签（用户 2026-12-23 21:20 令
+/// 「vpm 当做核心模块区域」）：所有 vpm 模块常驻顶部分类
+/// 导航的「模块」档，选中后直接在首页内容区内嵌展开，
+/// 不再推新页面；不按音乐/其它类别分流，装了哪个 vpm
+/// 都进这一区。home_provider 按标签对位特判不拉书城流。
+const coreModuleHomeCategoryLabel = '模块';
+
 const homeCategories = [
   HomeCategory('推荐', Icons.circle),
   HomeCategory('小说', Icons.circle),
@@ -31,6 +38,9 @@ const homeCategories = [
   HomeCategory('漫剧', Icons.circle),
   HomeCategory('漫画', Icons.circle),
   HomeCategory('听书', Icons.circle),
+  // vpm 核心模块区（2026-12-23 21:20 用户令）：排听书
+  // 之后常驻显示，进模块不跳转页面、内容区内嵌展开。
+  HomeCategory(coreModuleHomeCategoryLabel, Icons.circle),
   // 网盘已于 2026-12-14 用户令移到底部导航栏独立页签，首页
   // 顶部只显首页自己的分类，不再挂网盘档。
 ];

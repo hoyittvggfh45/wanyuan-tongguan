@@ -43,7 +43,6 @@ import 'cached_dramas_page.dart';
 import 'content_filter_page.dart';
 import 'download_manager_page.dart';
 import 'hongguo_device_page.dart';
-import 'juduoxing_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
@@ -349,13 +348,6 @@ class SettingsPage extends StatelessWidget {
         title: '书源插件（WASM）',
         subtitle: 'WASM 书源插件导入/商店/管理，与插件市场站点包分开',
         pageBuilder: (_) => const PluginManagerPage(),
-        items: const [],
-      ),
-      SettingsCategory(
-        icon: LucideIcons.sparkles,
-        title: '聚多星',
-        subtitle: '抖音/小红书/剧场/阅读/漫画/听书聚合，页内播放',
-        pageBuilder: (_) => const JuduoxingPage(),
         items: const [],
       ),
       SettingsCategory(

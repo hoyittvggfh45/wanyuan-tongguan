@@ -115,12 +115,15 @@
             </intent-filter>
             <!-- 外部打开导入（导入核查第二卷）：在电报/文件管理器里
                  点开本站源文件（.py/.js/.json/.xbpq/.html/.idjplugin/
-                 .sql/.db/.gz）时，本 App 出现在「打开方式」里。intent
-                 由 ExternalIntakePlugin 接住、保留原始文件名交给 Dart
-                 的 intake 分流，门后全是现行解析器，不在此判型。
-                 MIME 取发送方常用口径并集：py/js 多为 text/* 或
-                 octet-stream 兜底，库文件多为 octet-stream/sqlite/
-                 gzip——收宽了不要紧，分流认不出会保留原名中文报错。 -->
+                 .sql/.db/.gz/.vpm）时，本 App 出现在「打开方式」里。
+                 intent 由 ExternalIntakePlugin 接住、保留原始文件名
+                 交给 Dart 的 intake 分流，门后全是现行解析器，不在
+                 此判型。MIME 取发送方常用口径并集：py/js 多为
+                 text/* 或 octet-stream 兜底，库文件多为
+                 octet-stream/sqlite/gzip，.vpm 本体是 zip、电报与
+                 文件管理器常标 application/zip 或 octet-stream
+                 （2026-12-23 用户令「vpm要外部分享打开」）——收宽了
+                 不要紧，分流认不出会保留原名中文报错。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -139,14 +142,23 @@
                 <data android:mimeType="application/gzip"/>
                 <data android:mimeType="application/x-gzip"/>
                 <data android:mimeType="application/java-archive"/>
+                <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/x-zip"/>
+                <data android:mimeType="application/x-zip-compressed"/>
             </intent-filter>
-            <!-- 外部分享 py 站点（2026-12-16 用户令「py文件外部
-                 分享打开 自动打开该py站点并在站点列表置顶」）：
-                 在电报/文件管理器里把 .py 分享给本 App 时出现在
-                 分享列表里，EXTRA_STREAM 由 ExternalIntakePlugin
-                 同路接住，导入后置顶并自动打开该站。MIME 只收
-                 py 常见口径（text/plain 与 octet-stream 是电报等
-                 发送方给 .py 的实际类型），不抢图片/视频分享。 -->
+            <!-- 外部分享打开：py 站点（2026-12-16 用户令「py文件
+                 外部分享打开 自动打开该py站点并在站点列表置顶」）
+                 与 vpm 模块（2026-12-23 用户令「vpm要外部分享
+                 打开」）：在电报/文件管理器里把 .py/.vpm 分享给
+                 本 App 时出现在分享列表里，EXTRA_STREAM 由
+                 ExternalIntakePlugin 同路接住；py 导入后置顶并
+                 自动打开该站，vpm 装完直接切顶部核心模块区内嵌
+                 打开。MIME 只收 py/vpm 常见口径（text/plain 与
+                 octet-stream 是电报等发送方给 .py 的实际类型，
+                 .vpm 常被标 zip 类），不抢图片/视频分享。
+                 Manifest 意图过滤器热补丁带不了：151-154 现行
+                 整包只有 octet-stream 一路能进分享列表，zip 类
+                 口径与多文件分享随下一整包生效。 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -154,6 +166,20 @@
                 <data android:mimeType="text/x-python"/>
                 <data android:mimeType="application/x-python"/>
                 <data android:mimeType="application/octet-stream"/>
+                <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/x-zip"/>
+                <data android:mimeType="application/x-zip-compressed"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="text/x-python"/>
+                <data android:mimeType="application/x-python"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/x-zip"/>
+                <data android:mimeType="application/x-zip-compressed"/>
             </intent-filter>
         </activity>
         <!-- 软件内更新（B8）：把应用支持目录里的新版安装包以 content URI

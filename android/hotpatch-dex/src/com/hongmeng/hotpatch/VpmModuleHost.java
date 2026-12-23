@@ -3,9 +3,12 @@ package com.hongmeng.hotpatch;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioManager;
+import android.view.KeyEvent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,6 +20,7 @@ import android.util.Log;
 import android.util.LruCache;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -218,7 +222,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                         "vpm_module", "platform_view", "page_stack",
                         "permissions", "launch", "image", "request",
                         "play", "native_backend", "host_services",
-                        "system_bars", "open_media"));
+                        "system_bars", "open_media", "mini_player",
+                        "media_key", "ktv_db_preload"));
                 result.success(info);
                 break;
             }
@@ -229,15 +234,87 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 result.success(view != null && view.handleBack());
                 break;
             }
+            case "mediaKey": {
+                // 迷你播放器控制（2026-12-23 20:07 令）：模块
+                // 播放器无宿主控制契约，走系统媒体键——注册了
+                // MediaSession/音频焦点的播放器（锁屏控制同路）
+                // 收到 playPause/next/previous 即生效。
+                String action = stringArg(call, "action");
+                result.success(dispatchMediaKey(action));
+                break;
+            }
+            case "musicActive": {
+                // 迷你条图标回读：本机是否有音乐在出声。
+                AudioManager am = audioManager();
+                result.success(am != null && am.isMusicActive());
+                break;
+            }
             case "close": {
                 String moduleId = stringArg(call, "moduleId");
                 result.success(moduleId != null && closeModule(moduleId));
+                break;
+            }
+            case "ktvDbPreload": {
+                // 音乐数据库内置自动加载（用户 2026-12-23
+                // 20:15 令）：唱KTV 已装时 app 启动/装好即
+                // 后台预载曲库，不等用户打开模块再手动点
+                // 下载。只排队、立即回 true，下载在 IO 线程。
+                final String moduleId = stringArg(call, "moduleId");
+                final String dexPath = stringArg(call, "dexPath");
+                final String entry = stringArg(call, "entry");
+                final String dataDir = stringArg(call, "dataDir");
+                if (!"org.local.ktv".equals(moduleId)
+                        || dexPath == null || entry == null) {
+                    result.success(false);
+                    break;
+                }
+                IO.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        preloadKtvMusicDb(moduleId, dexPath, entry,
+                                dataDir == null ? null
+                                        : new File(dataDir));
+                    }
+                });
+                result.success(true);
                 break;
             }
             default:
                 result.notImplemented();
                 break;
         }
+    }
+
+    private static AudioManager audioManager() {
+        Context ctx = liveContext();
+        if (ctx == null) return null;
+        Object svc = ctx.getSystemService(Context.AUDIO_SERVICE);
+        return svc instanceof AudioManager ? (AudioManager) svc : null;
+    }
+
+    private static boolean dispatchMediaKey(String action) {
+        AudioManager am = audioManager();
+        if (am == null || action == null) return false;
+        int code;
+        switch (action) {
+            case "playPause":
+                code = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+                break;
+            case "next":
+                code = KeyEvent.KEYCODE_MEDIA_NEXT;
+                break;
+            case "previous":
+                code = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                break;
+            default:
+                return false;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        am.dispatchMediaKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0));
+        am.dispatchMediaKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0));
+        return true;
     }
 
     private static String stringArg(MethodCall call, String key) {
@@ -298,6 +375,11 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
 
         @Override
+        public String moduleId() {
+            return moduleId != null ? moduleId : "";
+        }
+
+        @Override
         public HostServices host() {
             return new HostServices() {
                 @Override
@@ -352,6 +434,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     private static synchronized LoadedModule loadModule(String moduleId,
             String dexPath, String entryClass, File dataDir)
             throws Exception {
+        sanitizeKtvDbConfig(moduleId);
         LoadedModule cached = MODULES.get(moduleId);
         if (cached != null && cached.dexPath.equals(dexPath)
                 && cached.entryClass.equals(entryClass)) {
@@ -412,6 +495,74 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         MODULES.put(moduleId, module);
         Log.i(TAG, "VPM 模块已加载: " + moduleId + " entry=" + entryClass);
         return module;
+    }
+
+    /**
+     * 唱KTV 曲库是在线 DB 整包下载（不是在线 SQL 查询）：
+     * 模块先 POST {base}client/v5/app_db_version/latest 拿
+     * {url,versionName}，再把整份 song.db（约 110MB）下载到
+     * files/song.db，之后全部点歌/歌手/分类查询都走本地
+     * SQLite（song/singer/song_type 表），播放地址再按歌曲
+     * number 向其官方接口换取。所以曲库与播放接口是同一套
+     * 编号体系，麦动 Muse 曲库（songs/singers 表、filename
+     * 播放）表结构与编号都不同，整包塞过来也查不了、播不了，
+     * 不能拿 GitHub 仓库地址当曲库源：模块会把自定义地址
+     * 拼上 client/v5/app_db_version/latest 去 POST，仓库页
+     * 返回 404、无 url，截图「曲库下载失败 github…」即此。
+     * 适配口径：打开唱KTV 前把误填的 GitHub 仓库类自定义
+     * 地址清掉、切回在线源，走模块默认双域名在线 DB 下载；
+     * 用户真填的 .db 直链或 app_db_version 接口地址不动。
+     */
+    private static void sanitizeKtvDbConfig(String moduleId) {
+        if (!"org.local.ktv".equals(moduleId) || appContext == null) return;
+        try {
+            SharedPreferences prefs = appContext.getSharedPreferences(
+                    "feimao_ktv_prefs", Context.MODE_PRIVATE);
+            String url = prefs.getString("db_online_url", "");
+            if (url == null) return;
+            String lower = url.trim().toLowerCase(java.util.Locale.ROOT);
+            boolean bad = lower.contains("github.com/ktv668899/maidong-ktv")
+                    || (lower.contains("github.com/")
+                            && !lower.endsWith(".db"));
+            if (bad) {
+                prefs.edit()
+                        .putString("db_online_url", "")
+                        .putString("db_source", "online")
+                        .apply();
+                Log.i(TAG, "唱KTV 曲库自定义地址误填仓库页已清除，"
+                        + "切回默认在线 DB 下载");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "唱KTV 曲库配置清理失败，忽略", t);
+        }
+    }
+
+    /**
+     * 音乐曲库内置自动加载：后台拉起唱KTV 模块（attach 只
+     * 登记上下文、无界面副作用，入口进缓存与打开时同一份），
+     * 再调模块自己的 FeimaoDb.ensureDb(null)——曲库已就绪
+     * 只探活不重下，缺失/损坏走模块默认在线 DB 整包下载到
+     * files/song.db（约 110MB 不塞进补丁包，每补丁都带
+     * 一份不划算），用户选了本地源则尊重不自动下载。签名
+     * 协议不复制进壳，下载全走模块自己的链；打开模块时
+     * 界面 ensureDb 撞上正在下载会接上进度显示。失败只记
+     * 日志，下次启动/打开再试，不挡主界面。
+     */
+    private static void preloadKtvMusicDb(String moduleId,
+            String dexPath, String entryClass, File dataDir) {
+        try {
+            LoadedModule module = loadModule(moduleId, dexPath,
+                    entryClass, dataDir);
+            Class<?> dbClass = Class.forName("org.local.ktv.FeimaoDb",
+                    true, module.loader);
+            Class<?> cbClass = Class.forName(
+                    "org.local.ktv.FeimaoDb$DlCb", true, module.loader);
+            dbClass.getMethod("ensureDb", cbClass)
+                    .invoke(null, new Object[]{null});
+            Log.i(TAG, "唱KTV 曲库自动加载已触发（后台预载）");
+        } catch (Throwable t) {
+            Log.w(TAG, "唱KTV 曲库自动加载失败，下次启动再试", t);
+        }
     }
 
     private static synchronized boolean closeModule(String moduleId) {
@@ -482,6 +633,9 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         private final ArrayDeque<PageRecord> stack = new ArrayDeque<>();
         private LoadedModule module;
         private boolean disposed;
+        private final Handler loopGuardHandler =
+                new Handler(Looper.getMainLooper());
+        private boolean loopGuardRunning;
 
         VpmPlatformView(Context factoryContext, int viewId,
                 Map<String, Object> params) {
@@ -526,6 +680,103 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 Log.e(TAG, "VPM 模块打开失败: " + moduleId, t);
                 showError(ctx, t);
             }
+            startSingleLoopGuard();
+        }
+
+        /**
+         * 单曲循环守卫（用户 2026-12-23 20:57「单曲循环
+         * 唱完就停止了没有循环」）：MusicK 等 WebView 音乐
+         * 模块的单曲循环只靠页面 JS 在 ended 时
+         * currentTime=0 再 play()，且 play() 失败被 catch
+         * 吞掉不重试——解析链过期/失效、回跳要重新拉流
+         * 失败时就停在歌尾不循环。模块包是现成 vpm、
+         * 本机源码又是旧版不能重打降级，宿主在模块
+         * WebView 里注入守卫：单曲模式给 audio 设原生
+         * loop（ended 不触发、从缓冲直接重播），睡眠
+         * 定时「播完当前首」时不设 loop 照常停；万一
+         * 仍 ended 停在歌尾且用户没暂停，兜底回跳重播，
+         * 还起不来就走模块自己的 playerToggle 重解析
+         * 当前首。页面重载守卫标记即消失，宿主周期
+         * 重注入；视图保活收起成迷你条时不 dispose，
+         * 守卫照跑，后台单曲循环不断。非 __MU 页面
+         * 注入后直接空转，不影响唱KTV 等其它模块。
+         */
+        private static final String SINGLE_LOOP_GUARD_JS =
+                "(function(){try{"
+                + "if(window.__hmSingleLoopGuard)return;"
+                + "window.__hmSingleLoopGuard=1;"
+                + "var lastFix=0;"
+                + "setInterval(function(){try{"
+                + "var MU=window.__MU;if(!MU||!MU.P)return;"
+                + "var P=MU.P,a=P.audio;if(!a)return;"
+                + "var sleepAfter=false;"
+                + "try{sleepAfter=!!(MU.sleepState&&MU.sleepState()"
+                + "&&MU.sleepState().mode==='after');}catch(e){}"
+                + "var wantLoop=P.mode==='one'&&!sleepAfter;"
+                + "if(a.loop!==wantLoop)a.loop=wantLoop;"
+                + "if(!wantLoop||!P.wantPlay||P.loading)return;"
+                + "var dur=(a.duration&&isFinite(a.duration))"
+                + "?a.duration:0;"
+                + "var atEnd=a.ended||(dur>0&&a.paused"
+                + "&&(a.currentTime||0)>=dur-0.35);"
+                + "if(!atEnd)return;"
+                + "var now=Date.now();"
+                + "if(now-lastFix<2500)return;lastFix=now;"
+                + "try{a.currentTime=0;}catch(e){}"
+                + "var p=a.play();"
+                + "if(p&&p.catch)p.catch(function(){try{"
+                + "if(MU.playerToggle)MU.playerToggle();"
+                + "}catch(e){}});"
+                + "setTimeout(function(){try{"
+                + "if(P.mode==='one'&&P.wantPlay&&a.paused"
+                + "&&MU.playerToggle)MU.playerToggle();"
+                + "}catch(e){}},1800);"
+                + "}catch(e){}},500);"
+                + "}catch(e){}})();";
+
+        private final Runnable loopGuardTick = new Runnable() {
+            @Override
+            public void run() {
+                if (disposed || !loopGuardRunning) return;
+                try {
+                    List<WebView> webViews = new ArrayList<>();
+                    collectWebViews(container, webViews);
+                    for (WebView webView : webViews) {
+                        try {
+                            webView.evaluateJavascript(
+                                    SINGLE_LOOP_GUARD_JS, null);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                loopGuardHandler.postDelayed(this, 1500);
+            }
+        };
+
+        private void startSingleLoopGuard() {
+            if (loopGuardRunning) return;
+            loopGuardRunning = true;
+            loopGuardHandler.postDelayed(loopGuardTick, 800);
+        }
+
+        private void stopSingleLoopGuard() {
+            loopGuardRunning = false;
+            loopGuardHandler.removeCallbacks(loopGuardTick);
+        }
+
+        private static void collectWebViews(View view,
+                List<WebView> out) {
+            if (view instanceof WebView) {
+                out.add((WebView) view);
+                return;
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    collectWebViews(group.getChildAt(i), out);
+                }
+            }
         }
 
         private static String strParam(Map<String, Object> params,
@@ -558,6 +809,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         @Override
         public void dispose() {
             disposed = true;
+            stopSingleLoopGuard();
             VIEWS.remove(viewId);
             // 只销毁页面，不 close 入口：音乐后台续播，
             // 入口按 moduleId 缓存，下次打开复用。
@@ -726,6 +978,35 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 pushPage(route, instanceId);
             } else {
                 MAIN.post(() -> pushPage(route, instanceId));
+            }
+        }
+
+        @Override
+        public void back() {
+            // 唱KTV 页内返回钮走 PageHost.back()：子页弹栈，
+            // 根页经通道通知 Dart 关模块页（不调当前页 onBack，
+            // 避免模块主动返回又被自己消费成死循环）。
+            Runnable action = () -> {
+                if (disposed || stack.isEmpty()) return;
+                if (stack.size() > 1) {
+                    popPage();
+                    return;
+                }
+                MethodChannel ch = channel;
+                if (ch == null) return;
+                Map<String, Object> args = new HashMap<>();
+                args.put("moduleId", moduleId);
+                args.put("viewId", viewId);
+                try {
+                    ch.invokeMethod("closePage", args);
+                } catch (Throwable t) {
+                    Log.w(TAG, "closePage invoke 失败", t);
+                }
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action.run();
+            } else {
+                MAIN.post(action);
             }
         }
 

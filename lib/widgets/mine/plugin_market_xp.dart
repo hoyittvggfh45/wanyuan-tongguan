@@ -11,8 +11,11 @@ import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
 import '../../services/core_market.dart';
 import '../../pages/ds_plugin_page.dart';
-import '../../pages/vpm_module_page.dart';
+import '../../services/music_mini_player.dart';
+import '../../services/file_text_picker.dart';
 import '../../services/fxp/plugin_market_store.dart';
+import '../../services/local_file_import.dart' show kLocalImportMimeTypes;
+import '../../services/vpm_module.dart';
 import '../bottom_nav_style_selector.dart';
 import '../series_detail/moyi_detail_theme.dart';
 import '../xp/xp_window_kit.dart';
@@ -560,7 +563,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         ),
                         TextButton(
                           onPressed: _installFromLink,
-                          child: const Text('订阅导入插件'),
+                          child: const Text('导入插件'),
                         ),
                       ],
                     ),
@@ -1257,7 +1260,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 padding: EdgeInsets.zero,
-                tooltip: '订阅导入插件',
+                tooltip: '导入插件（链接 / 本地 .vpm）',
                 onPressed: _installFromLink,
                 icon: Icon(Icons.add, size: 20, color: moyiMutedNow),
               ),
@@ -1595,11 +1598,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       ).showSnackBar(const SnackBar(content: Text('音乐模块还没装好，重新安装后再打开')));
       return;
     }
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => VpmModulePage(moduleId: moduleId, title: entry.name),
-      ),
-    );
+    // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：
+    // 市场点打开切到首页顶部音乐页签内嵌展开，相当于页签。
+    MusicMiniPlayerController.instance.requestInlineTab(moduleId, entry.name);
   }
 
   void _openDsPlugin(MarketPluginEntry entry) {
@@ -1737,7 +1738,57 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     );
   }
 
+  /// 市场「+」导入：订阅链接或本地 .vpm 模块文件二选一
+  /// （2026-12-23 用户令「要支持导入格式vpm文件」）。本地路
+  /// 选文件按内容验包装进 VpmModuleStore，装完底栏多媒体组
+  /// 出模块钮、市场已装列表可打开/卸载；.vpm 不在安卓 MIME
+  /// 表里，选择器须带 octet-stream/zip 才选得中。
   Future<void> _installFromLink() async {
+    final route = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => XpDialogHost(
+        child: XpWindowFrame(
+          maxWidth: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const XpTitleBar(title: '导入插件'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    XpSilverButton(
+                      label: '本地导入 .vpm 模块文件',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop('vpm'),
+                    ),
+                    const SizedBox(height: 10),
+                    XpSilverButton(
+                      label: '粘贴订阅 / 插件链接导入',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop('link'),
+                    ),
+                    const SizedBox(height: 10),
+                    XpSilverButton(
+                      label: '取消',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || route == null) return;
+    if (route == 'vpm') {
+      await _importLocalVpm();
+      return;
+    }
     final controller = TextEditingController();
     final url = await showDialog<String>(
       context: context,
@@ -1755,6 +1806,44 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       ),
     );
     if (outcome.ok) await _load();
+  }
+
+  Future<void> _importLocalVpm() async {
+    List<PickedTextFile> picked;
+    try {
+      picked = await pickTextFiles(
+        label: 'vpm 模块文件',
+        // .bin：电报常把 .vpm 改名成 .bin，按内容验包。
+        extensions: const ['vpm', 'zip', 'bin'],
+        mimeTypes: kLocalImportMimeTypes,
+      );
+    } catch (e) {
+      if (mounted) _toast('选文件失败：$e');
+      return;
+    }
+    if (picked.isEmpty || !mounted) return;
+    var ok = 0;
+    final failures = <String>[];
+    for (final file in picked) {
+      try {
+        if (file.bytes == null) {
+          throw StateError(file.error ?? '读取文件失败');
+        }
+        if (!looksLikeVpm(file.bytes!)) {
+          throw const FormatException(
+            '不是 .vpm 模块包（清单 kind 不含 ui 或缺 classes.dex）',
+          );
+        }
+        final info = await VpmModuleStore.instance.installBytes(file.bytes!);
+        ok++;
+        failures.add('已导入模块「${info.name}」v${info.version}');
+      } catch (e) {
+        failures.add('${file.name} 导入失败：$e');
+      }
+    }
+    if (!mounted) return;
+    _toast(failures.join('；'));
+    if (ok > 0) await _load();
   }
 }
 

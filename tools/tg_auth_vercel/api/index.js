@@ -32,6 +32,8 @@ export function buildEnv(env = process.env) {
     INTERNAL_SECRET: env.INTERNAL_SECRET,
     BUILD_INTERNAL_SECRET: env.BUILD_INTERNAL_SECRET,
     GH_BUILD_TOKEN: env.GH_BUILD_TOKEN,
+    DB_REPO: env.DB_REPO,
+    DB_GH_TOKEN: env.DB_GH_TOKEN,
     BUILD_REF: env.BUILD_REF,
     BUILD_REPO: env.BUILD_REPO,
     BOT_TOKEN_ALT: env.BOT_TOKEN_ALT,

@@ -426,9 +426,12 @@ class BottomNavModuleTab {
 
 String bottomNavModuleGroupFor(String pluginId, String title) {
   final text = '$pluginId $title'.toLowerCase();
-  // vpm 音乐模块（MusicBox）进多媒体组：id/名带 music/
-  // musicbox/音乐先判，别被阅读类关键词误带走。
-  if (text.contains('music') || title.contains('音乐')) {
+  // vpm 音乐模块（唱KTV/MusicK，MusicBox 已删除）进多媒体组：
+  // id/名带 music/ktv/音乐/唱K 先判，别被阅读类关键词误带走。
+  if (text.contains('music') ||
+      text.contains('ktv') ||
+      title.contains('音乐') ||
+      title.contains('唱K')) {
     return 'media';
   }
   if (pluginId == 'duojuyuetting' ||
@@ -442,16 +445,19 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
 }
 
 /// 已装模块（DS + vpm）→ 分组底栏模块钮（组 id → 钮序）。
-/// 已知件固定序：多媒体组多聚短剧、聚多星、MusicBox，
-/// 阅读组多聚阅听；其余模块按归属排在已知件之后、标题序。
+/// 已知件固定序：多媒体组多聚短剧、唱KTV，阅读组
+/// 多聚阅听；其余模块按归属排在已知件之后、标题序。
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   Iterable<({String id, String title})> installed, {
   Map<String, String> iconPaths = const {},
 }) {
+  // 聚多星/MusicBox 已删除（2026-12-23 用户令），已知序
+  // 不再留两者，存量已装由各 store 墓碑扫除；MusicK 同日
+  // 21:19 令恢复上架，已知序排唱KTV 之后。
   const knownOrder = [
     'duojudrama',
-    'juduoxing',
-    'com.blanktimeline.musicbox',
+    'org.local.ktv',
+    'org.jmwpower.musick',
     'duojuyuetting',
   ];
   final items = installed.toList()

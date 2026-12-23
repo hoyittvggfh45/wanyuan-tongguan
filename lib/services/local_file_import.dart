@@ -11,6 +11,7 @@ import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
 import 'js_shun_runtime.dart';
+import 'lx_music_source.dart';
 
 /// 本地文件批量导入：统一入口的服务层（站源管理页“批量导入本地文件”
 /// 按钮背后）。一次多选 py/json/html/js，逐个按扩展名 + 内容嗅探
@@ -22,6 +23,31 @@ import 'js_shun_runtime.dart';
 /// 同一组判定复述，不直接引页面文件，避免服务层反向依赖页面；
 /// 单测里用 videoPagePlayableSites 对同一批条目做一致性校验，
 /// 判定漂移会被测试抓住。
+/// 本地批量导入可选扩展名（统一口径，站源管理与切站弹窗共用）：
+/// .vpm 是模块包（唱KTV 等），按内容嗅探装进 VpmModuleStore，
+/// 不进站源登记表（2026-12-23 用户令「要支持导入格式vpm文件」）。
+/// .bin 一并放行：电报/文件管理器常把 .vpm 改名成 .bin
+/// （2026-12-23 22:17 用户截图 MusicK-v0.3.46.bin 导入失败），
+/// 选完仍按内容验包，不是模块包照样中文报错。
+const kLocalImportExtensions = [
+  'py',
+  'json',
+  'html',
+  'htm',
+  'js',
+  'xbpq',
+  'zip',
+  'vpm',
+  'bin',
+];
+
+/// 安卓文件选择器按 MIME 筛：.vpm 不在系统 MIME 表里，只给扩展名
+/// 会被 file_selector 丢弃、文件灰掉选不中（同 .db 的坑）。补
+/// octet-stream（电报/文件管理器给 .vpm 的实际类型）与 zip
+/// （.vpm 本体是 zip，部分管理器按 zip 标），选完仍按内容验包，
+/// 错文件照样中文报错，不会把错包当模块装上。
+const kLocalImportMimeTypes = ['application/octet-stream', 'application/zip'];
+
 String zoneLabelForEntry(SourceEntry entry) {
   final videoKind =
       entry.kind == SourceKind.customMaccms ||
@@ -124,7 +150,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
   }
 
   if (decoded is Map) {
-    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName'])) {
+    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName']) ||
+        decoded['sourceFormat'] == 'native') {
       return LocalJsonKind.legado;
     }
     // 包一层的 `{code:200, data:[...]}`：种类由 data 里决定。
@@ -163,7 +190,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
     for (final item in decoded) {
       if (item is! Map) continue;
       maps++;
-      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName'])) {
+      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName']) ||
+          item['sourceFormat'] == 'native') {
         sawLegado = true;
       }
       if (hasAnyKey(item, ['api', 'key'])) sawTvbox = true;
@@ -185,6 +213,10 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
 enum LocalImportKind {
   py,
   js,
+
+  /// 洛雪（LX）音源脚本（.js 形态，给音乐模块解析播放地址，
+  /// 不是 JS 蜘蛛站；2026-12-23 用户上传 ikun 音源令适配）。
+  lxMusicSource,
   jsonLegado,
   jsonTvbox,
   jsonXbpq,
@@ -204,14 +236,15 @@ LocalImportKind classifyLocalImportFile(String name, String text) {
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
   final trimmed = text.trimLeft();
   if (ext == 'py') return LocalImportKind.py;
+  // LX 音源先于 JS 蜘蛛认：同为 .js，误登记成站打不开。
+  if (looksLikeLxMusicSource(text)) return LocalImportKind.lxMusicSource;
   if (ext == 'js') return LocalImportKind.js;
   if (ext == 'html' || ext == 'htm') return LocalImportKind.html;
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     // 大 JSON 先按特征串嗅探，不整份 jsonDecode：海阔规则包动辄
     // 几 MB，主线程整份解码再解析一遍是导入闪退的一环
     // （2026-12-22 反馈）。特征明确才走捷径，含糊的照旧整份解码。
-    if (trimmed.length > 512 * 1024 &&
-        !trimmed.contains('bookSourceUrl')) {
+    if (trimmed.length > 512 * 1024 && !trimmed.contains('bookSourceUrl')) {
       final head = trimmed.length > 65536
           ? trimmed.substring(0, 65536)
           : trimmed;
@@ -386,9 +419,7 @@ class LocalFileImportService {
         // 装进 VpmModuleStore，装完在插件市场/底栏多媒体组
         // 点开（2026-12-23 用户令适配这种音乐模块）。
         if (looksLikeVpm(file.bytes!)) {
-          final info = await VpmModuleStore.instance.installBytes(
-            file.bytes!,
-          );
+          final info = await VpmModuleStore.instance.installBytes(file.bytes!);
           results.add(
             LocalImportFileResult(
               fileName: file.name,
@@ -439,6 +470,27 @@ class LocalFileImportService {
         final text = decodePickedText(file.bytes!);
         final kind = classifyLocalImportFile(file.name, text);
         final base = _fileBase(file.name);
+        if (kind == LocalImportKind.lxMusicSource) {
+          final info = await LxMusicSourceStore.instance.install(
+            text,
+            fileName: file.name,
+          );
+          final sources = info.sources.join('/');
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                (
+                  name: info.name,
+                  zone: '洛雪音源${sources.isEmpty ? '' : '（$sources）'}，音乐模块内使用',
+                ),
+              ],
+              siteIds: ['lx_music_source:${info.name}'],
+            ),
+          );
+          continue;
+        }
         if (kind == LocalImportKind.jsonHiker) {
           results.add(await _importHikerRule(file.name, text));
           continue;
@@ -716,6 +768,9 @@ class LocalFileImportService {
         throw StateError('海阔规则文件应走海阔导入链，不进站源登记表');
       case LocalImportKind.html:
         return [await registry.addHtmlImport(base, text, fileBaseName: base)];
+      case LocalImportKind.lxMusicSource:
+        // LX 音源不进站源登记表，由 importPickedFiles 分支落盘。
+        throw StateError('洛雪音源脚本应走音源仓，不进站源登记表');
     }
   }
 

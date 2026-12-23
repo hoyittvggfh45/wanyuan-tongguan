@@ -52,11 +52,12 @@ import 'actress/import_job_service.dart';
 import 'cloud_drive/pan_scrape_auto_queue.dart';
 import 'cloud_drive/cloud_tab_page.dart';
 import 'widgets/xp/import_progress_mini_bar.dart';
+import 'widgets/music_mini_player_host.dart';
+import 'services/music_mini_player.dart';
 import 'widgets/xp/minimized_windows.dart';
 import 'widgets/startup_gate.dart';
 import 'pages/bottom_nav_manage_page.dart';
 import 'pages/ds_plugin_page.dart';
-import 'pages/vpm_module_page.dart';
 import 'services/ds_binary_plugin.dart';
 import 'services/vpm_module.dart';
 import 'services/app_log.dart';
@@ -197,9 +198,7 @@ Future<void> _bootSequence() async {
   // 热更新补丁包资产覆盖/目标版先登记，鉴权与站点库读
   // 资产时覆盖层才生效（超时不挡启动，包内资产兜底）。
   try {
-    await HotUpdateService.instance.prime().timeout(
-      const Duration(seconds: 2),
-    );
+    await HotUpdateService.instance.prime().timeout(const Duration(seconds: 2));
   } catch (_) {}
   // 鉴权门（包名/签名自检 → 解密核心，本地运算无联网）：
   // 通道死等超时进错误页重试，不白屏；判定篡改直接退出。
@@ -346,8 +345,12 @@ Future<void> _initializeLocalData() async {
   // 必须在读站表前定模式，否则首帧会把摘除站露出来。
   // 分阶段降级：每步带超时，失败退默认值继续，任一环节
   // 卡住不拖死首屏（150重构）。
-  await optional(() => BuiltinCoreMode.load().timeout(const Duration(seconds: 5)));
-  await optional(() => ActressModuleGate.load().timeout(const Duration(seconds: 5)));
+  await optional(
+    () => BuiltinCoreMode.load().timeout(const Duration(seconds: 5)),
+  );
+  await optional(
+    () => ActressModuleGate.load().timeout(const Duration(seconds: 5)),
+  );
   // TG 频道鉴权（唯一鉴权）：缓存凭证有效直接解锁免退出；无有效
   // 凭证未绑定/锁定，内置模块不装载，2 分钟倒计时已在 main 武装，
   // 断网不宽限。
@@ -398,9 +401,15 @@ Future<void> _initializeLocalData() async {
   // 卡住或损坏只退化该功能，不再整屏「正在读取本地数据」
   // 卡死；每箱8秒超时。
   await Future.wait<void>([
-    optional(() => LibraryStore.instance.init().timeout(const Duration(seconds: 8))),
-    optional(() => ShelfStore.instance.init().timeout(const Duration(seconds: 8))),
-    optional(() => ActressFavStore.instance.init().timeout(const Duration(seconds: 8))),
+    optional(
+      () => LibraryStore.instance.init().timeout(const Duration(seconds: 8)),
+    ),
+    optional(
+      () => ShelfStore.instance.init().timeout(const Duration(seconds: 8)),
+    ),
+    optional(
+      () => ActressFavStore.instance.init().timeout(const Duration(seconds: 8)),
+    ),
     // 短剧 feed 的 点赞 也是可选本地数据，与书架同一处理：开箱失败不能让
     // 启动失败，否则一个纯装饰性的集合会拖住短剧页之外的所有功能。
     optional(() async {
@@ -506,6 +515,13 @@ Future<void> _initializeLocalData() async {
       configId: youtubeJarId,
       md5: youtubeJarMd5,
     );
+    // 唱KTV 合并内置 pan jar：同路校验落盘，点 KTV 站
+    // 不等解包（资产未到静默，点站时取流链再按需装）。
+    await JarBridge.verifyBuiltinJar(
+      assetPath: panJarAsset,
+      configId: panJarId,
+      md5: panJarMd5,
+    );
   }());
   // （内置导入站的 ensureBuiltinImportedSites 启动调用同样已解除，
   // 见上方站点库对账说明。）
@@ -577,7 +593,10 @@ Future<void> _initializeLocalData() async {
   }
   // 偏好整体读不到（平台存储异常）时全部偏好退化为默认值继续
   // 启动：偏好与本地数据是两回事，不许互相挡门（20261129 加固）。
-  final sp = await _loadPreferencesOrNull().timeout(const Duration(seconds: 5), onTimeout: () => null);
+  final sp = await _loadPreferencesOrNull().timeout(
+    const Duration(seconds: 5),
+    onTimeout: () => null,
+  );
   if (sp != null) {
     // Note: Optional preference schemas cannot block local data startup; see
     // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
@@ -635,6 +654,7 @@ class _FqAppState extends State<FqApp> {
   final _audioRoutes = AudioFloatingRoutes(
     defaultBottomInset: isWindowsDesktop ? 0 : 72,
   );
+  final _musicRoutes = MusicInlineRouteObserver();
   // 底部导航栏 inset 稳定地板（上游 635fa93）：沉浸页藏系统栏时
   // 非沉浸路由底栏不跳高。原生件须随整包，热补丁带不了时回落
   // MediaQuery 几何缓存。
@@ -708,7 +728,7 @@ class _FqAppState extends State<FqApp> {
                 final effectiveMode = eink ? ThemeMode.light : mode;
                 return MaterialApp(
                   navigatorKey: _navigatorKey,
-                  navigatorObservers: [_audioRoutes],
+                  navigatorObservers: [_audioRoutes, _musicRoutes],
                   builder: (context, child) {
                     final playback = AudioPlaybackScope(
                       key: _audioScopeKey,
@@ -722,14 +742,20 @@ class _FqAppState extends State<FqApp> {
                     // 自己的那份（见 reader_material_localizations.dart）。
                     // Localizations.override 是叠加式合并，SDK 的 delegates
                     // 仍在，不动 localizationsDelegates 那行（#79 钉住它）。
-                    final framed = StableSystemInsetsScope(
-                      controller: _systemInsets,
-                      child: ReaderMaterialLocalizations(
-                        child: AudioFloatingRouteScope(
-                          routes: _audioRoutes,
-                          child: isWindowsDesktop
-                              ? DesktopAppFrame(child: playback)
-                              : playback,
+                    // 音乐迷你播放器全局宿主（2026-12-23 20:07
+                    // 令）：模块视图保活+迷你条在任何界面都在，
+                    // 退出模块收起不停播。
+                    final framed = MusicMiniPlayerHost(
+                      navigatorKey: _navigatorKey,
+                      child: StableSystemInsetsScope(
+                        controller: _systemInsets,
+                        child: ReaderMaterialLocalizations(
+                          child: AudioFloatingRouteScope(
+                            routes: _audioRoutes,
+                            child: isWindowsDesktop
+                                ? DesktopAppFrame(child: playback)
+                                : playback,
+                          ),
                         ),
                       ),
                     );
@@ -1043,6 +1069,13 @@ class _RootShellState extends State<RootShell>
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
     if (index != _index) {
+      // 底栏切回影视/点播等非首页区：核心模块区内嵌先
+      // 收起成迷你条保活不停播，模块视图永驻宿主只移出
+      // 屏幕外，不卸载不 destroy（用户 2026-12-23
+      // 21:56 报 MusicK 返回影视这边就停止播放）。
+      if (_pageTabIds[index] != 'home') {
+        MusicMiniPlayerController.instance.leaveInline();
+      }
       setState(() => _index = index);
       return;
     }
@@ -1072,9 +1105,11 @@ class _RootShellState extends State<RootShell>
     DsBinaryPluginStore.instance.installedRevision.addListener(
       _onDsModulesChanged,
     );
-    VpmModuleStore.instance.installedRevision.addListener(
-      _onDsModulesChanged,
-    );
+    VpmModuleStore.instance.installedRevision.addListener(_onDsModulesChanged);
+    // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：
+    // 内嵌打开请求先切回首页，首页再选中顶部核心模块区。
+    _lastInlineTabRequest = MusicMiniPlayerController.instance.inlineTabRequest;
+    MusicMiniPlayerController.instance.addListener(_onInlineTabRequest);
     unawaited(_bottomNavPrefs.load());
     unawaited(_loadDsModules());
     _startBackend();
@@ -1082,10 +1117,32 @@ class _RootShellState extends State<RootShell>
 
   void _onDsModulesChanged() => unawaited(_loadDsModules());
 
+  int _lastInlineTabRequest = 0;
+
+  void _onInlineTabRequest() {
+    final request = MusicMiniPlayerController.instance.inlineTabRequest;
+    if (request == _lastInlineTabRequest) return;
+    _lastInlineTabRequest = request;
+    if (!mounted) return;
+    final homeIndex = _pageTabIds.indexOf('home');
+    if (homeIndex >= 0 && _index != homeIndex) {
+      setState(() => _index = homeIndex);
+    }
+  }
+
   Future<void> _loadDsModules() async {
     try {
       final dsInstalled = await DsBinaryPluginStore.instance.installed();
+      // 唱KTV 合并内置：启动先自动装内置模块（缺失/旧版才
+      // 装，装好触发在线曲库预载），底栏钮同场出现，不用
+      // 去市场装。资产未到静默，不挡界面。
+      await VpmModuleStore.instance.ensureBuiltinKtvModule();
       final vpmInstalled = await VpmModuleStore.instance.installed();
+      // 音乐数据库内置自动加载：唱KTV 已装则启动即后台预载
+      // 曲库（装/卸变更走同一路），打开模块直接出歌。
+      if (vpmInstalled.containsKey(kKtvModuleId)) {
+        unawaited(VpmModuleStore.instance.preloadKtvMusicDb());
+      }
       // 模块自带图标（底栏模块钮美化）：有真图标用真图标，
       // 没有的底栏回落彩色立体通用图标。
       final iconPaths = <String, String>{};
@@ -1099,15 +1156,12 @@ class _RootShellState extends State<RootShell>
       }
       if (!mounted) return;
       setState(() {
-        _moduleTabs = bottomNavModuleTabs(
-          [
-            for (final info in dsInstalled.values)
-              (id: info.id, title: info.title),
-            for (final info in vpmInstalled.values)
-              (id: info.id, title: info.name),
-          ],
-          iconPaths: iconPaths,
-        );
+        _moduleTabs = bottomNavModuleTabs([
+          for (final info in dsInstalled.values)
+            (id: info.id, title: info.title),
+          for (final info in vpmInstalled.values)
+            (id: info.id, title: info.name),
+        ], iconPaths: iconPaths);
         _moduleTitles = {
           for (final info in dsInstalled.values) info.id: info.title,
           for (final info in vpmInstalled.values) info.id: info.name,
@@ -1121,11 +1175,16 @@ class _RootShellState extends State<RootShell>
 
   void _openDsModule(String pluginId) {
     final title = _moduleTitles[pluginId] ?? pluginId;
+    // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：
+    // 底栏模块钮点开切到首页顶部核心模块区内嵌展开；DS 二进制
+    // 插件照旧推页（不在本令范围）。
+    if (_vpmModuleIds.contains(pluginId)) {
+      MusicMiniPlayerController.instance.requestInlineTab(pluginId, title);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _vpmModuleIds.contains(pluginId)
-            ? VpmModulePage(moduleId: pluginId, title: title)
-            : DsPluginPage(pluginId: pluginId, title: title),
+        builder: (_) => DsPluginPage(pluginId: pluginId, title: title),
       ),
     );
   }
@@ -1234,8 +1293,10 @@ class _RootShellState extends State<RootShell>
       // 切到短剧 tab。
       'library' => LibraryPage(
         onBrowse: () => setState(() => _index = _pageTabIds.indexOf('home')),
-        onFindDrama: () =>
-            setState(() => _index = _pageTabIds.indexOf('drama')),
+        onFindDrama: () {
+          MusicMiniPlayerController.instance.leaveInline();
+          setState(() => _index = _pageTabIds.indexOf('drama'));
+        },
       ),
       // 网盘底部页签：顶部只显网盘分类（多媒体/自动化离线/账号管理）。
       'cloud' => CloudTabPage(

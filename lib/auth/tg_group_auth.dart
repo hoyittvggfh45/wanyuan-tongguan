@@ -345,6 +345,52 @@ class TgGroupAuth {
     return res?['ok'] == true ? res : null;
   }
 
+  /// 女优库只能走 app 下发（2026-12-23 用户令「不想让别人
+  /// 下载，只能走 app」）：库文件在私有仓，app 带绑定凭证向
+  /// 服务端要，服务端验签+绑定+在群三关全过才给。分片/
+  /// manifest 回字节（[dbFileBytes]），整包回临时签名直链
+  /// （[dbFileUrl]，短时有效立刻下）。未绑定/服务端没配好
+  /// 回 null，调用方过渡期回落公开路、公开路撤下后明示失败。
+  Future<List<int>?> dbFileBytes(String path) async {
+    final credential = await _boundCredential();
+    if (credential == null) return null;
+    final body = {
+      'device_id': await deviceId(),
+      'credential': credential,
+      'path': path,
+    };
+    for (final base in kTgAuthServerUrls) {
+      try {
+        final res = await http
+            .post(
+              Uri.parse('$base/api/db-file'),
+              headers: const {'content-type': 'application/json'},
+              body: jsonEncode(body),
+            )
+            .timeout(const Duration(seconds: 30));
+        if (res.statusCode != 200) continue;
+        final type = res.headers['content-type'] ?? '';
+        if (type.contains('application/json')) continue;
+        return res.bodyBytes;
+      } catch (_) {
+        // 切下一路。
+      }
+    }
+    return null;
+  }
+
+  Future<String?> dbFileUrl(String path) async {
+    final credential = await _boundCredential();
+    if (credential == null) return null;
+    final res = await _post(
+      '/api/db-file',
+      {'device_id': await deviceId(), 'credential': credential, 'path': path},
+      continueReasons: const {'bad_credential', 'unbound', 'not_member'},
+    );
+    final url = '${res?['url'] ?? ''}';
+    return (res?['ok'] == true && url.startsWith('https://')) ? url : null;
+  }
+
   /// 自动化观影云端任务（段德收磁力/面板/RSS/番号/同步）：
   /// 带绑定凭证拉待执行任务，未绑定回空表。
   Future<List<Map<String, dynamic>>> mpPendingTasks() async {

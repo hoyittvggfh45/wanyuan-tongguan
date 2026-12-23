@@ -1,11 +1,10 @@
 // DS 二进制插件适配（用户 2026-12-23 发段德一堆 zip 令适配播放）：
-// 多聚短剧/多聚阅听/MusicK/聚多星这类 DS 版 zip（根部 plugin.json
+// 多聚短剧/多聚阅听这类 DS 版 zip（根部 plugin.json
 // runtime=binary + 安卓 arm64 Go 二进制，后端监听 127.0.0.1:端口
 // 自带 Web UI）此前壳里没有消费端，段德自动推也拒 zip。本服务把
 // 它接成市场可装、本地可导入的形态：验清单+ELF 架构后落盘到
 // ds_plugins/<id>/，打开时拉起后端（直接 exec 被 W^X/SELinux 拒
-// 走 /system/bin/linker64，同 CrawlerToolPlugin/JuduoxingService
-// 一路），健康检查通过后 WebView 打开本地页页内播放。不是自动加
+// 走 /system/bin/linker64，同 CrawlerToolPlugin 一路），健康检查通过后 WebView 打开本地页页内播放。不是自动加
 // 模块——模块包（fxp module）只认 actress/hiker 预埋页面，DS
 // 二进制是独立进程+本地 Web 服务，靠本运行时拉起。
 import 'dart:async';
@@ -75,6 +74,15 @@ class DsBinaryPackage {
 String _asciiId(String raw) =>
     raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]+'), '');
 
+/// 聚多星已删除（用户 2026-12-23 18:30 令「聚多星删除」，
+/// 18:31 令「包括市场那边」）：市场条目已下架，壳内设置入口/
+/// 专页/后端服务全摘；已装存量由 [DsBinaryPluginStore.installed]
+/// 扫到即停进程删落盘，本地导入/市场缓存再装一律拒，不复活。
+bool isRemovedJuduoxing(String id, String name, String title) {
+  final text = '$id $name'.toLowerCase();
+  return text.contains('juduoxing') || title.contains('聚多星') || name.contains('聚多星');
+}
+
 /// 是不是 DS 二进制插件 zip（根部或单层目录内 plugin.json 且
 /// runtime=binary）。本地导入按内容认，先于文本判型。
 bool looksLikeDsBinaryZip(List<int> bytes) {
@@ -142,6 +150,27 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
     }
     final iconRel = '${manifest['icon'] ?? ''}'.trim();
     if (iconRel.isNotEmpty && rel == iconRel) iconFile = file;
+  }
+  if (iconFile == null) {
+    // 多聚短剧/多聚阅听包内图标在 icons/<id>.png 但清单没写
+    // icon 字段（2026-12-23 实查两包 plugin.json 均无 icon，
+    // 只有聚多星写了）：旧口径只认清单字段，已装落盘没有
+    // icon.png，底栏图标美化落空。兜底认 icons/*.png、
+    // icon.png、根部 png，icons/ 优先。
+    ArchiveFile? fallback;
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+      final name = file.name.replaceAll('\\', '/');
+      final rel = name.startsWith(prefix) ? name.substring(prefix.length) : name;
+      final lower = rel.toLowerCase();
+      if (!lower.endsWith('.png')) continue;
+      if (lower.startsWith('icons/')) {
+        fallback = file;
+        break;
+      }
+      fallback ??= file;
+    }
+    iconFile = fallback;
   }
   if (binaryFile == null) {
     // 原包中文二进制名可能 GBK 乱码（段德原 zip 实测）：兜底认
@@ -247,7 +276,17 @@ class DsBinaryPluginStore {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map<String, dynamic>) {
           final info = DsBinaryPluginInfo.fromJson(decoded);
-          if (info != null) out[info.id] = info;
+          if (info == null) continue;
+          if (isRemovedJuduoxing(info.id, info.name, info.title)) {
+            // 聚多星存量已装：停进程删落盘，不进已装表，
+            // 底栏模块钮与市场已装卡片随之消失。
+            _processes.remove(info.id)?.kill();
+            try {
+              await entity.delete(recursive: true);
+            } catch (_) {}
+            continue;
+          }
+          out[info.id] = info;
         }
       } catch (_) {}
     }
@@ -270,6 +309,9 @@ class DsBinaryPluginStore {
       throw const FormatException('不是 DS 二进制插件包（缺 plugin.json runtime=binary）');
     }
     final info = pkg.info;
+    if (isRemovedJuduoxing(info.id, info.name, info.title)) {
+      throw const FormatException('聚多星已删除，不再安装');
+    }
     await stop(info.id);
     final dir = await _pluginDir(info.id);
     await dir.create(recursive: true);

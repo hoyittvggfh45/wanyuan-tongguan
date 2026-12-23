@@ -22,9 +22,9 @@ void main() {
             onSelect: (_) {},
             moduleTabs: bottomNavModuleTabs([
               (id: 'duojudrama', title: '多聚短剧'),
-              (id: 'juduoxing', title: '聚多星'),
-              (id: 'com.blanktimeline.musicbox', title: 'MusicBox'),
-              (id: 'org.jmwpower.musick', title: 'MusicK'),
+              (id: 'org.local.ktv', title: '唱KTV'),
+              (id: 'othermedia', title: '影视模块'),
+              (id: 'othermusic', title: '音乐模块'),
             ]),
             onSelectModule: (_) {},
           ),

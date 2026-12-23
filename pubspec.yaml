@@ -135,6 +135,14 @@ flutter:
     - assets/jars/zakatv.jar
     - assets/jars/youtube.jar
     - assets/jars/one.jar
+    # 唱KTV 合并内置（2026-12-23 用户令模块+pan jar 一起用
+    # 合并内置、在线数据库也要）：pan.jar（pan-v1282，含
+    # FeimaoKtv 蜘蛛站）与唱KTV v3.5 vpm 模块随包内置，
+    # 启动自动装模块/登记 jar 站，曲库走在线 DB 自动预载
+    # 到 files/song.db 两边共用。热补丁 bundle 须带
+    # assets/jars/pan.jar + assets/modules/ktv.vpm 两资产。
+    - assets/jars/pan.jar
+    - assets/modules/ktv.vpm
     # 女优库内置索引（魔蚁 v63 同款 gzip 索引，只读不写盘）：
     # who's 视频目录 + 番号→女优映射 + 三站番号元数据。
     # 随包 whos.json（49MB）已删：2026-11-22 用户令最终口径，

@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/bottom_nav_prefs.dart';
 import 'package:fqapp/services/external_file_intake.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
+import 'package:fqapp/services/local_file_import.dart';
 import 'package:fqapp/services/vpm_module.dart';
 
 // vpm 音乐模块（MusicBox，2026-12-23 用户令适配）：验包
@@ -32,6 +34,7 @@ List<int> _vpm({
   bool tamperHash = false,
   bool traversal = false,
   bool nativeLib = false,
+  int versionCode = 235,
 }) {
   final dex = _dex();
   final icon = utf8.encode('fake-png');
@@ -44,15 +47,15 @@ List<int> _vpm({
     'lib/arm64-v8a/libmusick.so': sha256.convert(so).toString(),
   };
   final manifest = {
-    'id': 'com.blanktimeline.musicbox',
-    'name': 'MusicBox',
+    'id': 'org.local.ktv',
+    'name': '唱KTV',
     'version': '0.9.165',
-    'versionCode': 235,
+    'versionCode': versionCode,
     'kind': kind,
     'sdk': sdk,
     'minSdk': 26,
     'abi': 'any',
-    'entry': 'com.blanktimeline.musicbox.MusicModule',
+    'entry': 'org.local.ktv.KtvModule',
     'desktopRoute': 'home',
     'icon': 'assets/module-icon.png',
     'files': files,
@@ -158,6 +161,48 @@ void main() {
     expect(roundTrip.openRoute, 'home');
   });
 
+  test('真包唱KTV 解析（文件在时，替换音乐模块）', () {
+    final file = File(
+      '${Platform.environment['HOME']}/workspace/user/files/'
+      '_KTV_196_85a8.vpm',
+    );
+    if (!file.existsSync()) return;
+    final bytes = file.readAsBytesSync();
+    expect(looksLikeVpm(bytes), isTrue);
+    final pkg = parseVpmPackage(bytes)!;
+    expect(pkg.info.id, 'org.local.ktv');
+    expect(pkg.info.name, '唱KTV');
+    expect(pkg.info.version, '2.7');
+    expect(pkg.info.sdk, 8);
+    expect(pkg.info.entry, 'org.local.ktv.KtvModule');
+    expect(pkg.info.openRoute, 'home');
+    expect(pkg.files.keys, contains('assets/module-icon.png'));
+    // 宿主契约：KTV dex 引用 ModuleEnvironment.moduleId()
+    // 与 PageHost.back()，此前宿主缺这两法打开必崩，须在树。
+    final env = File(
+      'android/hotpatch-dex/src/com/fongmi/vodplus/module/'
+      'ModuleEnvironment.java',
+    ).readAsStringSync();
+    final pageHost = File(
+      'android/hotpatch-dex/src/com/fongmi/vodplus/module/'
+      'PageHost.java',
+    ).readAsStringSync();
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    // closePage 收起口径随迷你播放器移到全局宿主（退出不停播）。
+    final page = File(
+      'lib/widgets/music_mini_player_host.dart',
+    ).readAsStringSync();
+    expect(env, contains('default String moduleId()'));
+    expect(pageHost, contains('default void back()'));
+    expect(host, contains('public String moduleId()'));
+    expect(host, contains('public void back()'));
+    expect(host, contains('invokeMethod("closePage"'));
+    expect(page, contains("call.method == 'closePage'"));
+  });
+
   test('无 navigation/homeRoute 旧账不沉浸、路由回落 desktopRoute', () {
     final info = VpmModuleInfo.fromJson({
       'id': 'com.blanktimeline.musicbox',
@@ -172,8 +217,8 @@ void main() {
     final bytes = _vpm();
     expect(looksLikeVpm(bytes), isTrue);
     final pkg = parseVpmPackage(bytes)!;
-    expect(pkg.info.id, 'com.blanktimeline.musicbox');
-    expect(pkg.info.name, 'MusicBox');
+    expect(pkg.info.id, 'org.local.ktv');
+    expect(pkg.info.name, '唱KTV');
     expect(looksLikeVpm(utf8.encode('hello')), isFalse);
     expect(parseVpmPackage(utf8.encode('hello')), isNull);
     // Hope 形态（manifest+main.js、无 dex、kind 非 ui）不误认。
@@ -210,7 +255,7 @@ void main() {
       closeModule: (id) async => closed.add(id),
     );
     final info = await store.installBytes(_vpm());
-    expect(info.id, 'com.blanktimeline.musicbox');
+    expect(info.id, 'org.local.ktv');
     expect((await store.installed()).keys, contains(info.id));
     expect((await store.infoOf(info.id))?.version, '0.9.165');
     final dir = Directory('${root.path}/${info.id}');
@@ -238,10 +283,10 @@ void main() {
 
   test('市场 vpm 条目：音乐区可装，音乐站源照删', () {
     const entry = MarketPluginEntry(
-      pluginId: 'com.blanktimeline.musicbox',
-      name: 'MusicBox',
-      version: '0.9.165',
-      url: 'packages/MusicBox-v0.9.165.vpm',
+      pluginId: 'org.local.ktv',
+      name: '唱KTV',
+      version: '2.7',
+      url: 'packages/ktv-v2.7.vpm',
       format: 'vpm',
       sha256: '',
       size: 1,
@@ -257,7 +302,7 @@ void main() {
     expect(entry.installable, isTrue);
     expect(entry.matchesMarketCategory('音乐'), isTrue);
     expect(entry.matchesMarketCategory('全部插件'), isTrue);
-    expect(marketHasUpdate(entry, '0.9.164'), isTrue);
+    expect(marketHasUpdate(entry, '2.6'), isTrue);
 
     const musicSite = MarketPluginEntry(
       pluginId: 'com.fanren.plugin.jar.music1',
@@ -277,38 +322,41 @@ void main() {
     expect(musicSite.matchesMarketCategory('全部插件'), isFalse);
   });
 
-  test('底栏归属：MusicBox 进多媒体组排 DS 后', () {
-    expect(
-      bottomNavModuleGroupFor('com.blanktimeline.musicbox', 'MusicBox'),
-      'media',
-    );
+  test('底栏归属：唱KTV 进多媒体组排多聚短剧后', () {
     expect(bottomNavModuleGroupFor('x.music', '音乐盒'), 'media');
+    expect(bottomNavModuleGroupFor('org.local.ktv', '唱KTV'), 'media');
     final tabs = bottomNavModuleTabs([
-      (id: 'com.blanktimeline.musicbox', title: 'MusicBox'),
-      (id: 'juduoxing', title: '聚多星'),
+      (id: 'org.local.ktv', title: '唱KTV'),
       (id: 'duojudrama', title: '多聚短剧'),
       (id: 'duojuyuetting', title: '多聚阅听'),
     ]);
     expect(tabs['media']!.map((t) => t.id), [
       'duojudrama',
-      'juduoxing',
-      'com.blanktimeline.musicbox',
+      'org.local.ktv',
     ]);
     expect(tabs['reading']!.map((t) => t.id), ['duojuyuetting']);
   });
 
-  test('沉浸首页口径在树：宿主调 homeRoute、页不摆顶栏', () {
+  test('沉浸首页口径在树：宿主调 homeRoute、音乐模块不摆顶栏', () {
     final host = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
       'VpmModuleHost.java',
     ).readAsStringSync();
     expect(host, contains('module.entry.homeRoute(instanceId())'));
+    // 保活视图本体在全局宿主。用户 2026-12-23 20:57 令
+    // 顶部标题/返回钮/空白全删、内容上移、返回走手机
+    // 触屏：音乐模块一律不摆壳顶栏，不再按 immersive
+    // 分档（旧装信息没带 navigation 也照样无顶栏）。
     final page = File(
-      'lib/pages/vpm_module_page.dart',
+      'lib/widgets/music_mini_player_host.dart',
     ).readAsStringSync();
-    expect(page, contains('info?.immersive'));
-    expect(page, contains('appBar: immersive ? null'));
+    expect(page, isNot(contains('appBar:')));
+    expect(page, isNot(contains('AppBar(')));
     expect(page, contains("'route': info.openRoute"));
+    // 返回承接在占位路由：系统返回先问模块、没消费收起。
+    final route = File('lib/pages/vpm_module_page.dart').readAsStringSync();
+    expect(route, contains('PopScope'));
+    expect(route, contains('_handleBack'));
   });
 
   test('外部打开 .vpm 分流到音乐模块链', () {
@@ -316,5 +364,208 @@ void main() {
       routeExternalIntakeFile('MusicBox-v0.9.165.vpm'),
       ExternalIntakeRoute.vpmModule,
     );
+  });
+
+  test('vpm 外部分享打开：分享入口认 zip 类 MIME、装完自动打开', () async {
+    // 分享/点开入口在 Manifest：.vpm 常被电报/文件管理器标
+    // application/zip，只认 octet-stream 时分享列表里没有
+    // 本 App；多文件分享走 SEND_MULTIPLE。
+    final manifest = File(
+      'android/app/src/main/AndroidManifest.xml',
+    ).readAsStringSync();
+    expect(manifest, contains('android.intent.action.SEND"'));
+    expect(manifest, contains('android.intent.action.SEND_MULTIPLE'));
+    expect(manifest, contains('application/zip'));
+    expect(manifest, contains('application/x-zip-compressed'));
+    // 原生接收多文件逐个入队，呈现层装完切核心模块区打开。
+    final plugin = File(
+      'android/app/src/main/kotlin/com/hongmeng/fanqie/'
+      'ExternalIntakePlugin.kt',
+    ).readAsStringSync();
+    expect(plugin, contains('ACTION_SEND_MULTIPLE'));
+    expect(plugin, contains('pendingFiles'));
+    final presenter = File(
+      'lib/widgets/external_intake_presenter.dart',
+    ).readAsStringSync();
+    expect(presenter, contains('shouldAutoOpenVpmModule'));
+    expect(presenter, contains('requestInlineTab'));
+
+    // 外部送进来的 .vpm 真装且回传自动打开目标。
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final support = await Directory.systemTemp.createTemp('vpm_share_');
+    addTearDown(() => support.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => support.path,
+        );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+    });
+    final shared = File('${support.path}/ktv.vpm');
+    await shared.writeAsBytes(_vpm());
+    final result = await ExternalFileIntakeService.instance.importFile(
+      name: 'ktv.vpm',
+      path: shared.path,
+    );
+    expect(result.ok, isTrue, reason: result.message);
+    expect(result.shouldAutoOpenVpmModule, isTrue);
+    expect(result.openVpmModuleId, 'org.local.ktv');
+    expect(result.openVpmModuleName, '唱KTV');
+  });
+
+  test('本地导入支持 .vpm：选择器放行且批量导入真装', () async {
+    // 选择器口径：扩展名含 vpm，MIME 补 octet-stream/zip
+    // （.vpm 不在安卓 MIME 表，只给扩展名会被丢弃灰掉）。
+    expect(kLocalImportExtensions, contains('vpm'));
+    expect(kLocalImportMimeTypes, contains('application/octet-stream'));
+    expect(kLocalImportMimeTypes, contains('application/zip'));
+    // 三个入口都接同一口径：切站弹窗、站源管理、市场「+」。
+    final flow = File('lib/widgets/site_import_flow.dart').readAsStringSync();
+    final mgmt = File(
+      'lib/pages/source_management_page.dart',
+    ).readAsStringSync();
+    final market = File(
+      'lib/widgets/mine/plugin_market_xp.dart',
+    ).readAsStringSync();
+    expect(flow, contains('kLocalImportExtensions'));
+    expect(mgmt, contains("extensions: ['zip', 'vpm']"));
+    expect(market, contains('本地导入 .vpm 模块文件'));
+    expect(market, contains('VpmModuleStore.instance.installBytes'));
+    // 批量导入链真装 fixture .vpm（path_provider 假通道指临时目录）。
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final support = await Directory.systemTemp.createTemp('vpm_import_');
+    addTearDown(() => support.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => support.path,
+        );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+    });
+    final batch = await LocalFileImportService.instance.importPickedFiles([
+      (name: 'ktv.vpm', bytes: _vpm(), error: null),
+    ]);
+    expect(batch.successCount, 1, reason: batch.summaryText);
+    expect(batch.summaryText, contains('唱KTV'));
+    final installed = await VpmModuleStore.instance.installed();
+    expect(installed.keys, contains('org.local.ktv'));
+  });
+
+  test('唱KTV 曲库走在线 DB 整包下载，误填仓库地址宿主清除', () {
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    // 在线 DB 下载口径与误填清理都在宿主加载前执行。
+    expect(host, contains('sanitizeKtvDbConfig(moduleId);'));
+    expect(host, contains('feimao_ktv_prefs'));
+    expect(host, contains('github.com/ktv668899/maidong-ktv'));
+    expect(host, contains('.putString("db_online_url", "")'));
+    expect(host, contains('.putString("db_source", "online")'));
+    // 真填的 .db 直链不误伤。
+    expect(host, contains('!lower.endsWith(".db")'));
+  });
+
+  test('音乐数据库内置自动加载：启动/装好后台预载曲库', () async {
+    // 用户 2026-12-23 20:15 令「音乐数据库内置到自动
+    // 加载」：不塞 110MB 进补丁，壳在启动扫到已装唱KTV
+    // 与模块刚装好时，后台调模块自己的 ensureDb 预载。
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    expect(host, contains('case "ktvDbPreload"'));
+    expect(host, contains('preloadKtvMusicDb(moduleId, dexPath, entry'));
+    expect(host, contains('org.local.ktv.FeimaoDb'));
+    expect(host, contains('getMethod("ensureDb", cbClass)'));
+    // 只认唱KTV，别模块不触发曲库下载。
+    expect(host, contains('!"org.local.ktv".equals(moduleId)'));
+    final dart = File('lib/services/vpm_module.dart').readAsStringSync();
+    expect(dart, contains("invokeMethod<bool>('ktvDbPreload'"));
+    expect(dart, contains('if (info.id == kKtvModuleId)'));
+    final main = File('lib/main.dart').readAsStringSync();
+    expect(main, contains('vpmInstalled.containsKey(kKtvModuleId)'));
+    expect(main, contains('preloadKtvMusicDb()'));
+    // 测试注入根目录的 store 不真发通道、不抛。
+    final dir = await Directory.systemTemp.createTemp('vpm_preload');
+    addTearDown(() => dir.delete(recursive: true));
+    await VpmModuleStore(rootOverride: dir).preloadKtvMusicDb();
+  });
+
+  test('模块推 http 明文 MV 链升 https 防播放器 2007', () {
+    // 2026-12-23 20:01 诊断：酷狗 MV http 链被明文禁令
+    // 挡下，ExoPlayer 回 2007 等不到首帧。
+    expect(
+      vpmPlayableUrl('http://fsmvpc.tx.kugou.com/a/b.mp4?k=1'),
+      'https://fsmvpc.tx.kugou.com/a/b.mp4?k=1',
+    );
+    expect(vpmPlayableUrl('https://a.b/c.mp4'), 'https://a.b/c.mp4');
+    // 本机后端明文放行不动。
+    expect(
+      vpmPlayableUrl('http://127.0.0.1:2591/x.mp4'),
+      'http://127.0.0.1:2591/x.mp4',
+    );
+    expect(vpmPlayableUrl(''), '');
+  });
+
+  test('唱KTV+pan jar 合并内置：启动自动装模块、pan 站登记', () async {
+    // 用户 2026-12-23 20:43 令模块+jar 合并内置、20:44
+    // 在线数据库也要：内置资产在仓、启动自动装、已装
+    // 不低于内置版不重装不降级、资产缺失静默。
+    expect(File('assets/modules/ktv.vpm').existsSync(), isTrue);
+    expect(File('assets/jars/pan.jar').existsSync(), isTrue);
+    final real = parseVpmPackage(
+      File('assets/modules/ktv.vpm').readAsBytesSync(),
+    )!;
+    expect(real.info.id, kKtvModuleId);
+    // v3.6：dex 明文 mysoto 域名改指本机代理（22:06 无歌曲数据修复）
+    expect(real.info.version, '3.6');
+    expect(real.info.versionCode, kBuiltinKtvVersionCode);
+    final dir = await Directory.systemTemp.createTemp('vpm_builtin_ktv');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = VpmModuleStore(rootOverride: dir);
+    var loads = 0;
+    Future<ByteData> loader(String path) async {
+      loads++;
+      expect(path, kBuiltinKtvAsset);
+      final bytes = _vpm(versionCode: kBuiltinKtvVersionCode);
+      return ByteData.sublistView(Uint8List.fromList(bytes));
+    }
+
+    final info = await store.ensureBuiltinKtvModule(assetLoader: loader);
+    expect(info?.id, kKtvModuleId);
+    expect(loads, 1);
+    // 已装同版：不再读资产重装。
+    final again = await store.ensureBuiltinKtvModule(
+      assetLoader: (_) async => throw StateError('不应再读资产'),
+    );
+    expect(again?.versionCode, kBuiltinKtvVersionCode);
+    // 资产未到（旧补丁没带 assets）：静默 null 不抛。
+    final dir2 = await Directory.systemTemp.createTemp('vpm_builtin_none');
+    addTearDown(() => dir2.delete(recursive: true));
+    final none = await VpmModuleStore(rootOverride: dir2)
+        .ensureBuiltinKtvModule(
+          assetLoader: (_) async => throw StateError('no asset'),
+        );
+    expect(none, isNull);
+    // pan jar 站登记口径与启动接线在树。
+    final registry = File(
+      'lib/services/source_registry.dart',
+    ).readAsStringSync();
+    expect(registry, contains('_ensureBuiltinPanKtvJarSite'));
+    expect(registry, contains("'contentType': 'video'"));
+    final main = File('lib/main.dart').readAsStringSync();
+    expect(main, contains('ensureBuiltinKtvModule()'));
+    expect(main, contains('assetPath: panJarAsset'));
   });
 }

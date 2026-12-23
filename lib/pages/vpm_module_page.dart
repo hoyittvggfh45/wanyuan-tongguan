@@ -1,18 +1,16 @@
 // vpm 音乐模块页（用户 2026-12-23 令适配 MusicBox 这类
-// 音乐模块）：原生宿主把模块 dex 的 UI 渲染进 PlatformView
-// （viewType=fqapp/vpm_module_page），本页只做三件事——
-// 摆视图、把模块推来的 MV（通道 play{url,title}）送进壳
-// 播放器、返回键先问模块消费（back{viewId}）再关页。
-// 宿主未到本版（ping 不通）或非安卓显中文错误+重试，
-// 不摆空视图假活。
-import 'dart:io';
-
+// 音乐模块；20:07 续令迷你播放器、20:08 续令退出模块
+// 不停播）：模块视图本体归全局宿主 MusicMiniPlayerHost
+// 保活（挂在 MaterialApp builder，任何界面都在），本页
+// 只是承接系统返回的占位路由——返回先问模块消费子页，
+// 没消费就收起成底部迷你条并退栈，音乐照播、视图不
+// 销毁；迷你条点开再推本页展开。宿主未挂载（异常路径）
+// 时显中文提示，不假活。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../models/media_item.dart';
+import '../services/music_mini_player.dart';
 import '../services/vpm_module.dart';
-import 'player_page.dart';
 
 class VpmModulePage extends StatefulWidget {
   const VpmModulePage({super.key, required this.moduleId, required this.title});
@@ -26,91 +24,41 @@ class VpmModulePage extends StatefulWidget {
 
 class _VpmModulePageState extends State<VpmModulePage> {
   static const MethodChannel _channel = MethodChannel(kVpmModuleChannel);
-
-  VpmModuleInfo? _info;
-  String? _dexPath;
-  String? _dataDir;
-  String? _error;
-  int? _viewId;
+  final MusicMiniPlayerController _mini = MusicMiniPlayerController.instance;
   bool _backAsking = false;
+  bool _popped = false;
 
   @override
   void initState() {
     super.initState();
-    _channel.setMethodCallHandler(_onHostCall);
-    _load();
+    _mini.addListener(_onMiniChanged);
+    // 打开即展开保活视图（同模块复用，不重建、播放不断）。
+    _mini.openModule(widget.moduleId, widget.title);
   }
 
   @override
   void dispose() {
-    _channel.setMethodCallHandler(null);
+    _mini.removeListener(_onMiniChanged);
     super.dispose();
   }
 
-  Future<void> _load() async {
-    if (!Platform.isAndroid) {
-      setState(() => _error = '音乐模块只能在安卓上打开，本机暂时用不了');
-      return;
+  /// 宿主侧收起（模块 closePage/音频进迷你条）
+  /// 时本路由退栈回原界面；音乐与视图保活不受影响。
+  void _onMiniChanged() {
+    if (_popped || !mounted) return;
+    if (!_mini.expanded && _mini.moduleId == widget.moduleId) {
+      _popped = true;
+      Navigator.of(context).maybePop();
     }
-    final store = VpmModuleStore.instance;
-    final info = await store.infoOf(widget.moduleId);
-    if (!mounted) return;
-    if (info == null) {
-      setState(() => _error = '「${widget.title}」还没安装，先到插件市场安装后再打开');
-      return;
-    }
-    if (!await vpmHostAvailable()) {
-      if (!mounted) return;
-      setState(() => _error = '本版还没有音乐模块宿主，等热更新补丁到账或升级到最新整包后再打开「${info.name}」');
-      return;
-    }
-    final dexPath = await store.dexPathOf(info.id);
-    final dataDir = await store.dataDirOf(info.id);
-    if (!mounted) return;
-    setState(() {
-      _info = info;
-      _dexPath = dexPath;
-      _dataDir = dataDir;
-      _error = null;
-    });
-  }
-
-  /// native->Dart：模块点 MV 播放推 play{url,title}，
-  /// 进壳播放器页内播（同 DS 插件页 PlayerPage 构造）。
-  Future<dynamic> _onHostCall(MethodCall call) async {
-    if (call.method != 'play') return null;
-    final args = call.arguments;
-    if (args is! Map) return null;
-    final moduleId = '${args['moduleId'] ?? ''}'.trim();
-    if (moduleId.isNotEmpty && moduleId != widget.moduleId) return null;
-    final url = '${args['url'] ?? ''}'.trim();
-    if (url.isEmpty || !mounted) return null;
-    final title = '${args['title'] ?? ''}'.trim().isEmpty
-        ? widget.title
-        : '${args['title']}'.trim();
-    final cover = '${args['cover'] ?? ''}'.trim();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlayerPage(
-          bookId: 'vpm:${widget.moduleId}:$url',
-          title: title,
-          cover: cover,
-          eps: [Chapter(itemId: url, title: title, volumeName: '')],
-          startIndex: 0,
-          contentLoader: (chapter) async => {'video_url': chapter.itemId},
-        ),
-      ),
-    );
-    return true;
   }
 
   /// 返回先问模块：模块内有子页时 back{viewId} 回 true
-  /// 消费掉、不关页；没消费（或宿主无应答）才真关页。
+  /// 消费掉、不收起；没消费才收起成迷你条（不停播）。
   Future<void> _handleBack() async {
     if (_backAsking) return;
     _backAsking = true;
     var consumed = false;
-    final viewId = _viewId;
+    final viewId = _mini.viewId;
     if (viewId != null) {
       try {
         consumed =
@@ -123,91 +71,41 @@ class _VpmModulePageState extends State<VpmModulePage> {
       }
     }
     _backAsking = false;
-    if (!consumed && mounted) Navigator.of(context).pop();
+    if (!consumed) _mini.minimize();
   }
 
   @override
   Widget build(BuildContext context) {
-    final info = _info;
-    // 清单 navigation=immersive（MusicK）：壳不摆顶栏，
-    // 模块首页整页全屏——用户 2026-12-23 截图「要这个的
-    // 界面」（首页/本地/搜索+现在就听+为你推荐+频道，
-    // 底部迷你播放器），顶栏压着就不是这个界面。退出走
-    // 系统返回（PopScope 先问模块消费）；错误态另摆返回钮。
-    final immersive = info?.immersive ?? false;
-    final body = _error != null
-        ? _VpmErrorBody(
-            error: _error!,
-            onRetry: () {
-              setState(() => _error = null);
-              _load();
-            },
-          )
-        : info == null
-        ? const Center(child: CircularProgressIndicator())
-        : AndroidView(
-            viewType: kVpmModuleViewType,
-            creationParams: <String, dynamic>{
-              'moduleId': info.id,
-              'dexPath': _dexPath,
-              'entry': info.entry,
-              'route': info.openRoute,
-              'dataDir': _dataDir,
-            },
-            creationParamsCodec: const StandardMessageCodec(),
-            onPlatformViewCreated: (viewId) => _viewId = viewId,
-          );
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _handleBack();
       },
       child: Scaffold(
-        // 沉浸页底色贴模块首页渐变顶色，加载瞬间不闪黑。
-        backgroundColor: immersive
-            ? const Color(0xFFA8C4EA)
-            : Colors.black,
-        appBar: immersive ? null : AppBar(title: Text(widget.title)),
-        body: immersive && _error != null
-            ? Stack(
-                children: [
-                  Positioned.fill(child: body),
-                  SafeArea(
-                    child: Align(
-                      alignment: Alignment.topLeft,
-                      child: IconButton(
-                        icon: const Icon(Icons.arrow_back),
-                        onPressed: () => Navigator.of(context).pop(),
+        backgroundColor: Colors.black,
+        body: _mini.hostAttached
+            // 保活视图在宿主层全屏盖住本占位页，正常看不到。
+            ? const SizedBox.expand()
+            : Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '音乐模块宿主未就绪，等热更新补丁到账或升级到最新整包后再打开「${widget.title}」',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white),
                       ),
-                    ),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        child: const Text('返回'),
+                      ),
+                    ],
                   ),
-                ],
-              )
-            : body,
-      ),
-    );
-  }
-}
-
-class _VpmErrorBody extends StatelessWidget {
-  const _VpmErrorBody({required this.error, required this.onRetry});
-
-  final String error;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(error, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            FilledButton(onPressed: onRetry, child: const Text('重试')),
-          ],
-        ),
+                ),
+              ),
       ),
     );
   }
