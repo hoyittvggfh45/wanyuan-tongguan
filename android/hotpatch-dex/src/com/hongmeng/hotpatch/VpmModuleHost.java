@@ -3,6 +3,7 @@ package com.hongmeng.hotpatch;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -357,6 +358,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     private static synchronized LoadedModule loadModule(String moduleId,
             String dexPath, String entryClass, File dataDir)
             throws Exception {
+        sanitizeKtvDbConfig(moduleId);
         LoadedModule cached = MODULES.get(moduleId);
         if (cached != null && cached.dexPath.equals(dexPath)
                 && cached.entryClass.equals(entryClass)) {
@@ -417,6 +419,46 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         MODULES.put(moduleId, module);
         Log.i(TAG, "VPM 模块已加载: " + moduleId + " entry=" + entryClass);
         return module;
+    }
+
+    /**
+     * 唱KTV 曲库是在线 DB 整包下载（不是在线 SQL 查询）：
+     * 模块先 POST {base}client/v5/app_db_version/latest 拿
+     * {url,versionName}，再把整份 song.db（约 110MB）下载到
+     * files/song.db，之后全部点歌/歌手/分类查询都走本地
+     * SQLite（song/singer/song_type 表），播放地址再按歌曲
+     * number 向其官方接口换取。所以曲库与播放接口是同一套
+     * 编号体系，麦动 Muse 曲库（songs/singers 表、filename
+     * 播放）表结构与编号都不同，整包塞过来也查不了、播不了，
+     * 不能拿 GitHub 仓库地址当曲库源：模块会把自定义地址
+     * 拼上 client/v5/app_db_version/latest 去 POST，仓库页
+     * 返回 404、无 url，截图「曲库下载失败 github…」即此。
+     * 适配口径：打开唱KTV 前把误填的 GitHub 仓库类自定义
+     * 地址清掉、切回在线源，走模块默认双域名在线 DB 下载；
+     * 用户真填的 .db 直链或 app_db_version 接口地址不动。
+     */
+    private static void sanitizeKtvDbConfig(String moduleId) {
+        if (!"org.local.ktv".equals(moduleId) || appContext == null) return;
+        try {
+            SharedPreferences prefs = appContext.getSharedPreferences(
+                    "feimao_ktv_prefs", Context.MODE_PRIVATE);
+            String url = prefs.getString("db_online_url", "");
+            if (url == null) return;
+            String lower = url.trim().toLowerCase(java.util.Locale.ROOT);
+            boolean bad = lower.contains("github.com/ktv668899/maidong-ktv")
+                    || (lower.contains("github.com/")
+                            && !lower.endsWith(".db"));
+            if (bad) {
+                prefs.edit()
+                        .putString("db_online_url", "")
+                        .putString("db_source", "online")
+                        .apply();
+                Log.i(TAG, "唱KTV 曲库自定义地址误填仓库页已清除，"
+                        + "切回默认在线 DB 下载");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "唱KTV 曲库配置清理失败，忽略", t);
+        }
     }
 
     private static synchronized boolean closeModule(String moduleId) {

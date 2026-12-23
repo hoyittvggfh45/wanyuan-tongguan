@@ -390,7 +390,33 @@ class VpmModuleStore {
     final out = <String, VpmModuleInfo>{};
     await for (final entity in root.list()) {
       if (entity is! Directory) continue;
+      final dirId = entity.uri.pathSegments
+          .where((segment) => segment.isNotEmpty)
+          .last;
       final file = File('${entity.path}/module-info.json');
+      // 已删除模块按落盘目录名先扫除：即使 module-info.json
+      // 损坏、缺失或 classes.dex 已丢，也不能把 MusicBox/
+      // MusicK 的残留目录留在手机里（用户 2026-12-23
+      // 19:35 再令删除截图里的 MusicBox）。
+      var removed = isRemovedMusicModule(dirId, '');
+      if (!removed && await file.exists()) {
+        try {
+          final decoded = jsonDecode(await file.readAsString());
+          if (decoded is Map<String, dynamic>) {
+            removed = isRemovedMusicModule(
+              '${decoded['id'] ?? ''} ${decoded['entry'] ?? ''}',
+              '${decoded['name'] ?? ''}',
+            );
+          }
+        } catch (_) {}
+      }
+      if (removed) {
+        await closeModule(dirId);
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+        continue;
+      }
       if (!await file.exists()) continue;
       // dex 缺失的半装目录不算已装，界面重新给「安装」。
       if (!await File('${entity.path}/classes.dex').exists()) continue;
@@ -399,13 +425,6 @@ class VpmModuleStore {
         if (decoded is Map<String, dynamic>) {
           final info = VpmModuleInfo.fromJson(decoded);
           if (info == null) continue;
-          if (isRemovedMusicModule(info.id, info.name)) {
-            await closeModule(info.id);
-            try {
-              await entity.delete(recursive: true);
-            } catch (_) {}
-            continue;
-          }
           out[info.id] = info;
         }
       } catch (_) {}

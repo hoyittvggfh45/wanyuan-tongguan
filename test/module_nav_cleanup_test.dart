@@ -114,7 +114,14 @@ void main() {
           'desktopRoute': 'home',
         }),
       );
-      await File('${dir.path}/classes.dex').writeAsBytes([1, 2, 3]);
+      // MusicBox 故意不写 dex、MusicK 故意写坏清单：删除
+      // 扫除按落盘目录名先行，残留目录也不能留在手机里。
+      if (id == 'org.jmwpower.musick') {
+        await File('${dir.path}/module-info.json').writeAsString('{broken');
+      }
+      if (id != 'com.blanktimeline.musicbox') {
+        await File('${dir.path}/classes.dex').writeAsBytes([1, 2, 3]);
+      }
     }
     final installed = await store.installed();
     expect(installed.keys, ['org.local.ktv']);

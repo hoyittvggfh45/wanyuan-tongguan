@@ -396,4 +396,19 @@ void main() {
     final installed = await VpmModuleStore.instance.installed();
     expect(installed.keys, contains('org.local.ktv'));
   });
+
+  test('唱KTV 曲库走在线 DB 整包下载，误填仓库地址宿主清除', () {
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    // 在线 DB 下载口径与误填清理都在宿主加载前执行。
+    expect(host, contains('sanitizeKtvDbConfig(moduleId);'));
+    expect(host, contains('feimao_ktv_prefs'));
+    expect(host, contains('github.com/ktv668899/maidong-ktv'));
+    expect(host, contains('.putString("db_online_url", "")'));
+    expect(host, contains('.putString("db_source", "online")'));
+    // 真填的 .db 直链不误伤。
+    expect(host, contains('!lower.endsWith(".db")'));
+  });
 }
