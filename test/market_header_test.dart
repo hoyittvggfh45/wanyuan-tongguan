@@ -56,7 +56,7 @@ void main() {
       expect(find.textContaining('已装 '), findsOneWidget);
       expect(find.byTooltip('搜插件'), findsOneWidget);
       expect(find.byTooltip('刷新市场'), findsOneWidget);
-      expect(find.byTooltip('订阅导入插件'), findsOneWidget);
+      expect(find.byTooltip('导入插件（链接 / 本地 .vpm）'), findsOneWidget);
 
       // 顶栏各件从左到右互不重叠、都在屏内。
       final rects = [
@@ -65,7 +65,7 @@ void main() {
         tester.getRect(find.byTooltip('搜插件')),
         tester.getRect(find.byKey(const Key('mine-market-install-all'))),
         tester.getRect(find.byTooltip('刷新市场')),
-        tester.getRect(find.byTooltip('订阅导入插件')),
+        tester.getRect(find.byTooltip('导入插件（链接 / 本地 .vpm）')),
       ];
       for (var i = 0; i + 1 < rects.length; i++) {
         expect(

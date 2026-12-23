@@ -96,7 +96,7 @@ Future<SiteImportFlowResult> runSiteImportFlow(
               leading: Icon(Icons.folder_open, color: XpPalette.iconAccent),
               title: const Text('导入本地文件', style: TextStyle(fontSize: 15)),
               subtitle: const Text(
-                '从手机里选 .py/.json/.html 文件，可多选批量导入',
+                '从手机里选 .py/.json/.html/.zip/.vpm 文件，可多选批量导入',
                 style: TextStyle(fontSize: 12),
               ),
               onTap: () => Navigator.pop(dialogContext, 'local'),
@@ -622,7 +622,8 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(
   try {
     files = await pickTextFiles(
       label: '本地源文件',
-      extensions: const ['py', 'json', 'html', 'htm', 'js', 'xbpq', 'zip'],
+      extensions: kLocalImportExtensions,
+      mimeTypes: kLocalImportMimeTypes,
     );
   } catch (e) {
     if (context.mounted) {

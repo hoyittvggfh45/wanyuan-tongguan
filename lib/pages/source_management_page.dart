@@ -671,7 +671,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   Future<void> _importLocalFiles() async {
     await _pickAndImport(
       label: '本地源文件',
-      extensions: ['py', 'json', 'html', 'htm', 'js', 'xbpq', 'zip'],
+      extensions: kLocalImportExtensions,
+      mimeTypes: kLocalImportMimeTypes,
     );
   }
 
@@ -679,16 +680,25 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   /// 只选 .zip，Hope 单站包与 133 合包都直接选，装完登记成站
   /// 进下方「站点 zip 插件」组与各区切站。
   Future<void> _importZipPlugins() async {
-    await _pickAndImport(label: '站点 zip 插件', extensions: ['zip']);
+    await _pickAndImport(
+      label: '站点 zip / vpm 模块',
+      extensions: ['zip', 'vpm'],
+      mimeTypes: kLocalImportMimeTypes,
+    );
   }
 
   Future<void> _pickAndImport({
     required String label,
     required List<String> extensions,
+    List<String> mimeTypes = const [],
   }) async {
     List<PickedTextFile> picked;
     try {
-      picked = await pickTextFiles(label: label, extensions: extensions);
+      picked = await pickTextFiles(
+        label: label,
+        extensions: extensions,
+        mimeTypes: mimeTypes,
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -965,7 +975,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         foregroundColor: moyiGold,
                         side: BorderSide(color: moyiDarkCardBorder),
                       ),
-                      child: const Text('导入站点 zip 插件（Hope 单站 / 合包）'),
+                      child: const Text('导入站点 zip 插件 / .vpm 模块'),
                     ),
                   ),
                   Padding(
@@ -976,7 +986,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                         foregroundColor: moyiGold,
                         side: BorderSide(color: moyiDarkCardBorder),
                       ),
-                      child: const Text('批量导入本地文件（.py / .json / .html / .zip）'),
+                      child: const Text(
+                        '批量导入本地文件（.py / .json / .html / .zip / .vpm）',
+                      ),
                     ),
                   ),
                   Padding(

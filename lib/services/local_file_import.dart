@@ -22,6 +22,27 @@ import 'js_shun_runtime.dart';
 /// 同一组判定复述，不直接引页面文件，避免服务层反向依赖页面；
 /// 单测里用 videoPagePlayableSites 对同一批条目做一致性校验，
 /// 判定漂移会被测试抓住。
+/// 本地批量导入可选扩展名（统一口径，站源管理与切站弹窗共用）：
+/// .vpm 是模块包（唱KTV 等），按内容嗅探装进 VpmModuleStore，
+/// 不进站源登记表（2026-12-23 用户令「要支持导入格式vpm文件」）。
+const kLocalImportExtensions = [
+  'py',
+  'json',
+  'html',
+  'htm',
+  'js',
+  'xbpq',
+  'zip',
+  'vpm',
+];
+
+/// 安卓文件选择器按 MIME 筛：.vpm 不在系统 MIME 表里，只给扩展名
+/// 会被 file_selector 丢弃、文件灰掉选不中（同 .db 的坑）。补
+/// octet-stream（电报/文件管理器给 .vpm 的实际类型）与 zip
+/// （.vpm 本体是 zip，部分管理器按 zip 标），选完仍按内容验包，
+/// 错文件照样中文报错，不会把错包当模块装上。
+const kLocalImportMimeTypes = ['application/octet-stream', 'application/zip'];
+
 String zoneLabelForEntry(SourceEntry entry) {
   final videoKind =
       entry.kind == SourceKind.customMaccms ||

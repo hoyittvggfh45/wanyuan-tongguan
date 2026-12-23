@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/bottom_nav_prefs.dart';
 import 'package:fqapp/services/external_file_intake.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
+import 'package:fqapp/services/local_file_import.dart';
 import 'package:fqapp/services/vpm_module.dart';
 
 // vpm 音乐模块（MusicBox，2026-12-23 用户令适配）：验包
@@ -350,5 +352,48 @@ void main() {
       routeExternalIntakeFile('MusicBox-v0.9.165.vpm'),
       ExternalIntakeRoute.vpmModule,
     );
+  });
+
+  test('本地导入支持 .vpm：选择器放行且批量导入真装', () async {
+    // 选择器口径：扩展名含 vpm，MIME 补 octet-stream/zip
+    // （.vpm 不在安卓 MIME 表，只给扩展名会被丢弃灰掉）。
+    expect(kLocalImportExtensions, contains('vpm'));
+    expect(kLocalImportMimeTypes, contains('application/octet-stream'));
+    expect(kLocalImportMimeTypes, contains('application/zip'));
+    // 三个入口都接同一口径：切站弹窗、站源管理、市场「+」。
+    final flow = File('lib/widgets/site_import_flow.dart').readAsStringSync();
+    final mgmt = File(
+      'lib/pages/source_management_page.dart',
+    ).readAsStringSync();
+    final market = File(
+      'lib/widgets/mine/plugin_market_xp.dart',
+    ).readAsStringSync();
+    expect(flow, contains('kLocalImportExtensions'));
+    expect(mgmt, contains("extensions: ['zip', 'vpm']"));
+    expect(market, contains('本地导入 .vpm 模块文件'));
+    expect(market, contains('VpmModuleStore.instance.installBytes'));
+    // 批量导入链真装 fixture .vpm（path_provider 假通道指临时目录）。
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final support = await Directory.systemTemp.createTemp('vpm_import_');
+    addTearDown(() => support.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => support.path,
+        );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+    });
+    final batch = await LocalFileImportService.instance.importPickedFiles([
+      (name: 'ktv.vpm', bytes: _vpm(), error: null),
+    ]);
+    expect(batch.successCount, 1, reason: batch.summaryText);
+    expect(batch.summaryText, contains('唱KTV'));
+    final installed = await VpmModuleStore.instance.installed();
+    expect(installed.keys, contains('org.local.ktv'));
   });
 }
