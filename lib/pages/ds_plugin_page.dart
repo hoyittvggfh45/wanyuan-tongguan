@@ -1,5 +1,5 @@
 // DS 二进制插件页：拉起本地后端后 WebView 打开，并给前端
-// 补 DS 宿主桥 window.ds.openVod（多聚短剧/多聚阅听/聚多星，
+// 补 DS 宿主桥 window.ds.openVod（多聚短剧/多聚阅听，
 // 2026-12-23 DS 插件适配 + 用户截图令多聚阅听打开不能阅读）。
 //
 // 定根：三模块前端点集/点章是把整部作品推给宿主原生
@@ -107,7 +107,7 @@ class _DsErrorBody extends StatelessWidget {
   }
 }
 
-/// DS 后端本地页 WebView + 宿主桥（DS 插件页与聚多星页共用）。
+/// DS 后端本地页 WebView + 宿主桥（DS 插件页用）。
 class DsBackendWebView extends StatefulWidget {
   const DsBackendWebView({
     super.key,
