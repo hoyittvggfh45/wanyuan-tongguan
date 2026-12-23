@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/app_skin.dart';
 import '../../services/app_theme.dart';
 
 /// 魔蚁 box 主题（只取配色与版式结构，不拷对方代码与品牌）：
@@ -37,11 +38,78 @@ class MoyiPageBackground extends StatelessWidget {
         if (palette != null && palette.animated) {
           return _IridescentBackground(palette: palette, child: child);
         }
+        // 前景跟背景成对：深紫渐变（或整套色板）是深底，容器内统一
+        // 深色字面主题 + 默认字/图标色。否则浅色外观下页面里用
+        // Theme 字色的控件是深字、直接压在深紫底上，配色不协调
+        // （2026-12-23 群反馈前景色与背景色搭配有问题）。
+        final base = Theme.of(context);
+        final ink = palette?.ink ?? Colors.white;
+        final muted = palette?.muted ?? const Color(0xB3FFFFFF);
+        final themed = palette != null
+            ? AppTheme.createTheme(
+                palette.dark ? Brightness.dark : Brightness.light,
+                background: bg,
+                skin: skinNotifier.value,
+              )
+            : base.copyWith(
+                brightness: Brightness.dark,
+                colorScheme: ColorScheme(
+                  brightness: Brightness.dark,
+                  primary: moyiPink,
+                  onPrimary: onColorFor(moyiPink),
+                  primaryContainer: const Color(0xFF3B1D63),
+                  onPrimaryContainer: Colors.white,
+                  secondary: moyiCyan,
+                  onSecondary: onColorFor(moyiCyan),
+                  secondaryContainer: const Color(0xFF123A4D),
+                  onSecondaryContainer: Colors.white,
+                  tertiary: moyiGold,
+                  onTertiary: onColorFor(moyiGold),
+                  surface: moyiSheetFill,
+                  onSurface: ink,
+                  surfaceContainerLowest: const Color(0xFF0E0724),
+                  surfaceContainerLow: const Color(0xFF150B33),
+                  surfaceContainer: const Color(0xFF1A0F3C),
+                  surfaceContainerHigh: const Color(0xFF241547),
+                  surfaceContainerHighest: const Color(0xFF2E1B62),
+                  onSurfaceVariant: muted,
+                  outline: moyiPurple.withValues(alpha: 0.55),
+                  outlineVariant: moyiPurple.withValues(alpha: 0.35),
+                  error: const Color(0xFFFFB4AB),
+                  onError: const Color(0xFF690005),
+                  errorContainer: const Color(0xFF93000A),
+                  onErrorContainer: const Color(0xFFFFDAD6),
+                ),
+                textTheme: Typography.material2021().white.apply(
+                  bodyColor: ink,
+                  displayColor: ink,
+                ),
+                iconTheme: IconThemeData(color: ink),
+                listTileTheme: ListTileThemeData(
+                  titleTextStyle: TextStyle(fontSize: 15, color: ink),
+                  subtitleTextStyle: TextStyle(fontSize: 12.5, color: muted),
+                  iconColor: muted,
+                ),
+                dividerTheme: DividerThemeData(
+                  color: moyiPurple.withValues(alpha: 0.35),
+                  thickness: 0.6,
+                  space: 1,
+                ),
+              );
         return DecoratedBox(
           decoration: BoxDecoration(
             gradient: palette?.pageGradient ?? moyiPageGradient,
           ),
-          child: child,
+          child: Theme(
+            data: themed,
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: ink),
+              child: IconTheme.merge(
+                data: IconThemeData(color: ink),
+                child: child,
+              ),
+            ),
+          ),
         );
       },
     );
