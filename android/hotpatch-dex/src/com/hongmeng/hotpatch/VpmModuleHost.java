@@ -298,6 +298,11 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
 
         @Override
+        public String moduleId() {
+            return moduleId != null ? moduleId : "";
+        }
+
+        @Override
         public HostServices host() {
             return new HostServices() {
                 @Override
@@ -506,7 +511,22 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 File dataDir = dataDirPath != null
                         ? new File(dataDirPath) : null;
                 module = loadModule(moduleId, dexPath, entry, dataDir);
-                pushPage(route != null ? route : "home", instanceId());
+                // 首页路由走入口 homeRoute() 契约：MusicK 在
+                // 这里拉起原生后端（2591）再回 "home"，宿主
+                // 此前从不调它、只按清单 route 直开页面，后端
+                // 靠页面 startFlow 兜底才起（用户 2026-12-23
+                // 截图「要这个的界面」首页整页）。回空/异常
+                // 回落清单 route，不挡打开。
+                String initialRoute = route != null ? route : "home";
+                try {
+                    String home = module.entry.homeRoute(instanceId());
+                    if (home != null && !home.trim().isEmpty()) {
+                        initialRoute = home.trim();
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "模块 homeRoute 异常，回落清单 route", t);
+                }
+                pushPage(initialRoute, instanceId());
             } catch (Throwable t) {
                 Log.e(TAG, "VPM 模块打开失败: " + moduleId, t);
                 showError(ctx, t);
@@ -711,6 +731,35 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 pushPage(route, instanceId);
             } else {
                 MAIN.post(() -> pushPage(route, instanceId));
+            }
+        }
+
+        @Override
+        public void back() {
+            // 唱KTV 页内返回钮走 PageHost.back()：子页弹栈，
+            // 根页经通道通知 Dart 关模块页（不调当前页 onBack，
+            // 避免模块主动返回又被自己消费成死循环）。
+            Runnable action = () -> {
+                if (disposed || stack.isEmpty()) return;
+                if (stack.size() > 1) {
+                    popPage();
+                    return;
+                }
+                MethodChannel ch = channel;
+                if (ch == null) return;
+                Map<String, Object> args = new HashMap<>();
+                args.put("moduleId", moduleId);
+                args.put("viewId", viewId);
+                try {
+                    ch.invokeMethod("closePage", args);
+                } catch (Throwable t) {
+                    Log.w(TAG, "closePage invoke 失败", t);
+                }
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action.run();
+            } else {
+                MAIN.post(action);
             }
         }
 

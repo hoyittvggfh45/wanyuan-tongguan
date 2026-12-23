@@ -362,7 +362,10 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   String _moduleIconId(BottomNavGroup group, BottomNavModuleTab module) {
     final text = '${module.id} ${module.label}'.toLowerCase();
-    if (text.contains('music') || module.label.contains('音乐')) {
+    if (text.contains('music') ||
+        text.contains('ktv') ||
+        module.label.contains('音乐') ||
+        module.label.contains('唱K')) {
       return 'module_music';
     }
     return group.id == 'reading' ? 'module_reading' : 'module_media';

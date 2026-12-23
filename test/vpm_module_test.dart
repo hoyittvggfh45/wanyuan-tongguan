@@ -146,6 +146,65 @@ void main() {
     expect(pkg.info.sdk, 11);
     expect(pkg.info.entry, 'org.jmwpower.musick.MusickModule');
     expect(pkg.files.keys, contains('lib/arm64-v8a/libmusick.so'));
+    // 沉浸首页（用户 2026-12-23 截图「要这个的界面」）：
+    // 清单 navigation=immersive+homeRoute=home 必须认，
+    // 壳不摆顶栏、打开走 homeRoute。
+    expect(pkg.info.navigation, 'immersive');
+    expect(pkg.info.immersive, isTrue);
+    expect(pkg.info.homeRoute, 'home');
+    expect(pkg.info.openRoute, 'home');
+    final roundTrip = VpmModuleInfo.fromJson(pkg.info.toJson())!;
+    expect(roundTrip.immersive, isTrue);
+    expect(roundTrip.openRoute, 'home');
+  });
+
+  test('真包唱KTV 解析（文件在时，替换音乐模块）', () {
+    final file = File(
+      '${Platform.environment['HOME']}/workspace/user/files/'
+      '_KTV_196_85a8.vpm',
+    );
+    if (!file.existsSync()) return;
+    final bytes = file.readAsBytesSync();
+    expect(looksLikeVpm(bytes), isTrue);
+    final pkg = parseVpmPackage(bytes)!;
+    expect(pkg.info.id, 'org.local.ktv');
+    expect(pkg.info.name, '唱KTV');
+    expect(pkg.info.version, '2.7');
+    expect(pkg.info.sdk, 8);
+    expect(pkg.info.entry, 'org.local.ktv.KtvModule');
+    expect(pkg.info.openRoute, 'home');
+    expect(pkg.files.keys, contains('assets/module-icon.png'));
+    // 宿主契约：KTV dex 引用 ModuleEnvironment.moduleId()
+    // 与 PageHost.back()，此前宿主缺这两法打开必崩，须在树。
+    final env = File(
+      'android/hotpatch-dex/src/com/fongmi/vodplus/module/'
+      'ModuleEnvironment.java',
+    ).readAsStringSync();
+    final pageHost = File(
+      'android/hotpatch-dex/src/com/fongmi/vodplus/module/'
+      'PageHost.java',
+    ).readAsStringSync();
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    final page = File('lib/pages/vpm_module_page.dart').readAsStringSync();
+    expect(env, contains('default String moduleId()'));
+    expect(pageHost, contains('default void back()'));
+    expect(host, contains('public String moduleId()'));
+    expect(host, contains('public void back()'));
+    expect(host, contains('invokeMethod("closePage"'));
+    expect(page, contains("call.method == 'closePage'"));
+  });
+
+  test('无 navigation/homeRoute 旧账不沉浸、路由回落 desktopRoute', () {
+    final info = VpmModuleInfo.fromJson({
+      'id': 'com.blanktimeline.musicbox',
+      'entry': 'com.blanktimeline.musicbox.MusicModule',
+      'desktopRoute': 'home',
+    })!;
+    expect(info.immersive, isFalse);
+    expect(info.openRoute, 'home');
   });
 
   test('fixture 解析成功、非 vpm 不认', () {
@@ -257,14 +316,17 @@ void main() {
     expect(musicSite.matchesMarketCategory('全部插件'), isFalse);
   });
 
-  test('底栏归属：MusicBox 进多媒体组排 DS 后', () {
+  test('底栏归属：唱KTV 进多媒体组排 DS 后、旧音乐模块前', () {
     expect(
       bottomNavModuleGroupFor('com.blanktimeline.musicbox', 'MusicBox'),
       'media',
     );
     expect(bottomNavModuleGroupFor('x.music', '音乐盒'), 'media');
+    expect(bottomNavModuleGroupFor('org.local.ktv', '唱KTV'), 'media');
     final tabs = bottomNavModuleTabs([
       (id: 'com.blanktimeline.musicbox', title: 'MusicBox'),
+      (id: 'org.jmwpower.musick', title: 'MusicK'),
+      (id: 'org.local.ktv', title: '唱KTV'),
       (id: 'juduoxing', title: '聚多星'),
       (id: 'duojudrama', title: '多聚短剧'),
       (id: 'duojuyuetting', title: '多聚阅听'),
@@ -272,9 +334,25 @@ void main() {
     expect(tabs['media']!.map((t) => t.id), [
       'duojudrama',
       'juduoxing',
+      'org.local.ktv',
       'com.blanktimeline.musicbox',
+      'org.jmwpower.musick',
     ]);
     expect(tabs['reading']!.map((t) => t.id), ['duojuyuetting']);
+  });
+
+  test('沉浸首页口径在树：宿主调 homeRoute、页不摆顶栏', () {
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    expect(host, contains('module.entry.homeRoute(instanceId())'));
+    final page = File(
+      'lib/pages/vpm_module_page.dart',
+    ).readAsStringSync();
+    expect(page, contains('info?.immersive'));
+    expect(page, contains('appBar: immersive ? null'));
+    expect(page, contains("'route': info.openRoute"));
   });
 
   test('外部打开 .vpm 分流到音乐模块链', () {

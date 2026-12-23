@@ -43,6 +43,13 @@ public interface PageHost {
     void openPage(String route, String instanceId);
 
     /**
+     * 模块主动返回（唱KTV 页内返回钮引用）：宿主有子页弹栈，
+     * 根页通知 Dart 关模块页；旧实现缺省无操作。
+     */
+    default void back() {
+    }
+
+    /**
      * 申请运行时权限，结果 Map<权限,是否授予> 主线程回调。
      * 权限未在宿主 Manifest 声明时系统直接拒绝（热补丁带不了
      * Manifest，声明随整包生效），模块须处理拒绝态。

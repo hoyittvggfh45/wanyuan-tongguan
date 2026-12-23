@@ -124,7 +124,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
   }
 
   if (decoded is Map) {
-    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName'])) {
+    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName']) ||
+        decoded['sourceFormat'] == 'native') {
       return LocalJsonKind.legado;
     }
     // 包一层的 `{code:200, data:[...]}`：种类由 data 里决定。
@@ -163,7 +164,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
     for (final item in decoded) {
       if (item is! Map) continue;
       maps++;
-      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName'])) {
+      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName']) ||
+          item['sourceFormat'] == 'native') {
         sawLegado = true;
       }
       if (hasAnyKey(item, ['api', 'key'])) sawTvbox = true;
@@ -210,8 +212,7 @@ LocalImportKind classifyLocalImportFile(String name, String text) {
     // 大 JSON 先按特征串嗅探，不整份 jsonDecode：海阔规则包动辄
     // 几 MB，主线程整份解码再解析一遍是导入闪退的一环
     // （2026-12-22 反馈）。特征明确才走捷径，含糊的照旧整份解码。
-    if (trimmed.length > 512 * 1024 &&
-        !trimmed.contains('bookSourceUrl')) {
+    if (trimmed.length > 512 * 1024 && !trimmed.contains('bookSourceUrl')) {
       final head = trimmed.length > 65536
           ? trimmed.substring(0, 65536)
           : trimmed;
@@ -386,9 +387,7 @@ class LocalFileImportService {
         // 装进 VpmModuleStore，装完在插件市场/底栏多媒体组
         // 点开（2026-12-23 用户令适配这种音乐模块）。
         if (looksLikeVpm(file.bytes!)) {
-          final info = await VpmModuleStore.instance.installBytes(
-            file.bytes!,
-          );
+          final info = await VpmModuleStore.instance.installBytes(file.bytes!);
           results.add(
             LocalImportFileResult(
               fileName: file.name,

@@ -1,7 +1,7 @@
 // Worker 逻辑单测：node --test worker.test.mjs（KV/TG/GitHub 全 mock）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView, watchRankAppView, ZAKA_CHECKIN_URL } from './worker.js';
+import { assignCert, deviceSecretHash, handleRequest, pickOfficialApk, injectPackageAuth, injectPackageAuthStream, isInChat, latestRelease, mpCron, PANEL_HTML, parseApkSigningBlock, releaseNotesExcerpt, verifyInitData, verifyInitDataDetailed, applyWatchReport, watchRankView, watchRankAppView, ZAKA_CHECKIN_URL, dbFilePathAllowed } from './worker.js';
 
 function makeKv() {
   const map = new Map();
@@ -2865,4 +2865,36 @@ test('zaka每日补给：菜单按钮邀请链接预填/checkin', async () => {
   assert.equal(
     last2.payload.reply_markup.inline_keyboard.flat()[0].url,
     ZAKA_CHECKIN_URL);
+});
+
+test('db-file 路径白名单只认库文件', () => {
+  assert.equal(dbFilePathAllowed('actress_db.exe'), true);
+  assert.equal(dbFilePathAllowed('actress-remote/manifest.json'), true);
+  assert.equal(dbFilePathAllowed('actress-remote/roster.json.gz'), true);
+  assert.equal(dbFilePathAllowed('actress-remote/works/12.json.gz'), true);
+  assert.equal(dbFilePathAllowed('actress-remote/actress/large-ab12-3.json.gz'), true);
+  assert.equal(dbFilePathAllowed('../secret'), false);
+  assert.equal(dbFilePathAllowed('actress-remote/../../etc/passwd'), false);
+  assert.equal(dbFilePathAllowed('index.json'), false);
+  assert.equal(dbFilePathAllowed(''), false);
+});
+
+test('db-file 没凭证不给文件也不碰 GitHub', async () => {
+  const { env } = await makeEnv();
+  let githubHit = false;
+  const fetchImpl = async (url) => {
+    if (String(url).includes('api.github.com')) githubHit = true;
+    return { status: 200, json: async () => ({}) };
+  };
+  const res = await handleRequest(req('/api/db-file', {
+    device_id: 'hm' + 'a'.repeat(30), credential: 'forged',
+    path: 'actress-remote/manifest.json',
+  }), env, { fetch: fetchImpl });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).ok, false);
+  assert.equal(githubHit, false);
+  const badPath = await handleRequest(req('/api/db-file', {
+    device_id: 'hm' + 'a'.repeat(30), credential: 'forged', path: '../x',
+  }), env, { fetch: fetchImpl });
+  assert.equal(badPath.status, 400);
 });

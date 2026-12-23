@@ -78,11 +78,17 @@ class _VpmModulePageState extends State<VpmModulePage> {
   /// native->Dart：模块点 MV 播放推 play{url,title}，
   /// 进壳播放器页内播（同 DS 插件页 PlayerPage 构造）。
   Future<dynamic> _onHostCall(MethodCall call) async {
-    if (call.method != 'play') return null;
     final args = call.arguments;
     if (args is! Map) return null;
     final moduleId = '${args['moduleId'] ?? ''}'.trim();
     if (moduleId.isNotEmpty && moduleId != widget.moduleId) return null;
+    // 唱KTV 页内返回钮走 PageHost.back()，根页宿主回
+    // closePage 关模块页；子页已在原生页栈弹掉不走到这。
+    if (call.method == 'closePage') {
+      if (mounted) Navigator.of(context).pop();
+      return true;
+    }
+    if (call.method != 'play') return null;
     final url = '${args['url'] ?? ''}'.trim();
     if (url.isEmpty || !mounted) return null;
     final title = '${args['title'] ?? ''}'.trim().isEmpty
@@ -129,36 +135,61 @@ class _VpmModulePageState extends State<VpmModulePage> {
   @override
   Widget build(BuildContext context) {
     final info = _info;
+    // 清单 navigation=immersive（MusicK）：壳不摆顶栏，
+    // 模块首页整页全屏——用户 2026-12-23 截图「要这个的
+    // 界面」（首页/本地/搜索+现在就听+为你推荐+频道，
+    // 底部迷你播放器），顶栏压着就不是这个界面。退出走
+    // 系统返回（PopScope 先问模块消费）；错误态另摆返回钮。
+    final immersive = info?.immersive ?? false;
+    final body = _error != null
+        ? _VpmErrorBody(
+            error: _error!,
+            onRetry: () {
+              setState(() => _error = null);
+              _load();
+            },
+          )
+        : info == null
+        ? const Center(child: CircularProgressIndicator())
+        : AndroidView(
+            viewType: kVpmModuleViewType,
+            creationParams: <String, dynamic>{
+              'moduleId': info.id,
+              'dexPath': _dexPath,
+              'entry': info.entry,
+              'route': info.openRoute,
+              'dataDir': _dataDir,
+            },
+            creationParamsCodec: const StandardMessageCodec(),
+            onPlatformViewCreated: (viewId) => _viewId = viewId,
+          );
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _handleBack();
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(title: Text(widget.title)),
-        body: _error != null
-            ? _VpmErrorBody(
-                error: _error!,
-                onRetry: () {
-                  setState(() => _error = null);
-                  _load();
-                },
+        // 沉浸页底色贴模块首页渐变顶色，加载瞬间不闪黑。
+        backgroundColor: immersive
+            ? const Color(0xFFA8C4EA)
+            : Colors.black,
+        appBar: immersive ? null : AppBar(title: Text(widget.title)),
+        body: immersive && _error != null
+            ? Stack(
+                children: [
+                  Positioned.fill(child: body),
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: IconButton(
+                        icon: const Icon(Icons.arrow_back),
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                    ),
+                  ),
+                ],
               )
-            : info == null
-            ? const Center(child: CircularProgressIndicator())
-            : AndroidView(
-                viewType: kVpmModuleViewType,
-                creationParams: <String, dynamic>{
-                  'moduleId': info.id,
-                  'dexPath': _dexPath,
-                  'entry': info.entry,
-                  'route': info.desktopRoute,
-                  'dataDir': _dataDir,
-                },
-                creationParamsCodec: const StandardMessageCodec(),
-                onPlatformViewCreated: (viewId) => _viewId = viewId,
-              ),
+            : body,
       ),
     );
   }
