@@ -39,7 +39,24 @@ List<DramaSiteCategory> parseTvboxCategories(Map<String, dynamic> home) {
     final id = _text(row['type_id']);
     final name = _text(row['type_name']);
     if (id.isEmpty || name.isEmpty) continue;
-    categories.add(DramaSiteCategory(id, name));
+    // 父分类 id（MacCMS type_pid 等）：父分类本身常回空列表、
+    // 内容在子分类，丢了它网格阶梯兜底找不到子分类
+    // （2026-12-23 点播黄色仓库首分类暂无内容）。
+    var parentId = '';
+    for (final key in const [
+      'type_pid',
+      'pid',
+      'parent_id',
+      'parentId',
+      'type_parent_id',
+    ]) {
+      final value = _text(row[key]);
+      if (value.isNotEmpty && value != '0' && value != id) {
+        parentId = value;
+        break;
+      }
+    }
+    categories.add(DramaSiteCategory(id, name, parentId: parentId));
   }
   if (categories.isEmpty) {
     return const [DramaSiteCategory('all', '全部')];

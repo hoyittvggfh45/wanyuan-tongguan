@@ -363,4 +363,36 @@ void main() {
     expect(page.totalCount, 132);
     expect(page.comments.map((c) => c.text), ['扁平正文', 'common正文']);
   });
+
+  test('ugc回退形状data.comments扁平条目解析正文与分页', () {
+    final page = parseParagraphComments({
+      'code': 0,
+      'data': {
+        'count': 4833,
+        'has_more': true,
+        'next_offset': 5,
+        'comments': [
+          {
+            'comment_id': '7578030472493515545',
+            'text': '陈伶：合着我一回来就霹雳轰隆是吧？',
+            'digg_count': 18,
+            'reply_count': 2,
+            'create_timestamp': 1764399882,
+            'expand_image_url': ['https://example.test/p.jpg'],
+            'user_info': {
+              'user_name': '樱荔茉玫璃',
+              'user_avatar': 'https://example.test/a.jpg',
+              'is_author': false,
+            },
+          },
+        ],
+      },
+    });
+    expect(page.totalCount, 4833);
+    expect(page.hasMore, isTrue);
+    expect(page.nextOffset, 5);
+    expect(page.comments.single.text, '陈伶：合着我一回来就霹雳轰隆是吧？');
+    expect(page.comments.single.userName, '樱荔茉玫璃');
+    expect(page.comments.single.imageUrls, ['https://example.test/p.jpg']);
+  });
 }
