@@ -89,12 +89,13 @@ class _VpmModulePageState extends State<VpmModulePage> {
       return true;
     }
     if (call.method != 'play') return null;
-    final url = '${args['url'] ?? ''}'.trim();
+    // http 明文 MV 链升 https，否则播放器回 2007 等不到首帧。
+    final url = vpmPlayableUrl('${args['url'] ?? ''}');
     if (url.isEmpty || !mounted) return null;
     final title = '${args['title'] ?? ''}'.trim().isEmpty
         ? widget.title
         : '${args['title']}'.trim();
-    final cover = '${args['cover'] ?? ''}'.trim();
+    final cover = vpmPlayableUrl('${args['cover'] ?? ''}');
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(

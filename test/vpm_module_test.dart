@@ -411,4 +411,20 @@ void main() {
     // 真填的 .db 直链不误伤。
     expect(host, contains('!lower.endsWith(".db")'));
   });
+
+  test('模块推 http 明文 MV 链升 https 防播放器 2007', () {
+    // 2026-12-23 20:01 诊断：酷狗 MV http 链被明文禁令
+    // 挡下，ExoPlayer 回 2007 等不到首帧。
+    expect(
+      vpmPlayableUrl('http://fsmvpc.tx.kugou.com/a/b.mp4?k=1'),
+      'https://fsmvpc.tx.kugou.com/a/b.mp4?k=1',
+    );
+    expect(vpmPlayableUrl('https://a.b/c.mp4'), 'https://a.b/c.mp4');
+    // 本机后端明文放行不动。
+    expect(
+      vpmPlayableUrl('http://127.0.0.1:2591/x.mp4'),
+      'http://127.0.0.1:2591/x.mp4',
+    );
+    expect(vpmPlayableUrl(''), '');
+  });
 }

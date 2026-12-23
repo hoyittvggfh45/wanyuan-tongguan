@@ -349,6 +349,21 @@ bool isRemovedMusicModule(String id, String name) {
   return text.contains('musicbox') || text.contains('musick');
 }
 
+/// 模块推来的 MV/封面链升 https（用户 2026-12-23 20:01
+/// 播放诊断错误码 2007）：MusicK 推的酷狗 MV 是 http 明文
+/// 链，壳 network_security_config 只许本机明文，ExoPlayer
+/// 直接回 ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED(2007) 等不到
+/// 首帧。照评论头像既有口径只换 scheme、路径查询逐字节保留
+/// 走 CDN 的 https 端点；本机后端 127.0.0.1/localhost 明文
+/// 本就放行不动，非 http 链原样。
+String vpmPlayableUrl(String raw) {
+  final url = raw.trim();
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'http' || uri.host.isEmpty) return url;
+  if (uri.host == '127.0.0.1' || uri.host == 'localhost') return url;
+  return 'https${url.substring(4)}';
+}
+
 class VpmModuleStore {
   VpmModuleStore({this._rootOverride, this._closeModule});
 
