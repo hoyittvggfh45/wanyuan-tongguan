@@ -1335,12 +1335,49 @@ class _AudioPageState extends State<AudioPage> {
   /// Named for what it shows rather than the official page's 章评 label: the
   /// backend has no chapter-comment endpoint (see the 书评 action above).
   Future<void> _showBookReviews() async {
+    // 章评照上游：先本章段评（idea计数+按id带全套口径取正文，与小说
+    // 阅读器同一链），本章无段评再回落书评，不再只拿书评冒充章评。
+    Future<BookCommentPage> loader(String bookId, {int offset = 0}) async {
+      if (offset == 0 && c._chapters.isNotEmpty) {
+        try {
+          final chapter = c._chapters[c._index];
+          final ideas = await ApiClient.instance.chapterIdeas(
+            chapter.itemId,
+            itemVersion: chapter.version,
+          );
+          final ids = <String>[
+            for (final para in ideas.withIdeas) ...para.commentIds,
+          ];
+          if (ids.isNotEmpty) {
+            final page = await ApiClient.instance.commentsByIds(
+              bookId,
+              chapter.itemId,
+              ids.take(20).toList(),
+              itemVersion: chapter.version.isNotEmpty
+                  ? chapter.version
+                  : ideas.itemVersion,
+              paraIndex: ideas.withIdeas.first.paraIndex,
+            );
+            if (page.comments.isNotEmpty) {
+              return BookCommentPage(
+                comments: page.comments,
+                totalCount: page.totalCount > 0 ? page.totalCount : ideas.total,
+              );
+            }
+          }
+        } catch (_) {
+          // 章评取不到回落书评。
+        }
+      }
+      return ApiClient.instance.bookComments(bookId, offset: offset);
+    }
+
     await _showHomeStyleSheet<void>(
       (context) => _AudioCommentsSheet(
         bookId: c._bookId,
         loader: widget.sourceLoader != null || widget.playerFactory != null
             ? null
-            : ApiClient.instance.bookComments,
+            : loader,
       ),
     );
   }

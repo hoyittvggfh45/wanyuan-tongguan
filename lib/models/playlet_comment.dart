@@ -127,13 +127,18 @@ class PlayletComment {
 
   static PlayletComment? fromRaw(dynamic entry) {
     if (entry is! Map) return null;
-    final comment = entry['comment'];
+    final comment = entry['comment'] ?? entry;
     if (comment is! Map) return null;
     final common = comment['common'];
     final commonMap = common is Map ? common : const {};
     final content = commonMap['content'];
     final contentMap = content is Map ? content : const {};
-    final text = _string(contentMap['text']);
+    final text = _string(
+      contentMap['text'] ??
+          (content is String ? content : null) ??
+          commonMap['text'] ??
+          comment['text'],
+    );
     final imageList = contentMap['image_data_list'];
     final images = imageList is Map ? imageList['image_data'] : null;
     final imageUrls = parseCommentImageUrls(images);
@@ -163,9 +168,9 @@ class PlayletComment {
       userName: _string(baseMap['user_name']),
       userAvatar: _string(baseMap['user_avatar']),
       // dataType 可能来自 mix_data，也可能直接挂在条目上；两者都容忍。
-      dataType: _int(mixMap['data_type'] ?? entry['data_type']).ifZero(
-        UgcRelativeType.comment,
-      ),
+      dataType: _int(
+        mixMap['data_type'] ?? entry['data_type'],
+      ).ifZero(UgcRelativeType.comment),
       parentCommentId: _string(parentCommentMap['comment_id']),
       playletRoleType: _int(expandMap['playlet_role_type']),
       userDigg: statMap['user_digg'] == true,
@@ -178,7 +183,7 @@ class PlayletComment {
     if (base == null) return null;
     // 弹幕是纯文字时间轴：纯图片条目不进弹幕流（图片只在评论列表里展示）。
     if (base.text.isEmpty) return null;
-    final comment = (entry as Map)['comment'];
+    final comment = (entry as Map)['comment'] ?? entry;
     final commentMap = comment is Map ? comment : const {};
     final expand = commentMap['expand'];
     final expandMap = expand is Map ? expand : const {};
@@ -234,8 +239,7 @@ class PlayletCommentPage {
 
   /// 官方空态：计数 >0 用「无相关剧评」，==0 用「期待你的第一条剧评」
   /// （`gx1/n0.java:698-708`）。
-  String get emptyText =>
-      totalCount > 0 ? '无相关剧评' : '期待你的第一条剧评';
+  String get emptyText => totalCount > 0 ? '无相关剧评' : '期待你的第一条剧评';
 
   /// 官方入口计数：0 时「抢首评」/「评论」（`SeriesCommentView.java:182-188`）。
   static String entryLabel(int count) {

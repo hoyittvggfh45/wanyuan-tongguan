@@ -340,4 +340,27 @@ void main() {
       expect(page.comments.single.text, '保留');
     });
   });
+
+  test('段评扁平条目与字符串content也解析正文', () {
+    final page = parseParagraphComments({
+      'code': 0,
+      'data': {
+        'common_list_info': {'total': 132},
+        'data_list': [
+          {
+            'comment_id': 'x1',
+            'common': {'content': '扁平正文'},
+          },
+          {
+            'comment': {
+              'comment_id': 'x2',
+              'common': {'text': 'common正文'},
+            },
+          },
+        ],
+      },
+    });
+    expect(page.totalCount, 132);
+    expect(page.comments.map((c) => c.text), ['扁平正文', 'common正文']);
+  });
 }

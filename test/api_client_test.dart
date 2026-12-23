@@ -96,9 +96,22 @@ void main() {
     });
     addTearDown(transport.close);
     final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
-    final page = await api.commentsByIds('book', 'chapter', ['a1', 'a2']);
+    final page = await api.commentsByIds(
+      'book',
+      'chapter',
+      ['a1', 'a2'],
+      itemVersion: 'v9',
+      paraIndex: 3,
+    );
     expect(sent.queryParameters['group_id'], 'chapter');
     expect(sent.queryParameters['insert_comment_ids'], 'a1,a2');
+    // 全套段评口径，缺一上游按书评回空（2026-12-23 132条暂无评论）。
+    expect(sent.queryParameters['group_type'], '15');
+    expect(sent.queryParameters['comment_source'], '2');
+    expect(sent.queryParameters['comment_type'], '1');
+    expect(sent.queryParameters['server_channel'], '38');
+    expect(sent.queryParameters['para_index'], '3');
+    expect(sent.queryParameters['item_version'], 'v9');
     expect(page.comments.single.text, '兜底段评');
   });
 

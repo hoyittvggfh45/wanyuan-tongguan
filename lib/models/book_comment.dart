@@ -218,7 +218,10 @@ BookCommentPage parseParagraphComments(Map<String, dynamic> payload) {
   if (list is List) {
     for (final entry in list) {
       if (entry is! Map) continue;
-      final parsed = _paragraphComment(entry['comment'], entry['stat']);
+      final parsed = _paragraphComment(
+        entry['comment'] ?? entry,
+        entry['stat'],
+      );
       if (parsed != null) comments.add(parsed);
     }
   }
@@ -243,7 +246,12 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
   final commonMap = common is Map ? common : const {};
   final content = commonMap['content'];
   final contentMap = content is Map ? content : const {};
-  final text = _string(contentMap['text']);
+  final text = _string(
+    contentMap['text'] ??
+        (content is String ? content : null) ??
+        commonMap['text'] ??
+        comment['text'],
+  );
   final imageList = contentMap['image_data_list'];
   final images = imageList is Map ? imageList['image_data'] : null;
   final imageUrls = parseCommentImageUrls(images);

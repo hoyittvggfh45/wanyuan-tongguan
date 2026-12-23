@@ -172,11 +172,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// item_version 缺失/为空时回 103001，客户端把不可用码当「本章无段评」
   /// 静默吞掉，气泡与本章评论入口整批消失（2026-12-22 反馈「段评还是
   /// 没回来」）。目录里现成的 chapter.version 直接带上，不再只传 itemId。
-  Future<ChapterIdeas> _defaultIdeas(Chapter chapter) =>
-      ApiClient.instance.chapterIdeas(
-        chapter.itemId,
-        itemVersion: chapter.version,
-      );
+  Future<ChapterIdeas> _defaultIdeas(Chapter chapter) => ApiClient.instance
+      .chapterIdeas(chapter.itemId, itemVersion: chapter.version);
 
   /// Loads one paragraph's comments.
   ///
@@ -196,32 +193,67 @@ extension _ReaderPageIdeas on _ReaderPageState {
       paraIndex: paragraph.paraIndex,
       cursor: cursor,
     );
-    // 气泡计数在、第一页却回空（频道口径对不上时上游回 code=0 total=0，
-    // 面板只剩「暂无评论」空白，2026-12-22 反馈「评论空白」）：段评计数
-    // 响应自带 comment_id，改按 id 直取正文兜底，不让有计数的段落开空面板。
-    if (page.comments.isNotEmpty ||
-        cursor != null ||
-        paragraph.commentIds.isEmpty) {
+    // 气泡计数在、第一页却回空（2026-12-23 截图132条评论面板暂无评论，
+    // 官方同段正文正常）：不再只靠一条兜底。阶梯：按计数自带 comment_id
+    // 带段评全套口径直取 → 换频道39/43（官方presenter口径，书目迁移时
+    // 38回空）→ 38关折叠/最新排序。任一有正文即用，全空才回原空页。
+    if (page.comments.isNotEmpty || cursor != null || paragraph.count <= 0) {
       return page;
     }
-    try {
-      final byIds = await ApiClient.instance.commentsByIds(
+    final version = chapter.version.isNotEmpty ? chapter.version : ideaVersion;
+    Future<BookCommentPage?> attempt(
+      Future<BookCommentPage> Function() run,
+    ) async {
+      try {
+        final got = await run();
+        return got.comments.isEmpty ? null : got;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    BookCommentPage withTotal(BookCommentPage got) => BookCommentPage(
+      comments: got.comments,
+      totalCount: got.totalCount > 0 ? got.totalCount : paragraph.count,
+      hasMore: got.hasMore,
+      nextOffset: got.nextOffset,
+    );
+    if (paragraph.commentIds.isNotEmpty) {
+      final byIds = await attempt(
+        () => ApiClient.instance.commentsByIds(
+          widget.bookId,
+          chapter.itemId,
+          paragraph.commentIds,
+          itemVersion: version,
+          paraIndex: paragraph.paraIndex,
+        ),
+      );
+      if (byIds != null) return withTotal(byIds);
+    }
+    for (final channel in [39, 43]) {
+      final got = await attempt(
+        () => ApiClient.instance.paragraphComments(
+          widget.bookId,
+          chapter.itemId,
+          itemVersion: version,
+          paraIndex: paragraph.paraIndex,
+          serverChannel: channel,
+        ),
+      );
+      if (got != null) return withTotal(got);
+    }
+    final unfolded = await attempt(
+      () => ApiClient.instance.paragraphComments(
         widget.bookId,
         chapter.itemId,
-        paragraph.commentIds,
-      );
-      if (byIds.comments.isEmpty) return page;
-      return BookCommentPage(
-        comments: byIds.comments,
-        totalCount: byIds.totalCount > 0
-            ? byIds.totalCount
-            : paragraph.count,
-        hasMore: byIds.hasMore,
-        nextOffset: byIds.nextOffset,
-      );
-    } catch (_) {
-      return page;
-    }
+        itemVersion: version,
+        paraIndex: paragraph.paraIndex,
+        foldType: 0,
+        sort: 3,
+      ),
+    );
+    if (unfolded != null) return withTotal(unfolded);
+    return page;
   }
 
   /// Loads one comment's replies for the paragraph sheet.

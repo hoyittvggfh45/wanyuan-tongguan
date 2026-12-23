@@ -568,10 +568,7 @@ class ApiClient {
   /// 影视区（核心新增）：自有站搜索。
   Future<Map<String, dynamic>> dramaSearch(String siteId, String query) async {
     final r = await _get(
-      _url('/api/v1/drama/search', {
-        'site_id': siteId,
-        'query': query,
-      }),
+      _url('/api/v1/drama/search', {'site_id': siteId, 'query': query}),
       timeout: dramaSearchTimeout,
     );
     return _decodeAsync(r);
@@ -579,10 +576,9 @@ class ApiClient {
 
   /// 影视区（核心新增）：自有站取流。
   Future<Map<String, dynamic>> dramaPlay(String siteId, String videoId) async {
-    final r = await _get(_url('/api/v1/drama/play', {
-      'site_id': siteId,
-      'video_id': videoId,
-    }));
+    final r = await _get(
+      _url('/api/v1/drama/play', {'site_id': siteId, 'video_id': videoId}),
+    );
     return _decodeAsync(r);
   }
 
@@ -621,11 +617,13 @@ class ApiClient {
   }
 
   /// 阅读区（核心新增）：自有站搜索。
-  Future<Map<String, dynamic>> readingSearch(String siteId, String query) async {
-    final r = await _get(_url('/api/v1/reading/search', {
-      'site_id': siteId,
-      'query': query,
-    }));
+  Future<Map<String, dynamic>> readingSearch(
+    String siteId,
+    String query,
+  ) async {
+    final r = await _get(
+      _url('/api/v1/reading/search', {'site_id': siteId, 'query': query}),
+    );
     return _decodeAsync(r);
   }
 
@@ -634,10 +632,12 @@ class ApiClient {
     String siteId,
     String episodeId,
   ) async {
-    final r = await _get(_url('/api/v1/reading/play', {
-      'site_id': siteId,
-      'episode_id': episodeId,
-    }));
+    final r = await _get(
+      _url('/api/v1/reading/play', {
+        'site_id': siteId,
+        'episode_id': episodeId,
+      }),
+    );
     return _decodeAsync(r);
   }
 
@@ -1069,6 +1069,10 @@ class ApiClient {
     required int paraIndex,
     int count = 20,
     String? cursor,
+    int serverChannel = 38,
+    int sort = 1,
+    int? foldType,
+    List<String> insertCommentIds = const [],
   }) async {
     // Old saved catalogues have no version. Refresh it on demand instead of
     // turning a paragraph with a nonzero bubble count into an empty page.
@@ -1095,10 +1099,14 @@ class ApiClient {
         // 38 is the paragraph-comment channel that matches the idea count on
         // every book tested. 43 (the official presenter's value) is accepted
         // but always yields an empty list; 39 matched only some books.
-        'server_channel': '38',
+        'server_channel': '$serverChannel',
         'para_index': '$paraIndex',
         'item_version': version,
         'count': '$count',
+        if (sort != 1) 'sort': '$sort',
+        if (foldType != null) 'fold_type': '$foldType',
+        if (insertCommentIds.isNotEmpty)
+          'insert_comment_ids': insertCommentIds.join(','),
         // Pagination token: the numeric `common_list_info.cursor` of the
         // previous page. Omitted on the first request so it stays byte for
         // byte identical with the verified recipe.
@@ -1325,15 +1333,26 @@ class ApiClient {
   Future<BookCommentPage> commentsByIds(
     String bookId,
     String itemId,
-    List<String> commentIds,
-  ) async {
+    List<String> commentIds, {
+    String itemVersion = '',
+    int paraIndex = 0,
+  }) async {
     if (commentIds.isEmpty) return const BookCommentPage();
+    // 必须带段评全套口径：此前只传 book/group/insert/count，核心默认
+    // group_type=1/source=1/type=2/channel=7/para=0/version空，上游按
+    // 书评口径回空，兜底等于没兜（2026-12-23 气泡132条面板暂无评论）。
     final response = await _get(
       _url('/api/v1/books/${Uri.encodeComponent(bookId)}/reviews', {
         'book_id': bookId,
         'group_id': itemId,
+        'group_type': '15',
+        'comment_source': '2',
+        'comment_type': '1',
+        'server_channel': '38',
+        'para_index': '$paraIndex',
+        if (itemVersion.isNotEmpty) 'item_version': itemVersion,
         'insert_comment_ids': commentIds.join(','),
-        'count': '${commentIds.length}',
+        'count': '${commentIds.length < 20 ? 20 : commentIds.length}',
       }),
     );
     final status = response.statusCode;
@@ -1417,7 +1436,8 @@ class ApiClient {
       _url('/api/v1/videos/${Uri.encodeComponent(vid)}/danmaku', {
         'series_id': seriesId,
         'start_offset_time': '$startOffsetMs',
-        'playlet_item_duration': '${duration.inSeconds}',
+        'playlet_item_duration':
+            '${duration.inSeconds > 0 ? duration.inSeconds : 10800}', // 时长未就绪传0上游回空弹幕，兜底3小时照红果口径
         if (cursor.isNotEmpty) 'cursor': cursor,
       }),
     );
