@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../hiker/haikuo_store.dart';
 import 'file_text_picker.dart';
+import 'ds_binary_plugin.dart';
 import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
@@ -376,6 +377,22 @@ class LocalFileImportService {
                   (name: entry.name, zone: zoneLabelForEntry(entry)),
               ],
               siteIds: [for (final entry in entries) entry.id],
+            ),
+          );
+          continue;
+        }
+        // DS 二进制插件 zip（多聚短剧/阅听等）按内容认：装进
+        // DsBinaryPluginStore，市场已装列表点打开播放。
+        if (looksLikeDsBinaryZip(file.bytes!)) {
+          final info = await DsBinaryPluginStore.instance.installBytes(
+            file.bytes!,
+          );
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [(name: info.title, zone: '插件区')],
+              siteIds: ['ds_plugin:${info.id}'],
             ),
           );
           continue;

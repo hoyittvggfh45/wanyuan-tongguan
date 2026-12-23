@@ -10,6 +10,7 @@ import '../../services/bottom_nav_prefs.dart';
 import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
 import '../../services/core_market.dart';
+import '../../pages/ds_plugin_page.dart';
 import '../../services/fxp/plugin_market_store.dart';
 import '../bottom_nav_style_selector.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -1524,7 +1525,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? '更新'
                         : installed
-                        ? '卸载'
+                        ? (entry.isDsBinary ? '打开' : '卸载')
                         : '安装',
                     width: 52,
                     height: 24,
@@ -1537,13 +1538,24 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? () => unawaited(_install(entry))
                         : installed
-                        ? () => unawaited(_uninstall(entry))
+                        ? (entry.isDsBinary
+                              ? () => _openDsPlugin(entry)
+                              : () => unawaited(_uninstall(entry)))
                         : () => unawaited(_install(entry)),
                   ),
               ],
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  void _openDsPlugin(MarketPluginEntry entry) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            DsPluginPage(pluginId: entry.dsId, title: entry.name),
       ),
     );
   }
@@ -1632,6 +1644,20 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                               : null,
                           child: const Text(
                             '更新',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF22C55E),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (entry.isDsBinary) ...[
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () => _openDsPlugin(entry),
+                          child: const Text(
+                            '打开',
                             style: TextStyle(
                               fontSize: 11,
                               color: Color(0xFF22C55E),

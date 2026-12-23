@@ -16,6 +16,7 @@ import '../../hiker/haikuo_store.dart';
 import '../app_update.dart';
 import '../builtin_core_mode.dart';
 import '../crawler_tool_runtime.dart';
+import '../ds_binary_plugin.dart';
 import '../builtin_site_modules.dart';
 import '../enc_plugin_store.dart';
 import '../hope_plugin.dart';
@@ -162,9 +163,24 @@ class MarketPluginEntry {
   /// Hope 包的站 id（pluginId 尾段 = manifest id）。
   String get hopeId => pluginId.split('.').last;
 
+  /// DS 二进制插件包（2026-12-23 用户发段德多聚短剧/阅听等 zip
+  /// 令适配播放）：zip 内 plugin.json runtime=binary + 安卓 arm64
+  /// 后端，format='ds-binary'、pluginId 形态段 ds，装进
+  /// DsBinaryPluginStore，打开拉起本地服务 WebView 页内播放。
+  bool get isDsBinary =>
+      format == 'ds-binary' || fxpKindOfPluginId(pluginId) == 'ds';
+
+  /// DS 插件 id（pluginId 尾段 = 落盘目录名）。
+  String get dsId => pluginId.split('.').last;
+
   /// 文本插件包（`.idjplugin`）。
   bool get isIdj =>
-      !isFxp && !isSiteModule && !isEnc && !isHope && !isCrawlerTool;
+      !isFxp &&
+      !isSiteModule &&
+      !isEnc &&
+      !isHope &&
+      !isCrawlerTool &&
+      !isDsBinary;
 
   /// enc 插件包（`.webox.enc`，2026-12-09 用户令新增 enc 区）。
   bool get isEnc =>
@@ -234,6 +250,7 @@ class MarketPluginEntry {
     if (isEnc) return true;
     if (isHope) return true;
     if (isCrawlerTool) return true;
+    if (isDsBinary) return true;
     if (isIdj) return true;
     return switch (fxpKind) {
       'py' => const {'影视', '听书', '短剧', '小说', '漫画'}.contains(category),
@@ -1021,6 +1038,25 @@ class PluginMarketStore {
       }
     }
 
+    if (entry.isDsBinary) {
+      onProgress?.call(0.65, '正在安装 DS 插件…');
+      try {
+        final info = await DsBinaryPluginStore.instance.installBytes(bytes);
+        final installed = await installedVersions();
+        installed[entry.pluginId] = entry.version;
+        await _writeInstalled(installed);
+        return MarketInstallOutcome(
+          ok: true,
+          message: '已安装「${info.title}」，点打开即可播放',
+        );
+      } catch (e) {
+        return MarketInstallOutcome(
+          ok: false,
+          message: e is FormatException ? e.message : 'DS 插件安装失败',
+        );
+      }
+    }
+
     if (entry.isIdj) {
       onProgress?.call(0.65, '正在安装插件…');
       return _installIdjBytes(bytes, entry);
@@ -1669,6 +1705,14 @@ class PluginMarketStore {
     if (entry.isHope) {
       await registry.hopeStore.uninstall(entry.hopeId);
       await registry.syncHopePluginSites();
+      final installed = await installedVersions();
+      installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
+    }
+    // DS 二进制插件卸载：停后端 + 删落盘目录。
+    if (entry.isDsBinary) {
+      await DsBinaryPluginStore.instance.uninstall(entry.dsId);
       final installed = await installedVersions();
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
