@@ -1143,6 +1143,13 @@ class PluginMarketStore {
             ? info.version
             : entry.version;
         await _writeInstalled(installed);
+        // 手动再装唱KTV 已清卸载墓碑：pan jar 站行同路
+        // 恢复登记，不等重启（卸载时连站一起摘的对位）。
+        if (info.id == kKtvModuleId) {
+          try {
+            await SourceRegistry.instance.syncBuiltinPanKtvJarSite();
+          } catch (_) {}
+        }
         return MarketInstallOutcome(
           ok: true,
           message: '已安装音乐模块「${info.name}」，点打开即可使用',
@@ -1852,8 +1859,36 @@ class PluginMarketStore {
           ];
         } catch (_) {}
       }
+      // 唱KTV 是合并内置自动装的（用户 2026-12-24 00:34
+      // 报「ktv也卸载不了」）：没走市场装就没有记账，半装
+      // 目录（module-info/dex 缺失）又被 installed() 排除，
+      // 上面两路都对不上时 moduleIds 为空，旧口径什么都
+      // 没删就回「已卸载」，下次启动自动装又回来。KTV 条目
+      // 恒带上内置模块 id 真卸（记卸载墓碑防自动装回）。
+      if (entry.vpmTail == kKtvModuleId.split('.').last &&
+          !moduleIds.contains(kKtvModuleId)) {
+        moduleIds = [...moduleIds, kKtvModuleId];
+      }
       for (final moduleId in moduleIds) {
         await VpmModuleStore.instance.uninstall(moduleId);
+      }
+      // 卸完验真删：目录还在就如实报失败，不假报已卸载
+      // （假报后市场对账又把模块认回已装，看着卸不掉）。
+      try {
+        final remaining = await VpmModuleStore.instance.installed();
+        if (moduleIds.any(remaining.containsKey)) {
+          return MarketInstallOutcome(
+            ok: false,
+            message: '「${entry.name}」卸载没成功，模块文件还在，再试一次',
+          );
+        }
+      } catch (_) {}
+      // 唱KTV 卸掉连 pan jar 的 FeimaoKtv 站行一起摘，
+      // 不留同名站残留（手动再装时同路恢复登记）。
+      if (moduleIds.contains(kKtvModuleId)) {
+        try {
+          await registry.syncBuiltinPanKtvJarSite();
+        } catch (_) {}
       }
       ledger.remove(entry.pluginId);
       await _writeIdLedger(_vpmIdsKey, ledger);

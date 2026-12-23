@@ -253,6 +253,30 @@ class DsBinaryPluginStore {
   /// （2026-12-23 用户令模块装了在导航栏新增），不用重启。
   final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
 
+  /// 最近一次装/卸的模块 id（与 [installedRevision] 同步）：
+  /// 卸载时底栏据此当场摘掉该模块页签/钮，不等异步重扫
+  /// （用户 2026-12-24 00:32 令「卸载就要连页签一起卸载」）。
+  final ValueNotifier<({int revision, String moduleId, bool installed})?>
+  lastInstalledChange = ValueNotifier(null);
+
+  /// 装/卸串行链：在飞安装不许在卸载后把模块与页签复活。
+  Future<void> _mutationTail = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final run = _mutationTail.then((_) => action());
+    _mutationTail = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
+
+  void _notifyInstalledChange(String moduleId, bool installed) {
+    lastInstalledChange.value = (
+      revision: installedRevision.value + 1,
+      moduleId: moduleId,
+      installed: installed,
+    );
+    installedRevision.value++;
+  }
+
   Future<Directory> _root() async {
     final root = _rootOverride ??
         Directory(
@@ -303,7 +327,10 @@ class DsBinaryPluginStore {
       (await installed())[id];
 
   /// 装 DS 二进制 zip：同 id 覆盖更新（先停旧进程），数据目录保留。
-  Future<DsBinaryPluginInfo> installBytes(List<int> bytes) async {
+  Future<DsBinaryPluginInfo> installBytes(List<int> bytes) =>
+      _serialized(() => _installBytes(bytes));
+
+  Future<DsBinaryPluginInfo> _installBytes(List<int> bytes) async {
     final pkg = parseDsBinaryZip(bytes);
     if (pkg == null) {
       throw const FormatException('不是 DS 二进制插件包（缺 plugin.json runtime=binary）');
@@ -329,15 +356,17 @@ class DsBinaryPluginStore {
     await File(
       '${dir.path}/plugin-info.json',
     ).writeAsString(jsonEncode(info.toJson()), flush: true);
-    installedRevision.value++;
+    _notifyInstalledChange(info.id, true);
     return info;
   }
 
-  Future<void> uninstall(String id) async {
+  Future<void> uninstall(String id) => _serialized(() => _uninstall(id));
+
+  Future<void> _uninstall(String id) async {
     await stop(id);
     final dir = await _pluginDir(id);
     if (await dir.exists()) await dir.delete(recursive: true);
-    installedRevision.value++;
+    _notifyInstalledChange(id, false);
   }
 
   Future<bool> _healthy(int port) async {

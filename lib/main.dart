@@ -1009,6 +1009,13 @@ class _RootShellState extends State<RootShell>
   Map<String, List<BottomNavModuleTab>> _moduleTabs = const {};
   Map<String, String> _moduleTitles = const {};
 
+  /// 模块页签表加载代次（2026-12-24 用户令安装也要和
+  /// 页签一起显示、卸载连页签一起卸载）：装/卸连发多次
+  /// _loadDsModules 并发跑，旧一趟读的是装前/卸前清单、
+  /// 图标循环又慢，后完成会把新页签表盖回旧表——装了
+  /// 导航里没有、卸了页签还在。只认最后一趟的结果。
+  int _moduleTabsLoadGen = 0;
+
   /// 已装 vpm 音乐模块 id 集：点模块钮按 id 分流 DS 页/
   /// VPM 页（MusicBox 进多媒体组，2026-12-23 用户令）。
   Set<String> _vpmModuleIds = const {};
@@ -1115,7 +1122,51 @@ class _RootShellState extends State<RootShell>
     _startBackend();
   }
 
-  void _onDsModulesChanged() => unawaited(_loadDsModules());
+  void _onDsModulesChanged() {
+    // 卸载连页签一起卸载（用户 2026-12-24 00:32 令）：
+    // 卸载事件一到先当场摘掉该模块的底栏页签/钮，再异步
+    // 重扫已装表对账，不等重扫完成才消失、更不被旧一趟
+    // 加载盖回复活（代次守卫见 _loadDsModules）。
+    _removeUninstalledModuleTab(
+      DsBinaryPluginStore.instance.lastInstalledChange.value,
+      DsBinaryPluginStore.instance.installedRevision.value,
+    );
+    _removeUninstalledModuleTab(
+      VpmModuleStore.instance.lastInstalledChange.value,
+      VpmModuleStore.instance.installedRevision.value,
+    );
+    unawaited(_loadDsModules());
+  }
+
+  void _removeUninstalledModuleTab(
+    ({int revision, String moduleId, bool installed})? change,
+    int revision,
+  ) {
+    if (change == null || change.installed || change.revision != revision) {
+      return;
+    }
+    final id = change.moduleId;
+    final hasTab = _moduleTabs.values.any(
+      (tabs) => tabs.any((tab) => tab.id == id),
+    );
+    if (!hasTab &&
+        !_moduleTitles.containsKey(id) &&
+        !_vpmModuleIds.contains(id)) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _moduleTabs = {
+        for (final entry in _moduleTabs.entries)
+          entry.key: [
+            for (final tab in entry.value)
+              if (tab.id != id) tab,
+          ],
+      };
+      _moduleTitles = {..._moduleTitles}..remove(id);
+      _vpmModuleIds = {..._vpmModuleIds}..remove(id);
+    });
+  }
 
   int _lastInlineTabRequest = 0;
 
@@ -1131,6 +1182,7 @@ class _RootShellState extends State<RootShell>
   }
 
   Future<void> _loadDsModules() async {
+    final gen = ++_moduleTabsLoadGen;
     try {
       final dsInstalled = await DsBinaryPluginStore.instance.installed();
       // 唱KTV 合并内置：启动先自动装内置模块（缺失/旧版才
@@ -1146,15 +1198,23 @@ class _RootShellState extends State<RootShell>
       // 模块自带图标（底栏模块钮美化）：有真图标用真图标，
       // 没有的底栏回落彩色立体通用图标。
       final iconPaths = <String, String>{};
+      // 图标逐个容错：单个模块图标读失败只回落通用图标，
+      // 不许整趟加载作废、刚装好的模块页签跟着不显示。
       for (final info in dsInstalled.values) {
-        final path = await DsBinaryPluginStore.instance.iconPathOf(info.id);
-        if (path.isNotEmpty) iconPaths[info.id] = path;
+        try {
+          final path = await DsBinaryPluginStore.instance.iconPathOf(info.id);
+          if (path.isNotEmpty) iconPaths[info.id] = path;
+        } catch (_) {}
       }
       for (final info in vpmInstalled.values) {
-        final path = await VpmModuleStore.instance.iconPathOf(info);
-        if (path.isNotEmpty) iconPaths[info.id] = path;
+        try {
+          final path = await VpmModuleStore.instance.iconPathOf(info);
+          if (path.isNotEmpty) iconPaths[info.id] = path;
+        } catch (_) {}
       }
-      if (!mounted) return;
+      // 只认最后一趟：装/卸后新一趟已启动，旧趟结果作废，
+      // 安装后页签显示、卸载后页签消失都以最新清单为准。
+      if (!mounted || gen != _moduleTabsLoadGen) return;
       setState(() {
         _moduleTabs = bottomNavModuleTabs([
           for (final info in dsInstalled.values)

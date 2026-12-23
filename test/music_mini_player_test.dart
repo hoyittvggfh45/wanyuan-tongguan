@@ -61,6 +61,22 @@ void main() {
     expect(c.inlineTabRequest, 2);
   });
 
+  test('锁推荐首页也是核心模块区宿主：点唱KTV 不被锁区吞掉', () {
+    // 用户 2026-12-24 00:30 视频：现行 UI 首页锁「推荐」
+    // （tabId=home），此前内嵌请求只认无锁实例被吞、切回
+    // 首页又被锁区对位打回推荐，唱KTV 点了打不开。
+    final home = File('lib/pages/home_page.dart').readAsStringSync();
+    expect(home, contains("widget.tabId == 'home'"));
+    expect(home, contains('bool get _isModuleAreaHost'));
+    expect(home, contains('if (!mounted || !_isModuleAreaHost) return;'));
+    expect(home, contains('if (_isModuleAreaHost &&'));
+    // 内嵌中锁区对位让路，不打回推荐。
+    expect(
+      home,
+      contains('MusicMiniPlayerController.instance.inline'),
+    );
+  });
+
   testWidgets('MusicK 返回影视不停播：视图永驻宿主只移位不卸载', (tester) async {
     final calls = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

@@ -24,7 +24,7 @@ class HomeCategory {
 const panHomeCategoryLabel = '网盘';
 
 /// 首页核心模块区的标签（用户 2026-12-23 21:20 令
-/// 「vpm 当做核心模块区域」）：所有 vpm 模块常驻顶部分类
+/// 「vpm 当做核心模块区域」）：所有 vpm 模块进顶部分类
 /// 导航的「模块」档，选中后直接在首页内容区内嵌展开，
 /// 不再推新页面；不按音乐/其它类别分流，装了哪个 vpm
 /// 都进这一区。home_provider 按标签对位特判不拉书城流。
@@ -39,11 +39,25 @@ const homeCategories = [
   HomeCategory('漫画', Icons.circle),
   HomeCategory('听书', Icons.circle),
   // vpm 核心模块区（2026-12-23 21:20 用户令）：排听书
-  // 之后常驻显示，进模块不跳转页面、内容区内嵌展开。
+  // 之后，进模块不跳转页面、内容区内嵌展开。是否显示
+  // 由 visibleHomeCategories 按已装 vpm 决定（见下）。
   HomeCategory(coreModuleHomeCategoryLabel, Icons.circle),
   // 网盘已于 2026-12-14 用户令移到底部导航栏独立页签，首页
   // 顶部只显首页自己的分类，不再挂网盘档。
 ];
+
+/// 首页顶部实际显示的分类：核心模块区「模块」页签只在
+/// 有已装 vpm 模块时显示。最后一个 vpm 卸载后页签连同
+/// 一起消失（用户 2026-12-24 00:32 令「卸载就要连页签
+/// 一起卸载」），不留空页签；再装任一 vpm 页签回来。
+/// 「模块」恒在表尾，摘掉不移位其余分类下标。
+List<HomeCategory> visibleHomeCategories({required bool hasVpmModules}) =>
+    hasVpmModules
+    ? homeCategories
+    : [
+        for (final category in homeCategories)
+          if (category.label != coreModuleHomeCategoryLabel) category,
+      ];
 
 /// 书城顶部 tab 条。官方对照（`res/layout/alx.xml` 的 `SlidingTabLayout
 /// aj0`）留在这里，当前实现已经按首页重做时的方向改过：

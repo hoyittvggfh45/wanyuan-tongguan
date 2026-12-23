@@ -1263,14 +1263,50 @@ class SourceRegistry {
     await _persist();
   }
 
+  /// 唱KTV 手动装/卸后即时对账 pan jar 站行：卸载墓碑
+  /// 在就摘站行、不在就恢复登记，站表当场增减不重启。
+  Future<void> syncBuiltinPanKtvJarSite() async {
+    await load();
+    await _ensureBuiltinPanKtvJarSite();
+    _registerCustomSites();
+  }
+
+  /// 内置唱KTV 是否已被用户卸载：墓碑文件与
+  /// VpmModuleStore._builtinKtvUninstalledMarker 同一落点
+  /// （appSupport/vpm_modules/.builtin_ktv_uninstalled），
+  /// 卸载时记、手动再装时清。
+  Future<bool> _builtinKtvUninstalled() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      return await File(
+        '${support.path}/vpm_modules/.builtin_ktv_uninstalled',
+      ).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 唱KTV 合并内置的 pan jar 站播种：登记一条内置区
   /// jarImport 行（FeimaoKtv 蜘蛛，pan jar 资产落盘走
   /// JarBridge 内置 jar 路），与唱KTV vpm 模块共用
   /// files/song.db 在线曲库。contentType 记 video（蜘蛛
   /// 回 vod 列表），不记 music 免被音乐全删清理误摘——
   /// 音乐例外只开 vpm 模块与本 KTV 站。已登记且指纹
-  /// 一致不重复落盘；用户开关状态保留。
+  /// 一致不重复落盘；用户开关状态保留。用户卸掉唱KTV
+  /// 模块后（墓碑在）站行连同一起摘、不再播种复活，
+  /// 免得模块卸了内置区还留同名「唱KTV」站看着卸不掉
+  /// （用户 2026-12-24 00:34 报「ktv也卸载不了」）。
   Future<void> _ensureBuiltinPanKtvJarSite() async {
+    if (await _builtinKtvUninstalled()) {
+      if (_custom.any((e) => e.id == panKtvSiteId)) {
+        _custom = [
+          for (final row in _custom)
+            if (row.id != panKtvSiteId) row,
+        ];
+        await _persist();
+      }
+      return;
+    }
     final existing = _custom.where((e) => e.id == panKtvSiteId).toList();
     if (existing.length == 1 &&
         existing.single.extra['md5'] == panJarMd5 &&

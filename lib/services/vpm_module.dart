@@ -406,6 +406,43 @@ class VpmModuleStore {
   /// （同 DS store 口径），不用重启。
   final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
 
+  /// 最近一次装/卸的模块 id（与 [installedRevision] 同步）：
+  /// 卸载时导航据此当场摘掉该模块页签/钮，不等异步重扫
+  /// 已装表（用户 2026-12-24 00:32 令「卸载就要连页签
+  /// 一起卸载」）。
+  final ValueNotifier<({int revision, String moduleId, bool installed})?>
+  lastInstalledChange = ValueNotifier(null);
+
+  /// 是否还有已装 vpm 模块：null=还没扫过。最后一个卸掉
+  /// 变 false，首页顶部「模块」页签连同一起消失；再装
+  /// 任一 vpm 变 true，页签回来。
+  final ValueNotifier<bool?> hasInstalledModules = ValueNotifier(null);
+
+  /// 装/卸/内置自动装串行链：卸载与自动装撞上时按先后
+  /// 落地，自动装不许在卸载后把模块与页签复活。
+  Future<void> _mutationTail = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final run = _mutationTail.then((_) => action());
+    _mutationTail = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
+
+  void _notifyInstalledChange(String moduleId, bool installed) {
+    lastInstalledChange.value = (
+      revision: installedRevision.value + 1,
+      moduleId: moduleId,
+      installed: installed,
+    );
+    installedRevision.value++;
+  }
+
+  /// 内置唱KTV 卸载墓碑：用户卸掉后启动扫装/进模块区
+  /// 不再自动装回，导航页签不复活；用户手动再装唱KTV
+  /// （市场/导入/分享）时清墓碑。
+  Future<File> _builtinKtvUninstalledMarker() async =>
+      File('${(await _root()).path}/.builtin_ktv_uninstalled');
+
   Future<Directory> _root() async {
     final root =
         _rootOverride ??
@@ -473,6 +510,7 @@ class VpmModuleStore {
         }
       } catch (_) {}
     }
+    hasInstalledModules.value = out.isNotEmpty;
     return out;
   }
 
@@ -503,9 +541,11 @@ class VpmModuleStore {
   Future<VpmModuleInfo?> ensureBuiltinKtvModule({
     Future<ByteData> Function(String assetPath)? assetLoader,
   }) {
-    // 启动扫装与装好回调会撞上：共飞一份，不并发重复装。
-    return _builtinKtvInFlight ??= _ensureBuiltinKtvModule(assetLoader)
-        .whenComplete(() => _builtinKtvInFlight = null);
+    // 启动扫装与装好回调会撞上：共飞一份，不并发重复装；
+    // 与卸载串行，卸载后不自动装回。
+    return _builtinKtvInFlight ??= _serialized(
+      () => _ensureBuiltinKtvModule(assetLoader),
+    ).whenComplete(() => _builtinKtvInFlight = null);
   }
 
   Future<VpmModuleInfo?> _ensureBuiltinKtvModule(
@@ -517,9 +557,11 @@ class VpmModuleStore {
       unawaited(KtvCleartextProxy.instance.start());
     }
     try {
+      if (await (await _builtinKtvUninstalledMarker()).exists()) {
+        return null;
+      }
       final current = (await installed())[kKtvModuleId];
-      if (current != null &&
-          current.versionCode >= kBuiltinKtvVersionCode) {
+      if (current != null && current.versionCode >= kBuiltinKtvVersionCode) {
         return current;
       }
       final loader = assetLoader ?? HotAssets.load;
@@ -528,7 +570,7 @@ class VpmModuleStore {
         data.offsetInBytes,
         data.lengthInBytes,
       );
-      final info = await installBytes(bytes);
+      final info = await _installBytes(bytes);
       return info.id == kKtvModuleId ? info : null;
     } catch (_) {
       return null;
@@ -591,7 +633,10 @@ class VpmModuleStore {
   /// 装 vpm 包：同 id 覆盖更新（先关旧模块、data/ 数据
   /// 目录保留），classes.dex 落盘后只读（DexClassLoader
   /// 要求 dex 不可写，安卓 14+ 强制）。
-  Future<VpmModuleInfo> installBytes(List<int> bytes) async {
+  Future<VpmModuleInfo> installBytes(List<int> bytes) =>
+      _serialized(() => _installBytes(bytes));
+
+  Future<VpmModuleInfo> _installBytes(List<int> bytes) async {
     final pkg = parseVpmPackage(bytes);
     if (pkg == null) {
       throw const FormatException('不是音乐模块包（缺 manifest.json kind 含 ui）');
@@ -656,16 +701,41 @@ class VpmModuleStore {
     await File(
       '${dir.path}/module-info.json',
     ).writeAsString(jsonEncode(info.toJson()), flush: true);
-    installedRevision.value++;
+    if (info.id == kKtvModuleId) {
+      // 手动再装唱KTV：清卸载墓碑，之后照常自动保活。
+      try {
+        final marker = await _builtinKtvUninstalledMarker();
+        if (await marker.exists()) await marker.delete();
+      } catch (_) {}
+    }
+    hasInstalledModules.value = true;
+    _notifyInstalledChange(info.id, true);
     // 唱KTV 刚装好就后台预载曲库，不等第一次打开。
     if (info.id == kKtvModuleId) unawaited(preloadKtvMusicDb());
     return info;
   }
 
-  Future<void> uninstall(String id) async {
+  Future<void> uninstall(String id) => _serialized(() => _uninstall(id));
+
+  Future<void> _uninstall(String id) async {
     await closeModule(id);
+    if (id == kKtvModuleId) {
+      // 先记墓碑再删目录：卸载触发的导航重扫会调
+      // ensureBuiltinKtvModule，墓碑在就不自动装回，
+      // 页签连同模块一起消失、不复活。
+      try {
+        await (await _builtinKtvUninstalledMarker()).writeAsString(
+          'uninstalled',
+          flush: true,
+        );
+      } catch (_) {}
+    }
     final dir = await moduleDir(id);
     if (await dir.exists()) await dir.delete(recursive: true);
-    installedRevision.value++;
+    // 重扫确认还剩不剩模块：最后一个卸掉 presence 变
+    // false，顶部「模块」页签当场摘掉；还有别的模块
+    // 页签保留、只摘被卸模块的切换钮与底栏钮。
+    await installed();
+    _notifyInstalledChange(id, false);
   }
 }

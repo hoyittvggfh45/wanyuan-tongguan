@@ -22,23 +22,43 @@ class HotAssetOverride {
   }
 
   /// 覆盖层里该资产的文件，路径穿越/绝对路径一律不认。
+  /// 补丁瘦身（2026-12-24 用户令「补丁不要那么大」）：bundle
+  /// 里资产只带一份 assets/<路径>，落盘即 bundle/assets/<路径>；
+  /// 读点传的 assetPath 本身带 assets/ 前缀，拼路径先剥掉，
+  /// 不再像旧包那样 assets/assets/ 双份各带一遍（pan.jar
+  /// 一份 6.8MB、双份白多下 6.8MB）。
   static File? fileFor(String assetPath) {
     final root = dir;
     if (root == null) return null;
     if (assetPath.startsWith('/') || assetPath.split('/').contains('..')) {
       return null;
     }
-    final file = File('$root/$assetPath');
-    return file;
+    final rel = assetPath.startsWith('assets/')
+        ? assetPath.substring('assets/'.length)
+        : assetPath;
+    if (rel.isEmpty) return null;
+    return File('$root/$rel');
   }
 
   static Future<ByteData?> loadOverride(String assetPath) async {
     final file = fileFor(assetPath);
     if (file == null) return null;
     try {
-      if (!await file.exists()) return null;
-      final bytes = await file.readAsBytes();
-      return ByteData.sublistView(bytes);
+      if (await file.exists()) {
+        final bytes = await file.readAsBytes();
+        return ByteData.sublistView(bytes);
+      }
+      // 旧补丁包（65 及以前）资产是 assets/assets/ 双份落盘，
+      // 升级过渡期旧 bundle 还在时按旧路径兜底读一份。
+      final root = dir;
+      if (root != null && assetPath.startsWith('assets/')) {
+        final legacy = File('$root/$assetPath');
+        if (await legacy.exists()) {
+          final bytes = await legacy.readAsBytes();
+          return ByteData.sublistView(bytes);
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }

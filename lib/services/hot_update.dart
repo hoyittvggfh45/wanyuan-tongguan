@@ -507,6 +507,41 @@ bool hotPatchBundlePathAllowed(String path) {
   return false;
 }
 
+/// 补丁瘦身继承口径（2026-12-24 用户令「补丁不要那么大」
+/// +「前面的补丁打进去了后面就不要合了」）：新补丁包只带
+/// 本批真正变了的件，前面补丁已打进去且没变的 native 核心/
+/// dex/资产不再重复合进包，落盘时从现行 bundle 原样继承。
+/// 只继承 native/*.so、dex/*.dex、assets/** 三类持久件；
+/// libapp 每批必带新件不继承，exec 工具不继承（聚多星
+/// 已删，旧包的 exec/juduoxing 不许借继承复活），python
+/// 不继承（删改频繁，带了才生效）。旧包资产双份
+/// assets/assets/X 归一成单份 assets/X 继承，与新包单份
+/// 口径一致；新包已带的同路径以新件为准不继承旧件。
+/// 返回 归一后路径 -> 现行 bundle 内相对路径。
+Map<String, String> hotPatchCarryOverPaths(
+  Iterable<String> previousPaths,
+  Set<String> newPaths,
+) {
+  final out = <String, String>{};
+  for (final raw in previousPaths) {
+    var path = raw.replaceAll('\\', '/');
+    while (path.startsWith('assets/assets/')) {
+      path = path.substring('assets/'.length);
+    }
+    if (!hotPatchBundlePathAllowed(path)) continue;
+    final parts = path.split('/');
+    final inherit =
+        (parts.length == 2 && parts[0] == 'native') ||
+        (parts.length == 2 && parts[0] == 'dex') ||
+        (parts.length >= 2 && parts[0] == 'assets');
+    if (!inherit) continue;
+    if (newPaths.contains(path)) continue;
+    // 同一归一路径旧包有双份时先到先得，内容本就一致。
+    out.putIfAbsent(path, () => raw.replaceAll('\\', '/'));
+  }
+  return out;
+}
+
 /// 清单条目签名原文（与 scripts/sign_hotpatch_entry.mjs
 /// 一字不差）：字段逐行，URL 顺序即清单顺序。
 String hotPatchEntryCanonical(HotPatchEntry e) => <String>[
@@ -1187,7 +1222,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         // ELF/dex 魔数，清单外文件不落盘；原生原子落盘到
         // filesDir/hotpatch/bundle-*/ 并写 active.json。
         final bundleDir = Directory('${dir.path}/bundle');
-        await _extractBundle(plainFile, entry, bundleDir);
+        final bundleFiles = await _extractBundle(plainFile, entry, bundleDir);
         ok = await _channel.invokeMethod<bool>(
           'installBundle',
           <String, Object?>{
@@ -1200,7 +1235,9 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
             'flavor': entry.flavor,
             'sha256': entry.encrypted ? entry.plainSha256 : entry.sha256,
             'path': bundleDir.path,
-            'files': entry.files.map((f) => f.path).toList(),
+            // 新件 + 从现行 bundle 继承的未变持久件（瘦身口径，
+            // 见 hotPatchCarryOverPaths），原生按全清单落盘。
+            'files': bundleFiles,
             'permissions': entry.permissions,
           },
         );
@@ -1225,8 +1262,11 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   }
 
   /// 解补丁包 zip 并逐文件验：只落清单内文件，路径白名单
-  /// 与签名清单双闸；.so 验 arm64 ELF，.dex 验魔数。
-  Future<void> _extractBundle(
+  /// 与签名清单双闸；.so 验 arm64 ELF，.dex 验魔数。清单外
+  /// 的未变持久件（native/dex/assets）从现行 bundle 继承
+  /// 拷贝，发布侧因此不用每批重复合入（补丁瘦身）。返回
+  /// 落盘全清单（新件在前、继承件在后）。
+  Future<List<String>> _extractBundle(
     File zipFile,
     HotPatchEntry entry,
     Directory outDir,
@@ -1267,6 +1307,52 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       await target.parent.create(recursive: true);
       await target.writeAsBytes(bytes, flush: true);
     }
+    final landed = entry.files.map((f) => f.path).toList();
+    // 继承未变持久件：现行 bundle 由原生 status 登记在
+    // HotAssetOverride.dir（…/bundle-*/assets），父目录即
+    // 现行 bundle 根。继承件当初落盘时已逐件验过签名清单，
+    // 这里再验存在/非空与 .so/.dex 魔数，坏件不继承、
+    // 也不挡新补丁落盘（缺件时各读点回落包内）。
+    final overrideDir = HotAssetOverride.dir;
+    if (overrideDir != null && overrideDir.isNotEmpty) {
+      final prevRoot = Directory(overrideDir).parent;
+      if (await prevRoot.exists() && prevRoot.path != outDir.path) {
+        final prevPaths = <String>[];
+        await for (final entity in prevRoot.list(recursive: true)) {
+          if (entity is File) {
+            prevPaths.add(
+              entity.path
+                  .substring(prevRoot.path.length + 1)
+                  .replaceAll('\\', '/'),
+            );
+          }
+        }
+        final carry = hotPatchCarryOverPaths(prevPaths, landed.toSet());
+        for (final e in carry.entries) {
+          try {
+            final src = File('${prevRoot.path}/${e.value}');
+            final bytes = await src.readAsBytes();
+            if (bytes.isEmpty) continue;
+            if (e.key.endsWith('.so') && !isArm64ElfHead(bytes)) continue;
+            if (e.key.endsWith('.dex') &&
+                !(bytes.length > 4 &&
+                    bytes[0] == 0x64 &&
+                    bytes[1] == 0x65 &&
+                    bytes[2] == 0x78 &&
+                    bytes[3] == 0x0A)) {
+              continue;
+            }
+            final target = File('${outDir.path}/${e.key}');
+            await target.parent.create(recursive: true);
+            await target.writeAsBytes(bytes, flush: true);
+            landed.add(e.key);
+          } catch (_) {
+            // 单件继承失败不挡整包，新件照常落盘。
+          }
+        }
+      }
+    }
+    return landed;
   }
 
   Future<void> _downloadTo(

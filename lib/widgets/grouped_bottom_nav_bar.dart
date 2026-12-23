@@ -104,10 +104,14 @@ class GroupedBottomNavBar extends StatefulWidget {
   /// 缺省退回普通 onSelect('drama')。
   final ValueChanged<bool>? onSelectDrama;
 
-  /// 已装 DS 模块钮（组 id → 钮序，2026-12-23 用户令模块
+  /// 已装 DS/vpm 模块钮（组 id → 钮序，2026-12-23 用户令模块
   /// 装了在导航栏新增、短剧进短剧区/多媒体组、阅听进阅读
-  /// 组）：摆在组内页签尾部，点按回调模块 id 开模块页，
-  /// 不切底栏页签。没装的模块不在表里、不占位。
+  /// 组；2026-12-24 续令安装也要和页签一起显示、卸载连
+  /// 页签一起卸载）：组内底栏一排均分全显，装好当场
+  /// 首屏可见，不再排尾部被横滑挤出屏外找不着；点按
+  /// 回调模块 id 开模块，vpm 内嵌核心
+  /// 模块区、DS 推页，不切底栏页签。没装/已卸的模块不在
+  /// 表里、不占位，装卸靠 installedRevision 即时增减。
   final Map<String, List<BottomNavModuleTab>> moduleTabs;
   final ValueChanged<String>? onSelectModule;
 
@@ -216,30 +220,35 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
     );
   }
 
-  /// 组内底栏（2026-12-23 用户截图「太紧了图标大小不一」）：
-  /// 模块钮加进来后多媒体组一排 10 槽，Expanded 硬挤每槽只剩
-  /// 三十几像素，图标容器（54 宽）被裁、文字截断、大小不一。
-  /// 改等宽槽位：每槽至少 66 宽，装得下就均分整栏，装不下
-  /// 横向滑动（槽宽恒定不挤压），图标恒 26、容器恒 54x32。
+  /// 组内底栏：模块钮加进来后多媒体组一排 9 槽（返回+五
+  /// 页签+多聚短剧/唱KTV/MusicK）。此前每槽至少 66 宽、
+  /// 装不下横向滑动，MusicK 排在最右被滑出屏幕外，用户
+  /// 装了也看不见、以为导航里没有（2026-12-24 00:30
+  /// 视频）。改一排均分全显：槽宽随数量收（图标恒 26
+  /// 大小一致，只收选中容器宽与标签字号），实在太窄
+  /// （每槽不足 36）才横滑兜底。
   Widget _groupBar(BottomNavGroup group) {
     final tabs = bottomNavGroupShownTabIds(widget.navState, group);
     final modules = widget.moduleTabs[group.id] ?? const <BottomNavModuleTab>[];
-    final children = <Widget>[
-      _returnSlot(),
-      for (final id in tabs)
-        _slot(
-          id,
-          label: group.labelOverrides[id] ?? bottomNavTabDef(id).label,
-          inGroup: true,
-        ),
-      for (final module in modules) _moduleSlot(group, module),
-    ];
+    final count = 1 + tabs.length + modules.length;
     return LayoutBuilder(
       key: ValueKey('grouped_nav_group_bar_${group.id}'),
       builder: (context, constraints) {
-        const minSlotWidth = 66.0;
-        final slotWidth = constraints.maxWidth / children.length;
-        if (slotWidth >= minSlotWidth) {
+        final fitWidth = constraints.maxWidth / count;
+        final slotWidth = fitWidth >= 36 ? fitWidth : 66.0;
+        final children = <Widget>[
+          _returnSlot(slotWidth: slotWidth),
+          for (final id in tabs)
+            _slot(
+              id,
+              label: group.labelOverrides[id] ?? bottomNavTabDef(id).label,
+              inGroup: true,
+              slotWidth: slotWidth,
+            ),
+          for (final module in modules)
+            _moduleSlot(group, module, slotWidth: slotWidth),
+        ];
+        if (fitWidth >= 36) {
           return Row(
             children: [for (final child in children) Expanded(child: child)],
           );
@@ -250,7 +259,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           child: Row(
             children: [
               for (final child in children)
-                SizedBox(width: minSlotWidth, child: child),
+                SizedBox(width: slotWidth, child: child),
             ],
           ),
         );
@@ -258,7 +267,12 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
     );
   }
 
-  Widget _slot(String id, {String? label, bool inGroup = false}) {
+  Widget _slot(
+    String id, {
+    String? label,
+    bool inGroup = false,
+    double slotWidth = 66,
+  }) {
     final def = bottomNavTabDef(id);
     final selected = id == widget.selectedId;
     final color = selected ? widget.selectedColor : widget.unselectedColor;
@@ -271,7 +285,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            width: 54,
+            width: slotWidth >= 56 ? 54 : slotWidth - 2,
             height: 32,
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -288,7 +302,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: slotWidth < 46 ? 9 : 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: color,
             ),
@@ -300,7 +314,11 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   /// 组内模块钮：已装 DS 模块（多聚短剧/聚多星/多聚阅听）
   /// 在所属分组底栏尾部新增，点开模块页，底栏形态不变。
-  Widget _moduleSlot(BottomNavGroup group, BottomNavModuleTab module) {
+  Widget _moduleSlot(
+    BottomNavGroup group,
+    BottomNavModuleTab module, {
+    double slotWidth = 66,
+  }) {
     return InkWell(
       key: Key('grouped_nav_module_${module.id}'),
       onTap: () => widget.onSelectModule?.call(module.id),
@@ -308,7 +326,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            width: 54,
+            width: slotWidth >= 56 ? 54 : slotWidth - 2,
             height: 32,
             alignment: Alignment.center,
             // 模块图标美化：优先模块自带图标（26 圆角裁切 +
@@ -322,7 +340,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: slotWidth < 46 ? 9 : 11,
               fontWeight: FontWeight.w500,
               color: widget.unselectedColor,
             ),
@@ -400,7 +418,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
   /// 组内底栏首槽：返回按钮图标（用户 2026-12-14 18:22 令
   /// 「底部导航栏第一个返回选择页签改返回按钮图标」），
   /// 点按回主底栏（当前页面不动），小字只留「返回」。
-  Widget _returnSlot() {
+  Widget _returnSlot({double slotWidth = 66}) {
     return InkWell(
       key: const Key('grouped_nav_return'),
       onTap: _backToMain,
@@ -411,14 +429,17 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+              padding: EdgeInsets.symmetric(
+                horizontal: slotWidth < 46 ? 2 : 14,
+                vertical: 3,
+              ),
               child: const ColorfulNavIcon(id: 'return', size: 26),
             ),
             const SizedBox(height: 2),
             Text(
               '返回',
               style: TextStyle(
-                fontSize: 11,
+                fontSize: slotWidth < 46 ? 9 : 11,
                 fontWeight: FontWeight.w500,
                 color: widget.unselectedColor,
               ),
