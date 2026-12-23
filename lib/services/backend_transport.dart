@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:http/http.dart' as http;
 
@@ -260,6 +261,38 @@ class RustBackendTransport implements BackendTransport {
     return attempt;
   }
 
+  /// 热补丁 bundle 内 Rust 核心的落盘路径，无补丁核心回 null。
+  ///
+  /// 原生 status 的 bundleDir 是本进程实际生效补丁的目录；
+  /// 只认 runningPatch>0 且 native/libfqapi_core.so 真在盘上，
+  /// 避免拿待重启的下一补丁核心配当前 Dart 代码。
+  @visibleForTesting
+  static Future<String?> hotPatchCorePath({
+    Future<Map<String, Object?>?> Function()? statusLoader,
+    bool Function(String path)? fileExists,
+  }) async {
+    if (!Platform.isAndroid && statusLoader == null) return null;
+    try {
+      final status = statusLoader != null
+          ? await statusLoader()
+          : await const MethodChannel(
+              'fqapp/hot_patch',
+            ).invokeMapMethod<String, Object?>('status');
+      if (status == null) return null;
+      final running = status['runningPatch'];
+      if (running is! num || running <= 0) return null;
+      final bundleDir = status['bundleDir'];
+      if (bundleDir is! String || bundleDir.isEmpty) return null;
+      final path = '$bundleDir/native/libfqapi_core.so';
+      final exists = fileExists != null
+          ? fileExists(path)
+          : await File(path).exists();
+      return exists ? path : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Default runtime loader. On iOS the Rust core is a static library linked
   /// into the app binary (see scripts/build_rust_ios.sh), so there is no
   /// library file to open: FRB must resolve the entry points from the
@@ -278,6 +311,17 @@ class RustBackendTransport implements BackendTransport {
     final imported = coreLibrary.activeImportedPath;
     if (imported != null) {
       return RustLib.init(externalLibrary: ExternalLibrary.open(imported));
+    }
+    // 热补丁 bundle 里的 native 核心必须按落盘绝对路径打开：
+    // Rust cdylib 默认不带 SONAME，原生 attachBaseContext 阶段
+    // System.load(绝对路径) 预加载后，FRB 默认按库名 dlopen
+    // 仍会去包内再加载一份旧核心，补丁核心等于没生效
+    // （2026-12-23 段评 ugc 回退随补丁43下发仍空白定根，
+    // 上游核心预编译件带 SONAME 无此问题）。同路径打开
+    // 复用已预加载的那一份。
+    final patched = await hotPatchCorePath();
+    if (patched != null) {
+      return RustLib.init(externalLibrary: ExternalLibrary.open(patched));
     }
     return RustLib.init();
   }
