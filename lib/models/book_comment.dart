@@ -102,7 +102,7 @@ class BookComment {
   static BookComment? fromRaw(dynamic raw) {
     if (raw is! Map) return null;
     final text = _string(raw['text']);
-    final imageUrls = parseCommentImageUrls(raw['image_url']);
+    final imageUrls = parseCommentImageUrls(raw['image_url'] ?? raw['expand_image_url']);
     if (text.isEmpty && imageUrls.isEmpty) return null;
     final user = raw['user_info'];
     final userMap = user is Map ? user : const {};
@@ -214,6 +214,22 @@ BookCommentPage parseParagraphComments(Map<String, dynamic> payload) {
   final infoMap = info is Map ? info : const {};
 
   final comments = <BookComment>[];
+  // comment/list 整面 110001 时核心回退 ugc idea comment_list，
+  // 形状是 data.comments[] 扁平条目 + count/has_more/next_offset，
+  // 与 data_list[] 不同，两种都认（2026-12-23 段评仍空白定根）。
+  final flat = page['comments'];
+  if (flat is List) {
+    for (final entry in flat) {
+      final parsed = BookComment.fromRaw(entry);
+      if (parsed != null) comments.add(parsed);
+    }
+    return BookCommentPage(
+      comments: List.unmodifiable(comments),
+      totalCount: _int(page['count']),
+      hasMore: page['has_more'] == true,
+      nextOffset: _int(page['next_offset']),
+    );
+  }
   final list = page['data_list'];
   if (list is List) {
     for (final entry in list) {
