@@ -55,6 +55,7 @@ object HotPatchStore {
 
     private var countedThisProcess = false
     private var dexLoadedThisProcess = false
+    private var dexVpmHostRegistered = false
 
     /** 本进程实际生效的补丁号（0=包内代码），status 回 Dart。 */
     @Volatile
@@ -276,29 +277,72 @@ object HotPatchStore {
      * dex 文件落盘后已设只读（Android 动态代码加载要求）。
      * 失败记 dexError 并拉黑回滚（下次启动包内），本进程不崩。
      */
-    fun loadDexPlugins(context: Context, engine: FlutterEngine) {
-        if (dexLoadedThisProcess) return
+    /**
+     * 补丁 dex 子优先加载器：hotpatch 入口/宿主与模块接口
+     * 类先从补丁 dex 找，找不到再回落父加载器。整包同源
+     * 编译进 APK 后，普通 DexClassLoader parent-first 会
+     * 把补丁 dex 的同名新类遮蔽成包内旧类，宿主修复随
+     * 补丁下发也永远不生效（2026-12-24 唱KTV 同错复盘）。
+     * Flutter/Android 框架类不在子优先名单，照常父优先，
+     * 接口身份不分裂。
+     */
+    private class PatchDexClassLoader(
+        dexPath: String,
+        optDir: String,
+        parent: ClassLoader,
+    ) : DexClassLoader(dexPath, optDir, null, parent) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            if (name.startsWith("com.hongmeng.hotpatch.") ||
+                name.startsWith("com.fongmi.vodplus.module.")
+            ) {
+                synchronized(this) {
+                    findLoadedClass(name)?.let { return it }
+                    try {
+                        val clazz = findClass(name)
+                        if (resolve) resolveClass(clazz)
+                        return clazz
+                    } catch (_: ClassNotFoundException) {
+                        // 补丁 dex 没有这个类，回落父加载器。
+                    }
+                }
+            }
+            return super.loadClass(name, resolve)
+        }
+    }
+
+    /** 返回补丁 dex 是否已注册带 vpm 宿主的 Entry
+     * （DEX_VERSION>=2），MainActivity 据此决定要不要
+     * 再注册包内 VpmModuleHost 兜底，避免双注册分脑：
+     * view factory 先注册者生效、channel 后注册者覆盖，
+     * 两份宿主静态状态若类不同源就不共享。 */
+    fun loadDexPlugins(context: Context, engine: FlutterEngine): Boolean {
+        if (dexLoadedThisProcess) return dexVpmHostRegistered
         dexLoadedThisProcess = true
         try {
-            val active = readActive(context) ?: return
-            if (!activeValid(context, active)) return
-            val dexArr = active.optJSONArray("dex") ?: return
-            if (dexArr.length() == 0) return
+            val active = readActive(context) ?: return false
+            if (!activeValid(context, active)) return false
+            val dexArr = active.optJSONArray("dex") ?: return false
+            if (dexArr.length() == 0) return false
             val paths = (0 until dexArr.length()).map {
                 File(dir(context), dexArr.optString(it)).absolutePath
             }
             val optDir = File(dir(context), "dex-opt").apply { mkdirs() }
-            val loader = DexClassLoader(
+            val loader = PatchDexClassLoader(
                 paths.joinToString(File.pathSeparator),
                 optDir.absolutePath,
-                null,
                 context.classLoader,
             )
             val entryClass = loader.loadClass(DEX_ENTRY_CLASS)
             val instance = entryClass.getDeclaredConstructor().newInstance()
             if (instance is FlutterPlugin) {
                 engine.plugins.add(instance)
-                Log.i(TAG, "补丁 dex 入口插件已注册: $DEX_ENTRY_CLASS")
+                val version = try {
+                    entryClass.getField("DEX_VERSION").getInt(null)
+                } catch (_: Throwable) {
+                    0
+                }
+                dexVpmHostRegistered = version >= 2
+                Log.i(TAG, "补丁 dex 入口插件已注册: $DEX_ENTRY_CLASS v$version")
             } else {
                 throw IllegalStateException("dex 入口未实现 FlutterPlugin")
             }
@@ -318,6 +362,7 @@ object HotPatchStore {
             } catch (_: Throwable) {
             }
         }
+        return dexVpmHostRegistered
     }
 
     /** 补丁包 Python 覆盖目录（sys.path 优先），没有回 null。 */

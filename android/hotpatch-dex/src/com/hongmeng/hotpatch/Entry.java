@@ -57,6 +57,10 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 3（2026-12-24）：VpmModuleHost 入口类文件
+ * 加载被系统拒开时改内存加载兜底（唱KTV DexPathList 为空
+ * 两次截图）；版本号 bump 让瘦身组包判定 dex 已变、下一包
+ * 必带 dex，不许跳过中间补丁的用户继承旧宿主。
  * DEX_VERSION 2（2026-12-23）：加 VPM UI 模块宿主
  * VpmModuleHost（fqapp/vpm_module 通道 + fqapp/vpm_module_page
  * PlatformView，适配 MusicBox 这类音乐模块），生命周期在此
@@ -67,7 +71,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 2;
+    public static final int DEX_VERSION = 3;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -171,7 +175,8 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 info.put("version", DEX_VERSION);
                 info.put("features", Arrays.asList(
                         "display_refresh_rate", "system_insets",
-                        "pickBookFiles", "pickBookFolder", "vpm_module"));
+                        "pickBookFiles", "pickBookFolder", "vpm_module",
+                        "vpm_inmemory_fallback"));
                 result.success(info);
                 break;
             }

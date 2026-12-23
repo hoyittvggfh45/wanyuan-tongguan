@@ -626,14 +626,67 @@ class VpmModuleStore {
       }
       final current = (await installed())[kKtvModuleId];
       if (current != null && current.versionCode >= kBuiltinKtvVersionCode) {
-        // 版本够也要验 dex 本体：坏 dex（01:23 截图
-        // DexPathList 为空、入口类找不到）不重装就永远
-        // 打不开；验不过落到下面从内置资产重装自愈，
-        // data/ 数据目录保留。用户市场装的更新版 dex
-        // 完好时照常不降级。
+        // 版本够也要验 dex 本体与落盘哈希：坏 dex（01:23
+        // 与 07:18 两次截图 DexPathList 为空、入口类找不
+        // 到）不重装就永远打不开。补丁67 只验 dex 字节
+        // 结构，字节完好但 dex-opt 旧 oat 对不上/文件可写
+        // 被系统拒开时不重装、不清缓存，同错原样还在；
+        // 且 67/68 连发手机只下最新 68、68 省略 dex 继承
+        // 66 旧宿主，清缓存重试根本没到手机。现行口径：
+        // dex 哈希与装机标记一致才算完好；无标记（旧版
+        // 装的）拿内置资产 dex 哈希比对，一致就补标记+
+        // 清 dex-opt，不一致/损坏就从内置资产重装自愈，
+        // data/ 保留。用户市场装的更新版不降级，损坏走
+        // 原包 package.vpm 修复。
         final dexFile = File(await dexPathOf(kKtvModuleId));
-        if (isValidModuleDexBytes(await dexFile.readAsBytes())) {
-          return current;
+        final dexBytes = await dexFile.readAsBytes();
+        if (isValidModuleDexBytes(dexBytes)) {
+          final dexHash = sha256.convert(dexBytes).toString();
+          final marker = await _dexHashMarker(kKtvModuleId);
+          if (marker == dexHash) return current;
+          if (marker != null) {
+            // 装后 dex 被改/截断：落到下面重装/原包修复。
+          } else if (current.versionCode > kBuiltinKtvVersionCode) {
+            await _writeDexHashMarker(kKtvModuleId, dexHash);
+            await _clearDexOpt(kKtvModuleId);
+            return current;
+          } else {
+            // 无标记同版：与内置 dex 比对，资产读不到时
+            // dex 结构完好就先放行并补标记，不挡打开。
+            try {
+              final loader0 = assetLoader ?? HotAssets.load;
+              final data0 = await loader0(kBuiltinKtvAsset);
+              final pkg0 = parseVpmPackage(
+                data0.buffer.asUint8List(
+                  data0.offsetInBytes,
+                  data0.lengthInBytes,
+                ),
+              );
+              final builtinDex = pkg0?.files['classes.dex'];
+              if (builtinDex != null &&
+                  sha256.convert(builtinDex).toString() == dexHash) {
+                await _writeDexHashMarker(kKtvModuleId, dexHash);
+                await _clearDexOpt(kKtvModuleId);
+                return current;
+              }
+              if (builtinDex == null) {
+                await _writeDexHashMarker(kKtvModuleId, dexHash);
+                await _clearDexOpt(kKtvModuleId);
+                return current;
+              }
+              // 与内置 dex 不一致：落到下面重装内置版。
+            } catch (_) {
+              await _writeDexHashMarker(kKtvModuleId, dexHash);
+              await _clearDexOpt(kKtvModuleId);
+              return current;
+            }
+          }
+        }
+        if (current.versionCode > kBuiltinKtvVersionCode) {
+          // 更新版损坏不降级内置：原包修复，修不好如实
+          // 返回现行信息，宿主内存加载兜底再试。
+          await _repairModuleDex(kKtvModuleId);
+          return (await installed())[kKtvModuleId] ?? current;
         }
       }
       final loader = assetLoader ?? HotAssets.load;
@@ -646,6 +699,71 @@ class VpmModuleStore {
       return info.id == kKtvModuleId ? info : null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// dex 装机哈希标记：装包时写 classes.dex 的 sha256，
+  /// 打开/启动时比对，装后被改坏/截断立刻发现重装，
+  /// 不再只看版本号与 dex 头。
+  Future<String?> _dexHashMarker(String id) async {
+    try {
+      final file = File('${(await moduleDir(id)).path}/dex.sha256');
+      if (!await file.exists()) return null;
+      final text = (await file.readAsString()).trim().toLowerCase();
+      return text.isEmpty ? null : text;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeDexHashMarker(String id, String hash) async {
+    try {
+      await File(
+        '${(await moduleDir(id)).path}/dex.sha256',
+      ).writeAsString(hash, flush: true);
+    } catch (_) {}
+  }
+
+  /// 清模块 dex-opt 旧 oat 缓存：dex 换过/系统拒开时旧
+  /// oat 与现 dex 对不上会让 DexClassLoader 整份拒开
+  /// （DexPathList 为空）。已加载模块的 oat 被删不影响
+  /// 进程内已 mmap 的类，下次加载重新 dexopt。
+  Future<void> _clearDexOpt(String id) async {
+    try {
+      final optDir = Directory('${await dataDirOf(id)}/dex-opt');
+      if (await optDir.exists()) await optDir.delete(recursive: true);
+    } catch (_) {}
+  }
+
+  /// 打开模块前修复 dex（所有 vpm 通用）：dex 损坏或与
+  /// 装机哈希不一致时，从留档原包 package.vpm 重装
+  /// （data/ 保留），并清 dex-opt。完好只清一次无标记
+  /// 旧装的 dex-opt 并补标记。唱KTV 另走 ensureBuiltin
+  /// 与内置资产比对。
+  Future<void> repairModuleDex(String id) =>
+      _serialized(() => _repairModuleDex(id));
+
+  Future<void> _repairModuleDex(String id) async {
+    try {
+      final dexFile = File(await dexPathOf(id));
+      if (!await dexFile.exists()) return;
+      final dexBytes = await dexFile.readAsBytes();
+      final dexHash = sha256.convert(dexBytes).toString();
+      final marker = await _dexHashMarker(id);
+      if (isValidModuleDexBytes(dexBytes) && marker == dexHash) return;
+      if (isValidModuleDexBytes(dexBytes) && marker == null) {
+        await _writeDexHashMarker(id, dexHash);
+        await _clearDexOpt(id);
+        return;
+      }
+      final archive = File('${(await moduleDir(id)).path}/package.vpm');
+      if (!await archive.exists()) return;
+      final bytes = await archive.readAsBytes();
+      final pkg = parseVpmPackage(bytes);
+      if (pkg == null || pkg.info.id != id) return;
+      await _installBytes(bytes);
+    } catch (_) {
+      // 修复失败不挡打开，宿主内存加载兜底再试。
     }
   }
 
@@ -776,6 +894,13 @@ class VpmModuleStore {
     await File(
       '${dir.path}/module-info.json',
     ).writeAsString(jsonEncode(info.toJson()), flush: true);
+    // dex 装机哈希标记 + 清旧 dex-opt：下次打开比对哈希
+    // 发现改坏立刻重装，旧 oat 不与新 dex 打架。
+    await _writeDexHashMarker(
+      info.id,
+      sha256.convert(pkg.files['classes.dex']!).toString(),
+    );
+    await _clearDexOpt(info.id);
     if (info.id == kKtvModuleId) {
       // 手动再装唱KTV：清卸载墓碑，之后照常自动保活。
       try {

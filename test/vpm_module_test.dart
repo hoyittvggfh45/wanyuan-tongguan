@@ -630,11 +630,45 @@ void main() {
     expect(healed2?.id, kKtvModuleId);
     expect(loads, 3);
     expect(isValidModuleDexBytes(await dexFile.readAsBytes()), isTrue);
+    // 装机哈希标记已写、dex-opt 旧缓存已清。
+    final marker = File(
+      '${dir.path}/$kKtvModuleId/dex.sha256',
+    );
+    expect(await marker.exists(), isTrue);
+    final optDir = Directory(
+      '${dir.path}/$kKtvModuleId/data/dex-opt',
+    );
+    await optDir.create(recursive: true);
+    await File('${optDir.path}/stale.oat').writeAsString('stale');
+    // 无标记旧装同版：与内置比对一致补标记清缓存不重装。
+    await marker.delete();
+    final loadsBefore = loads;
+    final again = await store.ensureBuiltinKtvModule(assetLoader: loader);
+    expect(again?.id, kKtvModuleId);
+    expect(loads, loadsBefore + 1);
+    expect(await marker.exists(), isTrue);
+    expect(await optDir.exists(), isFalse);
     // 原生宿主清 dex-opt 重试与保活视图换代在树。
     final host = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/VpmModuleHost.java',
     ).readAsStringSync();
     expect(host, contains('清 dex-opt 重试'));
+    // 07:18 同错还在：宿主内存加载兜底+dex 版本 bump
+    // 强制下包带 dex+整包子优先防遮蔽，口径在树。
+    expect(host, contains('InMemoryDexClassLoader'));
+    expect(host, contains('moduleDexByteCandidates'));
+    final entry = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
+    ).readAsStringSync();
+    expect(entry, contains('DEX_VERSION = 3'));
+    final hotPatch = File(
+      'android/app/src/main/kotlin/com/hongmeng/fanqie/HotPatch.kt',
+    ).readAsStringSync();
+    expect(hotPatch, contains('PatchDexClassLoader'));
+    final mainActivity = File(
+      'android/app/src/main/kotlin/com/hongmeng/fanqie/MainActivity.kt',
+    ).readAsStringSync();
+    expect(mainActivity, contains('if (!dexVpmHost)'));
     final kept = File(
       'lib/widgets/music_mini_player_host.dart',
     ).readAsStringSync();

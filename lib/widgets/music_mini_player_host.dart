@@ -396,6 +396,16 @@ class _MusicModuleKeptViewState extends State<MusicModuleKeptView> {
       return;
     }
     final store = VpmModuleStore.instance;
+    // 打开前先修复 dex：唱KTV 与内置资产比对重装/清
+    // dex-opt，其余模块 dex 损坏从原包重装。07:18 截图
+    // 同错还在，是旧宿主+旧 oat 没被清；这里保证每次
+    // 打开前落盘 dex 与缓存都是新口径，宿主再内存兜底。
+    if (widget.moduleId == kKtvModuleId) {
+      await store.ensureBuiltinKtvModule();
+    } else {
+      await store.repairModuleDex(widget.moduleId);
+    }
+    if (!mounted) return;
     final info = await store.infoOf(widget.moduleId);
     if (!mounted) return;
     if (info == null) {

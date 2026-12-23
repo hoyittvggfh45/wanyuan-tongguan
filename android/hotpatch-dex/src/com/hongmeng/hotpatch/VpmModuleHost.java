@@ -40,6 +40,7 @@ import com.fongmi.vodplus.module.ModuleTab;
 import com.fongmi.vodplus.module.PageHost;
 
 import dalvik.system.DexClassLoader;
+import dalvik.system.InMemoryDexClassLoader;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.activity.ActivityAware;
@@ -55,6 +56,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayDeque;
@@ -333,7 +337,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         final String moduleId;
         final String dexPath;
         final String entryClass;
-        DexClassLoader loader;
+        ClassLoader loader;
         ModuleEntry entry;
         EnvImpl env;
 
@@ -464,20 +468,27 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         // 整包场景接口在 APK 里（父加载器即 app loader）。
         // 用 app classLoader 作父在补丁场景看不见接口、必崩。
         ClassLoader parent = VpmModuleHost.class.getClassLoader();
-        DexClassLoader loader = new DexClassLoader(
+        ClassLoader loader = new DexClassLoader(
                 dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
                 null, parent);
         Class<?> clazz;
         try {
             clazz = loader.loadClass(entryClass);
         } catch (ClassNotFoundException | NoClassDefFoundError e) {
-            // DexPathList 为空（用户 2026-12-24 01:23 截图
-            // 唱KTV 入口类找不到）多为 dex-opt 里旧 oat
-            // 缓存与现 dex 对不上、加载器整份拒开：清掉
-            // 本模块 dex-opt 后换新加载器重试一次。dex
-            // 本体真损坏时重试仍失败，Dart 侧 ensureBuiltin
-            // 全校验会自动重装自愈，下次打开即好。
-            Log.w(TAG, "模块入口类加载失败，清 dex-opt 重试: "
+            // DexPathList 为空（用户 2026-12-24 01:23 与
+            // 07:18 两次截图唱KTV 入口类找不到）是系统整份
+            // 拒开 dex 文件：dex-opt 旧 oat 与现 dex 对不上、
+            // dex 文件可写被安卓14+动态加载禁令拒、或卓易通
+            // 容器文件权限口径不同，都会这样。补丁67 只清
+            // dex-opt 重试且 67/68 连发时手机只下最新 68、
+            // 68 按瘦身口径省略 dex 继承 66 旧宿主，重试
+            // 根本没到手机，同错原样还在。现行兜底链：
+            // 清 dex-opt 文件重试 -> dex 字节内存加载
+            // （InMemoryDexClassLoader 不看文件权限与 oat
+            // 缓存）-> 原包 package.vpm 内 classes.dex
+            // 字节内存加载。任一通即打开，不再把系统拒开
+            // 文件当 dex 损坏报给用户。
+            Log.w(TAG, "模块入口类文件加载失败，清 dex-opt 重试: "
                     + moduleId, e);
             deleteRecursively(optDir);
             //noinspection ResultOfMethodCallIgnored
@@ -488,9 +499,30 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             try {
                 clazz = loader.loadClass(entryClass);
             } catch (ClassNotFoundException | NoClassDefFoundError e2) {
-                throw new IllegalStateException(
-                        "模块 dex 已损坏，入口类找不到（" + entryClass
-                                + "），重新打开将自动修复", e2);
+                Log.w(TAG, "模块 dex 文件仍被拒开，改内存加载: "
+                        + moduleId, e2);
+                ClassLoader memoryLoader = null;
+                Class<?> memoryClazz = null;
+                Throwable lastError = e2;
+                for (byte[] dexBytes : moduleDexByteCandidates(dexFile)) {
+                    try {
+                        memoryLoader = inMemoryLoader(dexBytes, parent);
+                        memoryClazz = memoryLoader.loadClass(entryClass);
+                        break;
+                    } catch (Throwable t) {
+                        lastError = t;
+                        memoryLoader = null;
+                        memoryClazz = null;
+                    }
+                }
+                if (memoryClazz == null) {
+                    throw new IllegalStateException(
+                            "模块 dex 已损坏，入口类找不到（" + entryClass
+                                    + "），重新打开将自动修复", lastError);
+                }
+                loader = memoryLoader;
+                clazz = memoryClazz;
+                Log.i(TAG, "VPM 模块内存加载成功: " + moduleId);
             }
         }
         Object instance = clazz.getDeclaredConstructor().newInstance();
@@ -530,6 +562,58 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
         //noinspection ResultOfMethodCallIgnored
         file.delete();
+    }
+
+    /** 内存加载候选 dex 字节：落盘 classes.dex 优先，
+     * 原包 package.vpm 内 classes.dex 兜底（落盘件被截断/
+     * 改坏时原包还在）。 */
+    private static List<byte[]> moduleDexByteCandidates(File dexFile) {
+        List<byte[]> out = new ArrayList<>();
+        try {
+            out.add(readAllBytes(dexFile));
+        } catch (Throwable t) {
+            Log.w(TAG, "读模块 dex 字节失败", t);
+        }
+        File pkg = new File(dexFile.getParentFile(), "package.vpm");
+        if (pkg.isFile()) {
+            try (ZipFile zip = new ZipFile(pkg)) {
+                ZipEntry entry = zip.getEntry("classes.dex");
+                if (entry != null) {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        out.add(readAllBytes(in));
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "读模块原包 dex 字节失败", t);
+            }
+        }
+        return out;
+    }
+
+    private static ClassLoader inMemoryLoader(byte[] dexBytes,
+            ClassLoader parent) {
+        if (Build.VERSION.SDK_INT < 26) {
+            throw new IllegalStateException(
+                    "本机安卓版本不支持内存加载 dex");
+        }
+        // ByteBuffer 须只读且内容完整，ART 直接 mmap 这份字节，
+        // 不走文件权限/dex-opt，系统拒开文件时照样能加载。
+        ByteBuffer buffer = ByteBuffer.wrap(dexBytes).asReadOnlyBuffer();
+        return new InMemoryDexClassLoader(buffer, parent);
+    }
+
+    private static byte[] readAllBytes(File file) throws Exception {
+        try (InputStream in = new FileInputStream(file)) {
+            return readAllBytes(in);
+        }
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] chunk = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(chunk)) > 0) out.write(chunk, 0, n);
+        return out.toByteArray();
     }
 
     /**
