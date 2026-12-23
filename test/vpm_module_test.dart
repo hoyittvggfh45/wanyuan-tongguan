@@ -146,6 +146,26 @@ void main() {
     expect(pkg.info.sdk, 11);
     expect(pkg.info.entry, 'org.jmwpower.musick.MusickModule');
     expect(pkg.files.keys, contains('lib/arm64-v8a/libmusick.so'));
+    // 沉浸首页（用户 2026-12-23 截图「要这个的界面」）：
+    // 清单 navigation=immersive+homeRoute=home 必须认，
+    // 壳不摆顶栏、打开走 homeRoute。
+    expect(pkg.info.navigation, 'immersive');
+    expect(pkg.info.immersive, isTrue);
+    expect(pkg.info.homeRoute, 'home');
+    expect(pkg.info.openRoute, 'home');
+    final roundTrip = VpmModuleInfo.fromJson(pkg.info.toJson())!;
+    expect(roundTrip.immersive, isTrue);
+    expect(roundTrip.openRoute, 'home');
+  });
+
+  test('无 navigation/homeRoute 旧账不沉浸、路由回落 desktopRoute', () {
+    final info = VpmModuleInfo.fromJson({
+      'id': 'com.blanktimeline.musicbox',
+      'entry': 'com.blanktimeline.musicbox.MusicModule',
+      'desktopRoute': 'home',
+    })!;
+    expect(info.immersive, isFalse);
+    expect(info.openRoute, 'home');
   });
 
   test('fixture 解析成功、非 vpm 不认', () {
@@ -275,6 +295,20 @@ void main() {
       'com.blanktimeline.musicbox',
     ]);
     expect(tabs['reading']!.map((t) => t.id), ['duojuyuetting']);
+  });
+
+  test('沉浸首页口径在树：宿主调 homeRoute、页不摆顶栏', () {
+    final host = File(
+      'android/hotpatch-dex/src/com/hongmeng/hotpatch/'
+      'VpmModuleHost.java',
+    ).readAsStringSync();
+    expect(host, contains('module.entry.homeRoute(instanceId())'));
+    final page = File(
+      'lib/pages/vpm_module_page.dart',
+    ).readAsStringSync();
+    expect(page, contains('info?.immersive'));
+    expect(page, contains('appBar: immersive ? null'));
+    expect(page, contains("'route': info.openRoute"));
   });
 
   test('外部打开 .vpm 分流到音乐模块链', () {
