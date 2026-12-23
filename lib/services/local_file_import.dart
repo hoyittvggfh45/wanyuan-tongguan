@@ -11,6 +11,7 @@ import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
 import 'js_shun_runtime.dart';
+import 'lx_music_source.dart';
 
 /// 本地文件批量导入：统一入口的服务层（站源管理页“批量导入本地文件”
 /// 按钮背后）。一次多选 py/json/html/js，逐个按扩展名 + 内容嗅探
@@ -208,6 +209,10 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
 enum LocalImportKind {
   py,
   js,
+
+  /// 洛雪（LX）音源脚本（.js 形态，给音乐模块解析播放地址，
+  /// 不是 JS 蜘蛛站；2026-12-23 用户上传 ikun 音源令适配）。
+  lxMusicSource,
   jsonLegado,
   jsonTvbox,
   jsonXbpq,
@@ -227,6 +232,8 @@ LocalImportKind classifyLocalImportFile(String name, String text) {
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
   final trimmed = text.trimLeft();
   if (ext == 'py') return LocalImportKind.py;
+  // LX 音源先于 JS 蜘蛛认：同为 .js，误登记成站打不开。
+  if (looksLikeLxMusicSource(text)) return LocalImportKind.lxMusicSource;
   if (ext == 'js') return LocalImportKind.js;
   if (ext == 'html' || ext == 'htm') return LocalImportKind.html;
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -459,6 +466,27 @@ class LocalFileImportService {
         final text = decodePickedText(file.bytes!);
         final kind = classifyLocalImportFile(file.name, text);
         final base = _fileBase(file.name);
+        if (kind == LocalImportKind.lxMusicSource) {
+          final info = await LxMusicSourceStore.instance.install(
+            text,
+            fileName: file.name,
+          );
+          final sources = info.sources.join('/');
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                (
+                  name: info.name,
+                  zone: '洛雪音源${sources.isEmpty ? '' : '（$sources）'}，音乐模块内使用',
+                ),
+              ],
+              siteIds: ['lx_music_source:${info.name}'],
+            ),
+          );
+          continue;
+        }
         if (kind == LocalImportKind.jsonHiker) {
           results.add(await _importHikerRule(file.name, text));
           continue;
@@ -736,6 +764,9 @@ class LocalFileImportService {
         throw StateError('海阔规则文件应走海阔导入链，不进站源登记表');
       case LocalImportKind.html:
         return [await registry.addHtmlImport(base, text, fileBaseName: base)];
+      case LocalImportKind.lxMusicSource:
+        // LX 音源不进站源登记表，由 importPickedFiles 分支落盘。
+        throw StateError('洛雪音源脚本应走音源仓，不进站源登记表');
     }
   }
 
