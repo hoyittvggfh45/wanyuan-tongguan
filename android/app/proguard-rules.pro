@@ -57,6 +57,10 @@
 # 按类名字符串 loadClass（整包后 parent-first 用包内版），
 # VpmModuleHost 与其内部类同理保名，堆栈与通道诊断也可读。
 -keep class com.fongmi.vodplus.module.** { *; }
+# catvod Spider 是外部模块/jar 按原名引用的基类（MusicK 的
+# CrawlerEngine.create 返回它）：不保名被 R8 改名即真机
+# Failed to resolve return type，模块打不开（2026-12-23 定根）。
+-keep class com.github.catvod.crawler.Spider { *; }
 -keep class com.hongmeng.hotpatch.Entry { *; }
 -keep class com.hongmeng.hotpatch.VpmModuleHost { *; }
 -keep class com.hongmeng.hotpatch.VpmModuleHost$* { *; }

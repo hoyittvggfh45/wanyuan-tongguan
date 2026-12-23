@@ -408,12 +408,20 @@ BottomNavGroup? bottomNavGroupFor(String tabId) {
 /// 进多媒体组（短剧区同组）。
 @immutable
 class BottomNavModuleTab {
-  const BottomNavModuleTab({required this.id, required this.label});
+  const BottomNavModuleTab({
+    required this.id,
+    required this.label,
+    this.iconPath = '',
+  });
 
   /// 模块 id（DS 插件 id 或 vpm 模块 id，如
   /// duojudrama / com.blanktimeline.musicbox）。
   final String id;
   final String label;
+
+  /// 模块自带图标落盘路径（vpm assets/module-icon.png /
+  /// DS icon.png），空则底栏用彩色立体通用图标。
+  final String iconPath;
 }
 
 String bottomNavModuleGroupFor(String pluginId, String title) {
@@ -437,8 +445,9 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
 /// 已知件固定序：多媒体组多聚短剧、聚多星、MusicBox，
 /// 阅读组多聚阅听；其余模块按归属排在已知件之后、标题序。
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
-  Iterable<({String id, String title})> installed,
-) {
+  Iterable<({String id, String title})> installed, {
+  Map<String, String> iconPaths = const {},
+}) {
   const knownOrder = [
     'duojudrama',
     'juduoxing',
@@ -463,6 +472,7 @@ Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
           BottomNavModuleTab(
             id: item.id,
             label: item.title.trim().isEmpty ? item.id : item.title.trim(),
+            iconPath: iconPaths[item.id] ?? '',
           ),
         );
   }

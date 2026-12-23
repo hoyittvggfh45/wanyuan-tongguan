@@ -78,19 +78,23 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/dex" "$work/stubs" "$(dirname "$out")"
+mkdir -p "$work/classes" "$work/dex" "$(dirname "$out")"
 
-# CrawlerEngine 引用整包的 catvod Spider 基类：只作编译桩，
-# 不打进 dex（运行时父加载器提供整包那份，防双份类分脑）。
+# CrawlerEngine 引用 catvod Spider 基类：必须真打进 dex。
+# 2026-12-23 真机 MusicK 打开失败定根：151-154 整包里 Spider
+# 没保名、被 R8 改名，模块 dex 按原名解析 create() 返回类型
+# 失败（Failed to resolve return type ...Spider）。补丁 dex 带
+# 一份原名 Spider 后，旧基线由补丁 loader 提供；今后整包已
+# 加 proguard 保名，parent-first 会先用包内那份，不双份分脑。
 spider_src="android/app/src/main/java/com/github/catvod/crawler/Spider.java"
 [ -f "$spider_src" ] || { echo "缺 Spider 基类源码: $spider_src" >&2; exit 1; }
 "$javac_bin" --release 8 -encoding UTF-8 \
-  -cp "$android_jar" -d "$work/stubs" "$spider_src"
+  -cp "$android_jar" -d "$work/classes" "$spider_src"
 
 # Java 8 字节码：旧基线 ART 直接认，不带 invokedynamic 字符串拼接
 # 之外的现代特性依赖（lambda 走 d8 desugar，min-api 24 与 minSdk 同）。
 "$javac_bin" --release 8 -encoding UTF-8 \
-  -cp "$android_jar:$flutter_jar:$work/stubs" \
+  -cp "$android_jar:$flutter_jar:$work/classes" \
   -d "$work/classes" \
   $(find "$src_dir" -name '*.java' | sort)
 
@@ -127,7 +131,8 @@ for cls in (b'com/fongmi/vodplus/module/HostServices',
             b'com/fongmi/vodplus/module/media/MediaResolver',
             b'com/fongmi/vodplus/module/media/ModuleMedia',
             b'com/fongmi/vodplus/module/media/ModuleLine',
-            b'com/fongmi/vodplus/module/media/ModuleEpisode'):
+            b'com/fongmi/vodplus/module/media/ModuleEpisode',
+            b'com/github/catvod/crawler/Spider'):
     assert cls in data, 'dex 里没有 ' + cls.decode()
 print(f'hotpatch dex {path} {len(data)} B '
       f'sha256 {hashlib.sha256(data).hexdigest()}')

@@ -374,6 +374,20 @@ class VpmModuleStore {
     return out;
   }
 
+  /// 模块自带图标落盘路径（底栏模块钮美化用）：清单 icon
+  /// 相对路径优先，缺省 assets/module-icon.png；文件不在回空。
+  Future<String> iconPathOf(VpmModuleInfo info) async {
+    final dir = await moduleDir(info.id);
+    for (final rel in [
+      if (info.icon.isNotEmpty) info.icon,
+      'assets/module-icon.png',
+    ]) {
+      final file = File('${dir.path}/$rel');
+      if (await file.exists()) return file.path;
+    }
+    return '';
+  }
+
   Future<VpmModuleInfo?> infoOf(String id) async => (await installed())[id];
 
   /// 通知原生宿主关掉模块（卸载/覆盖更新前）：宿主未到或

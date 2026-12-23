@@ -1086,14 +1086,28 @@ class _RootShellState extends State<RootShell>
     try {
       final dsInstalled = await DsBinaryPluginStore.instance.installed();
       final vpmInstalled = await VpmModuleStore.instance.installed();
+      // 模块自带图标（底栏模块钮美化）：有真图标用真图标，
+      // 没有的底栏回落彩色立体通用图标。
+      final iconPaths = <String, String>{};
+      for (final info in dsInstalled.values) {
+        final path = await DsBinaryPluginStore.instance.iconPathOf(info.id);
+        if (path.isNotEmpty) iconPaths[info.id] = path;
+      }
+      for (final info in vpmInstalled.values) {
+        final path = await VpmModuleStore.instance.iconPathOf(info);
+        if (path.isNotEmpty) iconPaths[info.id] = path;
+      }
       if (!mounted) return;
       setState(() {
-        _moduleTabs = bottomNavModuleTabs([
-          for (final info in dsInstalled.values)
-            (id: info.id, title: info.title),
-          for (final info in vpmInstalled.values)
-            (id: info.id, title: info.name),
-        ]);
+        _moduleTabs = bottomNavModuleTabs(
+          [
+            for (final info in dsInstalled.values)
+              (id: info.id, title: info.title),
+            for (final info in vpmInstalled.values)
+              (id: info.id, title: info.name),
+          ],
+          iconPaths: iconPaths,
+        );
         _moduleTitles = {
           for (final info in dsInstalled.values) info.id: info.title,
           for (final info in vpmInstalled.values) info.id: info.name,

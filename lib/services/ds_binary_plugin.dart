@@ -254,6 +254,12 @@ class DsBinaryPluginStore {
     return out;
   }
 
+  /// 模块自带图标落盘路径（底栏模块钮美化用），不在回空。
+  Future<String> iconPathOf(String id) async {
+    final file = File('${(await _pluginDir(id)).path}/icon.png');
+    return await file.exists() ? file.path : '';
+  }
+
   Future<DsBinaryPluginInfo?> infoOf(String id) async =>
       (await installed())[id];
 

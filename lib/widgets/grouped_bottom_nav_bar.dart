@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -209,30 +210,50 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
                     ),
                 ],
               )
-            : Row(
-                key: ValueKey('grouped_nav_group_bar_${group.id}'),
-                children: [
-                  Expanded(child: _returnSlot()),
-                  for (final id in bottomNavGroupShownTabIds(
-                    widget.navState,
-                    group,
-                  ))
-                    Expanded(
-                      child: _slot(
-                        id,
-                        label:
-                            group.labelOverrides[id] ??
-                            bottomNavTabDef(id).label,
-                        inGroup: true,
-                      ),
-                    ),
-                  for (final module
-                      in widget.moduleTabs[group.id] ??
-                          const <BottomNavModuleTab>[])
-                    Expanded(child: _moduleSlot(group, module)),
-                ],
-              ),
+            : _groupBar(group),
       ),
+    );
+  }
+
+  /// 组内底栏（2026-12-23 用户截图「太紧了图标大小不一」）：
+  /// 模块钮加进来后多媒体组一排 10 槽，Expanded 硬挤每槽只剩
+  /// 三十几像素，图标容器（54 宽）被裁、文字截断、大小不一。
+  /// 改等宽槽位：每槽至少 66 宽，装得下就均分整栏，装不下
+  /// 横向滑动（槽宽恒定不挤压），图标恒 26、容器恒 54x32。
+  Widget _groupBar(BottomNavGroup group) {
+    final tabs = bottomNavGroupShownTabIds(widget.navState, group);
+    final modules = widget.moduleTabs[group.id] ?? const <BottomNavModuleTab>[];
+    final children = <Widget>[
+      _returnSlot(),
+      for (final id in tabs)
+        _slot(
+          id,
+          label: group.labelOverrides[id] ?? bottomNavTabDef(id).label,
+          inGroup: true,
+        ),
+      for (final module in modules) _moduleSlot(group, module),
+    ];
+    return LayoutBuilder(
+      key: ValueKey('grouped_nav_group_bar_${group.id}'),
+      builder: (context, constraints) {
+        const minSlotWidth = 66.0;
+        final slotWidth = constraints.maxWidth / children.length;
+        if (slotWidth >= minSlotWidth) {
+          return Row(
+            children: [for (final child in children) Expanded(child: child)],
+          );
+        }
+        return SingleChildScrollView(
+          key: const Key('grouped_nav_group_scroll'),
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final child in children)
+                SizedBox(width: minSlotWidth, child: child),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -249,7 +270,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            width: 54,
+            height: 32,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
@@ -261,6 +284,8 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           const SizedBox(height: 2),
           Text(
             label ?? def.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -282,14 +307,42 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-            child: Icon(
-              group.id == 'reading'
-                  ? LucideIcons.book_open
-                  : LucideIcons.clapperboard,
-              size: 26,
-              color: widget.unselectedColor,
-            ),
+            width: 54,
+            height: 32,
+            alignment: Alignment.center,
+            // 模块图标美化：优先模块自带图标（26 圆角裁切 +
+            // 投影，与页签图标同尺寸同占位），没有/坏图回落
+            // 同套彩色立体通用图标，不再细线图标混排。
+            child: module.iconPath.isEmpty
+                ? ColorfulNavIcon(id: _moduleIconId(group, module), size: 26)
+                : Container(
+                    key: Key('grouped_nav_module_icon_${module.id}'),
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(7),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.28),
+                          blurRadius: 4,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(7),
+                      child: Image.file(
+                        File(module.iconPath),
+                        width: 26,
+                        height: 26,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => ColorfulNavIcon(
+                          id: _moduleIconId(group, module),
+                          size: 26,
+                        ),
+                      ),
+                    ),
+                  ),
           ),
           const SizedBox(height: 2),
           Text(
@@ -305,6 +358,14 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         ],
       ),
     );
+  }
+
+  String _moduleIconId(BottomNavGroup group, BottomNavModuleTab module) {
+    final text = '${module.id} ${module.label}'.toLowerCase();
+    if (text.contains('music') || module.label.contains('音乐')) {
+      return 'module_music';
+    }
+    return group.id == 'reading' ? 'module_reading' : 'module_media';
   }
 
   /// 组内底栏首槽：返回按钮图标（用户 2026-12-14 18:22 令
@@ -349,7 +410,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            width: 54,
+            height: 32,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
