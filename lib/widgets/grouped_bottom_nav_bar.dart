@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/bottom_nav_prefs.dart';
 import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
+import 'module_builtin_icons.dart';
 
 /// 鸿蒙影视实验版分组底栏（2026-12-14 用户定版）：
 /// 主底栏 首页 | 多媒体 | 短剧（中间） | 阅读 | 我的。
@@ -313,36 +314,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             // 模块图标美化：优先模块自带图标（26 圆角裁切 +
             // 投影，与页签图标同尺寸同占位），没有/坏图回落
             // 同套彩色立体通用图标，不再细线图标混排。
-            child: module.iconPath.isEmpty
-                ? ColorfulNavIcon(id: _moduleIconId(group, module), size: 26)
-                : Container(
-                    key: Key('grouped_nav_module_icon_${module.id}'),
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(7),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.28),
-                          blurRadius: 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(7),
-                      child: Image.file(
-                        File(module.iconPath),
-                        width: 26,
-                        height: 26,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => ColorfulNavIcon(
-                          id: _moduleIconId(group, module),
-                          size: 26,
-                        ),
-                      ),
-                    ),
-                  ),
+            child: _moduleIcon(group, module),
           ),
           const SizedBox(height: 2),
           Text(
@@ -356,6 +328,60 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 模块钮图标：落盘真图标优先；已装存量没落盘图标的
+  /// （多聚包清单没写 icon 字段）用内嵌真图标；再没有回落
+  /// 同套彩色立体通用图标。三档同 26 圆角裁切加投影。
+  Widget _moduleIcon(BottomNavGroup group, BottomNavModuleTab module) {
+    final builtin = kBuiltinModuleIcons[module.id];
+    if (module.iconPath.isEmpty && builtin == null) {
+      return ColorfulNavIcon(id: _moduleIconId(group, module), size: 26);
+    }
+    return Container(
+      key: Key('grouped_nav_module_icon_${module.id}'),
+      width: 26,
+      height: 26,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(7),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(7),
+        child: module.iconPath.isNotEmpty
+            ? Image.file(
+                File(module.iconPath),
+                width: 26,
+                height: 26,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => builtin != null
+                    ? Image.memory(
+                        builtin,
+                        width: 26,
+                        height: 26,
+                        fit: BoxFit.cover,
+                      )
+                    : ColorfulNavIcon(
+                        id: _moduleIconId(group, module),
+                        size: 26,
+                      ),
+              )
+            : Image.memory(
+                builtin!,
+                width: 26,
+                height: 26,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    ColorfulNavIcon(id: _moduleIconId(group, module), size: 26),
+              ),
       ),
     );
   }

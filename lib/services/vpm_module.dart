@@ -339,6 +339,16 @@ Future<bool> vpmHostAvailable() async {
   }
 }
 
+/// MusicBox/MusicK 已被唱KTV 替换删除（用户 2026-12-23
+/// 18:29 令用唱KTV 替换音乐模块、19:29 报导航栏两个音乐
+/// 模块没有删除）：市场条目已撤，但已装存量此前不自动删、
+/// 底栏钮还在。照聚多星墓碑口径：已装扫到即关模块删落盘
+/// 不进已装表（底栏钮/市场已装卡随之消失），再装一律拒。
+bool isRemovedMusicModule(String id, String name) {
+  final text = '$id $name'.toLowerCase();
+  return text.contains('musicbox') || text.contains('musick');
+}
+
 class VpmModuleStore {
   VpmModuleStore({this._rootOverride, this._closeModule});
 
@@ -388,7 +398,15 @@ class VpmModuleStore {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map<String, dynamic>) {
           final info = VpmModuleInfo.fromJson(decoded);
-          if (info != null) out[info.id] = info;
+          if (info == null) continue;
+          if (isRemovedMusicModule(info.id, info.name)) {
+            await closeModule(info.id);
+            try {
+              await entity.delete(recursive: true);
+            } catch (_) {}
+            continue;
+          }
+          out[info.id] = info;
         }
       } catch (_) {}
     }
@@ -435,6 +453,9 @@ class VpmModuleStore {
       throw const FormatException('不是音乐模块包（缺 manifest.json kind 含 ui）');
     }
     final info = pkg.info;
+    if (isRemovedMusicModule(info.id, info.name)) {
+      throw const FormatException('MusicBox/MusicK 已被唱KTV 替换删除，不再安装');
+    }
     await closeModule(info.id);
     final dir = await moduleDir(info.id);
     await dir.create(recursive: true);

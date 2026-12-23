@@ -253,10 +253,21 @@ class MarketPluginEntry {
       name.contains('聚多星') ||
       url.toLowerCase().contains('juduoxing');
 
+  /// MusicBox/MusicK 已被唱KTV 替换删除（用户 2026-12-23
+  /// 18:29/19:29 令）：市场条目已撤，手机缓存旧索引里也不
+  /// 列不可装，已装存量由 VpmModuleStore 扫除。唱KTV 不受影响。
+  bool get isRemovedMusicModule {
+    final text = '$pluginId $name $url'.toLowerCase();
+    return text.contains('musicbox') || text.contains('musick');
+  }
+
   bool matchesMarketCategory(String marketCategory) {
     // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
     // 也不例外（2026-12-18 用户再报音乐没删）。
-    if (isRemovedCategory || isMusicEntry || isRemovedJuduoxing) {
+    if (isRemovedCategory ||
+        isMusicEntry ||
+        isRemovedJuduoxing ||
+        isRemovedMusicModule) {
       return false;
     }
     if (marketCategory == '全部插件') return true;
@@ -274,7 +285,9 @@ class MarketPluginEntry {
   /// idj 运行时接管；其余形态没有消费端，条目级就判不可装并给
   /// 原因，不许类目对得上就假绿放行、让用户下载完才撞墙。
   bool get installable {
-    if (isRemovedCategory || isRemovedJuduoxing) return false;
+    if (isRemovedCategory || isRemovedJuduoxing || isRemovedMusicModule) {
+      return false;
+    }
     if (isSiteModule) return true;
     if (isEnc) return true;
     if (isHope) return true;

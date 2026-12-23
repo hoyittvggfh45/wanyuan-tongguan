@@ -44,15 +44,15 @@ List<int> _vpm({
     'lib/arm64-v8a/libmusick.so': sha256.convert(so).toString(),
   };
   final manifest = {
-    'id': 'com.blanktimeline.musicbox',
-    'name': 'MusicBox',
+    'id': 'org.local.ktv',
+    'name': '唱KTV',
     'version': '0.9.165',
     'versionCode': 235,
     'kind': kind,
     'sdk': sdk,
     'minSdk': 26,
     'abi': 'any',
-    'entry': 'com.blanktimeline.musicbox.MusicModule',
+    'entry': 'org.local.ktv.KtvModule',
     'desktopRoute': 'home',
     'icon': 'assets/module-icon.png',
     'files': files,
@@ -211,8 +211,8 @@ void main() {
     final bytes = _vpm();
     expect(looksLikeVpm(bytes), isTrue);
     final pkg = parseVpmPackage(bytes)!;
-    expect(pkg.info.id, 'com.blanktimeline.musicbox');
-    expect(pkg.info.name, 'MusicBox');
+    expect(pkg.info.id, 'org.local.ktv');
+    expect(pkg.info.name, '唱KTV');
     expect(looksLikeVpm(utf8.encode('hello')), isFalse);
     expect(parseVpmPackage(utf8.encode('hello')), isNull);
     // Hope 形态（manifest+main.js、无 dex、kind 非 ui）不误认。
@@ -249,7 +249,7 @@ void main() {
       closeModule: (id) async => closed.add(id),
     );
     final info = await store.installBytes(_vpm());
-    expect(info.id, 'com.blanktimeline.musicbox');
+    expect(info.id, 'org.local.ktv');
     expect((await store.installed()).keys, contains(info.id));
     expect((await store.infoOf(info.id))?.version, '0.9.165');
     final dir = Directory('${root.path}/${info.id}');
@@ -277,10 +277,10 @@ void main() {
 
   test('市场 vpm 条目：音乐区可装，音乐站源照删', () {
     const entry = MarketPluginEntry(
-      pluginId: 'com.blanktimeline.musicbox',
-      name: 'MusicBox',
-      version: '0.9.165',
-      url: 'packages/MusicBox-v0.9.165.vpm',
+      pluginId: 'org.local.ktv',
+      name: '唱KTV',
+      version: '2.7',
+      url: 'packages/ktv-v2.7.vpm',
       format: 'vpm',
       sha256: '',
       size: 1,
@@ -296,7 +296,7 @@ void main() {
     expect(entry.installable, isTrue);
     expect(entry.matchesMarketCategory('音乐'), isTrue);
     expect(entry.matchesMarketCategory('全部插件'), isTrue);
-    expect(marketHasUpdate(entry, '0.9.164'), isTrue);
+    expect(marketHasUpdate(entry, '2.6'), isTrue);
 
     const musicSite = MarketPluginEntry(
       pluginId: 'com.fanren.plugin.jar.music1',
@@ -316,27 +316,17 @@ void main() {
     expect(musicSite.matchesMarketCategory('全部插件'), isFalse);
   });
 
-  test('底栏归属：唱KTV 进多媒体组排 DS 后、旧音乐模块前', () {
-    expect(
-      bottomNavModuleGroupFor('com.blanktimeline.musicbox', 'MusicBox'),
-      'media',
-    );
+  test('底栏归属：唱KTV 进多媒体组排多聚短剧后', () {
     expect(bottomNavModuleGroupFor('x.music', '音乐盒'), 'media');
     expect(bottomNavModuleGroupFor('org.local.ktv', '唱KTV'), 'media');
     final tabs = bottomNavModuleTabs([
-      (id: 'com.blanktimeline.musicbox', title: 'MusicBox'),
-      (id: 'org.jmwpower.musick', title: 'MusicK'),
       (id: 'org.local.ktv', title: '唱KTV'),
-      (id: 'juduoxing', title: '聚多星'),
       (id: 'duojudrama', title: '多聚短剧'),
       (id: 'duojuyuetting', title: '多聚阅听'),
     ]);
     expect(tabs['media']!.map((t) => t.id), [
       'duojudrama',
-      'juduoxing',
       'org.local.ktv',
-      'com.blanktimeline.musicbox',
-      'org.jmwpower.musick',
     ]);
     expect(tabs['reading']!.map((t) => t.id), ['duojuyuetting']);
   });

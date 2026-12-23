@@ -445,21 +445,15 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
 }
 
 /// 已装模块（DS + vpm）→ 分组底栏模块钮（组 id → 钮序）。
-/// 已知件固定序：多媒体组多聚短剧、聚多星、唱KTV
-/// （替换 MusicBox/MusicK 后排在旧音乐模块前），阅读组
+/// 已知件固定序：多媒体组多聚短剧、唱KTV，阅读组
 /// 多聚阅听；其余模块按归属排在已知件之后、标题序。
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   Iterable<({String id, String title})> installed, {
   Map<String, String> iconPaths = const {},
 }) {
-  const knownOrder = [
-    'duojudrama',
-    'juduoxing',
-    'org.local.ktv',
-    'com.blanktimeline.musicbox',
-    'org.jmwpower.musick',
-    'duojuyuetting',
-  ];
+  // 聚多星/MusicBox/MusicK 已删除（2026-12-23 用户令），
+  // 已知序不再留三者，存量已装由各 store 墓碑扫除。
+  const knownOrder = ['duojudrama', 'org.local.ktv', 'duojuyuetting'];
   final items = installed.toList()
     ..sort((a, b) {
       final ai = knownOrder.indexOf(a.id);

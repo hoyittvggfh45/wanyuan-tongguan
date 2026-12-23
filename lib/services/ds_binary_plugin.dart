@@ -151,6 +151,27 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
     final iconRel = '${manifest['icon'] ?? ''}'.trim();
     if (iconRel.isNotEmpty && rel == iconRel) iconFile = file;
   }
+  if (iconFile == null) {
+    // 多聚短剧/多聚阅听包内图标在 icons/<id>.png 但清单没写
+    // icon 字段（2026-12-23 实查两包 plugin.json 均无 icon，
+    // 只有聚多星写了）：旧口径只认清单字段，已装落盘没有
+    // icon.png，底栏图标美化落空。兜底认 icons/*.png、
+    // icon.png、根部 png，icons/ 优先。
+    ArchiveFile? fallback;
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+      final name = file.name.replaceAll('\\', '/');
+      final rel = name.startsWith(prefix) ? name.substring(prefix.length) : name;
+      final lower = rel.toLowerCase();
+      if (!lower.endsWith('.png')) continue;
+      if (lower.startsWith('icons/')) {
+        fallback = file;
+        break;
+      }
+      fallback ??= file;
+    }
+    iconFile = fallback;
+  }
   if (binaryFile == null) {
     // 原包中文二进制名可能 GBK 乱码（段德原 zip 实测）：兜底认
     // 包内最大的 ELF 文件，架构校验在下面照做。
