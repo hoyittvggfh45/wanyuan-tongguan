@@ -41,6 +41,8 @@ class VpmModuleInfo {
     required this.versionCode,
     required this.entry,
     required this.desktopRoute,
+    this.homeRoute = '',
+    this.navigation = '',
     required this.icon,
     required this.description,
     required this.developer,
@@ -61,6 +63,21 @@ class VpmModuleInfo {
   /// 桌面路由（清单 desktopRoute，缺省 home），打开时传给宿主。
   final String desktopRoute;
 
+  /// 首页路由（清单 homeRoute，MusicK=home）：打开优先走它，
+  /// 宿主还会调入口 homeRoute() 触发模块后端拉起。
+  final String homeRoute;
+
+  /// 导航形态（清单 navigation，MusicK=immersive）：immersive
+  /// 时壳不摆顶栏、模块界面全屏（用户 2026-12-23 截图
+  /// 「要这个的界面」——首页/本地/搜索+现在就听整页）。
+  final String navigation;
+
+  bool get immersive => navigation.trim().toLowerCase() == 'immersive';
+
+  /// 打开路由：homeRoute 优先，缺省 desktopRoute。
+  String get openRoute =>
+      homeRoute.trim().isEmpty ? desktopRoute : homeRoute.trim();
+
   /// 图标相对路径（assets/module-icon.png，可空）。
   final String icon;
   final String description;
@@ -76,6 +93,8 @@ class VpmModuleInfo {
     'versionCode': versionCode,
     'entry': entry,
     'desktopRoute': desktopRoute,
+    'homeRoute': homeRoute,
+    'navigation': navigation,
     'icon': icon,
     'description': description,
     'developer': developer,
@@ -100,6 +119,8 @@ class VpmModuleInfo {
       desktopRoute: '${raw['desktopRoute'] ?? ''}'.trim().isEmpty
           ? 'home'
           : '${raw['desktopRoute']}'.trim(),
+      homeRoute: '${raw['homeRoute'] ?? ''}'.trim(),
+      navigation: '${raw['navigation'] ?? ''}'.trim(),
       icon: '${raw['icon'] ?? ''}'.trim(),
       description: '${raw['description'] ?? ''}'.trim(),
       developer: '${raw['developer'] ?? ''}'.trim(),

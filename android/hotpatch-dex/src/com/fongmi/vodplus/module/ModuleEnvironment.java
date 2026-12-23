@@ -17,6 +17,14 @@ public interface ModuleEnvironment {
     /** 模块私有数据目录（Dart 落盘侧给定），已建好可写。 */
     File dataDirectory();
 
+    /**
+     * 模块 id（清单 id，唱KTV org.local.ktv 引用）：宿主
+     * EnvImpl 回真 id，旧实现/测试桩缺省回空串不崩。
+     */
+    default String moduleId() {
+        return "";
+    }
+
     /** 宿主服务（sdk 11）：注册站源等；旧模块不调。 */
     default HostServices host() {
         return source -> { };

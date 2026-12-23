@@ -426,9 +426,12 @@ class BottomNavModuleTab {
 
 String bottomNavModuleGroupFor(String pluginId, String title) {
   final text = '$pluginId $title'.toLowerCase();
-  // vpm 音乐模块（MusicBox）进多媒体组：id/名带 music/
-  // musicbox/音乐先判，别被阅读类关键词误带走。
-  if (text.contains('music') || title.contains('音乐')) {
+  // vpm 音乐模块（唱KTV 替换 MusicBox/MusicK）进多媒体组：
+  // id/名带 music/ktv/音乐/唱K 先判，别被阅读类关键词误带走。
+  if (text.contains('music') ||
+      text.contains('ktv') ||
+      title.contains('音乐') ||
+      title.contains('唱K')) {
     return 'media';
   }
   if (pluginId == 'duojuyuetting' ||
@@ -442,8 +445,9 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
 }
 
 /// 已装模块（DS + vpm）→ 分组底栏模块钮（组 id → 钮序）。
-/// 已知件固定序：多媒体组多聚短剧、聚多星、MusicBox，
-/// 阅读组多聚阅听；其余模块按归属排在已知件之后、标题序。
+/// 已知件固定序：多媒体组多聚短剧、聚多星、唱KTV
+/// （替换 MusicBox/MusicK 后排在旧音乐模块前），阅读组
+/// 多聚阅听；其余模块按归属排在已知件之后、标题序。
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   Iterable<({String id, String title})> installed, {
   Map<String, String> iconPaths = const {},
@@ -451,7 +455,9 @@ Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   const knownOrder = [
     'duojudrama',
     'juduoxing',
+    'org.local.ktv',
     'com.blanktimeline.musicbox',
+    'org.jmwpower.musick',
     'duojuyuetting',
   ];
   final items = installed.toList()
