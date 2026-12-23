@@ -367,7 +367,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       context: context,
       builder: (dialogContext) => _XpConfirmDialog(
         title: '卸载插件',
-        message: '确定卸载「${entry.name}」？它带进来的站点会一起移除。',
+        message: entry.isDsBinary || entry.isVpm
+            ? '确定卸载「${entry.name}」？模块文件会删除，导航栏里的模块入口一起移除。'
+            : '确定卸载「${entry.name}」？它带进来的站点会一起移除。',
         confirmText: '卸载',
       ),
     );
@@ -505,9 +507,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     final installedEntries = sortMarketEntries(
       // 音乐全删：存量已装的音乐站源不在已装列表露脸、不
       // 计数；vpm 音乐模块（MusicBox）最新令放行、照常列。
-      _entries.where(
-        (entry) => _isInstalled(entry) && !entry.isMusicEntry,
-      ),
+      _entries.where((entry) => _isInstalled(entry) && !entry.isMusicEntry),
       installed: _installed,
     );
     return Container(
@@ -1521,6 +1521,40 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
+                else if (supported &&
+                    installed &&
+                    (entry.isDsBinary || entry.isVpm))
+                  // 新增模块（DS 二进制/vpm 音乐）已装后卡片摆双钮：
+                  // 打开（有更新时先更新）+ 卸载。此前单钮只显「打开」，
+                  // 卸载被顶掉、只能去已安装展开列表里找（2026-12-23
+                  // 用户截图问「新增的模块不支持卸载吗」），后端卸载
+                  // 本就齐全（停后端/关模块+删落盘+摘账），只缺入口。
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      XpSilverButton(
+                        label: hasUpdate ? '更新' : '打开',
+                        width: 46,
+                        height: 24,
+                        fontSize: 11,
+                        enabled: !_bulkBusy,
+                        onTap: hasUpdate
+                            ? () => unawaited(_install(entry))
+                            : entry.isDsBinary
+                            ? () => _openDsPlugin(entry)
+                            : () => unawaited(_openVpmModule(entry)),
+                      ),
+                      const SizedBox(width: 4),
+                      XpSilverButton(
+                        label: '卸载',
+                        width: 46,
+                        height: 24,
+                        fontSize: 11,
+                        enabled: !_bulkBusy,
+                        onTap: () => unawaited(_uninstall(entry)),
+                      ),
+                    ],
+                  )
                 else
                   XpSilverButton(
                     label: !supported
@@ -1528,7 +1562,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? '更新'
                         : installed
-                        ? (entry.isDsBinary || entry.isVpm ? '打开' : '卸载')
+                        ? '卸载'
                         : '安装',
                     width: 52,
                     height: 24,
@@ -1541,11 +1575,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? () => unawaited(_install(entry))
                         : installed
-                        ? (entry.isDsBinary
-                              ? () => _openDsPlugin(entry)
-                              : entry.isVpm
-                              ? () => unawaited(_openVpmModule(entry))
-                              : () => unawaited(_uninstall(entry)))
+                        ? () => unawaited(_uninstall(entry))
                         : () => unawaited(_install(entry)),
                   ),
               ],
@@ -1560,9 +1590,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     final moduleId = await _store.vpmModuleIdFor(entry);
     if (!mounted) return;
     if (moduleId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('音乐模块还没装好，重新安装后再打开')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('音乐模块还没装好，重新安装后再打开')));
       return;
     }
     await Navigator.of(context).push(
@@ -1575,8 +1605,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   void _openDsPlugin(MarketPluginEntry entry) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            DsPluginPage(pluginId: entry.dsId, title: entry.name),
+        builder: (_) => DsPluginPage(pluginId: entry.dsId, title: entry.name),
       ),
     );
   }
