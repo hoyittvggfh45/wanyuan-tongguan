@@ -112,6 +112,8 @@ class HomeSheetFrame extends StatelessWidget {
         selectedColor: homeSheetAccent(palette),
       ),
       inputDecorationTheme: base.inputDecorationTheme.copyWith(
+        filled: true,
+        fillColor: moyiDarkCardFill,
         hintStyle: TextStyle(color: muted),
         labelStyle: TextStyle(color: muted),
         prefixIconColor: muted,
@@ -121,6 +123,26 @@ class HomeSheetFrame extends StatelessWidget {
         color: moyiPurple.withValues(alpha: 0.35),
         thickness: 0.6,
         space: 1,
+      ),
+      // 同 MoyiPageBackground：卡/芯片不盖会漏浅色外观白卡
+      // 配弹层白字（2026-12-25 群反馈榜单白底白字同类）。
+      cardTheme: CardThemeData(
+        color: homeSheetColor(palette),
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: moyiPurple.withValues(alpha: 0.35)),
+        ),
+        clipBehavior: Clip.antiAlias,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: const Color(0xFF150B33),
+        selectedColor: const Color(0xFF123A4D),
+        checkmarkColor: ink,
+        side: BorderSide(color: moyiPurple.withValues(alpha: 0.35)),
+        labelStyle: TextStyle(color: ink),
+        secondaryLabelStyle: const TextStyle(color: Colors.white),
       ),
     );
   }

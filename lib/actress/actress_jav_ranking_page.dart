@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/actress_fav_store.dart';
+import '../services/app_theme.dart' show onColorFor;
 import '../services/follow_store.dart';
 import '../services/library_store.dart';
 import '../services/shelf_store.dart';
@@ -334,8 +335,18 @@ class _JavRankingPageState extends State<JavRankingPage> {
               hintStyle: TextStyle(color: AvStyle.dim),
               prefixIcon: Icon(Icons.search, color: AvStyle.dim),
               isDense: true,
-              border: OutlineInputBorder(
+              // 搜索栏底与字成对（2026-12-25 群反馈女优榜单
+              // 里面栏白底白字）：不靠主题默认填充，浅色外观
+              // 下主题卡面/填充是白的、正文却是深紫页的白字。
+              filled: true,
+              fillColor: AvStyle.fieldFill,
+              enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide(color: AvStyle.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide(color: AvStyle.accent),
               ),
             ),
           ),
@@ -350,7 +361,24 @@ class _JavRankingPageState extends State<JavRankingPage> {
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
                     key: ValueKey('jav-ranking-tab-$i'),
-                    label: Text(javRankingTabs[i]),
+                    // 页签栏底与字成对（同上群反馈）：未选深底
+                    // 正文色、选中强调底配 onColorFor 对比字，
+                    // 不吃主题默认（浅色外观白底配白字看不清）。
+                    backgroundColor: AvStyle.bg,
+                    selectedColor: AvStyle.accent,
+                    checkmarkColor: onColorFor(AvStyle.accent),
+                    side: BorderSide(color: AvStyle.border),
+                    label: Text(
+                      javRankingTabs[i],
+                      style: TextStyle(
+                        color: _tab == i
+                            ? onColorFor(AvStyle.accent)
+                            : AvStyle.text,
+                        fontWeight: _tab == i
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
                     selected: _tab == i,
                     onSelected: (_) => setState(() {
                       _tab = i;
@@ -543,7 +571,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
                               child: Center(
                                 child: Text(
                                   person.displayName.characters.first,
-                                  style: const TextStyle(fontSize: 28),
+                                  style: TextStyle(
+                                    fontSize: 28,
+                                    color: AvStyle.text,
+                                  ),
                                 ),
                               ),
                             )
@@ -571,8 +602,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
                           ),
                           child: Text(
                             '${index + 1}',
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              // 前三金底白字对比只有 2.4:1，
+                              // 改深字（8.8:1）；其余黑底白字。
+                              color: index < 3 ? Colors.black : Colors.white,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -633,6 +666,8 @@ class _JavRankingPageState extends State<JavRankingPage> {
         for (final fav in favs)
           ListTile(
             leading: CircleAvatar(
+              backgroundColor: AvStyle.fieldFill,
+              foregroundColor: AvStyle.text,
               backgroundImage: fav.avatarUrl.isEmpty
                   ? null
                   : NetworkImage(fav.avatarUrl),
@@ -649,7 +684,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           ),
         for (final record in shelf)
           ListTile(
-            leading: const Icon(Icons.movie_outlined),
+            leading: Icon(Icons.movie_outlined, color: AvStyle.dim),
             title: Text(
               record.item.title,
               style: TextStyle(color: AvStyle.text),
@@ -678,7 +713,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
       children: [
         for (final target in targets)
           ListTile(
-            leading: const Icon(Icons.person_outline),
+            leading: Icon(Icons.person_outline, color: AvStyle.dim),
             title: Text(
               target.displayName,
               style: TextStyle(color: AvStyle.text),
@@ -718,7 +753,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
       itemBuilder: (context, index) {
         final entry = items[index];
         return ListTile(
-          leading: Icon(playlist ? Icons.playlist_play : Icons.favorite_border),
+          leading: Icon(
+            playlist ? Icons.playlist_play : Icons.favorite_border,
+            color: AvStyle.dim,
+          ),
           title: Text(
             '${entry['title'] ?? ''}',
             style: TextStyle(color: AvStyle.text),
@@ -741,6 +779,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
     );
     final totalWorks = _persons.fold<int>(0, (sum, p) => sum + p.displayWorks);
     Widget card(String label, String value) => Card(
+      // 画像卡底与字成对（2026-12-25 群反馈白底白字定根：
+      // 浅色外观主题 cardTheme 是白卡、深紫页正文是白字，
+      // MoyiPageBackground 的 copyWith 没盖 cardTheme）。
+      color: AvStyle.fieldFill,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AvStyle.border),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -754,7 +800,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(label, style: TextStyle(color: AvStyle.dim)),
+            Text(label, style: TextStyle(color: AvStyle.warm)),
           ],
         ),
       ),
@@ -778,7 +824,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
         ),
         if (stats.topAuthor.isNotEmpty)
           ListTile(
-            leading: const Icon(Icons.insights_outlined),
+            leading: Icon(Icons.insights_outlined, color: AvStyle.dim),
             title: Text(
               '最爱看：${stats.topAuthor}',
               style: TextStyle(color: AvStyle.text),

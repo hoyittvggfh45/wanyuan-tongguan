@@ -95,6 +95,36 @@ class MoyiPageBackground extends StatelessWidget {
                   thickness: 0.6,
                   space: 1,
                 ),
+                // 卡/芯片/输入填充跟深紫底成对：copyWith 不盖
+                // 这三项时浅色外观的白卡/白填充漏进来，配页内
+                // 白字就是白底白字（2026-12-25 群反馈女优榜单
+                // 里面栏白底白字，画像卡实测白底）。
+                cardTheme: CardThemeData(
+                  color: moyiSheetFill,
+                  elevation: 0,
+                  margin: EdgeInsets.zero,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: moyiPurple.withValues(alpha: 0.35)),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                ),
+                chipTheme: ChipThemeData(
+                  backgroundColor: const Color(0xFF150B33),
+                  selectedColor: const Color(0xFF123A4D),
+                  checkmarkColor: ink,
+                  side: BorderSide(color: moyiPurple.withValues(alpha: 0.35)),
+                  labelStyle: TextStyle(color: ink),
+                  secondaryLabelStyle: const TextStyle(color: Colors.white),
+                ),
+                inputDecorationTheme: base.inputDecorationTheme.copyWith(
+                  filled: true,
+                  fillColor: moyiDarkCardFill,
+                  hintStyle: TextStyle(color: muted),
+                  labelStyle: TextStyle(color: muted),
+                  prefixIconColor: muted,
+                  suffixIconColor: muted,
+                ),
               );
         return DecoratedBox(
           decoration: BoxDecoration(
