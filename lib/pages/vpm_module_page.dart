@@ -93,7 +93,7 @@ class _VpmModulePageState extends State<VpmModulePage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '音乐模块宿主未就绪，等热更新补丁到账或升级到最新整包后再打开「${widget.title}」',
+                        '音乐模块宿主没加载上，已清旧缓存，完全退出软件重开后再打开「${widget.title}」',
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Colors.white),
                       ),

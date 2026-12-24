@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import dalvik.system.DexClassLoader
+import dalvik.system.InMemoryDexClassLoader
+import java.nio.ByteBuffer
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -327,12 +329,29 @@ object HotPatchStore {
                 File(dir(context), dexArr.optString(it)).absolutePath
             }
             val optDir = File(dir(context), "dex-opt").apply { mkdirs() }
-            val loader = PatchDexClassLoader(
-                paths.joinToString(File.pathSeparator),
-                optDir.absolutePath,
-                context.classLoader,
-            )
-            val entryClass = loader.loadClass(DEX_ENTRY_CLASS)
+            val entryClass = try {
+                val loader = PatchDexClassLoader(
+                    paths.joinToString(File.pathSeparator),
+                    optDir.absolutePath,
+                    context.classLoader,
+                )
+                loader.loadClass(DEX_ENTRY_CLASS)
+            } catch (e: Throwable) {
+                // dex-opt 旧 oat 对不上/系统拒开 dex 文件时
+                // 整份加载失败、VpmModuleHost 没注册，唱KTV
+                // 与 MusicK 一起报宿主缺失（2026-12-24
+                // 10:19/10:20 截图）。清缓存后改内存加载
+                // dex 字节，不看文件权限与 oat，宿主照常
+                // 注册；内存路再失败才走回滚拉黑。
+                Log.w(TAG, "补丁 dex 文件加载失败，清 dex-opt 改内存加载", e)
+                optDir.deleteRecursively()
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) throw e
+                val buffers = paths.map {
+                    ByteBuffer.wrap(File(it).readBytes())
+                }.toTypedArray()
+                InMemoryDexClassLoader(buffers, context.classLoader)
+                    .loadClass(DEX_ENTRY_CLASS)
+            }
             val instance = entryClass.getDeclaredConstructor().newInstance()
             if (instance is FlutterPlugin) {
                 engine.plugins.add(instance)

@@ -57,6 +57,9 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 4（2026-12-24）：宿主缺失自愈配套 bump，
+ * 强制下一包带 dex（Dart 装补丁清 dex-opt 旧 oat、宿主
+ * ping 不通当场清缓存待重启），跳包用户也拿到新宿主。
  * DEX_VERSION 3（2026-12-24）：VpmModuleHost 入口类文件
  * 加载被系统拒开时改内存加载兜底（唱KTV DexPathList 为空
  * 两次截图）；版本号 bump 让瘦身组包判定 dex 已变、下一包
@@ -71,7 +74,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 3;
+    public static final int DEX_VERSION = 4;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -176,7 +179,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 info.put("features", Arrays.asList(
                         "display_refresh_rate", "system_insets",
                         "pickBookFiles", "pickBookFolder", "vpm_module",
-                        "vpm_inmemory_fallback"));
+                        "vpm_inmemory_fallback", "host_dexopt_self_heal"));
                 result.success(info);
                 break;
             }

@@ -413,7 +413,7 @@ class _MusicModuleKeptViewState extends State<MusicModuleKeptView> {
     }
     if (!await vpmHostAvailable()) {
       if (!mounted) return;
-      setState(() => _error = '本版还没有音乐模块宿主，等热更新补丁到账或升级到最新整包后再打开「${info.name}」');
+      setState(() => _error = '音乐模块宿主没加载上，已清旧缓存，完全退出软件重开后再打开「${info.name}」');
       return;
     }
     final dexPath = await store.dexPathOf(info.id);

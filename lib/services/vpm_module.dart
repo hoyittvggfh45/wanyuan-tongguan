@@ -412,14 +412,31 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
 /// 热补丁先行）时模块页显中文错误+重试，不假活。
 Future<bool> vpmHostAvailable() async {
   if (!Platform.isAndroid) return false;
-  try {
-    final result = await const MethodChannel(
-      kVpmModuleChannel,
-    ).invokeMethod<dynamic>('ping').timeout(const Duration(seconds: 3));
-    return result != false;
-  } catch (_) {
-    return false;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    try {
+      final result = await const MethodChannel(
+        kVpmModuleChannel,
+      ).invokeMethod<dynamic>('ping').timeout(const Duration(seconds: 3));
+      if (result != false) return true;
+    } catch (_) {}
+    if (attempt < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
   }
+  // 宿主没注册多半是补丁 dex 被 dex-opt 旧 oat 拒开
+  // （2026-12-24 10:19 MusicK 宿主缺失、KTV 同坏）：
+  // 当场清掉旧 oat，下次重启 Entry 重新加载宿主回来，
+  // 不用等下一补丁。清失败不抛，错误页照常明示。
+  try {
+    final override = HotAssetOverride.dir;
+    if (override != null && override.isNotEmpty) {
+      final optDir = Directory(
+        '${Directory(override).parent.parent.path}/dex-opt',
+      );
+      if (await optDir.exists()) await optDir.delete(recursive: true);
+    }
+  } catch (_) {}
+  return false;
 }
 
 /// MusicBox 已被唱KTV 替换删除（用户 2026-12-23 18:29 令

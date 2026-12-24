@@ -87,4 +87,22 @@ void main() {
       expect(legacyLoaded!.buffer.asUint8List(), [4, 5]);
     });
   });
+  test('装补丁清 dex-opt 旧 oat，宿主不被旧缓存拒开', () async {
+    final tmp = await Directory.systemTemp.createTemp('hotpatch_dexopt');
+    addTearDown(() async => tmp.delete(recursive: true));
+    final bundle = Directory('${tmp.path}/bundle-202612154-73');
+    final opt = Directory('${tmp.path}/dex-opt');
+    await Directory('${bundle.path}/dex').create(recursive: true);
+    await opt.create(recursive: true);
+    await File('${opt.path}/classes.odex').writeAsBytes([1, 2, 3]);
+    await File('${bundle.path}/dex/classes.dex').writeAsBytes([4, 5, 6]);
+    expect(await clearHotPatchDexOptAt(bundle.path), isTrue);
+    expect(await opt.exists(), isFalse);
+    expect(
+      await File('${bundle.path}/dex/classes.dex').exists(),
+      isTrue,
+    );
+    expect(await clearHotPatchDexOptAt(''), isFalse);
+  });
+
 }

@@ -43,6 +43,30 @@ import '../security/hardening.dart';
 import 'hot_asset_override.dart';
 import 'app_log.dart';
 
+/// 清补丁 dex 的 dex-opt 旧 oat 缓存（2026-12-24 用户
+/// 10:19 截图 MusicK「本版还没有音乐模块宿主」、10:20
+/// 「ktv也坏的」）：每包 dex 都叫 classes.dex、共用
+/// filesDir/hotpatch/dex-opt，旧 oat 与新 dex 对不上时
+/// DexClassLoader 整份拒开，Entry（含 VpmModuleHost）
+/// 没注册，唱KTV/MusicK 一起报宿主缺失——09:16 KTV
+/// 还能打开、吃 72 重启后宿主没了就是这条。154 整包
+/// 的 HotPatch.kt 改不了（补丁带不了包内 Kotlin），
+/// Dart 在新补丁落盘后、重启前清掉 dex-opt，重启时
+/// dex 重新优化加载，宿主回来。bundleDirPath 为原生
+/// status 下发的 …/hotpatch/bundle-* 目录。
+Future<bool> clearHotPatchDexOptAt(String bundleDirPath) async {
+  if (bundleDirPath.isEmpty) return false;
+  try {
+    final optDir = Directory('${Directory(bundleDirPath).parent.path}/dex-opt');
+    if (await optDir.exists()) {
+      await optDir.delete(recursive: true);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 热补丁通道恒鉴权版：测试版转私有后走鉴权版热更新
 /// （用户 2026-12-16 令），公开清单不再有 test 条目。
 const String kHotPatchFlavor = 'auth';
@@ -1254,6 +1278,18 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         });
       }
       if (ok != true) throw StateError('补丁落盘被原生拒绝');
+      if (entry.isBundle) {
+        // 带 dex 的补丁落盘后清 dex-opt 旧 oat，重启时
+        // Entry/VpmModuleHost 不被旧缓存拒开（见
+        // clearHotPatchDexOptAt）。清失败不挡补丁。
+        try {
+          final after = await _readStatus(refresh: true);
+          final bundleDir = after['bundleDir'];
+          if (bundleDir is String) {
+            await clearHotPatchDexOptAt(bundleDir);
+          }
+        } catch (_) {}
+      }
       _pending = null;
       _status = null;
     } finally {
