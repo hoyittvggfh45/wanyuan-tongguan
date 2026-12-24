@@ -59,6 +59,7 @@ import 'widgets/startup_gate.dart';
 import 'pages/bottom_nav_manage_page.dart';
 import 'pages/ds_plugin_page.dart';
 import 'services/ds_binary_plugin.dart';
+import 'services/ds_server_plugin.dart';
 import 'services/vpm_module.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
@@ -1019,6 +1020,11 @@ class _RootShellState extends State<RootShell>
   /// 已装 vpm 音乐模块 id 集：点模块钮按 id 分流 DS 页/
   /// VPM 页（MusicBox 进多媒体组，2026-12-23 用户令）。
   Set<String> _vpmModuleIds = const {};
+
+  /// 已装 DS 服务模块 id 集（弹幕/阅读源/网盘驱动等）：
+  /// 装了进对应分组底栏，点开走服务页拉起，不再只在
+  /// 市场卡片里够得着（2026-12-24 用户令模块要对应）。
+  Set<String> _dsServerModuleIds = const {};
   bool _backendReady = false;
 
   /// 3D 翻转切换的控制器（游戏已摘，当前恒为 0，翻转动画不再触发）。
@@ -1112,6 +1118,9 @@ class _RootShellState extends State<RootShell>
     DsBinaryPluginStore.instance.installedRevision.addListener(
       _onDsModulesChanged,
     );
+    DsServerPluginStore.instance.installedRevision.addListener(
+      _onDsModulesChanged,
+    );
     VpmModuleStore.instance.installedRevision.addListener(_onDsModulesChanged);
     // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：
     // 内嵌打开请求先切回首页，首页再选中顶部核心模块区。
@@ -1185,6 +1194,7 @@ class _RootShellState extends State<RootShell>
     final gen = ++_moduleTabsLoadGen;
     try {
       final dsInstalled = await DsBinaryPluginStore.instance.installed();
+      final serverInstalled = await DsServerPluginStore.instance.installed();
       // 唱KTV 合并内置：启动先自动装内置模块（缺失/旧版才
       // 装，装好触发在线曲库预载），底栏钮同场出现，不用
       // 去市场装。资产未到静默，不挡界面。
@@ -1219,14 +1229,18 @@ class _RootShellState extends State<RootShell>
         _moduleTabs = bottomNavModuleTabs([
           for (final info in dsInstalled.values)
             (id: info.id, title: info.title),
+          for (final info in serverInstalled.values)
+            (id: info.id, title: info.name),
           for (final info in vpmInstalled.values)
             (id: info.id, title: info.name),
         ], iconPaths: iconPaths);
         _moduleTitles = {
           for (final info in dsInstalled.values) info.id: info.title,
+          for (final info in serverInstalled.values) info.id: info.name,
           for (final info in vpmInstalled.values) info.id: info.name,
         };
         _vpmModuleIds = vpmInstalled.keys.toSet();
+        _dsServerModuleIds = serverInstalled.keys.toSet();
       });
     } catch (_) {
       // 模块目录读不出不挡主界面，底栏只是不摆模块钮。
@@ -1244,7 +1258,11 @@ class _RootShellState extends State<RootShell>
     }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DsPluginPage(pluginId: pluginId, title: title),
+        builder: (_) => DsPluginPage(
+          pluginId: pluginId,
+          title: title,
+          isServer: _dsServerModuleIds.contains(pluginId),
+        ),
       ),
     );
   }

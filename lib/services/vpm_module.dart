@@ -56,6 +56,31 @@ const String kBuiltinKtvAsset = 'assets/modules/ktv.vpm';
 /// ktv_cleartext_proxy.dart），升版让已装旧版自动替换。
 const int kBuiltinKtvVersionCode = 28;
 
+/// 内置唱KTV 包本体哈希与兜底下载路（用户 2026-12-24
+/// 09:16 截图曲库下载失败「数据库地址呢」：界面还是
+/// vpm2.7 旧版，曲库接口明文直连被壳明文禁令挡下，
+/// 报「曲库接口无响应」、song.db 不存在）。定根：旧版
+/// versionCode 19 本应被 ensureBuiltin 用内置 v3.6 资产
+/// 替换，但 154 整包还没带 ktv.vpm 资产、补丁 67 起
+/// 瘦身包又省略 assets 靠继承，跳过过渡包 66 的手机
+/// 继承链断了、资产永远到不了，ensure 静默失败、旧版
+/// 一直留着。兜底：资产读不到/版本不够时从仓库补丁
+/// 分支下载同一份内置包，sha256 钉死验过才装；下一
+/// 合并补丁另须强制带 assets 两件关闭跳包洞。
+const String kBuiltinKtvPackageSha256 =
+    '4f21f111c06e47f7fc4990a812e78ef69971178d1eb4fedbd9e9d3f4b4563ef0';
+const List<String> kBuiltinKtvPackageUrls = [
+  'https://raw.githubusercontent.com/hoyittvggfh45/'
+      'wanyuan-tongguan/hotpatch-151-patch71/'
+      'assets/modules/ktv.vpm',
+  'https://cdn.jsdelivr.net/gh/hoyittvggfh45/'
+      'wanyuan-tongguan@hotpatch-151-patch71/'
+      'assets/modules/ktv.vpm',
+  'https://gh-proxy.com/https://raw.githubusercontent.com/'
+      'hoyittvggfh45/wanyuan-tongguan/hotpatch-151-patch71/'
+      'assets/modules/ktv.vpm',
+];
+
 /// 模块 dex 完整性校验（用户 2026-12-24 01:23 截图
 /// 「音乐模块打开失败 Didn't find class
 /// org.local.ktv.KtvModule on path: DexPathList[[],...]」）：
@@ -604,16 +629,18 @@ class VpmModuleStore {
 
   Future<VpmModuleInfo?> ensureBuiltinKtvModule({
     Future<ByteData> Function(String assetPath)? assetLoader,
+    Future<List<int>?> Function()? packageFetcher,
   }) {
     // 启动扫装与装好回调会撞上：共飞一份，不并发重复装；
     // 与卸载串行，卸载后不自动装回。
     return _builtinKtvInFlight ??= _serialized(
-      () => _ensureBuiltinKtvModule(assetLoader),
+      () => _ensureBuiltinKtvModule(assetLoader, packageFetcher),
     ).whenComplete(() => _builtinKtvInFlight = null);
   }
 
   Future<VpmModuleInfo?> _ensureBuiltinKtvModule(
     Future<ByteData> Function(String assetPath)? assetLoader,
+    Future<List<int>?> Function()? packageFetcher,
   ) async {
     // 打开模块/启动扫装都先起本机明文代理，模块曲库与
     // 播放接口（dex 已改指 127.0.0.1:1899）才有落点。
@@ -689,17 +716,82 @@ class VpmModuleStore {
           return (await installed())[kKtvModuleId] ?? current;
         }
       }
-      final loader = assetLoader ?? HotAssets.load;
-      final data = await loader(kBuiltinKtvAsset);
-      final bytes = data.buffer.asUint8List(
-        data.offsetInBytes,
-        data.lengthInBytes,
-      );
-      final info = await _installBytes(bytes);
+      // 内置资产优先；读不到/包不对/版本不够（09:16
+      // 截图旧版 v2.7 一直没被替换、曲库明文直连被挡）
+      // 就走兜底下载同一份内置包，验哈希才装，不再
+      // 静默失败把旧版留着。单测注入 assetLoader 时
+      // 不真下载，packageFetcher 注入假包。
+      List<int>? bytes;
+      try {
+        final loader = assetLoader ?? HotAssets.load;
+        final data = await loader(kBuiltinKtvAsset);
+        final candidate = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+        final pkg = parseVpmPackage(candidate);
+        if (pkg != null &&
+            pkg.info.id == kKtvModuleId &&
+            pkg.info.versionCode >= kBuiltinKtvVersionCode) {
+          bytes = candidate;
+        }
+      } catch (_) {
+        bytes = null;
+      }
+      if (bytes == null) {
+        bytes = packageFetcher != null
+            ? await packageFetcher()
+            : (assetLoader == null
+                  ? await _downloadBuiltinKtvPackage()
+                  : null);
+        final pkg = bytes == null ? null : parseVpmPackage(bytes);
+        if (pkg == null ||
+            pkg.info.id != kKtvModuleId ||
+            pkg.info.versionCode < kBuiltinKtvVersionCode) {
+          return current;
+        }
+      }
+      final info = await _installBytes(bytes!);
       return info.id == kKtvModuleId ? info : null;
     } catch (_) {
       return null;
     }
+  }
+
+  /// 兜底下载内置唱KTV 包：三路镜像逐个试，大小封顶、
+  /// sha256 与钉死值一致才认，防镜像塞别的包。
+  Future<List<int>?> _downloadBuiltinKtvPackage() async {
+    for (final url in kBuiltinKtvPackageUrls) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15);
+      try {
+        final request = await client
+            .getUrl(Uri.parse(url))
+            .timeout(const Duration(seconds: 20));
+        final response = await request.close().timeout(
+          const Duration(seconds: 30),
+        );
+        if (response.statusCode != 200) continue;
+        final bytes = <int>[];
+        await for (final chunk in response.timeout(
+          const Duration(seconds: 30),
+        )) {
+          bytes.addAll(chunk);
+          if (bytes.length > 2 * 1024 * 1024) break;
+        }
+        if (bytes.length > 2 * 1024 * 1024) continue;
+        if (sha256.convert(bytes).toString() !=
+            kBuiltinKtvPackageSha256) {
+          continue;
+        }
+        return bytes;
+      } catch (_) {
+        // 单路失败换下一镜像，全失败回 null 下次再试。
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return null;
   }
 
   /// dex 装机哈希标记：装包时写 classes.dex 的 sha256，

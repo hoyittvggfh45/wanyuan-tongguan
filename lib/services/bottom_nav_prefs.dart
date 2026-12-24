@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_variant.dart';
+import 'module_role.dart';
 
 /// 底部导航页签偏好（顺序 + 隐藏集）：只管移动壳底栏 6 个页签的排列与显隐。
 /// 页索引语义在 main.dart 里由「页签 id ↔ 页索引」映射承担，本服务只认 id。
@@ -39,12 +40,14 @@ const List<String> kBottomNavHmysOrder = <String>[
   'mine',
 ];
 
-const List<String> kBottomNavDefaultOrder =
-    kHmysUi ? kBottomNavHmysOrder : kBottomNavFormalOrder;
+const List<String> kBottomNavDefaultOrder = kHmysUi
+    ? kBottomNavHmysOrder
+    : kBottomNavFormalOrder;
 
 /// 默认隐藏集（测试版界面口径，正式版同；空壳版为空）。
-const Set<String> kBottomNavDefaultHidden =
-    kHmysUi ? <String>{'actress', 'live', 'library'} : <String>{};
+const Set<String> kBottomNavDefaultHidden = kHmysUi
+    ? <String>{'actress', 'live', 'library'}
+    : <String>{};
 
 /// 分组底栏组钮 id（多媒体/阅读）：不是页签，只进隐藏集，
 /// 管理页可单独隐藏整组按钮（2026-12-20 反馈：首页按钮及
@@ -108,7 +111,8 @@ class BottomNavState {
       setEquals(other.hidden, hidden);
 
   @override
-  int get hashCode => Object.hash(Object.hashAll(order), Object.hashAllUnordered(hidden));
+  int get hashCode =>
+      Object.hash(Object.hashAll(order), Object.hashAllUnordered(hidden));
 }
 
 /// 把存量（可能缺项、含未知 id）规整成合法状态：未知 id 丢弃，
@@ -208,17 +212,13 @@ List<String> bottomNavVisibleIdsFor(
   if (hmysTest) {
     return [
       for (final id in state.order)
-        if (!state.hidden.contains(id) &&
-            (id != 'actress' || adultEnabled))
-          id,
+        if (!state.hidden.contains(id) && (id != 'actress' || adultEnabled)) id,
     ];
   }
   return [
     for (final id in state.order)
       if (id == 'live' ||
-          (id == 'actress'
-              ? adultEnabled
-              : !state.hidden.contains(id)))
+          (id == 'actress' ? adultEnabled : !state.hidden.contains(id)))
         id,
   ];
 }
@@ -425,23 +425,11 @@ class BottomNavModuleTab {
 }
 
 String bottomNavModuleGroupFor(String pluginId, String title) {
-  final text = '$pluginId $title'.toLowerCase();
-  // vpm 音乐模块（唱KTV/MusicK，MusicBox 已删除）进多媒体组：
-  // id/名带 music/ktv/音乐/唱K 先判，别被阅读类关键词误带走。
-  if (text.contains('music') ||
-      text.contains('ktv') ||
-      title.contains('音乐') ||
-      title.contains('唱K')) {
-    return 'media';
-  }
-  if (pluginId == 'duojuyuetting' ||
-      text.contains('yuetting') ||
-      title.contains('阅听') ||
-      title.contains('小说') ||
-      title.contains('阅读')) {
-    return 'reading';
-  }
-  return 'media';
+  // 按角色对应分组（2026-12-24 用户令不能全部都是音乐
+  // 模块、系统是系统的工具是工具）：听书/阅读进阅读组，
+  // 短剧/网盘/直播/影视/工具/音乐进多媒体组，系统引擎
+  // 与系统运行时不占内容底栏（空串，调用方跳过）。
+  return moduleRoleFor(id: pluginId, name: title).navGroup;
 }
 
 /// 已装模块（DS + vpm）→ 分组底栏模块钮（组 id → 钮序）。
@@ -472,6 +460,7 @@ Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   final out = <String, List<BottomNavModuleTab>>{};
   for (final item in items) {
     final group = bottomNavModuleGroupFor(item.id, item.title);
+    if (group.isEmpty) continue;
     out
         .putIfAbsent(group, () => <BottomNavModuleTab>[])
         .add(

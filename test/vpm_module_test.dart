@@ -585,6 +585,49 @@ void main() {
     expect(main, contains('ensureBuiltinKtvModule()'));
     expect(main, contains('assetPath: panJarAsset'));
   });
+  test('唱KTV 旧版资产缺失兜底下载升级（09:16 曲库下载失败截图）', () async {
+    // 截图界面 vpm2.7（versionCode 19）曲库明文直连被
+    // 挡报接口无响应：内置资产没到手机时 ensure 此前
+    // 静默失败、旧版一直留着。现行口径资产读不到走
+    // 兜底下载同一份内置包（sha256 钉死），升到 v3.6
+    // 后 dex 改指本机代理，曲库才下得下来。
+    expect(
+      sha256
+          .convert(File('assets/modules/ktv.vpm').readAsBytesSync())
+          .toString(),
+      kBuiltinKtvPackageSha256,
+    );
+    expect(kBuiltinKtvPackageUrls, isNotEmpty);
+    final dir = await Directory.systemTemp.createTemp('vpm_ktv_old');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = VpmModuleStore(rootOverride: dir);
+    await store.installBytes(_vpm(versionCode: 19));
+    expect((await store.infoOf(kKtvModuleId))?.versionCode, 19);
+    var fetches = 0;
+    final info = await store.ensureBuiltinKtvModule(
+      assetLoader: (_) async => throw StateError('no asset'),
+      packageFetcher: () async {
+        fetches++;
+        return _vpm(versionCode: kBuiltinKtvVersionCode);
+      },
+    );
+    expect(fetches, 1);
+    expect(info?.versionCode, kBuiltinKtvVersionCode);
+    expect(
+      (await store.infoOf(kKtvModuleId))?.versionCode,
+      kBuiltinKtvVersionCode,
+    );
+    // 兜底包不对（旧版）不装、旧版原样保留不假报升级。
+    final dir2 = await Directory.systemTemp.createTemp('vpm_ktv_old2');
+    addTearDown(() => dir2.delete(recursive: true));
+    final store2 = VpmModuleStore(rootOverride: dir2);
+    await store2.installBytes(_vpm(versionCode: 19));
+    final kept = await store2.ensureBuiltinKtvModule(
+      assetLoader: (_) async => throw StateError('no asset'),
+      packageFetcher: () async => _vpm(versionCode: 19),
+    );
+    expect(kept?.versionCode, 19);
+  });
   test('唱KTV dex 损坏自动重装自愈（01:23 入口类找不到截图）', () async {
     // DexPathList 为空=已装 classes.dex 损坏/半装；此前
     // 只看文件存在+版本号，坏 dex 永远打不开。现行口径：

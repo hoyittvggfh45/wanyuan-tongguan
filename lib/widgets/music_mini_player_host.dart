@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 import '../models/media_item.dart';
 import '../pages/player_page.dart';
 import '../services/music_mini_player.dart';
+import '../services/module_role.dart';
 import '../services/vpm_module.dart';
 
 /// 首页之上路由观察：推详情/播放/弹窗时挂起内嵌模块
@@ -345,9 +346,7 @@ class _MusicModuleKeptViewState extends State<MusicModuleKeptView> {
   @override
   void initState() {
     super.initState();
-    VpmModuleStore.instance.installedRevision.addListener(
-      _onInstalledRevision,
-    );
+    VpmModuleStore.instance.installedRevision.addListener(_onInstalledRevision);
     _load();
   }
 
@@ -768,7 +767,15 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
               if (ai >= 0 || bi >= 0) {
                 return (ai < 0 ? 99 : ai).compareTo(bi < 0 ? 99 : bi);
               }
-              return a.name.compareTo(b.name);
+              // 非音乐模块按角色排：内容、工具、系统引擎
+              // 各归各，不全当音乐模块混排。
+              final rank =
+                  moduleRoleSortRank(
+                    moduleRoleFor(id: a.id, name: a.name),
+                  ).compareTo(
+                    moduleRoleSortRank(moduleRoleFor(id: b.id, name: b.name)),
+                  );
+              return rank != 0 ? rank : a.name.compareTo(b.name);
             });
           setState(() {
             _modules = modules;
@@ -883,9 +890,12 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
                 itemBuilder: (context, i) {
                   final m = _modules[i];
                   final selected = _c.inline && _c.moduleId == m.id;
+                  final role = moduleRoleFor(id: m.id, name: m.name);
                   return ChoiceChip(
                     key: ValueKey('core-module-${m.id}'),
-                    label: Text(m.name),
+                    label: Text(
+                      role.isMusic ? m.name : '${m.name} · ${role.category}',
+                    ),
                     selected: selected,
                     onSelected: (_) => _c.openInline(m.id, m.name),
                   );

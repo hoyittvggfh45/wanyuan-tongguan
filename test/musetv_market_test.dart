@@ -1,10 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/ds_binary_plugin.dart';
 import 'package:fqapp/services/ds_server_plugin.dart';
+import 'package:fqapp/services/bottom_nav_prefs.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
+import 'package:fqapp/services/module_role.dart';
+import 'package:fqapp/services/system_engine_plugin.dart';
 
 /// MuseTV 模块市场适配（用户 2026-12-24 07:32 发
 /// kuby007/musetv-modules market.json 令适配进插件市场）：
@@ -37,12 +41,15 @@ void main() {
     'author': '作者',
   };
 
-  test('MuseTV 条目按形态映射宿主并进 MuseTV模块 区', () {
+  test('MuseTV 条目按形态映射宿主并按角色对应分类', () {
     final binary = museTvEntryFromJson(row('mediaProxy'))!;
     expect(binary.format, 'ds-binary');
     expect(binary.isDsBinary, isTrue);
     expect(binary.installable, isTrue);
-    expect(binary.zone, kMuseTvMarketCategory);
+    // 媒体代理是系统引擎，不全堆 MuseTV模块/音乐。
+    expect(binary.zone, '系统引擎');
+    expect(binary.category, '系统引擎');
+    expect(binary.matchesMarketCategory('系统引擎'), isTrue);
     expect(binary.matchesMarketCategory(kMuseTvMarketCategory), isTrue);
     expect(binary.pluginId, 'musetv.mediaProxy');
 
@@ -79,10 +86,12 @@ void main() {
     )!;
     expect(vpm.isVpm, isTrue);
     expect(vpm.pluginId, 'org.local.drengine');
-    expect(vpm.zone, '音乐');
+    // dr引擎是系统引擎，不能全部都是音乐模块。
+    expect(vpm.zone, '系统引擎');
+    expect(vpm.role.isMusic, isFalse);
   });
 
-  test('MuseTV 不列：下架/32位/聚多星/音乐服务/已内置引擎/html源/wanyuan', () {
+  test('MuseTV 不列：下架/32位/聚多星/音乐服务/html源/wanyuan', () {
     expect(
       museTvEntryFromJson(row('iptv-ccsh', type: 'live', delisted: true)),
       isNull,
@@ -99,9 +108,19 @@ void main() {
     expect(museTvEntryFromJson(row('lx-sync', type: 'server')), isNull);
     expect(museTvEntryFromJson(row('go-music-dl')), isNull);
     expect(museTvEntryFromJson(row('music-api', type: 'server')), isNull);
-    expect(museTvEntryFromJson(row('mpv', url: 'https://e/mpv.apk')), isNull);
-    expect(museTvEntryFromJson(row('jar')), isNull);
-    expect(museTvEntryFromJson(row('magnet')), isNull);
+    // 系统引擎照列进系统引擎分类、装进引擎仓。
+    final mpv = museTvEntryFromJson(
+      row('mpv', url: 'https://e/mpv.apk', abis: ['arm64-v8a']),
+    )!;
+    expect(mpv.isDsEngine, isTrue);
+    expect(mpv.zone, '系统引擎');
+    expect(mpv.installable, isTrue);
+    expect(museTvEntryFromJson(row('jar'))!.isDsEngine, isTrue);
+    expect(museTvEntryFromJson(row('magnet'))!.isDsEngine, isTrue);
+    expect(
+      museTvEntryFromJson(row('catlib', type: 'source'))!.isDsEngine,
+      isTrue,
+    );
     expect(museTvEntryFromJson(row('web-rules', type: 'source')), isNull);
     expect(museTvEntryFromJson(row('wanyuan')), isNull);
     expect(
@@ -242,5 +261,59 @@ void main() {
       '-port',
       '1',
     ]);
+  });
+
+  test('模块角色对应：系统/工具/内容各归各，音乐只认 KTV/MusicK', () {
+    expect(moduleRoleFor(id: 'org.local.ktv', name: '唱KTV').category, '音乐');
+    expect(
+      moduleRoleFor(id: 'org.jmwpower.musick', name: 'MusicK').category,
+      '音乐',
+    );
+    expect(
+      moduleRoleFor(id: 'org.local.catengine', name: '猫源引擎').category,
+      '系统引擎',
+    );
+    expect(
+      moduleRoleFor(id: 'org.vodplus.mihomo', name: 'Mihomo').category,
+      '系统引擎',
+    );
+    expect(moduleRoleFor(id: 'nodejs', name: 'Node.js 运行时').category, '系统运行时');
+    expect(moduleRoleFor(id: 'huangli', name: '老黄历').category, '工具');
+    expect(moduleRoleFor(id: 'chinaciv', name: '文明中国').category, '工具');
+    expect(moduleRoleFor(id: 'duoju-ting', name: '多聚听书').category, '听书');
+    expect(moduleRoleFor(id: 'hgdj', name: '红果短剧').category, '短剧');
+    expect(moduleRoleFor(id: 'legado-node', name: '阅读源').category, '阅读');
+    expect(moduleRoleFor(id: 'duojupan', name: '多聚网盘').category, '网盘');
+    // 底栏分组对应：听书/阅读进阅读组，系统不占底栏。
+    expect(bottomNavModuleGroupFor('duoju-ting', '多聚听书'), 'reading');
+    expect(bottomNavModuleGroupFor('legado-node', '阅读源·Node聚合'), 'reading');
+    expect(bottomNavModuleGroupFor('hgdj', '红果短剧'), 'media');
+    expect(bottomNavModuleGroupFor('org.local.drengine', 'dr引擎'), '');
+    expect(bottomNavModuleGroupFor('nodejs', 'Node.js 运行时'), '');
+    final tabs = bottomNavModuleTabs([
+      (id: 'org.local.drengine', title: 'dr引擎'),
+      (id: 'duoju-ting', title: '多聚听书'),
+    ]);
+    expect(tabs.keys, ['reading']);
+  });
+
+  test('系统引擎仓装卸与能力登记', () async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.bytes('catLib/cat.js', utf8.encode('//cat')));
+    final bytes = ZipEncoder().encode(archive);
+    final root = await Directory.systemTemp.createTemp('engine_test_');
+    addTearDown(() => root.delete(recursive: true));
+    final store = SystemEngineStore(rootOverride: root);
+    final info = await store.installBytes(
+      id: 'catlib',
+      version: '1.0.1',
+      bytes: bytes,
+      isApk: false,
+    );
+    expect(info.capability, 'cat源库');
+    expect(await store.hasCapability('cat源库'), isTrue);
+    expect(await store.catLibDir(), endsWith('catLib'));
+    await store.uninstall('catlib');
+    expect(await store.installed(), isEmpty);
   });
 }

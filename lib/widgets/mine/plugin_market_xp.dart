@@ -266,6 +266,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       // Hope 新插件单开专区（2026-12-15 用户令「新的插件要
       // 分类」）：与内容分类双归属，专区集中找新插件，
       // 影视/短剧/小说/漫画/直播里也照常出现。
+      // MuseTV 只作来源双归属专区，条目本体按角色进
+      // 系统引擎/工具/听书/短剧等对应分类，不全堆一类。
+      if (entry.isMuseTv) names.add(kMuseTvMarketCategory);
       if (entry.isHope) names.add(kMarketHopeCategory);
       if (entry.isCrawlerTool) names.add(kMarketCrawlerToolCategory);
     }
@@ -280,7 +283,12 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       '听书',
       '小说',
       '漫画',
+      '阅读',
+      '网盘',
       '音乐',
+      '系统引擎',
+      '系统运行时',
+      '工具',
       kMuseTvMarketCategory,
       'idj',
       'enc',
@@ -410,6 +418,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
               entry.installable &&
               // apk 应用要逐个过系统安装器，不进一键批量。
               !entry.isApk &&
+              // 系统引擎要逐个确认装，不进一键批量。
+              !entry.isDsEngine &&
               (!_isInstalled(entry) ||
                   marketHasUpdate(entry, _installed[entry.pluginId])),
         )
@@ -1598,7 +1608,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     if (moduleId == null) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('音乐模块还没装好，重新安装后再打开')));
+      ).showSnackBar(const SnackBar(content: Text('模块还没装好，重新安装后再打开')));
       return;
     }
     // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：

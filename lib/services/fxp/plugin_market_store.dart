@@ -18,6 +18,8 @@ import '../builtin_core_mode.dart';
 import '../crawler_tool_runtime.dart';
 import '../ds_binary_plugin.dart';
 import '../ds_server_plugin.dart';
+import '../module_role.dart';
+import '../system_engine_plugin.dart';
 import '../vpm_module.dart';
 import '../builtin_site_modules.dart';
 import '../enc_plugin_store.dart';
@@ -88,8 +90,10 @@ List<String> get kPluginMarketIndexCandidates => <String>[
 /// 宿主、.vpm 走 vpm 宿主、server 包走 DS 服务宿主（依赖
 /// nodejs/php 运行时自动补装）、source 包抽 py/js 源登记、
 /// apk 走系统安装器；下架/32 位/聚多星/音乐服务源/wanyuan
-/// 与已内置同类引擎（mpv/qjs/jar/magnet/ffmpeg 的 DsPlayer
-/// 插件形态）不列不可装，不假装能装。
+/// 不列。分类按角色对应（2026-12-24 用户令不能全部都
+/// 是音乐模块、系统是系统的工具是工具）：系统引擎/系统
+/// 运行时/工具/听书/短剧/阅读/网盘/直播/影视各归各，
+/// 音乐只认唱KTV/MusicK，MuseTV模块只作来源双归属。
 const String kMuseTvMarketUrl =
     'https://raw.githubusercontent.com/kuby007/musetv-modules/main/market.json';
 
@@ -137,6 +141,7 @@ class MarketPluginEntry {
     this.desc = '',
     this.author = '',
     this.sourceMarket = '',
+    this.tags = const [],
   });
 
   final String pluginId;
@@ -159,7 +164,13 @@ class MarketPluginEntry {
   /// 来源市场：空=自家市场，'musetv'=MuseTV 模块市场。
   final String sourceMarket;
 
+  /// 市场标签（MuseTV 条目带，角色判定用）。
+  final List<String> tags;
+
   bool get isMuseTv => sourceMarket == 'musetv';
+
+  /// 模块角色（分类/分组对应，见 module_role.dart）。
+  ModuleRole get role => moduleRoleFor(id: pluginId, name: name, tags: tags);
 
   /// FXPK 二进制包（市场里的 `.exe` 分发名）。
   bool get isFxp => format == 'fxp1' || url.endsWith('.exe');
@@ -238,6 +249,10 @@ class MarketPluginEntry {
   /// 安装器，format='apk'。
   bool get isApk => format == 'apk';
 
+  /// 系统引擎包（mpv/qjs/jar/magnet/ffmpeg/catlib）：
+  /// format='ds-engine'，装进系统引擎仓登记能力。
+  bool get isDsEngine => format == 'ds-engine';
+
   /// 文本插件包（`.idjplugin`）。
   bool get isIdj =>
       !isFxp &&
@@ -249,6 +264,7 @@ class MarketPluginEntry {
       !isDsServer &&
       !isDsSource &&
       !isDsRuntime &&
+      !isDsEngine &&
       !isApk &&
       !isVpm;
 
@@ -263,8 +279,11 @@ class MarketPluginEntry {
   /// 插件区，条目按类型归位——idj 文本包进 idj 区、enc 包进 enc
   /// 区，其余按仓库分类。订阅导入的 idj 插件同进 idj 区。
   String get zone {
-    if (isVpm) return '音乐';
-    if (isMuseTv) return kMuseTvMarketCategory;
+    // vpm 不再全是音乐模块：dr引擎/猫源引擎归系统引擎、
+    // Mihomo 归系统引擎、劳动光荣归工具，只有唱KTV/
+    // MusicK 归音乐（2026-12-24 用户令）。
+    if (isVpm) return role.category;
+    if (isMuseTv) return role.category;
     if (isEnc) return 'enc';
     if (isIdj || category == 'idj' || url.endsWith('.idjplugin')) {
       return 'idj';
@@ -327,6 +346,7 @@ class MarketPluginEntry {
       return false;
     }
     if (marketCategory == '全部插件') return true;
+    if (marketCategory == kMuseTvMarketCategory) return isMuseTv;
     if (marketCategory == kMarketHopeCategory) return isHope;
     if (marketCategory == kMarketCrawlerToolCategory) return isCrawlerTool;
     return zone == marketCategory;
@@ -352,6 +372,7 @@ class MarketPluginEntry {
     if (isDsServer) return true;
     if (isDsSource) return true;
     if (isDsRuntime) return true;
+    if (isDsEngine) return true;
     if (isApk) return true;
     if (isVpm) return true;
     if (isIdj) return true;
@@ -403,15 +424,14 @@ class MarketPluginEntry {
   }
 }
 
-/// MuseTV 市场里已内置同类引擎的 DsPlayer 插件形态条目：
-/// mpv/qjs/jar/magnet/ffmpeg 是给 DsPlayer 本体装的
-/// dex/so 组件，本壳已有 media_kit/QuickJS/JarBridge/
-/// 磁力引擎/软解，装进来也没有消费端，不列不可装。
-const Set<String> kMuseTvBuiltinEngineIds = {
+/// MuseTV 系统引擎条目（2026-12-24 用户令有的是系统
+/// 引擎、安装了就要适配支持）：mpv/qjs/jar/magnet/
+/// ffmpeg/catlib 列进「系统引擎」分类，装进系统引擎仓
+/// 登记能力供壳消费，不再整类不列。32 位专用包仍按
+/// abi 口径不列（只出 arm64）。
+const Set<String> kMuseTvSystemEngineIds = {
   'mpv',
-  'mpv-arm32',
   'qjs',
-  'qjs-arm32',
   'jar',
   'magnet',
   'ffmpeg',
@@ -488,7 +508,6 @@ MarketPluginEntry? museTvEntryFromJson(
   }
   if (lowerId == 'wanyuan') return null;
   if (kMuseTvMusicServiceIds.contains(id) ||
-      kMuseTvBuiltinEngineIds.contains(id) ||
       kMuseTvHtmlSourceIds.contains(id)) {
     return null;
   }
@@ -501,6 +520,9 @@ MarketPluginEntry? museTvEntryFromJson(
     // vpm 条目 id 即模块 id（org.local.ktv 等），与自家市场
     // 同 id 时合并去重自家优先（唱KTV/MusicK 自家版更新）。
     pluginId = id;
+  } else if (kMuseTvSystemEngineIds.contains(id)) {
+    format = 'ds-engine';
+    pluginId = 'musetv.$id';
   } else if (type == 'server') {
     format = 'ds-server';
     pluginId = 'musetv.$id';
@@ -529,11 +551,22 @@ MarketPluginEntry? museTvEntryFromJson(
     sha256: '${raw['sha256'] ?? ''}'.trim().toLowerCase(),
     size: raw['size'] is num ? (raw['size'] as num).toInt() : 0,
     stations: 0,
-    category: kMuseTvMarketCategory,
+    category: moduleRoleFor(
+      id: id,
+      name: '${raw['name'] ?? id}',
+      tags: [
+        if (raw['tags'] is List)
+          for (final t in raw['tags'] as List) '$t',
+      ],
+    ).category,
     updatedAt: '${raw['updatedAt'] ?? marketUpdatedAt}'.trim(),
     desc: '${raw['desc'] ?? ''}'.trim(),
     author: '${raw['author'] ?? ''}'.trim(),
     sourceMarket: 'musetv',
+    tags: [
+      if (raw['tags'] is List)
+        for (final t in raw['tags'] as List) '$t',
+    ],
   );
 }
 
@@ -999,6 +1032,16 @@ class PluginMarketStore {
         } else if (entry.isDsRuntime &&
             runtimes.containsKey(entry.pluginId.split('.').last)) {
           installed.putIfAbsent(entry.pluginId, () => entry.version);
+        }
+      }
+      final engines = await SystemEngineStore.instance.installed();
+      for (final entry in _entries) {
+        if (!entry.isDsEngine) continue;
+        final info = engines[entry.pluginId.split('.').last];
+        if (info != null) {
+          installed[entry.pluginId] = info.version.isEmpty
+              ? entry.version
+              : info.version;
         }
       }
     } catch (_) {}
@@ -1519,6 +1562,41 @@ class PluginMarketStore {
       }
     }
 
+    if (entry.isDsEngine) {
+      onProgress?.call(0.65, '正在安装系统引擎…');
+      try {
+        final engineId = entry.pluginId.split('.').last;
+        final info = await SystemEngineStore.instance.installBytes(
+          id: engineId,
+          version: entry.version,
+          bytes: bytes,
+          isApk: entry.url.toLowerCase().endsWith('.apk'),
+        );
+        var note = '已安装系统引擎「${entry.name}」，${info.capability}已登记生效';
+        if (entry.url.toLowerCase().endsWith('.apk')) {
+          final failure = await AppUpdateBridge.instance.installApk(
+            '${info.dirPath}/engine.apk',
+          );
+          if (failure != null) {
+            return MarketInstallOutcome(
+              ok: false,
+              message: '系统安装器没打开：${failure.message}',
+            );
+          }
+          note = '已打开系统安装器安装引擎「${entry.name}」，装完${info.capability}生效';
+        }
+        final installed = await _installedVersionsRaw();
+        installed[entry.pluginId] = entry.version;
+        await _writeInstalled(installed);
+        return MarketInstallOutcome(ok: true, message: note);
+      } catch (e) {
+        return MarketInstallOutcome(
+          ok: false,
+          message: e is FormatException ? e.message : '系统引擎安装失败',
+        );
+      }
+    }
+
     if (entry.isDsSource) {
       onProgress?.call(0.65, '正在安装源包…');
       return _installDsSourceBytes(bytes, entry);
@@ -1554,7 +1632,7 @@ class PluginMarketStore {
     }
 
     if (entry.isVpm) {
-      onProgress?.call(0.65, '正在安装音乐模块…');
+      onProgress?.call(0.65, '正在安装${entry.role.category}模块…');
       try {
         final info = await VpmModuleStore.instance.installBytes(bytes);
         final ledger = await _readIdLedger(_vpmIdsKey);
@@ -1574,12 +1652,12 @@ class PluginMarketStore {
         }
         return MarketInstallOutcome(
           ok: true,
-          message: '已安装音乐模块「${info.name}」，点打开即可使用',
+          message: '已安装${entry.role.category}模块「${info.name}」，点打开即可使用',
         );
       } catch (e) {
         return MarketInstallOutcome(
           ok: false,
-          message: e is FormatException ? e.message : '音乐模块安装失败',
+          message: e is FormatException ? e.message : '模块安装失败',
         );
       }
     }
@@ -2378,6 +2456,16 @@ class PluginMarketStore {
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
       return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
+    }
+    // 系统引擎卸载：删引擎仓落盘、摘能力登记。
+    if (entry.isDsEngine) {
+      await SystemEngineStore.instance.uninstall(
+        entry.pluginId.split('.').last,
+      );
+      final installed = await _installedVersionsRaw();
+      installed.remove(entry.pluginId);
+      await _writeInstalled(installed);
+      return MarketInstallOutcome(ok: true, message: '已卸载系统引擎「${entry.name}」');
     }
     // DS 源包卸载：按账摘登记的站点行。
     if (entry.isDsSource) {
