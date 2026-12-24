@@ -17,7 +17,7 @@ void main() {
     expect(
       xp.contains(
         'supported &&\n                    installed &&\n'
-        '                    (entry.isDsBinary || entry.isVpm)',
+        '                    (entry.isDsBinary || entry.isDsServer || entry.isVpm)',
       ),
       isTrue,
     );

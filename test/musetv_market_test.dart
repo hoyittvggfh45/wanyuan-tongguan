@@ -1,0 +1,246 @@
+import 'dart:convert';
+
+import 'package:archive/archive.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/ds_binary_plugin.dart';
+import 'package:fqapp/services/ds_server_plugin.dart';
+import 'package:fqapp/services/fxp/plugin_market_store.dart';
+
+/// MuseTV 模块市场适配（用户 2026-12-24 07:32 发
+/// kuby007/musetv-modules market.json 令适配进插件市场）：
+/// 第二索引源合并、条目按形态映射到 DS 二进制/vpm/服务/
+/// 源包/运行时/apk 宿主，下架/32 位/聚多星/音乐服务源/
+/// 已内置引擎/html Web 源不列不可装。
+void main() {
+  Map<String, dynamic> row(
+    String id, {
+    String type = 'import',
+    String category = 'env',
+    String url = 'https://example.com/x.zip',
+    List<String> platforms = const ['android'],
+    List<String>? abis,
+    bool delisted = false,
+    String name = '',
+  }) => {
+    'id': id,
+    'name': name.isEmpty ? id : name,
+    'version': '1.0.0',
+    'type': type,
+    'category': category,
+    'url': url,
+    'size': 123,
+    'sha256': 'abc',
+    'platforms': platforms,
+    if (abis != null) 'abis': abis,
+    if (delisted) 'delisted': true,
+    'desc': '说明',
+    'author': '作者',
+  };
+
+  test('MuseTV 条目按形态映射宿主并进 MuseTV模块 区', () {
+    final binary = museTvEntryFromJson(row('mediaProxy'))!;
+    expect(binary.format, 'ds-binary');
+    expect(binary.isDsBinary, isTrue);
+    expect(binary.installable, isTrue);
+    expect(binary.zone, kMuseTvMarketCategory);
+    expect(binary.matchesMarketCategory(kMuseTvMarketCategory), isTrue);
+    expect(binary.pluginId, 'musetv.mediaProxy');
+
+    final server = museTvEntryFromJson(
+      row('danmu-api', type: 'server', category: 'app'),
+    )!;
+    expect(server.isDsServer, isTrue);
+    expect(server.installable, isTrue);
+    expect(server.isIdj, isFalse);
+
+    final source = museTvEntryFromJson(
+      row('legado-node-source', type: 'source', category: 'app'),
+    )!;
+    expect(source.isDsSource, isTrue);
+    expect(source.installable, isTrue);
+
+    final runtime = museTvEntryFromJson(row('nodejs'))!;
+    expect(runtime.isDsRuntime, isTrue);
+    expect(runtime.installable, isTrue);
+
+    final apk = museTvEntryFromJson(
+      row('aigw', type: 'apk', category: 'app', url: 'https://e/a.apk'),
+    )!;
+    expect(apk.isApk, isTrue);
+    expect(apk.installable, isTrue);
+
+    final vpm = museTvEntryFromJson(
+      row(
+        'org.local.drengine',
+        category: 'app',
+        url: 'https://e/drengine-1.7.7.vpm',
+        name: 'dr引擎',
+      ),
+    )!;
+    expect(vpm.isVpm, isTrue);
+    expect(vpm.pluginId, 'org.local.drengine');
+    expect(vpm.zone, '音乐');
+  });
+
+  test('MuseTV 不列：下架/32位/聚多星/音乐服务/已内置引擎/html源/wanyuan', () {
+    expect(
+      museTvEntryFromJson(row('iptv-ccsh', type: 'live', delisted: true)),
+      isNull,
+    );
+    expect(
+      museTvEntryFromJson(row('nodejs-arm32', abis: ['armeabi-v7a'])),
+      isNull,
+    );
+    expect(
+      museTvEntryFromJson(row('org.jmwpower.juduoxing', name: '聚多星')),
+      isNull,
+    );
+    expect(museTvEntryFromJson(row('juduoxing-ds', name: '聚多星 DS')), isNull);
+    expect(museTvEntryFromJson(row('lx-sync', type: 'server')), isNull);
+    expect(museTvEntryFromJson(row('go-music-dl')), isNull);
+    expect(museTvEntryFromJson(row('music-api', type: 'server')), isNull);
+    expect(museTvEntryFromJson(row('mpv', url: 'https://e/mpv.apk')), isNull);
+    expect(museTvEntryFromJson(row('jar')), isNull);
+    expect(museTvEntryFromJson(row('magnet')), isNull);
+    expect(museTvEntryFromJson(row('web-rules', type: 'source')), isNull);
+    expect(museTvEntryFromJson(row('wanyuan')), isNull);
+    expect(
+      museTvEntryFromJson(row('mediaProxy', platforms: ['win32'])),
+      isNull,
+    );
+  });
+
+  test('两市场合并自家优先，MuseTV 旧版 vpm 撞车丢弃', () {
+    final own = MarketPluginEntry.fromJson({
+      'pluginId': 'org.local.ktv',
+      'name': '唱KTV',
+      'version': '3.6',
+      'url': 'packages/ktv.vpm',
+      'format': 'vpm',
+      'category': '音乐',
+    })!;
+    final museTv = parseMuseTvMarketText(
+      jsonEncode({
+        'name': 'MuseTV 模块市场',
+        'updatedAt': '2026-12-23',
+        'plugins': [
+          row(
+            'org.local.ktv',
+            category: 'app',
+            url: 'https://e/ktv-1.8.vpm',
+            name: '唱KTV',
+          ),
+          row('mediaProxy'),
+          row('danmu-api', type: 'server', category: 'app'),
+        ],
+      }),
+    );
+    expect(museTv.length, 3);
+    expect(museTv.first.updatedAt, '2026-12-23');
+    final merged = mergeMarketEntries([own], museTv);
+    expect(merged.length, 3);
+    expect(merged.first.version, '3.6');
+    expect(merged.where((e) => e.pluginId == 'org.local.ktv').length, 1);
+  });
+
+  test('DS 服务包/运行时包解析 server.json 与 binary-runtime', () {
+    List<int> zipOf(Map<String, String> files) {
+      final archive = Archive();
+      for (final e in files.entries) {
+        final bytes = utf8.encode(e.value);
+        archive.addFile(ArchiveFile(e.key, bytes.length, bytes));
+      }
+      return ZipEncoder().encode(archive);
+    }
+
+    final server = parseDsServerZip(
+      zipOf({
+        'server.json': jsonEncode({
+          'serviceId': 'danmu-api',
+          'serviceName': '弹幕 API',
+          'workDir': 'danmu-api',
+          'entry': 'danmu_api/server.js',
+          'port': 9321,
+          'version': '1.0.2',
+          'healthType': 'tcp',
+        }),
+        'danmu-api/danmu_api/server.js': 'console.log(1)',
+      }),
+    )!;
+    expect(server.id, 'danmu-api');
+    expect(server.port, 9321);
+    expect(server.runtime, 'node');
+    expect(server.runtimeMarketId, 'nodejs');
+    expect(server.homeUrl, 'http://127.0.0.1:9321/');
+
+    final phpServer = DsServerInfo.fromJson({
+      'runtime': 'php',
+      'workDir': 'epg-tool',
+      'entry': 'router.php',
+      'port': 5678,
+      'serviceName': 'EPG 节目单服务',
+    })!;
+    expect(phpServer.runtimeMarketId, 'php');
+
+    final runtime = parseDsRuntimeZip(
+      zipOf({
+        'plugin.json': jsonEncode({
+          'name': 'nodejs',
+          'runtime': 'binary-runtime',
+          'binaries': {'android': 'node24-arm64'},
+        }),
+        'bin/node24-arm64': 'ELF',
+      }),
+    )!;
+    expect(runtime.id, 'nodejs');
+    expect(runtime.binaryRel, 'bin/node24-arm64');
+  });
+
+  test('DS binary 包 params/env/健康路径与附带文件解析', () {
+    final elf = List<int>.filled(64, 0);
+    elf[0] = 0x7F;
+    elf[1] = 0x45;
+    elf[2] = 0x4C;
+    elf[3] = 0x46;
+    elf[18] = 183; // arm64
+    final archive = Archive()
+      ..addFile(
+        ArchiveFile.bytes(
+          'plugin.json',
+          utf8.encode(
+            jsonEncode({
+              'name': 'duoju-ting',
+              'title': '多聚听书后台',
+              'version': '1.9.3',
+              'runtime': 'binary',
+              'params': '-port 8999 -bind 127.0.0.1',
+              'env': {'A': '1'},
+              'binaries': {'android': 'duoju-ting-android'},
+              'healthCheck': {'type': 'http', 'path': '/', 'port': 8999},
+            }),
+          ),
+        ),
+      )
+      ..addFile(ArchiveFile('duoju-ting-android', elf.length, elf))
+      ..addFile(ArchiveFile('assets/index.html', 5, utf8.encode('hello')));
+    final bytes = ZipEncoder().encode(archive);
+    final pkg = parseDsBinaryZip(bytes)!;
+    expect(pkg.info.port, 8999);
+    expect(pkg.info.params, '-port 8999 -bind 127.0.0.1');
+    expect(pkg.info.env['A'], '1');
+    expect(pkg.info.healthPath, '/');
+    expect(pkg.extraFiles.keys, contains('assets/index.html'));
+    expect(splitDsBinaryParams(pkg.info.params), [
+      '-port',
+      '8999',
+      '-bind',
+      '127.0.0.1',
+    ]);
+    expect(splitDsBinaryParams('-name "a b" -port 1'), [
+      '-name',
+      'a b',
+      '-port',
+      '1',
+    ]);
+  });
+}

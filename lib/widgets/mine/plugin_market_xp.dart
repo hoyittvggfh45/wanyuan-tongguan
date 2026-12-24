@@ -281,6 +281,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       '小说',
       '漫画',
       '音乐',
+      kMuseTvMarketCategory,
       'idj',
       'enc',
     ];
@@ -370,7 +371,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       context: context,
       builder: (dialogContext) => _XpConfirmDialog(
         title: '卸载插件',
-        message: entry.isDsBinary || entry.isVpm
+        message: entry.isDsBinary || entry.isDsServer || entry.isVpm
             ? '确定卸载「${entry.name}」？模块文件会删除，导航栏里的模块入口一起移除。'
             : '确定卸载「${entry.name}」？它带进来的站点会一起移除。',
         confirmText: '卸载',
@@ -407,6 +408,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         .where(
           (entry) =>
               entry.installable &&
+              // apk 应用要逐个过系统安装器，不进一键批量。
+              !entry.isApk &&
               (!_isInstalled(entry) ||
                   marketHasUpdate(entry, _installed[entry.pluginId])),
         )
@@ -1526,7 +1529,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   )
                 else if (supported &&
                     installed &&
-                    (entry.isDsBinary || entry.isVpm))
+                    (entry.isDsBinary || entry.isDsServer || entry.isVpm))
                   // 新增模块（DS 二进制/vpm 音乐）已装后卡片摆双钮：
                   // 打开（有更新时先更新）+ 卸载。此前单钮只显「打开」，
                   // 卸载被顶掉、只能去已安装展开列表里找（2026-12-23
@@ -1544,7 +1547,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         onTap: hasUpdate
                             ? () => unawaited(_install(entry))
                             : entry.isDsBinary
-                            ? () => _openDsPlugin(entry)
+                            ? () => unawaited(_openDsPlugin(entry))
                             : () => unawaited(_openVpmModule(entry)),
                       ),
                       const SizedBox(width: 4),
@@ -1603,10 +1606,16 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     MusicMiniPlayerController.instance.requestInlineTab(moduleId, entry.name);
   }
 
-  void _openDsPlugin(MarketPluginEntry entry) {
-    Navigator.of(context).push(
+  Future<void> _openDsPlugin(MarketPluginEntry entry) async {
+    final moduleId = await _store.dsModuleIdFor(entry) ?? entry.dsId;
+    if (!mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DsPluginPage(pluginId: entry.dsId, title: entry.name),
+        builder: (_) => DsPluginPage(
+          pluginId: moduleId,
+          title: entry.name,
+          isServer: entry.isDsServer,
+        ),
       ),
     );
   }
@@ -1703,12 +1712,14 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                           ),
                         ),
                       ],
-                      if (entry.isDsBinary || entry.isVpm) ...[
+                      if (entry.isDsBinary ||
+                          entry.isDsServer ||
+                          entry.isVpm) ...[
                         const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () => entry.isVpm
                               ? unawaited(_openVpmModule(entry))
-                              : _openDsPlugin(entry),
+                              : unawaited(_openDsPlugin(entry)),
                           child: const Text(
                             '打开',
                             style: TextStyle(

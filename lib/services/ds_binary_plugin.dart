@@ -24,6 +24,9 @@ class DsBinaryPluginInfo {
     required this.desc,
     required this.port,
     required this.binaryName,
+    this.params = '',
+    this.env = const <String, String>{},
+    this.healthPath = '',
   });
 
   /// ascii 标识（取二进制名前缀，如 duojudrama），落盘目录名。
@@ -34,6 +37,15 @@ class DsBinaryPluginInfo {
   final String desc;
   final int port;
   final String binaryName;
+
+  /// plugin.json params（MuseTV 市场 binary 包口径，如
+  /// `-port 8999 -bind 127.0.0.1`）：拉起时原样拆参数，
+  /// 不再硬塞 -port/-dir（mediaProxy 等不认 -dir 会起不来）。
+  final String params;
+  final Map<String, String> env;
+
+  /// plugin.json healthCheck.path（如 `/`）；空走 /health 兜底。
+  final String healthPath;
 
   String get homeUrl => 'http://127.0.0.1:$port/';
 
@@ -59,16 +71,41 @@ class DsBinaryPluginInfo {
       desc: '${raw['desc'] ?? ''}',
       port: port,
       binaryName: '${raw['binaryName'] ?? id}',
+      params: '${raw['params'] ?? ''}',
+      env: raw['env'] is Map
+          ? (raw['env'] as Map).map((k, v) => MapEntry('$k', '$v'))
+          : const <String, String>{},
+      healthPath: '${raw['healthPath'] ?? ''}',
     );
   }
 }
 
 /// 解析结果：清单 + 二进制字节（+图标，可空）。
 class DsBinaryPackage {
-  const DsBinaryPackage(this.info, this.binary, this.icon);
+  const DsBinaryPackage(
+    this.info,
+    this.binary,
+    this.icon, [
+    this.extraFiles = const <String, List<int>>{},
+  ]);
   final DsBinaryPluginInfo info;
   final List<int> binary;
   final List<int>? icon;
+
+  /// 包内除清单/二进制外的附带文件（相对路径→字节）：MuseTV
+  /// 市场 binary 包常带网页资产/GeoIP/配置模板，只落二进制
+  /// 打开是空页/缺数据，装时一并落到插件目录。
+  final Map<String, List<int>> extraFiles;
+}
+
+/// 拆 plugin.json params 成 argv（支持双引号包住的整段）。
+List<String> splitDsBinaryParams(String params) {
+  final out = <String>[];
+  final re = RegExp(r'"([^"]*)"|(\S+)');
+  for (final m in re.allMatches(params.trim())) {
+    out.add(m.group(1) ?? m.group(2) ?? '');
+  }
+  return out.where((e) => e.isNotEmpty).toList();
 }
 
 String _asciiId(String raw) =>
@@ -80,7 +117,9 @@ String _asciiId(String raw) =>
 /// 扫到即停进程删落盘，本地导入/市场缓存再装一律拒，不复活。
 bool isRemovedJuduoxing(String id, String name, String title) {
   final text = '$id $name'.toLowerCase();
-  return text.contains('juduoxing') || title.contains('聚多星') || name.contains('聚多星');
+  return text.contains('juduoxing') ||
+      title.contains('聚多星') ||
+      name.contains('聚多星');
 }
 
 /// 是不是 DS 二进制插件 zip（根部或单层目录内 plugin.json 且
@@ -161,7 +200,9 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
     for (final file in archive.files) {
       if (!file.isFile) continue;
       final name = file.name.replaceAll('\\', '/');
-      final rel = name.startsWith(prefix) ? name.substring(prefix.length) : name;
+      final rel = name.startsWith(prefix)
+          ? name.substring(prefix.length)
+          : name;
       final lower = rel.toLowerCase();
       if (!lower.endsWith('.png')) continue;
       if (lower.startsWith('icons/')) {
@@ -182,7 +223,8 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
       if (content.length > 20 &&
           content[0] == 0x7F &&
           content[1] == 0x45 &&
-          (largest == null || content.length > (largest.content as List<int>).length)) {
+          (largest == null ||
+              content.length > (largest.content as List<int>).length)) {
         largest = file;
       }
     }
@@ -205,10 +247,12 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
     throw FormatException('DS 插件二进制架构不支持（e_machine=$machine），已拒装');
   }
   var port = 0;
+  var healthPath = '';
   final health = manifest['healthCheck'];
   if (health is Map && health['port'] is num) {
     port = (health['port'] as num).toInt();
   }
+  if (health is Map) healthPath = '${health['path'] ?? ''}'.trim();
   if (port <= 0) {
     final params = '${manifest['params'] ?? ''}';
     final m = RegExp(r'-port\s+(\d+)').firstMatch(params);
@@ -216,6 +260,17 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
   }
   if (port <= 0 || port > 65535) {
     throw const FormatException('DS 插件清单没声明端口，已拒装');
+  }
+  final extraFiles = <String, List<int>>{};
+  for (final file in archive.files) {
+    if (!file.isFile) continue;
+    final name = file.name.replaceAll('\\', '/');
+    final rel = name.startsWith(prefix) ? name.substring(prefix.length) : name;
+    if (rel.isEmpty || rel == 'plugin.json' || identical(file, binaryFile)) {
+      continue;
+    }
+    if (rel.contains('..') || rel.startsWith('/')) continue;
+    extraFiles[rel] = file.content as List<int>;
   }
   final binaryBase = binaryRel.split('/').last;
   var id = _asciiId(binaryBase.split('-').first.split('.').first);
@@ -235,9 +290,15 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
       desc: '${manifest['desc'] ?? ''}'.trim(),
       port: port,
       binaryName: binaryBase,
+      params: '${manifest['params'] ?? ''}'.trim(),
+      env: manifest['env'] is Map
+          ? (manifest['env'] as Map).map((k, v) => MapEntry('$k', '$v'))
+          : const <String, String>{},
+      healthPath: healthPath,
     ),
     binary,
     iconFile?.content as List<int>?,
+    extraFiles,
   );
 }
 
@@ -278,7 +339,8 @@ class DsBinaryPluginStore {
   }
 
   Future<Directory> _root() async {
-    final root = _rootOverride ??
+    final root =
+        _rootOverride ??
         Directory(
           '${(await getApplicationSupportDirectory()).path}/ds_plugins',
         );
@@ -350,6 +412,11 @@ class DsBinaryPluginStore {
     } catch (_) {
       // chmod 不可用时靠 linker64 拉起（只需可读）。
     }
+    for (final extra in pkg.extraFiles.entries) {
+      final target = File('${dir.path}/${extra.key}');
+      await target.parent.create(recursive: true);
+      await target.writeAsBytes(extra.value, flush: true);
+    }
     if (pkg.icon != null) {
       await File('${dir.path}/icon.png').writeAsBytes(pkg.icon!, flush: true);
     }
@@ -369,20 +436,42 @@ class DsBinaryPluginStore {
     _notifyInstalledChange(id, false);
   }
 
-  Future<bool> _healthy(int port) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 2);
+  Future<bool> _healthy(int port, [String healthPath = '']) async {
+    // 清单声明的健康路径优先，其次 /health；HTTP 任意状态码
+    // 都算活着（根路径 404/401 也是服务在听），最后 TCP 兜底
+    // （MuseTV 市场 binary 包健康口径不一，只认 /health 200
+    // 会把已起来的服务判超时）。
+    final paths = <String>{
+      if (healthPath.isNotEmpty)
+        healthPath.startsWith('/') ? healthPath : '/$healthPath',
+      '/health',
+    };
+    for (final path in paths) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 2);
+      try {
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port$path'),
+        );
+        final resp = await req.close().timeout(const Duration(seconds: 3));
+        await resp.drain<void>();
+        return true;
+      } catch (_) {
+        // 换下一条路径/TCP 兜底。
+      } finally {
+        client.close(force: true);
+      }
+    }
     try {
-      final req = await client.getUrl(
-        Uri.parse('http://127.0.0.1:$port/health'),
+      final socket = await Socket.connect(
+        '127.0.0.1',
+        port,
+        timeout: const Duration(seconds: 2),
       );
-      final resp = await req.close().timeout(const Duration(seconds: 3));
-      await resp.drain<void>();
-      return resp.statusCode == 200;
+      await socket.close();
+      return true;
     } catch (_) {
       return false;
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -393,7 +482,7 @@ class DsBinaryPluginStore {
       lastError = '插件未安装';
       return false;
     }
-    if (await _healthy(info.port)) return true;
+    if (await _healthy(info.port, info.healthPath)) return true;
     final dir = await _pluginDir(id);
     final binaryPath = '${dir.path}/bin/${info.binaryName}';
     if (!await File(binaryPath).exists()) {
@@ -402,11 +491,25 @@ class DsBinaryPluginStore {
     }
     final dataDir = Directory('${dir.path}/data');
     await dataDir.create(recursive: true);
-    final args = ['-port', '${info.port}', '-dir', dataDir.path];
+    // 清单 params 原样拆 argv（{port}/{dir} 占位替换）；
+    // 没声明 params 的老包（多聚）照旧 -port/-dir。
+    final args = info.params.trim().isEmpty
+        ? ['-port', '${info.port}', '-dir', dataDir.path]
+        : splitDsBinaryParams(info.params)
+              .map(
+                (a) => a
+                    .replaceAll('{port}', '${info.port}')
+                    .replaceAll('{dir}', dataDir.path),
+              )
+              .toList();
     final env = {
       'HOME': dataDir.path,
       'TMPDIR': dataDir.path,
       'DS_PLUGIN_DIR': dir.path,
+      for (final e in info.env.entries)
+        e.key: e.value
+            .replaceAll('__filesDir__', dataDir.path)
+            .replaceAll('{port}', '${info.port}'),
     };
     try {
       _processes[id] = await Process.start(
@@ -432,7 +535,7 @@ class DsBinaryPluginStore {
     }
     for (var i = 0; i < 40; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (await _healthy(info.port)) return true;
+      if (await _healthy(info.port, info.healthPath)) return true;
     }
     lastError = '「${info.title}」后端启动超时，稍后重试';
     return false;
@@ -443,8 +546,7 @@ class DsBinaryPluginStore {
     // 进程可能是上次启动留下的：走后端自带 shutdown 口（有则关）。
     final info = await infoOf(id);
     if (info == null) return;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 1);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 1);
     try {
       final req = await client.postUrl(
         Uri.parse('http://127.0.0.1:${info.port}/api/backend/shutdown'),

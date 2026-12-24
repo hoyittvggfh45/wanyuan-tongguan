@@ -16,6 +16,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
 import '../services/ds_binary_plugin.dart';
+import '../services/ds_server_plugin.dart';
 import '../services/ds_vod_payload.dart';
 import '../services/episode_source_cache.dart';
 import 'comic_reader_page.dart';
@@ -24,17 +25,26 @@ import 'player_page.dart';
 import 'reader_page.dart';
 
 class DsPluginPage extends StatefulWidget {
-  const DsPluginPage({super.key, required this.pluginId, required this.title});
+  const DsPluginPage({
+    super.key,
+    required this.pluginId,
+    required this.title,
+    this.isServer = false,
+  });
 
   final String pluginId;
   final String title;
+
+  /// MuseTV 服务包（server.json + node/php 运行时）：拉起
+  /// 走 DsServerPluginStore，其余同 DS 二进制页。
+  final bool isServer;
 
   @override
   State<DsPluginPage> createState() => _DsPluginPageState();
 }
 
 class _DsPluginPageState extends State<DsPluginPage> {
-  DsBinaryPluginInfo? _info;
+  ({String homeUrl, int port})? _info;
   String? _error;
 
   @override
@@ -44,6 +54,21 @@ class _DsPluginPageState extends State<DsPluginPage> {
   }
 
   Future<void> _load() async {
+    if (widget.isServer) {
+      final store = DsServerPluginStore.instance;
+      final info = await store.infoOf(widget.pluginId);
+      final ok = await store.ensureRunning(widget.pluginId);
+      if (!mounted) return;
+      if (!ok || info == null) {
+        setState(() => _error = store.lastError ?? '服务启动失败');
+        return;
+      }
+      setState(() {
+        _info = (homeUrl: info.homeUrl, port: info.port);
+        _error = null;
+      });
+      return;
+    }
     final store = DsBinaryPluginStore.instance;
     final info = await store.infoOf(widget.pluginId);
     final ok = await store.ensureRunning(widget.pluginId);
@@ -53,7 +78,7 @@ class _DsPluginPageState extends State<DsPluginPage> {
       return;
     }
     setState(() {
-      _info = info;
+      _info = (homeUrl: info.homeUrl, port: info.port);
       _error = null;
     });
   }
