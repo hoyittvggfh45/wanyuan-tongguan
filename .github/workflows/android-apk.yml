@@ -232,7 +232,7 @@ jobs:
       # now only provisions the JDK.
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
-          distribution: temurin
+          distribution: microsoft  # Adoptium API offline 2026-12-24; Microsoft OpenJDK 17
           java-version: '17'
 
       # Gradle's first-party action. Compared with setup-java's dependency-only
