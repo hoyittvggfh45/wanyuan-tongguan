@@ -440,6 +440,11 @@ class LiveSubscriptionStore extends ChangeNotifier {
     if (!sub.isUrl) return sub;
     final text = await fetchSubscriptionText(sub.url);
     final report = parseLivePlaylist(text, sourceId: sub.sourceId);
+    if (report.channels.isEmpty && sub.content.trim().isNotEmpty) {
+      // 服务刚起还在抓取时 interface.m3u 可能为空表：
+      // 不许空表覆盖旧快照黑屏，保留旧频道下次再拉。
+      throw StateError('订阅暂时没有频道（服务抓取中），保留旧频道表');
+    }
     final updated = sub.copyWith(
       content: text,
       epg: report.epg,
@@ -469,9 +474,18 @@ class LiveSubscriptionStore extends ChangeNotifier {
     String ua = '',
   }) async {
     await load();
-    var channelCount = 0;
-    var groupCount = 0;
-    var epgOut = epg;
+    // 只改地址的登记（iptv 改口/自动换口/每次 ensure 成功
+    // _rewireConsumer）不传 content：旧快照必须保留，
+    // 无条件覆盖会把频道表抹空、直播页黑屏（2026-12-24
+    // IPTV黑屏定根）。ua/adult/epg 同理只增不减。
+    LiveSubscription? old;
+    for (final item in _items) {
+      if (item.id == id) old = item;
+    }
+    final keepSnapshot = content.trim().isEmpty && old != null;
+    var channelCount = keepSnapshot ? old.channelCount : 0;
+    var groupCount = keepSnapshot ? old.groupCount : 0;
+    var epgOut = epg.isNotEmpty ? epg : (old?.epg ?? '');
     if (content.trim().isNotEmpty) {
       final report = parseLivePlaylist(content, sourceId: 'm3u:$id');
       channelCount = report.channels.length;
@@ -482,14 +496,14 @@ class LiveSubscriptionStore extends ChangeNotifier {
       id: id,
       name: name.trim().isEmpty ? '未命名直播源' : name.trim(),
       kind: kind,
-      url: url,
-      content: content,
+      url: url.isNotEmpty ? url : (old?.url ?? ''),
+      content: keepSnapshot ? old.content : content,
       epg: epgOut,
       channelCount: channelCount,
       groupCount: groupCount,
       updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      adult: adult,
-      ua: ua,
+      adult: adult || (old?.adult ?? false),
+      ua: ua.isNotEmpty ? ua : (old?.ua ?? ''),
     );
     _items = [
       for (final item in _items)

@@ -118,6 +118,14 @@ class _LivePageState extends State<LivePage> {
   void _subscriptionsChanged() {
     if (!mounted) return;
     setState(() => _subscriptions = LiveSubscriptionStore.instance.items);
+    // 服务后来起来/地址变更/快照补上时自愈重载：停在
+    // 空黑页等多久都不出频道是 IPTV 黑屏定根之一。
+    if (!_loading &&
+        _channels.isEmpty &&
+        _allChannels.isEmpty &&
+        _subscriptionFor(_source.id) != null) {
+      unawaited(_loadSource(_source));
+    }
   }
 
   /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
@@ -709,11 +717,44 @@ class _LivePageState extends State<LivePage> {
       }
       if (source.protocol == LiveProtocol.list) {
         var sub = _subscriptionFor(source.id);
-        if (sub != null && sub.isUrl && sub.content.trim().isEmpty) {
-          // 市场装的远程直播源只登记地址，首次打开现拉频道表。
+        final isLocalIptv = sub != null &&
+            (sub.id.contains('iptv') ||
+                sub.url.contains('127.0.0.1') && sub.url.contains('iptv') ||
+                sub.id == 'musetv_iptv_service');
+        if (isLocalIptv) {
+          // IPTV 黑屏定根：直播页此前从不拉起 iptv 服务，
+          // 快照被清/服务没起就空黑页。进页先拉起已装
+          // iptv 服务（id 包含认），成功后地址已同步，
+          // 再重拉频道表（本机拉取便宜，频道 URL 端口
+          // 跟实际口走）。
+          try {
+            final servers = await DsServerPluginStore.instance.installed();
+            for (final info in servers.values) {
+              if (info.id.toLowerCase().contains('iptv')) {
+                await DsServerPluginStore.instance.ensureRunning(info.id);
+              }
+            }
+          } catch (_) {}
+          sub = _subscriptionFor(source.id) ?? sub;
+        }
+        if (sub != null &&
+            sub.isUrl &&
+            (sub.content.trim().isEmpty || isLocalIptv)) {
+          // 市场装的远程直播源只登记地址，首次打开现拉频道表；
+          // 本机 iptv 每次进页重拉。失败不静默吞成空黑页：
+          // 有旧快照用旧的，没有就落错误卡带重试。
           try {
             sub = await LiveSubscriptionStore.instance.refreshRemote(sub);
-          } catch (_) {}
+          } catch (e) {
+            if ((sub?.content.trim().isEmpty ?? true) && !autoFallback) {
+              if (!mounted || generation != _loadGeneration) return;
+              setState(() {
+                _loading = false;
+                _error = '直播源拉取失败：$e';
+              });
+              return;
+            }
+          }
         }
         final channels = sub != null
             ? LiveSubscriptionStore.instance.channelsFor(sub)

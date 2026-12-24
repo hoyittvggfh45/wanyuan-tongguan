@@ -635,6 +635,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             cached.env.moduleDir = new File(dexPath).getParentFile();
             return cached;
         }
+        // dex 文件被删但缓存实例还活着：不驱逐活实例，
+        // 继续用（重装落盘后指纹变化自然换新）。
+        if (cached != null && !dexFileEarly.isFile()
+                && cached.entryClass.equals(entryClass)) {
+            return cached;
+        }
         if (cached != null) closeModuleLocked(moduleId);
 
         File dexFile = new File(dexPath);
@@ -706,7 +712,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 Throwable lastError = e2;
                 for (byte[] dexBytes : moduleDexByteCandidates(dexFile)) {
                     try {
-                        memoryLoader = inMemoryLoader(dexBytes, parent);
+                        memoryLoader = inMemoryLoader(dexBytes,
+                                librarySearchPath, parent);
                         memoryClazz = memoryLoader.loadClass(entryClass);
                         break;
                     } catch (Throwable t) {
@@ -805,7 +812,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     }
 
     private static ClassLoader inMemoryLoader(byte[] dexBytes,
-            ClassLoader parent) {
+            String librarySearchPath, ClassLoader parent) {
         if (Build.VERSION.SDK_INT < 26) {
             throw new IllegalStateException(
                     "本机安卓版本不支持内存加载 dex");
@@ -822,6 +829,13 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         ByteBuffer buffer = ByteBuffer.allocateDirect(dexBytes.length);
         buffer.put(dexBytes);
         buffer.flip();
+        // 带 librarySearchPath 的构造只有 ByteBuffer[] 版
+        // （API 27+）：靠 loadLibrary 的模块内存兜底时也找
+        // 得到自己 .so；API 26 回落双参构造。
+        if (Build.VERSION.SDK_INT >= 27) {
+            return new InMemoryDexClassLoader(
+                    new ByteBuffer[]{buffer}, librarySearchPath, parent);
+        }
         return new InMemoryDexClassLoader(buffer, parent);
     }
 
@@ -1367,7 +1381,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             retry.setOnClickListener(v -> {
                 // 重试前清缓存实例与页面栈，dex 已被 Dart
                 // 自愈重装时拿新入口，不命中旧坏实例。
-                closeModuleLocked(moduleId);
+                closeModule(moduleId);
                 destroyAllPages();
                 Context live = liveContext() != null
                         ? liveContext() : ctx;

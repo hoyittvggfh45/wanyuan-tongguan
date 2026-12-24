@@ -54,6 +54,14 @@ class _AudioPlaybackController extends ChangeNotifier
   Timer? _backgroundRetryTimer;
   int _backgroundRetryCount = 0;
 
+  /// 缓冲卡死检测（锁屏黑屏听着听着就停止）：息屏后网络休眠/连接
+  /// 半开/原生加密流读阻塞时，ExoPlayer 停在 buffering 不报错，
+  /// 位置不再前进，非自愿暂停看门狗又把 buffering 排除在外，于是
+  /// 无声停住永不恢复。心跳里记位置连续不动的拍数，满 6 拍
+  /// （30 秒）判定卡死，清取流缓存重开本章续播。
+  Duration? _stallPosition;
+  int _stallTicks = 0;
+
   /// 自动连播目标章与已重试次数（上游 autonext_retry / _discardNextAudio
   /// 行为）：连播打开下一章失败时先丢弃预取的过期取流缓存再退避重开，
   /// 不直接判死停播；手动切章接管即清掉。
@@ -739,6 +747,8 @@ class _AudioPlaybackController extends ChangeNotifier
     final generation = ++_generation;
     ++_seekGeneration;
     _saveTimer?.cancel();
+    _stallPosition = null;
+    _stallTicks = 0;
     _listenTime.stop();
     if (persistCurrent) unawaited(_persistProgress());
     final released = _releasePlayer();
@@ -965,6 +975,36 @@ class _AudioPlaybackController extends ChangeNotifier
             !player.playing &&
             !player.buffering) {
           unawaited(_play(player, _generation));
+        }
+        // 缓冲卡死自愈（锁屏黑屏听着听着就停止）：buffering 中或
+        // 声称在播、位置却连续 30 秒不动，是连接半开/原生读阻塞，
+        // 不会自己好、也不会报错。清取流缓存按当前位重开本章，
+        // 走与后台断流同一条退避重试路，保活不断。真暂停/挂起/
+        // 加载/出错/章末都不进这里；位置一动就清零重数。
+        final stallEligible =
+            _wantPlay &&
+            !_suspendedForOtherMedia &&
+            !_completed &&
+            !_loading &&
+            _error == null &&
+            player.isCreated &&
+            (player.buffering || player.playing);
+        if (!stallEligible) {
+          _stallPosition = null;
+          _stallTicks = 0;
+        } else {
+          final pos = player.position;
+          final last = _stallPosition;
+          if (last == null ||
+              pos > last + const Duration(seconds: 1) ||
+              pos < last) {
+            _stallPosition = pos;
+            _stallTicks = 0;
+          } else if (++_stallTicks >= 6) {
+            _stallPosition = null;
+            _stallTicks = 0;
+            _scheduleBackgroundRetry(pos);
+          }
         }
       });
       _syncListenClock();
@@ -1431,6 +1471,38 @@ class _AudioPlaybackController extends ChangeNotifier
     return _releases;
   }
 
+  /// 后台断流/缓冲卡死共用的自愈重开：清可能已过期的取流缓存，
+  /// 退避后按 [position] 重开本章；保活全程报播放中钉住唤醒锁。
+  /// 不设次数上限、退避封顶 60 秒——锁屏断网几分钟回来还要能
+  /// 自己续上，用户暂停/关闭会清 wantPlay 并取消定时器。
+  void _scheduleBackgroundRetry(Duration position) {
+    if (_closed ||
+        !_wantPlay ||
+        _completed ||
+        _index < 0 ||
+        _index >= _chapters.length) {
+      return;
+    }
+    _backgroundRetryCount++;
+    final retryIndex = _index;
+    _audioSourceCache.remove('${_chapters[retryIndex].itemId}|$_toneId');
+    _update(() {
+      _loading = true;
+      _error = null;
+    });
+    _syncForeground();
+    _backgroundRetryTimer?.cancel();
+    final backoffSeconds = _backgroundRetryCount * 5 > 60
+        ? 60
+        : _backgroundRetryCount * 5;
+    _backgroundRetryTimer = Timer(Duration(seconds: backoffSeconds), () {
+      if (_closed || !_wantPlay) return;
+      unawaited(
+        _openChapter(retryIndex, position: position, persistCurrent: false),
+      );
+    });
+  }
+
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
     // 自动连播失败自愈（上游 autonext_retry）：下一章多半命中预取时
@@ -1467,37 +1539,17 @@ class _AudioPlaybackController extends ChangeNotifier
     // 后台瞬时断流自愈：息屏后网络/CPU 休眠常让播放器报一次 IO 错误，
     // 旧逻辑直接判死、停前台服务、释放播放器，用户回来只见自动停播。
     // 后台且用户还想听时保留保活服务，按退避重开本章续播（清掉可能已
-    // 过期的取流缓存）；前台错误照旧上屏，不掩盖真问题。
+    // 过期的取流缓存）；前台错误照旧上屏，不掩盖真问题。重试不设
+    // 次数上限：锁屏一久网络可能断几分钟，旧口径 5 次耗尽就停服务
+    // 清意图，正是「听着听着就停止」；退避封顶 60 秒一直重试到
+    // 网络回来或用户自己暂停/关闭。
     if (!_appActive &&
         _wantPlay &&
         !_completed &&
         AudioPreferences.instance.backgroundPlayback.value &&
-        _backgroundRetryCount < 5 &&
         _index >= 0 &&
         _index < _chapters.length) {
-      _backgroundRetryCount++;
-      final retryIndex = _index;
-      final retryPosition = _position.value;
-      _audioSourceCache.remove('${_chapters[retryIndex].itemId}|$_toneId');
-      _update(() {
-        _loading = true;
-        _error = null;
-      });
-      _syncForeground();
-      _backgroundRetryTimer?.cancel();
-      _backgroundRetryTimer = Timer(
-        Duration(seconds: 5 * _backgroundRetryCount),
-        () {
-          if (_closed || !_wantPlay) return;
-          unawaited(
-            _openChapter(
-              retryIndex,
-              position: retryPosition,
-              persistCurrent: false,
-            ),
-          );
-        },
-      );
+      _scheduleBackgroundRetry(_position.value);
       return;
     }
     ListeningSession.instance.clear();

@@ -162,7 +162,28 @@ class ListenKeepAliveService : Service() {
         override fun run() {
             if (isPlaying) {
                 syncWakeLock(true)
-                refreshNotification()
+                // 只 notify 刷通知不重申前台身份：容器把服务降级/
+                // 摘掉前台标记后，进程优先级掉回后台档，锁屏一久
+                // 被冻结回收，听书听着听着就停。每拍真调一次
+                // startForeground 把身份钉死（已在前台时是幂等刷新）。
+                try {
+                    val notification = buildNotification(
+                        currentTitle, currentEpisode, isPlaying, hasPrev, hasNext
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceCompat.startForeground(
+                            this@ListenKeepAliveService,
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                } catch (_: Throwable) {
+                    // 重申失败不挡心跳下一拍，退回只刷通知。
+                    refreshNotification()
+                }
             }
             heartbeatHandler.postDelayed(this, 30_000L)
         }

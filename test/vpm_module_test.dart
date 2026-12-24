@@ -330,9 +330,9 @@ void main() {
     expect(entry.zone, '音乐');
     expect(entry.isRemovedCategory, isFalse);
     expect(entry.isMusicEntry, isFalse);
-    expect(entry.installable, isTrue);
-    expect(entry.matchesMarketCategory('音乐'), isTrue);
-    expect(entry.matchesMarketCategory('全部插件'), isTrue);
+    // 2026-12-24 17:57 市场只留站点与 MusicK：唱KTV
+    // 市场条目已删不可装（已装/内置打开不受影响）。
+    expect(entry.installable, isFalse);
     expect(marketHasUpdate(entry, '2.6'), isTrue);
 
     const musicSite = MarketPluginEntry(
@@ -717,7 +717,7 @@ void main() {
     final entry = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
     ).readAsStringSync();
-    expect(entry, contains('DEX_VERSION = 7'));
+    expect(entry, contains('DEX_VERSION = 8'));
     final hotPatch = File(
       'android/app/src/main/kotlin/com/hongmeng/fanqie/HotPatch.kt',
     ).readAsStringSync();

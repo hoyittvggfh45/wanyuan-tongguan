@@ -2752,8 +2752,12 @@ class PluginMarketStore {
   /// 没装返回 null，界面给中文提示不假活。
   Future<String?> vpmModuleIdFor(MarketPluginEntry entry) async {
     final ledger = await _readIdLedger(_vpmIdsKey);
-    final recorded = ledger[entry.pluginId] ?? const <String>[];
-    if (recorded.isNotEmpty) return recorded.first;
+    // 别名账并集：账记在别名 key 下（装 MuseTV 版后从
+    // 自家条目打开）也要找到实装模块，不误报还没安装。
+    for (final alias in marketEntryAliasIds(entry.pluginId)) {
+      final recorded = ledger[alias] ?? const <String>[];
+      if (recorded.isNotEmpty) return recorded.first;
+    }
     try {
       final modules = await VpmModuleStore.instance.installed();
       for (final info in modules.values) {
@@ -2875,7 +2879,10 @@ class PluginMarketStore {
     // 对实装目录兜底。
     if (entry.isVpm) {
       final ledger = await _readIdLedger(_vpmIdsKey);
-      var moduleIds = ledger[entry.pluginId] ?? const <String>[];
+      var moduleIds = <String>{
+        for (final alias in marketEntryAliasIds(entry.pluginId))
+          ...(ledger[alias] ?? const <String>[]),
+      }.toList();
       if (moduleIds.isEmpty) {
         try {
           final modules = await VpmModuleStore.instance.installed();
@@ -2896,6 +2903,12 @@ class PluginMarketStore {
       if (entry.vpmTail == kKtvModuleId.split('.').last &&
           !moduleIds.contains(kKtvModuleId)) {
         moduleIds = [...moduleIds, kKtvModuleId];
+      }
+      // MusicK 同理恒带本体 id：半装时 installed() 排除、
+      // 别名账又清掉会假卸载丢账（2026-12-24 审计）。
+      if (entry.vpmTail == 'musick' &&
+          !moduleIds.contains('org.jmwpower.musick')) {
+        moduleIds = [...moduleIds, 'org.jmwpower.musick'];
       }
       for (final moduleId in moduleIds) {
         await VpmModuleStore.instance.uninstall(moduleId);

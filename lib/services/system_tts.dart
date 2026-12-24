@@ -462,6 +462,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 后台永久丢失焦点后的自动续播重试（锁屏黑屏自动暂停修复）。
   Timer? _focusLossRetryTimer;
+
+  /// 焦点丢失重试是否仍 armed：用户手动暂停/关闭清掉，内部失败
+  /// （_fail）不清——靠它区分「用户按停」与「重试又失败」，
+  /// 防手动暂停被下一轮重试复活。
+  bool _focusLossRetryArmed = false;
   final Set<String> _startedIds = {};
   bool _appActive = true;
   StreamSubscription<dynamic>? _subscription;
@@ -898,6 +903,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _suspendedForOtherMedia = false;
     _resumeOnFocusGain = false;
     _pendingFocusResume = false;
+    _focusLossRetryArmed = false;
     _focusLossRetryTimer?.cancel();
     await _halt(keepFocus: false);
   }
@@ -924,15 +930,31 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _ready = false;
     await _halt(keepFocus: false);
     if (wasPlaying && !_appActive && _allowed && !closed) {
-      final generation = _generation;
-      _focusLossRetryTimer?.cancel();
-      _focusLossRetryTimer = Timer(const Duration(seconds: 8), () {
-        // 期间用户手动暂停/切章会推进代际，旧重试自动作废。
-        if (closed || generation != _generation || wantPlay) return;
-        if (_appActive || !_allowed) return;
-        unawaited(resume());
-      });
+      _scheduleFocusLossRetry(8);
     }
+  }
+
+  /// 后台焦点丢失的续念重试：不只试一次——锁屏容器可能连续回收
+  /// 焦点/引擎起不来，一次失败就停正是「锁屏听着听着就停止」。
+  /// 退避封顶 60 秒一直重试到续上；用户手动暂停会取消定时器，
+  /// 切章/手动续念推进代际或置 wantPlay，旧重试自动作废。
+  void _scheduleFocusLossRetry(int delaySeconds) {
+    _focusLossRetryArmed = true;
+    final generation = _generation;
+    _focusLossRetryTimer?.cancel();
+    _focusLossRetryTimer = Timer(Duration(seconds: delaySeconds), () async {
+      if (closed || generation != _generation || wantPlay) return;
+      if (_appActive || !_allowed) return;
+      await resume();
+      if (closed ||
+          wantPlay ||
+          _appActive ||
+          !_allowed ||
+          !_focusLossRetryArmed) {
+        return;
+      }
+      _scheduleFocusLossRetry(delaySeconds * 2 > 60 ? 60 : delaySeconds * 2);
+    });
   }
 
   /// [keepFocus] 为真时停朗读但**不放弃音频焦点**：一旦弃了，系统在对方
@@ -956,7 +978,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (closed) return;
     error = SystemTts.errorMessage(e);
     _ready = false;
-    await pause();
+    // 不走 pause()：那会清焦点丢失重试的 armed 标记，后台重试
+    // 失败一次就再也续不上。内部失败只停引擎，用户手动暂停
+    // 才清重试资格。
+    _suspendedForOtherMedia = false;
+    _resumeOnFocusGain = false;
+    _pendingFocusResume = false;
+    await _halt(keepFocus: false);
   }
 
   void _publish({bool notification = true}) {
@@ -1050,6 +1078,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _close() async {
     closed = true;
+    _focusLossRetryArmed = false;
+    _focusLossRetryTimer?.cancel();
     _replacementCancellation?.cancel();
     book.replacementStore.changes.removeListener(_replacementChanged);
     ++_generation;

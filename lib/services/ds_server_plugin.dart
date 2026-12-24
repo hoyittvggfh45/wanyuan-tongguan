@@ -371,15 +371,31 @@ Future<List<String>> syncIptvSystemConfigPort({
         continue;
       }
       config['port'] = port;
-      await file.writeAsString(jsonEncode(config), flush: true);
+      // 原子写：临时文件+rename，写一半被杀不留坏 JSON。
+      final tmp = File('$path.hmtmp');
+      await tmp.writeAsString(jsonEncode(config), flush: true);
+      await tmp.rename(path);
       synced.add(path);
-    } catch (_) {}
+    } catch (_) {
+      // 配置解析不了（带注释/截断）：备份后绝不覆盖，
+      // 更不许 synced 空时把真实配置冲成极简 {port}
+      // 丢账号源配置致频道空（IPTV 黑屏定根5）。
+      try {
+        final bak = File('$path.hmbak');
+        if (!await bak.exists()) await file.copy(bak.path);
+      } catch (_) {}
+      synced.add(path);
+    }
   }
   if (synced.isEmpty) {
     try {
       final primary = File('${serverDir.path}/iptv-data/system-config.json');
-      await primary.parent.create(recursive: true);
-      await primary.writeAsString(jsonEncode({'port': port}), flush: true);
+      if (!await primary.exists()) {
+        await primary.parent.create(recursive: true);
+        final tmp = File('${primary.path}.hmtmp');
+        await tmp.writeAsString(jsonEncode({'port': port}), flush: true);
+        await tmp.rename(primary.path);
+      }
       synced.add(primary.path);
     } catch (_) {}
   }
@@ -890,7 +906,14 @@ class DsServerPluginStore {
       await _rewireConsumer(info);
       return true;
     }
-    _processes.remove(id);
+    // 旧进程还在但不健康（听错口）：先杀再拉新，不留
+    // untracked 孤儿占旧口致反复换口订阅漂移。
+    final stale = _processes.remove(id);
+    if (stale != null && await dsProcessAlive(stale.pid)) {
+      try {
+        stale.kill();
+      } catch (_) {}
+    }
     final pidFile = File('${dir.path}/server.pid');
     if (await dsPidFileAlive(pidFile) && await _healthy(info.port)) {
       _actualPorts[id] = info.port;
@@ -1081,6 +1104,14 @@ class DsServerPluginStore {
           info = moved;
           continue;
         }
+      }
+      // 健康窗超时且进程还活着（听错口）：杀掉本轮进程
+      // 再返回，不留孤儿在旧口。
+      final hung = _processes.remove(id);
+      if (hung != null && await dsProcessAlive(hung.pid)) {
+        try {
+          hung.kill();
+        } catch (_) {}
       }
       lastError =
           '「${info.name}」服务启动失败（端口 ${info.port}）'

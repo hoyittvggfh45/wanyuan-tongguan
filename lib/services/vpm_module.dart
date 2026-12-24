@@ -1237,72 +1237,81 @@ class VpmModuleStore {
     }
     await closeModule(info.id);
     final dir = await moduleDir(info.id);
-    await dir.create(recursive: true);
-    await Directory('${dir.path}/data').create(recursive: true);
-    // dex 先写临时文件再改名替换：旧 dex 是只读 444，
-    // 直接覆盖写会被拒，改名替换只看目录权限。
-    // 临时名带唯一后缀：装卸已串行，但市场/导入/自动装
-    // 若有旧代码路径并发写同一 tmp 会互相截断写坏 dex。
+    // staging 原子装：整包先备齐到同级 staging 目录再
+    // 整体换名，失败/中途杀进程保留旧版可用。此前先删
+    // dex 与 lib 再逐件写，MusicK 13.9MB .so 写一半半装，
+    // installed() 当未装、页签消失（MusicK 又不行定根之一）。
     final stamp = '${DateTime.now().microsecondsSinceEpoch}';
-    final dexTmp = File('${dir.path}/classes.dex.$stamp.tmp');
-    await dexTmp.writeAsBytes(pkg.files['classes.dex']!, flush: true);
-    final dexFile = File('${dir.path}/classes.dex');
-    if (await dexFile.exists()) await dexFile.delete();
-    await dexTmp.rename(dexFile.path);
+    final staging = Directory('${dir.path}.staging-$stamp');
+    final trash = Directory('${dir.path}.trash-$stamp');
     try {
-      await Process.run('chmod', ['444', dexFile.path]);
-    } catch (_) {
-      // chmod 不可用时原生宿主加载前再收只读。
-    }
-    // assets 整目录换新：旧版残留资源不留。
-    final assetsDir = Directory('${dir.path}/assets');
-    if (await assetsDir.exists()) await assetsDir.delete(recursive: true);
-    for (final e in pkg.files.entries) {
-      if (!e.key.startsWith('assets/')) continue;
-      final target = File('${dir.path}/${e.key}');
-      await target.parent.create(recursive: true);
-      await target.writeAsBytes(e.value, flush: true);
-    }
-    // 原生后端整目录换新并给可执行位：宿主 env
-    // nativeDirectory() 指向 lib/arm64-v8a，模块直接拉起
-    // 后端进程（如 MusicK libmusick.so 端口 2591）。
-    final libDir = Directory('${dir.path}/lib');
-    if (await libDir.exists()) await libDir.delete(recursive: true);
-    for (final e in pkg.files.entries) {
-      if (!e.key.startsWith('lib/')) continue;
-      final target = File('${dir.path}/${e.key}');
-      await target.parent.create(recursive: true);
-      await target.writeAsBytes(e.value, flush: true);
+      await staging.create(recursive: true);
+      await Directory('${staging.path}/data').create(recursive: true);
+      final dexFile = File('${staging.path}/classes.dex');
+      await dexFile.writeAsBytes(pkg.files['classes.dex']!, flush: true);
       try {
-        await Process.run('chmod', ['755', target.path]);
+        await Process.run('chmod', ['444', dexFile.path]);
       } catch (_) {}
-    }
-    // 原包留档：宿主 env.archive() 给模块自解压原生件
-    // 兜底（MusicK extractTo 读包内 lib 条目）。
-    final archiveTmp = File('${dir.path}/package.vpm.$stamp.tmp');
-    await archiveTmp.writeAsBytes(bytes, flush: true);
-    final archiveFile = File('${dir.path}/package.vpm');
-    if (await archiveFile.exists()) await archiveFile.delete();
-    await archiveTmp.rename(archiveFile.path);
-    // 签名件原样留档，原生宿主需要时可验。
-    for (final name in const ['signer.pub', 'signature.sig']) {
-      final content = pkg.files[name];
-      if (content != null) {
-        await File('${dir.path}/$name').writeAsBytes(content, flush: true);
+      for (final e in pkg.files.entries) {
+        if (!e.key.startsWith('assets/') && !e.key.startsWith('lib/')) {
+          continue;
+        }
+        final target = File('${staging.path}/${e.key}');
+        await target.parent.create(recursive: true);
+        await target.writeAsBytes(e.value, flush: true);
+        if (e.key.startsWith('lib/')) {
+          try {
+            await Process.run('chmod', ['755', target.path]);
+          } catch (_) {}
+        }
       }
+      // 原包留档：宿主 env.archive() 给模块自解压原生件
+      // 兜底（MusicK extractTo 读包内 lib 条目）。
+      await File('${staging.path}/package.vpm')
+          .writeAsBytes(bytes, flush: true);
+      for (final name in const ['signer.pub', 'signature.sig']) {
+        final content = pkg.files[name];
+        if (content != null) {
+          await File('${staging.path}/$name')
+              .writeAsBytes(content, flush: true);
+        }
+      }
+      await File('${staging.path}/module-info.json')
+          .writeAsString(jsonEncode(info.toJson()), flush: true);
+      // 保留旧 data（曲库/账号/配置）：整目录搬进 staging。
+      final oldData = Directory('${dir.path}/data');
+      if (await oldData.exists()) {
+        final stagedData = Directory('${staging.path}/data');
+        if (await stagedData.exists()) {
+          await stagedData.delete(recursive: true);
+        }
+        await oldData.rename(stagedData.path);
+      }
+      // 整体换名：旧目录先挪 trash，staging 上位，失败回滚。
+      var movedOld = false;
+      try {
+        if (await dir.exists()) {
+          await dir.rename(trash.path);
+          movedOld = true;
+        }
+        await staging.rename(dir.path);
+      } catch (_) {
+        if (movedOld && !await dir.exists() && await trash.exists()) {
+          await trash.rename(dir.path);
+        }
+        rethrow;
+      }
+      if (await trash.exists()) await trash.delete(recursive: true);
+    } catch (_) {
+      if (await staging.exists()) await staging.delete(recursive: true);
+      rethrow;
     }
-    await File(
-      '${dir.path}/module-info.json',
-    ).writeAsString(jsonEncode(info.toJson()), flush: true);
-    // dex 装机哈希标记 + 清旧 dex-opt：下次打开比对哈希
-    // 发现改坏立刻重装，旧 oat 不与新 dex 打架。
     await _writeDexHashMarker(
       info.id,
       sha256.convert(pkg.files['classes.dex']!).toString(),
     );
     await _clearDexOpt(info.id);
     if (info.id == kKtvModuleId) {
-      // 手动再装唱KTV：清卸载墓碑，之后照常自动保活。
       try {
         final marker = await _builtinKtvUninstalledMarker();
         if (await marker.exists()) await marker.delete();
