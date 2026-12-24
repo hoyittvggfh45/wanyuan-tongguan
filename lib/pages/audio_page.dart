@@ -29,6 +29,7 @@ import '../services/chapter_cache_store.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/fair_memory.dart';
 import '../services/library_store.dart';
+import '../services/listening_restore.dart';
 import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';

@@ -107,7 +107,8 @@ class AudioPlaybackScope extends StatefulWidget {
   State<AudioPlaybackScope> createState() => _AudioPlaybackScopeState();
 }
 
-class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
+class _AudioPlaybackScopeState extends State<AudioPlaybackScope>
+    with WidgetsBindingObserver {
   _AudioPlaybackController? _session;
   SystemTtsPlayback? _tts;
   SystemTtsPlayback? _ttsPage;
@@ -133,11 +134,35 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   final _timelineCache = <String, SubtitleTrack>{};
   final _timelinePending = <String, Future<SubtitleTrack>>{};
 
+  bool _wasListeningPlaying = false;
+
   @override
   void initState() {
     super.initState();
     NativePlayer.beforePlay = _playGate;
+    WidgetsBinding.instance.addObserver(this);
+    ListeningSession.instance.addListener(_onListeningSessionChanged);
     unawaited(_loadRecent());
+  }
+
+  /// 听书起播即清图片缓存（首页封面解码图可占 48MB）：听书
+  /// 页盖住首页后那些图一时用不上，先把内存还给系统，离
+  /// 查杀线远一点；回首页图片按需重解。只在起播边沿清一次。
+  void _onListeningSessionChanged() {
+    final playing = ListeningSession.instance.playing;
+    if (playing && !_wasListeningPlaying) {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+    _wasListeningPlaying = playing;
+  }
+
+  /// 系统内存预警：听书在场先清图片缓存让路，不等查杀。
+  @override
+  void didHaveMemoryPressure() {
+    if (!ListeningSession.instance.active) return;
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
   }
 
   @override
@@ -163,6 +188,25 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (!mounted || recent == null || _session != null || _tts != null) return;
     _recent = recent;
     _changed();
+    // 上一进程在播状态下没了（被杀/崩溃）：标记还在且新鲜就
+    // 自动回听书页按保存进度续播，不把人丢回首页（用户
+    // 2026-12-25 二报「还是会重启返回首页」）。正常暂停/
+    // 关闭会清标记，不会误触发；恢复后短时又死靠标记里的
+    // restoredAtMs 拦住死循环，只亮胶囊。
+    final marker = await ListeningRestoreStore.instance.read();
+    if (!mounted || _session != null || _tts != null) return;
+    if (!shouldAutoRestoreListening(
+      marker,
+      recentBookId: recent.bookId,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    )) {
+      return;
+    }
+    await ListeningRestoreStore.instance.markRestored(marker!);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _session != null || _tts != null) return;
+    if (!identical(_recent, recent)) return;
+    await _resumeRecent(recent, open: true);
   }
 
   /// 挂起听书/朗读的其他媒体播放器与其停播监听：对方暂停或销毁后
@@ -174,12 +218,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (identical(_suspendingPlayer, player)) return;
     unawaited(_suspendingWatch?.cancel());
     _suspendingPlayer = player;
-    _suspendingWatch = player.playWhenReadyStream.listen(
-      (ready) {
-        if (!ready) _resumeAfterSuspendingPlayer(player);
-      },
-      onDone: () => _resumeAfterSuspendingPlayer(player),
-    );
+    _suspendingWatch = player.playWhenReadyStream.listen((ready) {
+      if (!ready) _resumeAfterSuspendingPlayer(player);
+    }, onDone: () => _resumeAfterSuspendingPlayer(player));
   }
 
   void _resumeAfterSuspendingPlayer(NativePlayer player) {
@@ -532,6 +573,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ListeningSession.instance.removeListener(_onListeningSessionChanged);
     if (identical(NativePlayer.beforePlay, _playGate)) {
       NativePlayer.beforePlay = null;
     }

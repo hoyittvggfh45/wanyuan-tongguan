@@ -17,6 +17,13 @@ class ListeningSession extends ChangeNotifier {
   Duration duration = Duration.zero;
   bool playing = false;
 
+  /// 会话是否还活着（含暂停、换章间隙、缓冲重试）。防护口径
+  /// 认 active 不认 playing：换章/缓冲那一拍 playing 会短暂
+  /// 变 false，旧口径那一瞬就放开预览与补丁下载，正是听书
+  /// 重启修了还犯的漏口（2026-12-25 二报）。会话关闭/出错
+  /// clear 后才算结束。
+  bool get active => bookId != null;
+
   /// 真人讲书的别名：会话按音频（专辑）id 发布，阅读页按原著 id 打开。
   ///
   /// 固定录音的 `bookId` 是听书版本自己的 id，而「边听边读」打开的是关联

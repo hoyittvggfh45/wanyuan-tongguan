@@ -105,7 +105,11 @@ class _NativeBuiltinTtsPlayer implements BuiltinTtsPlayer {
     if (_stopped) return;
     // systemTts 标记豁免播放门禁：门禁会暂停朗读会话本身，逐句播放器
     // 一出声就把自己停掉，其他书源的自带朗读永远没声音。
-    final player = _player = NativePlayer(audioOnly: true, systemTts: true);
+    final player = _player = NativePlayer(
+      audioOnly: true,
+      systemTts: true,
+      listening: true,
+    );
     final done = _done = Completer<void>();
     final subs = <StreamSubscription<dynamic>>[
       player.completedStream.listen((completed) {

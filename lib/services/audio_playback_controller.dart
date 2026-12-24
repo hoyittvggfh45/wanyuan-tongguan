@@ -857,7 +857,8 @@ class _AudioPlaybackController extends ChangeNotifier
       await released;
       if (!_current(generation)) return;
       final player = candidate =
-          request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
+          request.playerFactory?.call() ??
+          NativePlayer(audioOnly: true, listening: true);
       _player = player;
       await player.create(source.url, source.keyHex);
       if (!_current(generation, player)) {
@@ -1412,6 +1413,12 @@ class _AudioPlaybackController extends ChangeNotifier
     if (player == null || index == null || !_hasPlayed) {
       return Future<void>.value();
     }
+    // 在播心跳落重启恢复标记（与进度同拍）：进程被杀后冷
+    // 启动靠它自动回听书页续播，不再丢回首页。暂停/关闭/
+    // 出错/听完都清标记，正常停下不触发自动恢复。
+    if (_wantPlay && player.playing && !_completed) {
+      unawaited(ListeningRestoreStore.instance.markPlaying(_bookId));
+    }
     final duration = player.duration > Duration.zero
         ? player.duration
         : _duration;
@@ -1553,6 +1560,7 @@ class _AudioPlaybackController extends ChangeNotifier
       return;
     }
     ListeningSession.instance.clear();
+    unawaited(ListeningRestoreStore.instance.clear());
     unawaited(NativePlayer.stopListenForeground());
     ++_generation;
     _saveTimer?.cancel();
@@ -1595,6 +1603,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _pause(NativePlayer player, int generation) async {
+    unawaited(ListeningRestoreStore.instance.clear());
     _cancelAdvanceCountdown(this);
     _publishListeningSession(playing: false);
     try {
@@ -1798,6 +1807,7 @@ class _AudioPlaybackController extends ChangeNotifier
       autoplay: _wantPlay,
     );
     _update(() => _wantPlay = false);
+    unawaited(ListeningRestoreStore.instance.clear());
     _publishListeningSession(playing: false);
     final suspendedGeneration = ++_generation;
     ++_seekGeneration;
@@ -1957,6 +1967,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _hideAudioCapsule();
     NativePlayer.clearRemoteCommandHandler();
     ListeningSession.instance.clear();
+    unawaited(ListeningRestoreStore.instance.clear());
     final saved = _persistProgress().catchError((Object _) {});
     final released = _releasePlayer();
     notifyListeners();

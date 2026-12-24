@@ -329,7 +329,8 @@ class _ListenModePageState extends State<ListenModePage>
       NativePlayer? created;
       try {
         final player =
-            (widget.playerFactory ?? () => NativePlayer(audioOnly: true))();
+            (widget.playerFactory ??
+            () => NativePlayer(audioOnly: true, listening: true))();
         created = player;
         await player.create(url, keyHex);
         await player.setRate(_rate);

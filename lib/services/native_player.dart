@@ -142,7 +142,15 @@ class NativePlayer {
     this.audioOnly = false,
     this.preview = false,
     this.systemTts = false,
+    this.listening = false,
   });
+
+  /// 听书/朗读会话的出声口：建成起就压制预览、直到销毁才
+  /// 放开，暂停与换章间隙也不放——旧口径暂停即注销，章节
+  /// 切换/缓冲那一瞬首页预览整批重新起播解码，叠加听书
+  /// 本身把进程推过查杀线（2026-12-25 二报仍重启）。
+  /// 音乐迷你条同为 audioOnly 但不算听书会话，不压预览。
+  final bool listening;
 
   /// 胶片带静音预览播放器：起播不走 [beforePlay] 门禁——预览是
   /// 无声的，不该把正在听的听书/音频会话暂停掉；也不参与
@@ -479,7 +487,7 @@ class NativePlayer {
     if (!preview && !audioOnly && !systemTts) {
       PreviewPlayerBudget.instance.formalStarted(this);
     }
-    if (audioOnly || systemTts) {
+    if (listening || systemTts) {
       PreviewPlayerBudget.instance.listeningStarted(this);
     }
     // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
@@ -590,12 +598,9 @@ class NativePlayer {
         PreviewPlayerBudget.instance.formalStopped(this);
       }
     }
-    if (audioOnly || systemTts) {
-      if (value) {
-        PreviewPlayerBudget.instance.listeningStarted(this);
-      } else {
-        PreviewPlayerBudget.instance.listeningStopped(this);
-      }
+    if ((listening || systemTts) && value) {
+      // 只登记不注销：暂停/换章间隙预览不许回潮，销毁才放开。
+      PreviewPlayerBudget.instance.listeningStarted(this);
     }
     final generation = ++_playWhenReadyGeneration;
     final previous = _playWhenReady;

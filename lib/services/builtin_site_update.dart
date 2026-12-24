@@ -20,6 +20,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app_log.dart';
 import '../security/hardening.dart';
 import 'app_update.dart';
+import 'listening_session.dart';
 import 'live_sources.dart';
 import 'site_library.dart';
 import 'site_library_hot_files.dart';
@@ -266,6 +267,11 @@ class BuiltinSiteUpdateService {
 
   /// 启动/回前台/前台定时自动检查：未到节流点直接返回。
   Future<void> checkAutomatically() {
+    // 听书会话在场不查不装（2026-12-25 二报仍重启）：站点库
+    // 下载+解包+重装登记+直播重抽是整套重活，每 10 分钟一轮
+    // 叠在听书上同样能把进程推过查杀线；会话结束呈现器补查。
+    // 手动检查不受此限。
+    if (ListeningSession.instance.active) return Future.value();
     final last = _lastAutoCheck;
     if (last != null && _now().difference(last) < autoCheckInterval) {
       return Future.value();
@@ -484,6 +490,7 @@ class BuiltinSiteUpdatePresenter with WidgetsBindingObserver {
     if (_listening) return;
     _listening = true;
     BuiltinSiteUpdateService.instance.state.addListener(_onState);
+    ListeningSession.instance.addListener(_onListeningChanged);
     WidgetsBinding.instance.addObserver(this);
     _timer ??= Timer.periodic(
       BuiltinSiteUpdateService.autoCheckInterval,
@@ -497,6 +504,12 @@ class BuiltinSiteUpdatePresenter with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(BuiltinSiteUpdateService.instance.checkAutomatically());
     }
+  }
+
+  /// 听书会话结束后补上被延后的自动检查。
+  void _onListeningChanged() {
+    if (ListeningSession.instance.active) return;
+    unawaited(BuiltinSiteUpdateService.instance.checkAutomatically());
   }
 
   void _onState() {
