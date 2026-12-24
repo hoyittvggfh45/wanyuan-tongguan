@@ -624,18 +624,50 @@ List<MarketPluginEntry> parseMuseTvMarketText(String text) {
   }
 }
 
-/// 两市场合并：自家条目优先，MuseTV 条目 pluginId 撞车
-/// （唱KTV/MusicK vpm）丢弃 MuseTV 旧版，其余追加。
+/// 同一模块在两市场的别名 id（2026-12-24 鸿蒙群反馈
+/// 「插件市场里头有2个版本的music k和ktv，请剔除一个」）：
+/// 自家索引条目 id 是 com.fanren.plugin.vpm.musick/ktv，
+/// MuseTV 条目 id 是模块本体 id org.jmwpower.musick/
+/// org.local.ktv，两边 pluginId 不撞车，旧合并口径只认
+/// pluginId 撞车，于是 MusicK 0.3.46 与 0.3.2、唱KTV
+/// 2.7 与 1.8 各出两条。合并去重认别名归一：自家版
+/// （MusicK v0.3.46 恢复上架版、唱KTV 市场现行版）保留，
+/// MuseTV 旧版丢弃；自家索引没拉到时 MuseTV 条目照列
+/// 兜底，不把模块整条弄没。
+const Map<String, String> kMarketEntryIdAliases = {
+  'com.fanren.plugin.vpm.musick': 'org.jmwpower.musick',
+  'com.fanren.plugin.vpm.ktv': 'org.local.ktv',
+};
+
+String marketEntryCanonicalId(MarketPluginEntry entry) =>
+    kMarketEntryIdAliases[entry.pluginId] ?? entry.pluginId;
+
+/// 两市场合并：自家条目优先，MuseTV 条目与自家同模块
+/// （pluginId 撞车或别名归一同 id，如唱KTV/MusicK vpm）
+/// 丢弃 MuseTV 旧版；vpm 同名（归一小写去空白）也只留
+/// 自家一条，防以后再出同名双版本。其余追加，MuseTV
+/// 内部重复条目同样只留第一条。
 List<MarketPluginEntry> mergeMarketEntries(
   List<MarketPluginEntry> own,
   List<MarketPluginEntry> museTv,
 ) {
-  final seen = own.map((e) => e.pluginId).toSet();
-  return [
-    ...own,
-    for (final entry in museTv)
-      if (!seen.contains(entry.pluginId)) entry,
-  ];
+  final seenIds = own.map(marketEntryCanonicalId).toSet();
+  String vpmNameKey(MarketPluginEntry e) =>
+      e.name.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+  final seenVpmNames = {
+    for (final e in own)
+      if (e.isVpm) vpmNameKey(e),
+  };
+  final out = [...own];
+  for (final entry in museTv) {
+    final canonical = marketEntryCanonicalId(entry);
+    if (seenIds.contains(canonical)) continue;
+    if (entry.isVpm && seenVpmNames.contains(vpmNameKey(entry))) continue;
+    seenIds.add(canonical);
+    if (entry.isVpm) seenVpmNames.add(vpmNameKey(entry));
+    out.add(entry);
+  }
+  return out;
 }
 
 /// Hope 新插件在插件市场的专区名（与内容分类双归属，

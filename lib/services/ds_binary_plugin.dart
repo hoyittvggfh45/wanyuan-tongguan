@@ -24,6 +24,7 @@ class DsBinaryPluginInfo {
     required this.desc,
     required this.port,
     required this.binaryName,
+    this.declaredPort = 0,
     this.params = '',
     this.env = const <String, String>{},
     this.healthPath = '',
@@ -36,8 +37,38 @@ class DsBinaryPluginInfo {
   final String title;
   final String version;
   final String desc;
+
+  /// 实际使用端口（用户改过/冲突自动换过后落盘保存，
+  /// 打开页与健康检查都认它）。
   final int port;
+
+  /// 清单声明端口（plugin.json healthCheck/params）；
+  /// 0 表示与 [port] 相同（旧落盘无此字段）。
+  final int declaredPort;
   final String binaryName;
+
+  int get manifestPort => declaredPort > 0 ? declaredPort : port;
+
+  /// 端口被改过（手动改或冲突自动换），与清单不一致。
+  bool get portChanged => port != manifestPort;
+
+  DsBinaryPluginInfo copyWithPort(int newPort) => DsBinaryPluginInfo(
+    id: id,
+    name: name,
+    title: title,
+    version: version,
+    desc: desc,
+    port: newPort,
+    declaredPort: manifestPort,
+    binaryName: binaryName,
+    params: params,
+    env: env,
+    healthPath: healthPath,
+    homePath: homePath,
+  );
+
+  String homeUrlForPort(int actualPort) =>
+      'http://127.0.0.1:$actualPort${homePath.isEmpty ? '/' : homePath}';
 
   /// plugin.json params（MuseTV 市场 binary 包口径，如
   /// `-port 8999 -bind 127.0.0.1`）：拉起时原样拆参数，
@@ -52,8 +83,7 @@ class DsBinaryPluginInfo {
   /// clash-meta 面板在 /ui，根路径只是 REST 接口）。
   final String homePath;
 
-  String get homeUrl =>
-      'http://127.0.0.1:$port${homePath.isEmpty ? '/' : homePath}';
+  String get homeUrl => homeUrlForPort(port);
 
   /// params/env 写死 sdcard 路径（OpenList 数据、frp/clash
   /// 配置、filebrowser 根目录）：打开前须查所有文件访问
@@ -87,6 +117,7 @@ class DsBinaryPluginInfo {
     'version': version,
     'desc': desc,
     'port': port,
+    'declaredPort': manifestPort,
     'binaryName': binaryName,
     'params': params,
     'env': env,
@@ -105,6 +136,9 @@ class DsBinaryPluginInfo {
       version: '${raw['version'] ?? ''}',
       desc: '${raw['desc'] ?? ''}',
       port: port,
+      declaredPort: raw['declaredPort'] is num
+          ? (raw['declaredPort'] as num).toInt()
+          : port,
       binaryName: '${raw['binaryName'] ?? id}',
       params: '${raw['params'] ?? ''}',
       env: raw['env'] is Map
@@ -158,6 +192,101 @@ String expandDsPlaceholders(
     .replaceAll('{port}', '$port')
     .replaceAll('{dir}', dir)
     .replaceAll('__filesDir__', dir);
+
+/// 端口冲突与改端口（2026-12-24 鸿蒙群反馈「请支持更改
+/// 端口。现在端口有冲突，打不开」）：此前每个模块端口
+/// 写死在清单里，端口被别的服务/应用占了就永远打不开，
+/// 健康检查还会把占口的服务误认成自己的。现口径：
+/// 打开时发现端口被占（且不是自己已在跑的进程）自动
+/// 换一个空闲端口并落盘，启动参数/环境里的旧端口同步
+/// 改写；打开页也可手动改端口（见 DsPluginPage），
+/// 改后落盘、覆盖装保留。
+Future<bool> dsPortIsFree(int port) async {
+  if (port <= 0 || port > 65535) return false;
+  try {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+    await socket.close();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 进程是否还活着（kill -0 探活）：detached 进程不能
+/// 读 exitCode（抛 Bad state），秒退判定走这里。
+Future<bool> dsProcessAlive(int pid) async {
+  if (pid <= 0) return false;
+  try {
+    final result = await Process.run('kill', ['-0', '$pid']);
+    return result.exitCode == 0;
+  } catch (_) {
+    return true;
+  }
+}
+
+/// 从 [preferred] 的下一个起找空闲端口（避开 [avoid] 里
+/// 其它已装模块的端口），找不到回 null。
+Future<int?> findFreeDsPort(int preferred, {Set<int> avoid = const {}}) async {
+  for (var i = 1; i <= 200; i++) {
+    final candidate = preferred + i;
+    if (candidate > 65535) break;
+    if (avoid.contains(candidate)) continue;
+    if (await dsPortIsFree(candidate)) return candidate;
+  }
+  for (var candidate = 1024; candidate < preferred; candidate++) {
+    if (avoid.contains(candidate)) continue;
+    if (await dsPortIsFree(candidate)) return candidate;
+  }
+  return null;
+}
+
+/// 把参数文本里的旧端口改写成新端口：只认 -port/--port/
+/// -p 后跟端口、127.0.0.1:端口/0.0.0.0:端口/localhost:端口
+/// 三种明确形态，不误伤路径/密码里的同串数字。
+String rewriteDsPortText(String text, int from, int to) {
+  if (from == to || text.isEmpty) return text;
+  var out = text.replaceAllMapped(
+    RegExp('(--port|-port|-p)(\\s+|=)$from\\b'),
+    (m) => '${m[1]}${m[2]}$to',
+  );
+  out = out.replaceAllMapped(
+    RegExp('(127\\.0\\.0\\.1|0\\.0\\.0\\.0|localhost):$from\\b'),
+    (m) => '${m[1]}:$to',
+  );
+  return out;
+}
+
+/// 环境变量改端口：键名带 PORT 且值就是旧端口的整值换，
+/// 其余值走 [rewriteDsPortText] 明确形态。
+Map<String, String> rewriteDsPortEnv(
+  Map<String, String> env,
+  int from,
+  int to,
+) {
+  if (from == to) return env;
+  return {
+    for (final e in env.entries)
+      e.key: (e.key.toUpperCase().contains('PORT') && e.value.trim() == '$from')
+          ? '$to'
+          : rewriteDsPortText(e.value, from, to),
+  };
+}
+
+/// 这个模块的端口能不能靠改参数/环境换掉：没声明 params
+/// 的老包走 -port 兜底可换；params/env 带 {port} 占位或
+/// 写死旧端口可改写。frp 这类端口只写在配置文件里
+/// （params 只有 -c 配置路径）改参数换不掉，自动换口
+/// 不走它，手动改口时同步改配置文件（见 setPort）。
+bool dsBinaryCanRewritePort(DsBinaryPluginInfo info) {
+  if (info.params.trim().isEmpty) return true;
+  if (info.params.contains('{port}')) return true;
+  if (rewriteDsPortText(info.params, info.manifestPort, -1) != info.params) {
+    return true;
+  }
+  final env = rewriteDsPortEnv(info.env, info.manifestPort, -1);
+  return env.entries.any((e) => e.value != info.env[e.key]) ||
+      info.env.values.any((v) => v.contains('{port}'));
+}
 
 /// 聚多星已删除（用户 2026-12-23 18:30 令「聚多星删除」，
 /// 18:31 令「包括市场那边」）：市场条目已下架，壳内设置入口/
@@ -383,6 +512,84 @@ class DsBinaryPluginStore {
   final Map<String, Process> _processes = {};
   String? lastError;
 
+  /// 最近一次端口自动更换说明（冲突换口后打开页明示，
+  /// 不静默换口让用户找不到服务）。
+  String? lastPortNotice;
+
+  final Map<String, int> _actualPorts = {};
+
+  int actualPortOf(DsBinaryPluginInfo info) =>
+      _actualPorts[info.id] ?? info.port;
+
+  Future<void> _persistInfo(DsBinaryPluginInfo info) async {
+    final dir = await _pluginDir(info.id);
+    await dir.create(recursive: true);
+    await File(
+      '${dir.path}/plugin-info.json',
+    ).writeAsString(jsonEncode(info.toJson()), flush: true);
+  }
+
+  /// 手动改端口（打开页「改端口」）：校验范围与占用，
+  /// 停旧进程后落盘，下次打开按新端口拉起（参数/环境
+  /// 旧端口同步改写）。frp 这类端口写在配置文件里的，
+  /// 同步改配置文件 adminPort。改回清单端口即恢复默认。
+  Future<DsBinaryPluginInfo> setPort(String id, int newPort) async {
+    if (newPort < 1024 || newPort > 65535) {
+      throw const FormatException('端口要在 1024-65535 之间');
+    }
+    final info = await infoOf(id);
+    if (info == null) throw const FormatException('插件未安装');
+    if (newPort == info.port) return info;
+    final others = await installed();
+    if (others.values.any((e) => e.id != id && e.port == newPort)) {
+      throw FormatException('端口 $newPort 已被其它已装模块占用，换一个');
+    }
+    if (!await dsPortIsFree(newPort)) {
+      throw FormatException('端口 $newPort 已被占用，换一个');
+    }
+    await stop(id);
+    final updated = info.copyWithPort(newPort);
+    if (!dsBinaryCanRewritePort(info)) {
+      // 端口写死在配置文件（frp adminPort）：同步改文件，
+      // 文件不存在时首次启动生成后再改一次。
+      for (final path in info.configPaths) {
+        try {
+          final file = File(path);
+          if (!await file.exists()) continue;
+          var text = await file.readAsString();
+          text = text.replaceAllMapped(
+            RegExp('(adminPort\\s*=\\s*)${info.port}\\b'),
+            (m) => '${m[1]}$newPort',
+          );
+          text = rewriteDsPortText(text, info.port, newPort);
+          await file.writeAsString(text, flush: true);
+        } catch (_) {}
+      }
+    }
+    await _persistInfo(updated);
+    _actualPorts.remove(id);
+    lastPortNotice = '「${info.title}」端口已改为 $newPort';
+    installedRevision.value++;
+    return updated;
+  }
+
+  /// 冲突自动换口：找空闲端口（避开其它已装模块端口）
+  /// 落盘保存，返回新信息；找不到回 null。
+  Future<DsBinaryPluginInfo?> _moveToFreePort(DsBinaryPluginInfo info) async {
+    final others = await installed();
+    final avoid = {
+      for (final e in others.values)
+        if (e.id != info.id) e.port,
+    };
+    final free = await findFreeDsPort(info.port, avoid: avoid);
+    if (free == null) return null;
+    final updated = info.copyWithPort(free);
+    await _persistInfo(updated);
+    lastPortNotice = '「${info.title}」端口 ${info.port} 被占用，已自动改用 $free';
+    installedRevision.value++;
+    return updated;
+  }
+
   /// 已装集合变更计数：装/卸后底栏模块钮即时增减
   /// （2026-12-23 用户令模块装了在导航栏新增），不用重启。
   final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
@@ -476,9 +683,15 @@ class DsBinaryPluginStore {
     if (pkg == null) {
       throw const FormatException('不是 DS 二进制插件包（缺 plugin.json runtime=binary）');
     }
-    final info = pkg.info;
+    var info = pkg.info;
     if (isRemovedJuduoxing(info.id, info.name, info.title)) {
       throw const FormatException('聚多星已删除，不再安装');
+    }
+    // 覆盖装保留用户改过的端口，不被新包清单端口打回
+    // 冲突口（改端口落盘口径）。
+    final oldInfo = await infoOf(info.id);
+    if (oldInfo != null && oldInfo.portChanged) {
+      info = info.copyWithPort(oldInfo.port);
     }
     await stop(info.id);
     final dir = await _pluginDir(info.id);
@@ -520,6 +733,7 @@ class DsBinaryPluginStore {
   Future<void> uninstall(String id) => _serialized(() => _uninstall(id));
 
   Future<void> _uninstall(String id) async {
+    _actualPorts.remove(id);
     await stop(id);
     final dir = await _pluginDir(id);
     if (await dir.exists()) await dir.delete(recursive: true);
@@ -565,15 +779,33 @@ class DsBinaryPluginStore {
     }
   }
 
-  /// 拉起后端并等健康检查；已在跑直接 true。失败原因进 [lastError]。
+  /// 拉起后端并等健康检查；已在跑直接 true。失败原因进
+  /// [lastError]。端口被占（且不是自己已在跑的进程/孤儿
+  /// 后端）时自动换空闲端口落盘再拉起，参数/环境旧端口
+  /// 同步改写（2026-12-24 群反馈端口冲突打不开）。
   Future<bool> ensureRunning(String id) async {
-    final info = await infoOf(id);
-    if (info == null) {
+    final loaded = await infoOf(id);
+    if (loaded == null) {
       lastError = '插件未安装';
       return false;
     }
-    if (await _healthy(info.port, info.healthPath)) return true;
+    var info = loaded;
     final dir = await _pluginDir(id);
+    // 自己拉起的进程还活着且健康：直接复用。
+    if (_processes.containsKey(id) &&
+        await _healthy(info.port, info.healthPath)) {
+      _actualPorts[id] = info.port;
+      return true;
+    }
+    // app 重启后的孤儿后端（pid 落盘在）：健康就复用，
+    // 不误判成端口冲突换口起第二份。
+    final pidFile = File('${dir.path}/plugin.pid');
+    if (!_processes.containsKey(id) &&
+        await pidFile.exists() &&
+        await _healthy(info.port, info.healthPath)) {
+      _actualPorts[id] = info.port;
+      return true;
+    }
     final binaryPath = '${dir.path}/bin/${info.binaryName}';
     if (!await File(binaryPath).exists()) {
       lastError = '「${info.title}」二进制缺失，重装插件后再试';
@@ -581,60 +813,115 @@ class DsBinaryPluginStore {
     }
     final dataDir = Directory('${dir.path}/data');
     await dataDir.create(recursive: true);
-    // 清单 params 原样拆 argv（{port}/{dir} 占位替换）；
-    // 没声明 params 的老包（多聚）照旧 -port/-dir。
-    final args = info.params.trim().isEmpty
-        ? ['-port', '${info.port}', '-dir', dataDir.path]
-        : splitDsBinaryParams(info.params)
-              .map(
-                (a) =>
-                    expandDsPlaceholders(a, port: info.port, dir: dataDir.path),
-              )
-              .toList();
-    final env = {
-      'HOME': dataDir.path,
-      'TMPDIR': dataDir.path,
-      'DS_PLUGIN_DIR': dir.path,
-      for (final e in info.env.entries)
-        e.key: expandDsPlaceholders(
-          e.value,
-          port: info.port,
-          dir: dataDir.path,
-        ),
-    };
-    try {
-      _processes[id] = await Process.start(
-        binaryPath,
-        args,
-        workingDirectory: dataDir.path,
-        environment: env,
-        mode: ProcessStartMode.detachedWithStdio,
-      );
-    } catch (_) {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      // 端口被别的服务占了：能改参数换口的自动换，
+      // 不能的（frp 配置写死）明示改端口/改配置。
+      if (!await dsPortIsFree(info.port)) {
+        if (!dsBinaryCanRewritePort(info)) {
+          lastError =
+              '「${info.title}」端口 ${info.port} 被占用，'
+              '点右上角改端口换一个（会同步改配置文件），或先关掉占口的服务';
+          return false;
+        }
+        final moved = await _moveToFreePort(info);
+        if (moved == null) {
+          lastError = '「${info.title}」端口 ${info.port} 被占用且找不到空闲端口';
+          return false;
+        }
+        info = moved;
+      }
+      // 清单 params 拆 argv：先把清单端口改写成实际端口，
+      // 再替换 {port}/{dir} 占位；没声明 params 的老包
+      // （多聚）照旧 -port/-dir。
+      final args = info.params.trim().isEmpty
+          ? ['-port', '${info.port}', '-dir', dataDir.path]
+          : splitDsBinaryParams(
+                  rewriteDsPortText(info.params, info.manifestPort, info.port),
+                )
+                .map(
+                  (a) => expandDsPlaceholders(
+                    a,
+                    port: info.port,
+                    dir: dataDir.path,
+                  ),
+                )
+                .toList();
+      final env = {
+        'HOME': dataDir.path,
+        'TMPDIR': dataDir.path,
+        'DS_PLUGIN_DIR': dir.path,
+        for (final e in rewriteDsPortEnv(
+          info.env,
+          info.manifestPort,
+          info.port,
+        ).entries)
+          e.key: expandDsPlaceholders(
+            e.value,
+            port: info.port,
+            dir: dataDir.path,
+          ),
+      };
+      // 本轮日志从头记，绑定失败判定不吃上一轮旧日志。
+      try {
+        await File('${dir.path}/plugin.log').writeAsString('', flush: true);
+      } catch (_) {}
       try {
         _processes[id] = await Process.start(
-          '/system/bin/linker64',
-          [binaryPath, ...args],
+          binaryPath,
+          args,
           workingDirectory: dataDir.path,
           environment: env,
           mode: ProcessStartMode.detachedWithStdio,
         );
-      } catch (e) {
-        lastError = '「${info.title}」后端拉起失败：$e';
-        return false;
+      } catch (_) {
+        try {
+          _processes[id] = await Process.start(
+            '/system/bin/linker64',
+            [binaryPath, ...args],
+            workingDirectory: dataDir.path,
+            environment: env,
+            mode: ProcessStartMode.detachedWithStdio,
+          );
+        } catch (e) {
+          lastError = '「${info.title}」后端拉起失败：$e';
+          return false;
+        }
       }
+      _watchProcess(id, dir);
+      var exited = false;
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (await _healthy(info.port, info.healthPath)) {
+          _actualPorts[id] = info.port;
+          return true;
+        }
+        if (!await dsProcessAlive(_processes[id]?.pid ?? -1)) {
+          _processes.remove(id);
+          exited = true;
+          break;
+        }
+      }
+      final tail = await _logTail(dir);
+      final bindFailed =
+          tail.contains('address already in use') ||
+          tail.contains('EADDRINUSE') ||
+          tail.contains('bind:') ||
+          tail.contains('listen tcp');
+      if (exited && bindFailed && dsBinaryCanRewritePort(info)) {
+        // 拉起瞬间端口被抢（预检与绑定之间竞态）：换口重试。
+        final moved = await _moveToFreePort(info);
+        if (moved != null) {
+          info = moved;
+          continue;
+        }
+      }
+      lastError =
+          '「${info.title}」后端启动失败（端口 ${info.port}）'
+          '${tail.isEmpty ? '，稍后重试' : '：$tail'}'
+          '${info.needsAllFilesAccess ? '（此插件要写手机根目录，请确认已授予所有文件访问权限）' : ''}';
+      return false;
     }
-    _watchProcess(id, dir);
-    for (var i = 0; i < 40; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (await _healthy(info.port, info.healthPath)) return true;
-      if (!_processes.containsKey(id)) break;
-    }
-    final tail = await _logTail(dir);
-    lastError =
-        '「${info.title}」后端启动失败'
-        '${tail.isEmpty ? '，稍后重试' : '：$tail'}'
-        '${info.needsAllFilesAccess ? '（此插件要写手机根目录，请确认已授予所有文件访问权限）' : ''}';
+    lastError = '「${info.title}」端口冲突多次换口仍起不来，点右上角改端口手动换一个';
     return false;
   }
 
@@ -660,13 +947,10 @@ class DsBinaryPluginStore {
 
     process.stdout.listen(sink, onError: (_) {});
     process.stderr.listen(sink, onError: (_) {});
-    unawaited(
-      process.exitCode.then((_) {
-        if (identical(_processes[id], process)) {
-          _processes.remove(id);
-        }
-      }),
-    );
+    // detachedWithStdio 进程读 exitCode 直接抛
+    // Bad state: Process is detached（2026-12-24 端口
+    // 单测真拉起抓到，打开模块当场崩）：秒退判定改
+    // wait 循环里 kill -0 探活，不碰 exitCode。
   }
 
   Future<String> _logTail(Directory dir) async {
@@ -698,10 +982,12 @@ class DsBinaryPluginStore {
     }
     // app 重启后的孤儿后端：按落盘 pid 杀（含子进程），
     // 卸载删目录时不再有进程占端口/写文件。
+    var hadPidFile = false;
     try {
       final dir = await _pluginDir(id);
       final pidFile = File('${dir.path}/plugin.pid');
       if (await pidFile.exists()) {
+        hadPidFile = true;
         final pid = int.tryParse((await pidFile.readAsString()).trim());
         if (pid != null && pid > 0 && pid != process?.pid) {
           await _killTree(pid);
@@ -709,7 +995,10 @@ class DsBinaryPluginStore {
         await pidFile.delete();
       }
     } catch (_) {}
-    // 进程可能是上次启动留下的：走后端自带 shutdown 口（有则关）。
+    // 后端自带 shutdown 口只在确有自己进程（本会话拉起或
+    // pid 落盘）时才打：端口被别的服务占时不能把关机
+    // 请求打到别人服务上（端口冲突口径）。
+    if (process == null && !hadPidFile) return;
     final info = await infoOf(id);
     if (info == null) return;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 1);

@@ -53,6 +53,11 @@ class _DsPluginPageState extends State<DsPluginPage> {
   bool _needsAllFiles = false;
   List<String> _configPaths = const [];
 
+  /// 当前实际端口与清单声明端口（改端口入口显示；
+  /// 冲突自动换口后实际端口与声明不一致，明示）。
+  int? _port;
+  int? _declaredPort;
+
   @override
   void initState() {
     super.initState();
@@ -71,15 +76,26 @@ class _DsPluginPageState extends State<DsPluginPage> {
       }
       final ok = await store.ensureRunning(widget.pluginId);
       if (!mounted) return;
-      if (!ok || info == null) {
-        setState(() => _error = store.lastError ?? '服务启动失败');
+      // 端口冲突自动换口后落盘已更新，重读拿实际端口。
+      final fresh = await store.infoOf(widget.pluginId) ?? info;
+      if (!mounted) return;
+      if (!ok || fresh == null) {
+        setState(() {
+          _error = store.lastError ?? '服务启动失败';
+          _port = fresh?.port;
+          _declaredPort = fresh?.manifestPort;
+        });
         return;
       }
-      final port = store.actualPortOf(info);
+      final port = store.actualPortOf(fresh);
       setState(() {
-        _info = (homeUrl: info.homeUrlForPort(port), port: port);
+        _info = (homeUrl: fresh.homeUrlForPort(port), port: port);
+        _port = port;
+        _declaredPort = fresh.manifestPort;
         _error = null;
       });
+      _showPortNotice(store.lastPortNotice);
+      store.lastPortNotice = null;
       return;
     }
     final store = DsBinaryPluginStore.instance;
@@ -93,21 +109,114 @@ class _DsPluginPageState extends State<DsPluginPage> {
         setState(() {
           _needsAllFiles = true;
           _configPaths = info.configPaths;
+          _port = info.port;
+          _declaredPort = info.manifestPort;
         });
         return;
       }
     }
     final ok = await store.ensureRunning(widget.pluginId);
     if (!mounted) return;
-    if (!ok || info == null) {
-      setState(() => _error = store.lastError ?? '插件启动失败');
+    final fresh = await store.infoOf(widget.pluginId) ?? info;
+    if (!mounted) return;
+    if (!ok || fresh == null) {
+      setState(() {
+        _error = store.lastError ?? '插件启动失败';
+        _port = fresh?.port;
+        _declaredPort = fresh?.manifestPort;
+        _configPaths = fresh?.configPaths ?? const [];
+      });
       return;
     }
+    final port = store.actualPortOf(fresh);
     setState(() {
-      _info = (homeUrl: info.homeUrl, port: info.port);
-      _configPaths = info.configPaths;
+      _info = (homeUrl: fresh.homeUrlForPort(port), port: port);
+      _port = port;
+      _declaredPort = fresh.manifestPort;
+      _configPaths = fresh.configPaths;
       _error = null;
     });
+    _showPortNotice(store.lastPortNotice);
+    store.lastPortNotice = null;
+  }
+
+  void _showPortNotice(String? notice) {
+    if (notice == null || notice.isEmpty || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+  }
+
+  /// 手动改端口（2026-12-24 群反馈「支持更改端口」）：
+  /// 输入新端口落盘并按新端口重拉；可恢复清单默认端口。
+  Future<void> _changePort() async {
+    final current = _port;
+    if (current == null) return;
+    final controller = TextEditingController(text: '$current');
+    final declared = _declaredPort;
+    final chosen = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('更改端口'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '当前端口 $current'
+              '${declared != null && declared != current ? '（清单默认 $declared，已改过）' : ''}。'
+              '端口被别的服务占用打不开时换一个，改后自动按新端口重启。',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: '新端口（1024-65535）',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          if (declared != null && declared != current)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(declared),
+              child: Text('恢复默认 $declared'),
+            ),
+          FilledButton(
+            onPressed: () {
+              final value = int.tryParse(controller.text.trim());
+              Navigator.of(context).pop(value);
+            },
+            child: const Text('保存并重启'),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null || chosen == current || !mounted) return;
+    try {
+      if (widget.isServer) {
+        await DsServerPluginStore.instance.setPort(widget.pluginId, chosen);
+      } else {
+        await DsBinaryPluginStore.instance.setPort(widget.pluginId, chosen);
+      }
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _info = null;
+      _error = null;
+      _port = chosen;
+    });
+    _load();
   }
 
   Future<void> _editConfig(String path) async {
@@ -162,6 +271,11 @@ class _DsPluginPageState extends State<DsPluginPage> {
       appBar: AppBar(
         title: Text(widget.title),
         actions: [
+          if (_port != null)
+            TextButton(
+              onPressed: _changePort,
+              child: Text('端口 $_port', style: const TextStyle(fontSize: 13)),
+            ),
           // frp/clash 配置路径明示+编辑入口（改完重启生效）。
           for (final path in _configPaths)
             IconButton(
@@ -191,6 +305,7 @@ class _DsPluginPageState extends State<DsPluginPage> {
                 setState(() => _error = null);
                 _load();
               },
+              onChangePort: _port == null ? null : _changePort,
             )
           : info == null
           ? const Center(child: CircularProgressIndicator())
@@ -208,11 +323,13 @@ class _DsErrorBody extends StatelessWidget {
     required this.error,
     required this.onRetry,
     this.retryLabel = '重试',
+    this.onChangePort,
   });
 
   final String error;
   final VoidCallback onRetry;
   final String retryLabel;
+  final VoidCallback? onChangePort;
 
   @override
   Widget build(BuildContext context) {
@@ -225,6 +342,10 @@ class _DsErrorBody extends StatelessWidget {
             Text(error, textAlign: TextAlign.center),
             const SizedBox(height: 16),
             FilledButton(onPressed: onRetry, child: Text(retryLabel)),
+            if (onChangePort != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(onPressed: onChangePort, child: const Text('改端口')),
+            ],
           ],
         ),
       ),

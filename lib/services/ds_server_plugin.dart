@@ -17,8 +17,16 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'ds_binary_plugin.dart' show expandDsPlaceholders;
+import 'ds_binary_plugin.dart'
+    show
+        dsPortIsFree,
+        dsProcessAlive,
+        expandDsPlaceholders,
+        findFreeDsPort,
+        rewriteDsPortEnv;
+import 'live_subscriptions.dart';
 
 /// server.json 解析结果。
 class DsServerInfo {
@@ -28,6 +36,7 @@ class DsServerInfo {
     required this.version,
     required this.desc,
     required this.port,
+    this.declaredPort = 0,
     required this.runtime,
     required this.workDir,
     required this.entry,
@@ -41,7 +50,31 @@ class DsServerInfo {
   final String name;
   final String version;
   final String desc;
+
+  /// 实际使用端口（手动改/冲突自动换后落盘）。
   final int port;
+
+  /// server.json 声明端口；0 表示与 [port] 相同。
+  final int declaredPort;
+
+  int get manifestPort => declaredPort > 0 ? declaredPort : port;
+  bool get portChanged => port != manifestPort;
+
+  DsServerInfo copyWithPort(int newPort) => DsServerInfo(
+    id: id,
+    name: name,
+    version: version,
+    desc: desc,
+    port: newPort,
+    declaredPort: manifestPort,
+    runtime: runtime,
+    workDir: workDir,
+    entry: entry,
+    env: env,
+    autoStart: autoStart,
+    homePath: homePath,
+    adult: adult,
+  );
 
   /// node / php / python。
   final String runtime;
@@ -78,6 +111,7 @@ class DsServerInfo {
     'version': version,
     'desc': desc,
     'port': port,
+    'declaredPort': manifestPort,
     'runtime': runtime,
     'workDir': workDir,
     'entry': entry,
@@ -103,6 +137,9 @@ class DsServerInfo {
       version: '${raw['version'] ?? ''}'.trim(),
       desc: '${raw['desc'] ?? ''}'.trim(),
       port: port,
+      declaredPort: raw['declaredPort'] is num
+          ? (raw['declaredPort'] as num).toInt()
+          : port,
       runtime: () {
         final r = '${raw['runtime'] ?? ''}'.trim().toLowerCase();
         return r.isEmpty ? 'node' : r;
@@ -289,6 +326,101 @@ class DsServerPluginStore {
   final Map<String, Process> _processes = {};
   String? lastError;
 
+  /// 最近一次端口自动更换说明（打开页明示）。
+  String? lastPortNotice;
+
+  Future<void> _persistInfo(DsServerInfo info) async {
+    final dir = await _serverDir(info.id);
+    await dir.create(recursive: true);
+    await File(
+      '${dir.path}/server-info.json',
+    ).writeAsString(jsonEncode(info.toJson()), flush: true);
+  }
+
+  /// 端口变更后同步消费端地址（弹幕/EPG/朗读/网盘驱动
+  /// prefs 与 iPTV 订阅）：不改的话服务换了口、消费端
+  /// 还指旧口等于没接（端口冲突修复口径）。
+  Future<void> _rewireConsumer(DsServerInfo info) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      switch (info.id) {
+        case 'danmu-api':
+          await prefs.setString(
+            'danmu_api_url',
+            'http://127.0.0.1:${info.port}',
+          );
+        case 'epg-tool':
+          await prefs.setString(
+            'live_epg_url',
+            'http://127.0.0.1:${info.port}/t.xml',
+          );
+        case 'ra-tts':
+          await prefs.setString(
+            'ra_tts_url',
+            'http://127.0.0.1:${info.port}/api/text-to-speech'
+                '?voice=zh-CN-XiaoxiaoNeural&rate={{speakSpeedPct}}'
+                '&volume=100&pitch=0&text={{speakText}}',
+          );
+        case 'pan-driver':
+          await prefs.setString(
+            'pan_driver_url',
+            'http://127.0.0.1:${info.port}',
+          );
+        case 'iptv':
+        case 'iptv-service':
+          await LiveSubscriptionStore.instance.upsertMarket(
+            id: 'musetv_iptv_service',
+            name: 'iPTV 直播源管理',
+            kind: LiveSubscription.kindUrl,
+            url: 'http://127.0.0.1:${info.port}/interface.m3u',
+            epg: 'http://127.0.0.1:${info.port}/playback.xml',
+          );
+      }
+    } catch (_) {}
+  }
+
+  /// 手动改端口（打开页「改端口」）：校验占用、停旧
+  /// 进程、落盘并同步消费端，下次打开按新端口拉起
+  /// （PORT 环境与 env 旧端口同步改写）。
+  Future<DsServerInfo> setPort(String id, int newPort) async {
+    if (newPort < 1024 || newPort > 65535) {
+      throw const FormatException('端口要在 1024-65535 之间');
+    }
+    final info = await infoOf(id);
+    if (info == null) throw const FormatException('服务未安装');
+    if (newPort == info.port) return info;
+    final others = await installed();
+    if (others.values.any((e) => e.id != id && e.port == newPort)) {
+      throw FormatException('端口 $newPort 已被其它已装服务占用，换一个');
+    }
+    if (!await dsPortIsFree(newPort)) {
+      throw FormatException('端口 $newPort 已被占用，换一个');
+    }
+    await stop(id);
+    final updated = info.copyWithPort(newPort);
+    await _persistInfo(updated);
+    await _rewireConsumer(updated);
+    lastPortNotice = '「${info.name}」端口已改为 $newPort';
+    installedRevision.value++;
+    return updated;
+  }
+
+  Future<DsServerInfo?> _moveToFreePort(DsServerInfo info) async {
+    final others = await installed();
+    final avoid = {
+      for (final e in others.values)
+        if (e.id != info.id) e.port,
+    };
+    final free = await findFreeDsPort(info.port, avoid: avoid);
+    if (free == null) return null;
+    final updated = info.copyWithPort(free);
+    await _persistInfo(updated);
+    await _rewireConsumer(updated);
+    lastPortNotice = '「${info.name}」端口 ${info.port} 被占用，已自动改用 $free';
+    installedRevision.value++;
+    return updated;
+  }
+
   final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
 
   Future<Directory> _base() async {
@@ -440,9 +572,14 @@ class DsServerPluginStore {
     List<int> bytes, {
     String synthId = '',
   }) async {
-    final info = parseDsServerZip(bytes, synthId: synthId);
+    var info = parseDsServerZip(bytes, synthId: synthId);
     if (info == null) {
       throw const FormatException('不是 DS 服务包（缺根部 server.json）');
+    }
+    // 覆盖装保留用户改过的端口。
+    final oldInfo = await infoOf(info.id);
+    if (oldInfo != null && oldInfo.portChanged) {
+      info = info.copyWithPort(oldInfo.port);
     }
     await stop(info.id);
     final dir = await _serverDir(info.id);
@@ -557,14 +694,26 @@ class DsServerPluginStore {
     }
   }
 
-  /// 拉起服务并等端口监听；已在跑直接 true。
+  /// 拉起服务并等端口监听；已在跑直接 true。端口被占
+  /// （且不是自己已在跑的进程/孤儿服务）时自动换空闲
+  /// 端口落盘再拉起，PORT 环境与 env 旧端口同步改写、
+  /// 消费端地址同步（2026-12-24 群反馈端口冲突）。
   Future<bool> ensureRunning(String id) async {
-    final info = await infoOf(id);
-    if (info == null) {
+    final loaded = await infoOf(id);
+    if (loaded == null) {
       lastError = '服务未安装';
       return false;
     }
-    if (await _healthy(info.port)) {
+    var info = loaded;
+    final dir = await _serverDir(id);
+    if (_processes.containsKey(id) && await _healthy(info.port)) {
+      _actualPorts[id] = info.port;
+      return true;
+    }
+    final pidFile = File('${dir.path}/server.pid');
+    if (!_processes.containsKey(id) &&
+        await pidFile.exists() &&
+        await _healthy(info.port)) {
       _actualPorts[id] = info.port;
       return true;
     }
@@ -575,7 +724,6 @@ class DsServerPluginStore {
           '回插件市场点更新/重装会自动补装';
       return false;
     }
-    final dir = await _serverDir(id);
     final workDir = info.workDir == '.'
         ? dir
         : Directory('${dir.path}/${info.workDir}');
@@ -588,81 +736,145 @@ class DsServerPluginStore {
       lastError = '「${info.name}」入口文件缺失（${info.entry}），重装服务包后再试';
       return false;
     }
-    final exe = runtime.exe;
-    final args = switch (info.runtime) {
-      'php' => ['-S', '127.0.0.1:${info.port}', '-t', workDir.path, entryPath],
-      // python：binaries.android 是 musl 加载器，真解释器
-      // pythonBin 作首参（此前把 .py 当 ELF 加载必失败）。
-      'python' => [
-        if (runtime.pythonBin.isNotEmpty) runtime.pythonBin,
-        entryPath,
-      ],
-      _ => [entryPath],
-    };
-    final phpExe = info.runtime == 'php' ? exe : await runtimeExe('php');
-    final env = <String, String>{
-      'HOME': dataDir.path,
-      'TMPDIR': dataDir.path,
-      'PORT': '${info.port}',
-      'DS_PLUGIN_DIR': dir.path,
-      // drpyS 类服务找 php 解释器走 PHP_PATH 桥。
-      if (phpExe != null) 'PHP_PATH': phpExe,
-      // 运行时自带 env（python PYTHONHOME/LD_LIBRARY_PATH
-      // 的 __plugin:python__ 占位换运行时目录）。
-      for (final e in runtime.env.entries)
-        e.key: e.value
-            .replaceAll('__plugin:${info.runtimeMarketId}__', runtime.dir)
-            .replaceAll('__plugin:python__', runtime.dir),
-      for (final e in info.env.entries)
-        e.key: expandDsPlaceholders(
-          e.value,
-          port: info.port,
-          dir: dataDir.path,
-        ),
-    };
-    try {
-      _processes[id] = await Process.start(
-        exe,
-        args,
-        workingDirectory: workDir.path,
-        environment: env,
-        mode: ProcessStartMode.detachedWithStdio,
-      );
-    } catch (_) {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (!await dsPortIsFree(info.port)) {
+        final moved = await _moveToFreePort(info);
+        if (moved == null) {
+          lastError = '「${info.name}」端口 ${info.port} 被占用且找不到空闲端口';
+          return false;
+        }
+        info = moved;
+      }
+      final exe = runtime.exe;
+      final args = switch (info.runtime) {
+        'php' => [
+          '-S',
+          '127.0.0.1:${info.port}',
+          '-t',
+          workDir.path,
+          entryPath,
+        ],
+        // python：binaries.android 是 musl 加载器，真解释器
+        // pythonBin 作首参（此前把 .py 当 ELF 加载必失败）。
+        'python' => [
+          if (runtime.pythonBin.isNotEmpty) runtime.pythonBin,
+          entryPath,
+        ],
+        _ => [entryPath],
+      };
+      final phpExe = info.runtime == 'php' ? exe : await runtimeExe('php');
+      final env = <String, String>{
+        'HOME': dataDir.path,
+        'TMPDIR': dataDir.path,
+        'PORT': '${info.port}',
+        // danmu-api 认 DANMU_API_PORT（不设走默认 9321，
+        // 换口后必须同步给它）。
+        if (info.id == 'danmu-api') 'DANMU_API_PORT': '${info.port}',
+        'DS_PLUGIN_DIR': dir.path,
+        // drpyS 类服务找 php 解释器走 PHP_PATH 桥。
+        if (phpExe != null) 'PHP_PATH': phpExe,
+        // 运行时自带 env（python PYTHONHOME/LD_LIBRARY_PATH
+        // 的 __plugin:python__ 占位换运行时目录）。
+        for (final e in runtime.env.entries)
+          e.key: e.value
+              .replaceAll('__plugin:${info.runtimeMarketId}__', runtime.dir)
+              .replaceAll('__plugin:python__', runtime.dir),
+        for (final e in rewriteDsPortEnv(
+          info.env,
+          info.manifestPort,
+          info.port,
+        ).entries)
+          e.key: expandDsPlaceholders(
+            e.value,
+            port: info.port,
+            dir: dataDir.path,
+          ),
+      };
+      try {
+        await File('${dir.path}/server.log').writeAsString('', flush: true);
+      } catch (_) {}
+      // 清旧 port.txt：上一轮自增端口文件残留会把本轮
+      // 实际端口误认成旧口（甚至别人的服务）。
+      for (final path in [
+        '${workDir.path}/jdd-data/port.txt',
+        '${workDir.path}/data/port.txt',
+        '${workDir.path}/port.txt',
+        '${dir.path}/data/port.txt',
+        '${dir.path}/port.txt',
+      ]) {
+        try {
+          final f = File(path);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
       try {
         _processes[id] = await Process.start(
-          '/system/bin/linker64',
-          [exe, ...args],
+          exe,
+          args,
           workingDirectory: workDir.path,
           environment: env,
           mode: ProcessStartMode.detachedWithStdio,
         );
-      } catch (e) {
-        lastError = '「${info.name}」服务拉起失败：$e';
-        return false;
+      } catch (_) {
+        try {
+          _processes[id] = await Process.start(
+            '/system/bin/linker64',
+            [exe, ...args],
+            workingDirectory: workDir.path,
+            environment: env,
+            mode: ProcessStartMode.detachedWithStdio,
+          );
+        } catch (e) {
+          lastError = '「${info.name}」服务拉起失败：$e';
+          return false;
+        }
       }
+      _watchProcess(id, dir);
+      // 首次启动可能要抓数据/建库（EPG/iPTV 约 1 分钟），
+      // 等待窗放宽到 60 秒，端口一听立刻返回；djnode 端口
+      // 被占自增写 port.txt，认实际端口不傻等声明端口。
+      var exited = false;
+      for (var i = 0; i < 120; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (await _healthy(info.port)) {
+          _actualPorts[id] = info.port;
+          return true;
+        }
+        final actual = await _readPortFile(dir, workDir);
+        if (actual != null && actual != info.port && await _healthy(actual)) {
+          // 服务自己换了口（djnode 自增）：落盘认实际端口，
+          // 消费端同步，不每次打开都靠 port.txt 猜。
+          final updated = info.copyWithPort(actual);
+          await _persistInfo(updated);
+          await _rewireConsumer(updated);
+          _actualPorts[id] = actual;
+          return true;
+        }
+        if (!await dsProcessAlive(_processes[id]?.pid ?? -1)) {
+          _processes.remove(id);
+          exited = true;
+          break;
+        }
+      }
+      final tail = await _logTail(dir);
+      final bindFailed =
+          tail.contains('EADDRINUSE') ||
+          tail.contains('address already in use') ||
+          tail.contains('bind:') ||
+          tail.contains('listen tcp');
+      if (exited && bindFailed) {
+        final moved = await _moveToFreePort(info);
+        if (moved != null) {
+          info = moved;
+          continue;
+        }
+      }
+      lastError =
+          '「${info.name}」服务启动失败（端口 ${info.port}）'
+          '${tail.isEmpty ? '，稍后重试' : '：$tail'}';
+      return false;
     }
-    _watchProcess(id, dir);
-    // 首次启动可能要抓数据/建库（EPG/iPTV 约 1 分钟），
-    // 等待窗放宽到 60 秒，端口一听立刻返回；djnode 端口
-    // 被占自增写 port.txt，认实际端口不傻等声明端口。
-    for (var i = 0; i < 120; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (await _healthy(info.port)) {
-        _actualPorts[id] = info.port;
-        return true;
-      }
-      final actual = await _readPortFile(dir, workDir);
-      if (actual != null && actual != info.port && await _healthy(actual)) {
-        _actualPorts[id] = actual;
-        return true;
-      }
-      if (!_processes.containsKey(id)) break;
-    }
-    final tail = await _logTail(dir);
-    lastError =
-        '「${info.name}」服务启动失败'
-        '${tail.isEmpty ? '，稍后重试' : '：$tail'}';
+    lastError = '「${info.name}」端口冲突多次换口仍起不来，点右上角改端口手动换一个';
     return false;
   }
 
@@ -705,13 +917,8 @@ class DsServerPluginStore {
 
     process.stdout.listen(sink, onError: (_) {});
     process.stderr.listen(sink, onError: (_) {});
-    unawaited(
-      process.exitCode.then((_) {
-        if (identical(_processes[id], process)) {
-          _processes.remove(id);
-        }
-      }),
-    );
+    // detached 进程读 exitCode 抛 Bad state，秒退判定
+    // 改 wait 循环 kill -0 探活（同 ds_binary_plugin）。
   }
 
   Future<String> _logTail(Directory dir) async {
