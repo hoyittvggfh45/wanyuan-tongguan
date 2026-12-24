@@ -155,23 +155,16 @@ void main() {
             {'abook_id': 7239243941252599000, 'title': '主播：甲；乙'},
           ],
           'book_infos': [
-            {
-              'book_id': '7239243941252598845',
-              'author': '乙、甲',
-              'book_type': 1,
-            },
-            {
-              'book_id': '7239243941252598846',
-              'author': '丙',
-              'book_type': 1,
-            },
+            {'book_id': '7239243941252598845', 'author': '乙、甲', 'book_type': 1},
+            {'book_id': '7239243941252598846', 'author': '丙', 'book_type': 1},
           ],
         },
       });
       expect(tones.narratorTones.single.id, '7239243941252598845');
     });
 
-    test('drops a bucket whose only candidate is the ebook row', () {
+    // 2026-12-24 二报真人讲书没回来：恢复不出来也不许整条丢弃，入口必须在。
+    test('keeps narrator entry when bucket only has the ebook row', () {
       final tones = AudioToneSet.fromPayload({
         'data': {
           'audio_tones': [
@@ -187,10 +180,11 @@ void main() {
           ],
         },
       });
-      expect(tones.narratorTones, isEmpty);
+      expect(tones.narratorTones.single.id, '7239243941252599000');
+      expect(tones.narratorTones.single.title, '主播：真实主播');
     });
 
-    test('drops a name match that does not share the rounded value', () {
+    test('recovers sole audio candidate even outside the rounded bucket', () {
       final tones = AudioToneSet.fromPayload({
         'data': {
           'audio_tones': [
@@ -205,7 +199,7 @@ void main() {
           ],
         },
       });
-      expect(tones.narratorTones, isEmpty);
+      expect(tones.narratorTones.single.id, '7651059634186243134');
     });
 
     test('narrows a shared double bucket by name and string book_type', () {
@@ -231,7 +225,7 @@ void main() {
       expect(tones.narratorTones.single.id, '7239243941252598845');
     });
 
-    test('drops an unresolvable rounded narrator id', () {
+    test('keeps narrator entry with rounded id when nothing recovers it', () {
       final tones = AudioToneSet.fromPayload({
         'data': {
           'audio_tones': [
@@ -239,10 +233,10 @@ void main() {
           ],
         },
       });
-      expect(tones.narratorTones, isEmpty);
+      expect(tones.narratorTones.single.id, '7521039556003499000');
     });
 
-    test('drops a narrator whose exact id is ambiguous', () {
+    test('keeps narrator entry via order match when bucket is ambiguous', () {
       final tones = AudioToneSet.fromPayload({
         'data': {
           'audio_tones': [
@@ -254,7 +248,46 @@ void main() {
           ],
         },
       });
-      expect(tones.narratorTones, isEmpty);
+      expect(tones.narratorTones.single.id, '7239243941252598845');
+    });
+
+    test('synthesizes narrator from book_infos when audio_tones empty', () {
+      final tones = AudioToneSet.fromPayload({
+        'data': {
+          'audio_tones': <Object>[],
+          'book_infos': [
+            {
+              'book_id': '7239243941252598845',
+              'author': '老恒',
+              'book_type': '1',
+              'is_ebook': '0',
+            },
+            {
+              'book_id': '7180279419959774247',
+              'author': '原著作者',
+              'book_type': '0',
+              'is_ebook': '1',
+            },
+          ],
+        },
+      });
+      expect(tones.narratorTones.single.id, '7239243941252598845');
+      expect(tones.narratorTones.single.title, '主播：老恒');
+    });
+
+    test('recovers narrator with numeric book_id fields', () {
+      final tones = AudioToneSet.fromPayload({
+        'data': {
+          'audio_tones': [
+            {'book_id': 7239243941252599000, 'author': '老恒'},
+          ],
+          'book_infos': [
+            {'book_id': 7239243941252598845, 'author': '老恒', 'book_type': 1},
+          ],
+        },
+      });
+      expect(tones.narratorTones.single.id, '7239243941252598845');
+      expect(tones.narratorTones.single.title, '主播：老恒');
     });
 
     test('reads offline voices', () {

@@ -703,7 +703,7 @@ void main() {
     final entry = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
     ).readAsStringSync();
-    expect(entry, contains('DEX_VERSION = 4'));
+    expect(entry, contains('DEX_VERSION = 5'));
     final hotPatch = File(
       'android/app/src/main/kotlin/com/hongmeng/fanqie/HotPatch.kt',
     ).readAsStringSync();

@@ -51,7 +51,7 @@ class DetailChapterRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: current ? moyiGold : Colors.white,
+                      color: current ? moyiGold : moyiInkNow,
                       fontSize: 13,
                       fontWeight: current ? FontWeight.w500 : FontWeight.w400,
                       height: 1.5,
@@ -63,7 +63,7 @@ class DetailChapterRow extends StatelessWidget {
                   Text(
                     label,
                     style: TextStyle(
-                      color: current ? moyiGold : moyiMutedOnDark,
+                      color: current ? moyiGold : moyiMutedNow,
                       fontSize: 13,
                       fontWeight: current ? FontWeight.w500 : FontWeight.w400,
                       height: 1.5,

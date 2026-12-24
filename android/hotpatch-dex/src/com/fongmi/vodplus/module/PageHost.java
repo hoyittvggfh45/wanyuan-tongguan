@@ -2,6 +2,8 @@ package com.fongmi.vodplus.module;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.drawable.Drawable;
+import android.view.View;
 import android.widget.ImageView;
 
 import com.fongmi.vodplus.module.media.ModuleMedia;
@@ -9,6 +11,7 @@ import com.fongmi.vodplus.module.media.ModuleMedia;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * VPM 页面宿主服务：模块页经此拿 context、开新页、要权限、
@@ -75,6 +78,58 @@ public interface PageHost {
 
     /** 把模块媒体交宿主播放（sdk 11）：宿主解析起播集后播。 */
     default void openMedia(ModuleMedia media) {
+    }
+
+    /** 工具栏动作钮（Mihomo 引用）：宿主真弹窗选择。 */
+    default void actions(String title, String[] labels,
+            Drawable[] icons, IntConsumer onSelect) {
+    }
+
+    /** 对话框（Mihomo 引用）：宿主真弹窗，确认回调。 */
+    default void dialog(String title, View content,
+            String confirmText, Runnable onConfirm) {
+    }
+
+    /** 打开子页（Mihomo 引用）：同 openPage 口径。 */
+    default void openSheet(String route, String instanceId) {
+        openPage(route, instanceId);
+    }
+
+    /** 挂工具栏 View（Mihomo 引用）：成功回 true。 */
+    default boolean setToolbarActions(View view) {
+        return false;
+    }
+
+    /** 给 View 套宿主样式（Mihomo 引用）。 */
+    default void style(View view) {
+    }
+
+    /**
+     * VPN 控制（Mihomo 引用）：设备 VPN 须整包声明
+     * VpnService，缺省回不支持桩（start 回调 false）。
+     */
+    default VpnControl vpn() {
+        return new VpnControl() {
+            @Override
+            public boolean isRunning() {
+                return false;
+            }
+
+            @Override
+            public void start(android.os.Bundle options,
+                    Consumer<Boolean> callback) {
+                if (callback != null) callback.accept(false);
+            }
+
+            @Override
+            public void stop() {
+            }
+        };
+    }
+
+    /** 页面小件工厂（Mihomo 引用）：宿主实现真建 View。 */
+    default PageWidgets widgets() {
+        return null;
     }
 
     /**

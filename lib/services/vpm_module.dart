@@ -22,6 +22,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'music_mini_player.dart';
+import 'source_registry.dart';
 import 'hot_asset_override.dart';
 import 'ktv_cleartext_proxy.dart';
 
@@ -93,8 +95,11 @@ const List<String> kBuiltinKtvPackageUrls = [
 /// 校验和（偏移 12 起），任一不过即损坏。
 bool isValidModuleDexBytes(List<int> bytes) {
   if (bytes.length < 112) return false;
-  if (bytes[0] != 0x64 || bytes[1] != 0x65 || bytes[2] != 0x78 ||
-      bytes[3] != 0x0A || bytes[7] != 0) {
+  if (bytes[0] != 0x64 ||
+      bytes[1] != 0x65 ||
+      bytes[2] != 0x78 ||
+      bytes[3] != 0x0A ||
+      bytes[7] != 0) {
     return false;
   }
   int u32(int off) =>
@@ -132,6 +137,7 @@ class VpmModuleInfo {
     required this.sdk,
     required this.minSdk,
     required this.abi,
+    this.kind = '',
   });
 
   /// 模块 id（清单 id，如 com.blanktimeline.musicbox），落盘目录名。
@@ -169,6 +175,12 @@ class VpmModuleInfo {
   final int minSdk;
   final String abi;
 
+  /// 清单 kind（ui / engine,ui,native / ui,vpn,native,proxy）。
+  final String kind;
+
+  bool get isEngine => kind.split(',').map((e) => e.trim()).contains('engine');
+  bool get isVpn => kind.split(',').map((e) => e.trim()).contains('vpn');
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -184,6 +196,7 @@ class VpmModuleInfo {
     'sdk': sdk,
     'minSdk': minSdk,
     'abi': abi,
+    'kind': kind,
   };
 
   static VpmModuleInfo? fromJson(Map<String, dynamic> raw) {
@@ -210,6 +223,7 @@ class VpmModuleInfo {
       sdk: asInt(raw['sdk']),
       minSdk: asInt(raw['minSdk']),
       abi: '${raw['abi'] ?? ''}'.trim(),
+      kind: '${raw['kind'] ?? ''}'.trim(),
     );
   }
 }
@@ -275,10 +289,8 @@ _openVpmZip(List<int> bytes) {
 /// kind 非 ui）不误认。
 /// kind 是逗号分隔的能力表（MusicBox=ui，MusicK=
 /// engine,native,ui），含 ui 才算可打开的音乐模块。
-bool _kindHasUi(Object? raw) => '${raw ?? ''}'
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .contains('ui');
+bool _kindHasUi(Object? raw) =>
+    '${raw ?? ''}'.split(',').map((e) => e.trim().toLowerCase()).contains('ui');
 
 bool looksLikeVpm(List<int> bytes) {
   final opened = _openVpmZip(bytes);
@@ -386,7 +398,8 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
   for (final e in files.entries) {
     if (!e.key.startsWith('lib/')) continue;
     final parts = e.key.split('/');
-    if (parts.length != 3 || parts[1] != 'arm64-v8a' ||
+    if (parts.length != 3 ||
+        parts[1] != 'arm64-v8a' ||
         !parts[2].endsWith('.so')) {
       throw FormatException('音乐模块原生库路径不支持 ${e.key}，已拒装');
     }
@@ -404,6 +417,17 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
   final info = VpmModuleInfo.fromJson(manifest);
   if (info == null) {
     throw const FormatException('音乐模块清单不完整，已拒装');
+  }
+  if (info.abi.isNotEmpty && info.abi != 'arm64-v8a' && info.abi != 'any') {
+    throw FormatException('模块架构 ${info.abi} 不支持（本机只出 arm64），已拒装');
+  }
+  // dex 宿主引用扫描（2026-12-24 审计：sdk 数字门挡不住
+  // 低 sdk 模块引用更多宿主面，装完打开才 NoClassDefFound
+  // 黑屏）：引用宿主没有的 com.fongmi.vodplus.module 类
+  // 在 parse 阶段拒装并明示缺什么。
+  final missing = missingVpmHostClasses(dex);
+  if (missing.isNotEmpty) {
+    throw FormatException('模块需要本壳还没有的宿主类 ${missing.join('、')}，已拒装（等宿主补齐再装）');
   }
   return VpmPackage(info, files);
 }
@@ -468,6 +492,185 @@ String vpmPlayableUrl(String raw) {
   final proxied = ktvProxiedUrl(url);
   if (proxied != url) return proxied;
   return 'https${url.substring(4)}';
+}
+
+/// 宿主契约类全集（android/hotpatch-dex 的
+/// com.fongmi.vodplus.module 包）：dex 引用超出此集即缺类。
+const Set<String> kVpmHostClasses = {
+  'ModuleEntry',
+  'ModuleEnvironment',
+  'ModulePage',
+  'ModuleTab',
+  'PageHost',
+  'PageProvider',
+  'ExternalResult',
+  'HostServices',
+  'ModuleSource',
+  'SourceRequest',
+  'CrawlerEngine',
+  'NativeLibraries',
+  'ModuleUi',
+  'ModuleUi\$Input',
+  'PageWidgets',
+  'PageWidgets\$Icon',
+  'PageWidgets\$Text',
+  'ProxyHost',
+  'VpnControl',
+  'VpnHost',
+  'VpnSession',
+  'media/MediaResolver',
+  'media/ModuleMedia',
+  'media/ModuleLine',
+  'media/ModuleEpisode',
+  'media/ModuleEpisode\$Builder',
+  'media/ModuleLine\$Builder',
+  'media/ModuleMedia\$Builder',
+};
+
+/// 扫 dex string_ids 里 com/fongmi/vodplus/module 引用，
+/// 回宿主没有的类名表（空=契约齐）。
+List<String> missingVpmHostClasses(List<int> dex) {
+  if (dex.length < 112) return const [];
+  int u32(int off) =>
+      dex[off] |
+      (dex[off + 1] << 8) |
+      (dex[off + 2] << 16) |
+      (dex[off + 3] << 24);
+  final count = u32(56);
+  final off = u32(60);
+  if (count <= 0 || count > 200000 || off + count * 4 > dex.length) {
+    return const [];
+  }
+  final missing = <String>{};
+  const prefix = 'Lcom/fongmi/vodplus/module/';
+  for (var i = 0; i < count; i++) {
+    var pos = u32(off + i * 4);
+    if (pos >= dex.length) continue;
+    // uleb128 utf16 长度跳过，再读 MUTF-8 到 NUL。
+    while (pos < dex.length && (dex[pos] & 0x80) != 0) {
+      pos++;
+    }
+    pos++;
+    final start = pos;
+    while (pos < dex.length && dex[pos] != 0) {
+      pos++;
+    }
+    if (pos - start < prefix.length) continue;
+    final text = String.fromCharCodes(dex.sublist(start, pos));
+    if (!text.startsWith(prefix) || !text.endsWith(';')) continue;
+    final cls = text.substring(prefix.length, text.length - 1);
+    if (!kVpmHostClasses.contains(cls)) missing.add(cls);
+  }
+  return missing.toList()..sort();
+}
+
+bool _vpmHostHandlerReady = false;
+
+/// 宿主→Dart 回调登记：registerSource 真进站源列表、
+/// removeSource 摘行、showModulePage 切模块区打开。
+/// 启动/装引擎模块前调一次。
+void ensureVpmHostHandler() {
+  if (_vpmHostHandlerReady) return;
+  _vpmHostHandlerReady = true;
+  const MethodChannel(kVpmModuleChannel).setMethodCallHandler((call) async {
+    final args = call.arguments is Map
+        ? Map<String, dynamic>.from(call.arguments as Map)
+        : const <String, dynamic>{};
+    switch (call.method) {
+      case 'sourceRegistered':
+        await SourceRegistry.instance.addVpmEngineSource(
+          moduleId: '${args['moduleId'] ?? ''}',
+          instanceId: '${args['instanceId'] ?? ''}',
+          name: '${args['name'] ?? ''}',
+          api: '${args['api'] ?? ''}',
+          extension: '${args['extension'] ?? ''}',
+        );
+        return true;
+      case 'sourceRemoved':
+        await SourceRegistry.instance.removeVpmEngineSource(
+          '${args['moduleId'] ?? ''}',
+          '${args['instanceId'] ?? ''}',
+        );
+        return true;
+      case 'showModulePage':
+        MusicMiniPlayerController.instance.requestInlineTab(
+          '${args['moduleId'] ?? ''}',
+          '${args['title'] ?? ''}',
+        );
+        return true;
+      default:
+        return null;
+    }
+  });
+}
+
+/// 通知宿主加载模块（attach + engine() + registerSource）：
+/// 引擎模块装完/启动即登记站源，不等打开页面。宿主未到
+/// 静默，下次启动再试。
+Future<bool> vpmLoadModule(VpmModuleInfo info) async {
+  ensureVpmHostHandler();
+  if (!Platform.isAndroid) return false;
+  try {
+    final store = VpmModuleStore.instance;
+    final ok = await const MethodChannel(kVpmModuleChannel)
+        .invokeMethod<bool>('loadModule', {
+          'moduleId': info.id,
+          'dexPath': await store.dexPathOf(info.id),
+          'entry': info.entry,
+          'dataDir': await store.dataDirOf(info.id),
+        })
+        .timeout(const Duration(seconds: 15));
+    return ok ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 引擎模块站源调用：宿主调 entry.engine().create(req)
+/// 拿 Spider 再调 home/category/detail/search/player/proxy，
+/// 回 TVBox JSON Map。模块未装/引擎不支持抛中文错。
+Future<Map<String, dynamic>> vpmEngineCall({
+  required String moduleId,
+  required String api,
+  String extension = '',
+  required String operation,
+  String tid = '',
+  int page = 1,
+  String query = '',
+  String vodId = '',
+  String flag = '',
+  String playId = '',
+  Map<String, String> params = const {},
+}) async {
+  final store = VpmModuleStore.instance;
+  final info = await store.infoOf(moduleId);
+  if (info == null) {
+    throw StateError('引擎模块 $moduleId 未安装，回插件市场安装后再打开');
+  }
+  final raw = await const MethodChannel(kVpmModuleChannel)
+      .invokeMethod<dynamic>('engineCall', {
+        'moduleId': info.id,
+        'dexPath': await store.dexPathOf(info.id),
+        'entry': info.entry,
+        'dataDir': await store.dataDirOf(info.id),
+        'api': api,
+        'extension': extension,
+        'operation': operation,
+        'tid': tid,
+        'page': page,
+        'query': query,
+        'vodId': vodId,
+        'flag': flag,
+        'playId': playId,
+        'params': params,
+      })
+      .timeout(const Duration(seconds: 90));
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  if (raw is String && raw.trim().isNotEmpty) {
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) return Map<String, dynamic>.from(decoded);
+  }
+  return <String, dynamic>{};
 }
 
 class VpmModuleStore {
@@ -605,8 +808,11 @@ class VpmModuleStore {
       try {
         final head = await raf.read(44);
         if (head.length < 44) return false;
-        if (head[0] != 0x64 || head[1] != 0x65 || head[2] != 0x78 ||
-            head[3] != 0x0A || head[7] != 0) {
+        if (head[0] != 0x64 ||
+            head[1] != 0x65 ||
+            head[2] != 0x78 ||
+            head[3] != 0x0A ||
+            head[7] != 0) {
           return false;
         }
         final fileSize =
@@ -758,9 +964,7 @@ class VpmModuleStore {
       if (bytes == null) {
         bytes = packageFetcher != null
             ? await packageFetcher()
-            : (assetLoader == null
-                  ? await _downloadBuiltinKtvPackage()
-                  : null);
+            : (assetLoader == null ? await _downloadBuiltinKtvPackage() : null);
         final pkg = bytes == null ? null : parseVpmPackage(bytes);
         if (pkg == null ||
             pkg.info.id != kKtvModuleId ||
@@ -797,8 +1001,7 @@ class VpmModuleStore {
           if (bytes.length > 2 * 1024 * 1024) break;
         }
         if (bytes.length > 2 * 1024 * 1024) continue;
-        if (sha256.convert(bytes).toString() !=
-            kBuiltinKtvPackageSha256) {
+        if (sha256.convert(bytes).toString() != kBuiltinKtvPackageSha256) {
           continue;
         }
         return bytes;

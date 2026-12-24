@@ -24,6 +24,13 @@ import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
+import android.app.AlertDialog;
+import android.graphics.drawable.Drawable;
+import android.text.InputType;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import com.fongmi.vodplus.module.ExternalResult;
@@ -37,7 +44,15 @@ import com.fongmi.vodplus.module.media.ModuleMedia;
 import com.fongmi.vodplus.module.ModuleEnvironment;
 import com.fongmi.vodplus.module.ModulePage;
 import com.fongmi.vodplus.module.ModuleTab;
+import com.fongmi.vodplus.module.CrawlerEngine;
+import com.fongmi.vodplus.module.ModuleUi;
+import com.fongmi.vodplus.module.NativeLibraries;
 import com.fongmi.vodplus.module.PageHost;
+import com.fongmi.vodplus.module.PageWidgets;
+import com.fongmi.vodplus.module.ProxyHost;
+import com.fongmi.vodplus.module.SourceRequest;
+import com.fongmi.vodplus.module.VpnControl;
+import com.github.catvod.crawler.Spider;
 
 import dalvik.system.DexClassLoader;
 import dalvik.system.InMemoryDexClassLoader;
@@ -73,7 +88,13 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * VPM UI 模块宿主（2026-12-23 用户令「适配添加这种音乐模块」，
@@ -227,7 +248,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                         "permissions", "launch", "image", "request",
                         "play", "native_backend", "host_services",
                         "system_bars", "open_media", "mini_player",
-                        "media_key", "ktv_db_preload"));
+                        "media_key", "ktv_db_preload", "engine_call",
+                        "native_libraries", "module_ui", "vpn_stub"));
                 result.success(info);
                 break;
             }
@@ -281,6 +303,69 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                     }
                 });
                 result.success(true);
+                break;
+            }
+            case "loadModule": {
+                // 引擎模块装完/启动即加载登记站源，不等打开页。
+                final String moduleId = stringArg(call, "moduleId");
+                final String dexPath = stringArg(call, "dexPath");
+                final String entry = stringArg(call, "entry");
+                final String dataDir = stringArg(call, "dataDir");
+                if (moduleId == null || dexPath == null || entry == null) {
+                    result.success(false);
+                    break;
+                }
+                IO.execute(() -> {
+                    boolean ok = true;
+                    try {
+                        loadModule(moduleId, dexPath, entry,
+                                dataDir == null ? null : new File(dataDir));
+                    } catch (Throwable t) {
+                        ok = false;
+                        Log.w(TAG, "loadModule 失败 " + moduleId, t);
+                    }
+                    final boolean done = ok;
+                    MAIN.post(() -> result.success(done));
+                });
+                break;
+            }
+            case "registeredSources": {
+                List<Map<String, Object>> rows = new ArrayList<>();
+                for (ModuleSource source : REGISTERED_SOURCES.values()) {
+                    Map<String, Object> row = new HashMap<>();
+                    row.put("moduleId", source.moduleId);
+                    row.put("instanceId", source.instanceId);
+                    row.put("name", source.name);
+                    row.put("api", source.api);
+                    row.put("extension", source.extension);
+                    rows.add(row);
+                }
+                result.success(rows);
+                break;
+            }
+            case "engineCall": {
+                // 引擎站源调用在 IO 线程跑 Spider，JSON 回 Dart。
+                final Map<String, Object> args = new HashMap<>();
+                if (call.arguments instanceof Map) {
+                    for (Map.Entry<?, ?> e
+                            : ((Map<?, ?>) call.arguments).entrySet()) {
+                        if (e.getKey() instanceof String) {
+                            args.put((String) e.getKey(), e.getValue());
+                        }
+                    }
+                }
+                IO.execute(() -> {
+                    try {
+                        Map<String, Object> out = engineCall(args);
+                        MAIN.post(() -> result.success(out));
+                    } catch (Throwable t) {
+                        Log.w(TAG, "engineCall 失败", t);
+                        final String message = t.getMessage() != null
+                                ? t.getMessage() : String.valueOf(t);
+                        MAIN.post(() -> result.error(
+                                "engine_call", message, null));
+                    }
+                });
                 break;
             }
             default:
@@ -340,6 +425,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         ClassLoader loader;
         ModuleEntry entry;
         EnvImpl env;
+        CrawlerEngine engine;
+        final Map<String, Spider> spiders = new HashMap<>();
 
         LoadedModule(String moduleId, String dexPath, String entryClass) {
             this.moduleId = moduleId;
@@ -388,18 +475,59 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             return new HostServices() {
                 @Override
                 public void registerSource(ModuleSource source) {
-                    // 站源登记：本壳模块页内播放为主，站源进
-                    // 点播区的接线另行；先登记日志不抛异常，
-                    // 模块 attach 不因注册失败中断后端拉起。
+                    // 站源登记真进站源列表（2026-12-24 审计：
+                    // 此前只记日志存 map 无消费端）：通知 Dart
+                    // 登记行，打开走 engineCall 调 Spider。
                     if (source != null) {
                         Log.i(TAG, "模块站源注册: " + source.moduleId
                                 + " " + source.name + " " + source.api);
                         REGISTERED_SOURCES.put(
                                 source.moduleId + ":" + source.instanceId,
                                 source);
+                        Map<String, Object> args = new HashMap<>();
+                        args.put("moduleId", source.moduleId);
+                        args.put("instanceId", source.instanceId);
+                        args.put("name", source.name);
+                        args.put("api", source.api);
+                        args.put("extension", source.extension);
+                        notifyDart("sourceRegistered", args);
                     }
                 }
+
+                @Override
+                public void removeSource(String mid, String instanceId) {
+                    REGISTERED_SOURCES.remove(mid + ":" + instanceId);
+                    Map<String, Object> args = new HashMap<>();
+                    args.put("moduleId", mid);
+                    args.put("instanceId", instanceId);
+                    notifyDart("sourceRemoved", args);
+                }
+
+                @Override
+                public void showModulePage(String mid, String route,
+                        String title) {
+                    Map<String, Object> args = new HashMap<>();
+                    args.put("moduleId", mid);
+                    args.put("route", route);
+                    args.put("title", title);
+                    notifyDart("showModulePage", args);
+                }
             };
+        }
+
+        @Override
+        public File assetsDirectory() {
+            File dir = moduleDir;
+            if (dir == null) return null;
+            File assets = new File(dir, "assets");
+            //noinspection ResultOfMethodCallIgnored
+            assets.mkdirs();
+            return assets;
+        }
+
+        @Override
+        public ProxyHost proxy() {
+            return PROXY_HOST;
         }
 
         @Override
@@ -430,6 +558,60 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
 
     private static final Map<String, ModuleSource> REGISTERED_SOURCES =
             new HashMap<>();
+
+    /** 代理状态桩：记状态不假报已接管设备流量（须整包 VPN）。 */
+    private static final ProxyHost PROXY_HOST = new ProxyHost() {
+        private final Set<String> excluded = new HashSet<>();
+        private final Map<String, String> scopes = new HashMap<>();
+
+        @Override
+        public void connected(int port, boolean udp) {
+            Log.i(TAG, "模块代理已连接 port=" + port + " udp=" + udp);
+        }
+
+        @Override
+        public void disconnected() {
+            Log.i(TAG, "模块代理已断开");
+        }
+
+        @Override
+        public void exclude(Set<String> packages) {
+            excluded.clear();
+            if (packages != null) excluded.addAll(packages);
+        }
+
+        @Override
+        public Set<String> excluded() {
+            return new HashSet<>(excluded);
+        }
+
+        @Override
+        public void resumeInternal(boolean resume) {
+        }
+
+        @Override
+        public Map<String, String> scopes() {
+            return new HashMap<>(scopes);
+        }
+    };
+
+    private static void notifyDart(String method,
+            Map<String, Object> args) {
+        MethodChannel ch = channel;
+        if (ch == null) return;
+        Runnable action = () -> {
+            try {
+                ch.invokeMethod(method, args);
+            } catch (Throwable t) {
+                Log.w(TAG, method + " invoke 失败", t);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            MAIN.post(action);
+        }
+    }
 
     /**
      * 按 moduleId 缓存复用入口（页面离开不 close，音乐后台续播）；
@@ -468,9 +650,15 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         // 整包场景接口在 APK 里（父加载器即 app loader）。
         // 用 app classLoader 作父在补丁场景看不见接口、必崩。
         ClassLoader parent = VpmModuleHost.class.getClassLoader();
+        // librarySearchPath 传模块 lib 目录：模块
+        // System.loadLibrary 找得到自己 .so（此前传 null）。
+        File moduleLibDir = new File(dexFile.getParentFile(),
+                "lib/arm64-v8a");
+        String librarySearchPath = moduleLibDir.isDirectory()
+                ? moduleLibDir.getAbsolutePath() : null;
         ClassLoader loader = new DexClassLoader(
                 dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
-                null, parent);
+                librarySearchPath, parent);
         Class<?> clazz;
         try {
             clazz = loader.loadClass(entryClass);
@@ -495,7 +683,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             optDir.mkdirs();
             loader = new DexClassLoader(
                     dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
-                    null, parent);
+                    librarySearchPath, parent);
             try {
                 clazz = loader.loadClass(entryClass);
             } catch (ClassNotFoundException | NoClassDefFoundError e2) {
@@ -534,7 +722,19 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         module.loader = loader;
         module.entry = (ModuleEntry) instance;
         module.env = new EnvImpl(baseDir, dexFile.getParentFile(), moduleId);
-        module.entry.attach(module.env);
+        NativeLibraries.bind(dexFile.getParentFile());
+        try {
+            module.entry.attach(module.env);
+            // 引擎模块 attach 后即调 engine() 缓存，registerSource
+            // 在 attach/engine 内发生并通知 Dart 登记站源。
+            try {
+                module.engine = module.entry.engine();
+            } catch (Throwable t) {
+                Log.w(TAG, "模块 " + moduleId + " engine() 异常", t);
+            }
+        } finally {
+            NativeLibraries.unbind();
+        }
         try {
             // tabs 校验可选：声明坏了不挡模块打开。
             List<ModuleTab> tabs = module.entry.tabs();
@@ -684,6 +884,196 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
     }
 
+    private static String argString(Map<String, Object> args, String key) {
+        Object value = args.get(key);
+        return value instanceof String ? (String) value : "";
+    }
+
+    /**
+     * 引擎站源调用：entry.engine().supports/create 拿 Spider，
+     * 反射调 catvod 标准方法回 TVBox JSON Map。Spider 类
+     * 随 dex 打包原名，模块 create 回的实例同基类。
+     */
+    private static Map<String, Object> engineCall(
+            Map<String, Object> args) throws Exception {
+        String moduleId = argString(args, "moduleId");
+        String dexPath = argString(args, "dexPath");
+        String entry = argString(args, "entry");
+        String dataDir = argString(args, "dataDir");
+        String api = argString(args, "api");
+        String extension = argString(args, "extension");
+        String operation = argString(args, "operation");
+        LoadedModule module = loadModule(moduleId, dexPath, entry,
+                dataDir.isEmpty() ? null : new File(dataDir));
+        if (module.engine == null) {
+            throw new IllegalStateException(
+                    "模块 " + moduleId + " 没有站源引擎");
+        }
+        String spiderKey = api + "\u0000" + extension;
+        Spider spider = module.spiders.get(spiderKey);
+        if (spider == null) {
+            SourceRequest request = new SourceRequest(
+                    moduleId, api, extension, "", "");
+            NativeLibraries.bind(new File(dexPath).getParentFile());
+            try {
+                if (!module.engine.supports(request)) {
+                    throw new IllegalStateException(
+                            "引擎不支持此站源 api=" + api);
+                }
+                spider = module.engine.create(request);
+            } finally {
+                NativeLibraries.unbind();
+            }
+            if (spider == null) {
+                throw new IllegalStateException("引擎 create 回空");
+            }
+            try {
+                spider.init(liveContext(), extension);
+            } catch (Throwable t) {
+                Log.w(TAG, "Spider init 异常", t);
+            }
+            module.spiders.put(spiderKey, spider);
+        }
+        NativeLibraries.bind(new File(dexPath).getParentFile());
+        try {
+            String json;
+            switch (operation) {
+                case "home":
+                    json = spider.homeContent(true);
+                    break;
+                case "category": {
+                    int page = args.get("page") instanceof Number
+                            ? ((Number) args.get("page")).intValue() : 1;
+                    json = spider.categoryContent(
+                            argString(args, "tid"), String.valueOf(page),
+                            true, new HashMap<>());
+                    break;
+                }
+                case "detail":
+                    json = spider.detailContent(
+                            Collections.singletonList(
+                                    argString(args, "vodId")));
+                    break;
+                case "search": {
+                    int page = args.get("page") instanceof Number
+                            ? ((Number) args.get("page")).intValue() : 1;
+                    json = spider.searchContent(
+                            argString(args, "query"), false,
+                            String.valueOf(page));
+                    break;
+                }
+                case "player":
+                    json = spider.playerContent(
+                            argString(args, "flag"),
+                            argString(args, "playId"),
+                            Collections.emptyList());
+                    break;
+                case "proxy": {
+                    Map<String, String> params = new HashMap<>();
+                    Object raw = args.get("params");
+                    if (raw instanceof Map) {
+                        for (Map.Entry<?, ?> e : ((Map<?, ?>) raw)
+                                .entrySet()) {
+                            params.put(String.valueOf(e.getKey()),
+                                    String.valueOf(e.getValue()));
+                        }
+                    }
+                    Object[] proxy = spider.proxy(params);
+                    return proxyResultToMap(proxy);
+                }
+                default:
+                    throw new IllegalStateException(
+                            "未知引擎操作 " + operation);
+            }
+            return jsonToMap(json);
+        } finally {
+            NativeLibraries.unbind();
+        }
+    }
+
+    private static Map<String, Object> jsonToMap(String json)
+            throws Exception {
+        if (json == null || json.trim().isEmpty()) return new HashMap<>();
+        Object parsed = new org.json.JSONTokener(json).nextValue();
+        Object converted = jsonValue(parsed);
+        if (converted instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) converted;
+            return map;
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("list", converted);
+        return out;
+    }
+
+    private static Object jsonValue(Object value) throws Exception {
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            Map<String, Object> map = new HashMap<>();
+            java.util.Iterator<String> keys = object.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                map.put(key, jsonValue(object.opt(key)));
+            }
+            return map;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            List<Object> list = new ArrayList<>();
+            for (int i = 0; i < array.length(); i++) {
+                list.add(jsonValue(array.opt(i)));
+            }
+            return list;
+        }
+        if (value == JSONObject.NULL) return null;
+        return value;
+    }
+
+    /** Spider.proxy Object[] 元组转 Dart parseLocalProxyResponse 口径。 */
+    private static Map<String, Object> proxyResultToMap(Object[] proxy) {
+        Map<String, Object> out = new HashMap<>();
+        if (proxy == null || proxy.length == 0) return out;
+        if (proxy[0] instanceof Number) {
+            out.put("status", ((Number) proxy[0]).intValue());
+        }
+        if (proxy.length > 1 && proxy[1] != null) {
+            out.put("mime", String.valueOf(proxy[1]));
+        }
+        if (proxy.length > 2 && proxy[2] != null) {
+            Object body = proxy[2];
+            if (body instanceof byte[]) {
+                out.put("bodyBase64", Base64.encodeToString(
+                        (byte[]) body, Base64.NO_WRAP));
+            } else if (body instanceof InputStream) {
+                try {
+                    ByteArrayOutputStream buffer =
+                            new ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    InputStream in = (InputStream) body;
+                    while ((read = in.read(chunk)) > 0) {
+                        buffer.write(chunk, 0, read);
+                    }
+                    out.put("bodyBase64", Base64.encodeToString(
+                            buffer.toByteArray(), Base64.NO_WRAP));
+                } catch (Throwable t) {
+                    Log.w(TAG, "proxy body 读取失败", t);
+                }
+            } else {
+                out.put("body", String.valueOf(body));
+            }
+        }
+        if (proxy.length > 3 && proxy[3] instanceof Map) {
+            Map<String, Object> headers = new HashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) proxy[3]).entrySet()) {
+                headers.put(String.valueOf(e.getKey()),
+                        String.valueOf(e.getValue()));
+            }
+            out.put("headers", headers);
+        }
+        return out;
+    }
+
     private static synchronized boolean closeModule(String moduleId) {
         return closeModuleLocked(moduleId);
     }
@@ -703,6 +1093,20 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
         module.loader = null;
         module.entry = null;
+        module.engine = null;
+        module.spiders.clear();
+        List<String> removedKeys = new ArrayList<>();
+        for (Map.Entry<String, ModuleSource> e
+                : REGISTERED_SOURCES.entrySet()) {
+            if (moduleId.equals(e.getValue().moduleId)) {
+                removedKeys.add(e.getKey());
+                Map<String, Object> args = new HashMap<>();
+                args.put("moduleId", moduleId);
+                args.put("instanceId", e.getValue().instanceId);
+                notifyDart("sourceRemoved", args);
+            }
+        }
+        for (String key : removedKeys) REGISTERED_SOURCES.remove(key);
         Log.i(TAG, "VPM 模块已卸载: " + moduleId);
         return true;
     }
@@ -1148,6 +1552,179 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         @Override
         public boolean isVodHome() {
             return false;
+        }
+
+        // Mihomo 契约口（2026-12-24 审计缺口）：真弹窗/
+        // 真 View 工厂，VPN 明示不支持不黑屏。
+        @Override
+        public void actions(String title, String[] labels,
+                Drawable[] icons, IntConsumer onSelect) {
+            Context ctx = liveContext();
+            if (ctx == null || labels == null) return;
+            MAIN.post(() -> new AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setItems(labels, (dialog, which) -> {
+                        if (onSelect != null) onSelect.accept(which);
+                    })
+                    .show());
+        }
+
+        @Override
+        public void dialog(String title, View content,
+                String confirmText, Runnable onConfirm) {
+            Context ctx = liveContext();
+            if (ctx == null) return;
+            MAIN.post(() -> new AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setView(content)
+                    .setPositiveButton(
+                            confirmText != null ? confirmText : "确定",
+                            (dialog, which) -> {
+                                if (onConfirm != null) onConfirm.run();
+                            })
+                    .setNegativeButton("取消", null)
+                    .show());
+        }
+
+        @Override
+        public void openSheet(String route, String instanceId) {
+            openPage(route, instanceId);
+        }
+
+        @Override
+        public boolean setToolbarActions(View view) {
+            if (view == null) return false;
+            MAIN.post(() -> {
+                if (view.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) view.getParent()).removeView(view);
+                }
+                container.addView(view, 0);
+            });
+            return true;
+        }
+
+        @Override
+        public void style(View view) {
+            // 宿主无额外样式口径：原样保留模块自带样式。
+        }
+
+        @Override
+        public VpnControl vpn() {
+            return new VpnControl() {
+                @Override
+                public boolean isRunning() {
+                    return false;
+                }
+
+                @Override
+                public void start(Bundle options,
+                        Consumer<Boolean> callback) {
+                    message("设备 VPN 须整包声明 VpnService，"
+                            + "本版不支持 VPN 模式（本地代理可用）");
+                    if (callback != null) callback.accept(false);
+                }
+
+                @Override
+                public void stop() {
+                }
+            };
+        }
+
+        @Override
+        public PageWidgets widgets() {
+            return new PageWidgets() {
+                @Override
+                public View categories(List<String> names, int selected,
+                        IntConsumer onSelect) {
+                    Context ctx = liveContext();
+                    LinearLayout row = new LinearLayout(ctx);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    if (names != null) {
+                        for (int i = 0; i < names.size(); i++) {
+                            final int index = i;
+                            Button button = ModuleUi.textButton(
+                                    ctx, names.get(i), () -> {
+                                        if (onSelect != null) {
+                                            onSelect.accept(index);
+                                        }
+                                    });
+                            button.setEnabled(i != selected);
+                            row.addView(button);
+                        }
+                    }
+                    HorizontalScrollView scroll =
+                            new HorizontalScrollView(ctx);
+                    scroll.addView(row);
+                    return scroll;
+                }
+
+                @Override
+                public void floatingAction(TextView view) {
+                    if (view == null) return;
+                    MAIN.post(() -> {
+                        FrameLayout.LayoutParams params =
+                                new FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                        params.gravity = android.view.Gravity.BOTTOM
+                                | android.view.Gravity.END;
+                        int margin = ModuleUi.dp(liveContext(), 16);
+                        params.setMargins(margin, margin, margin, margin);
+                        container.addView(view, params);
+                    });
+                }
+
+                @Override
+                public ImageView icon(Icon icon, String description,
+                        Runnable action) {
+                    Context ctx = liveContext();
+                    ImageView view = new ImageView(ctx);
+                    view.setContentDescription(description);
+                    int pad = ModuleUi.dp(ctx, 8);
+                    view.setPadding(pad, pad, pad, pad);
+                    if (action != null) {
+                        view.setOnClickListener(v -> action.run());
+                    }
+                    return view;
+                }
+
+                @Override
+                public void mediaSurface(View view) {
+                    if (view == null) return;
+                    MAIN.post(() -> container.addView(view, 0,
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT)));
+                }
+
+                @Override
+                public EditText search(String hint) {
+                    EditText editor = new EditText(liveContext());
+                    editor.setHint(hint);
+                    editor.setSingleLine(true);
+                    editor.setInputType(InputType.TYPE_CLASS_TEXT);
+                    return editor;
+                }
+
+                @Override
+                public TextView text(String content, Text style) {
+                    TextView view = new TextView(liveContext());
+                    view.setText(content);
+                    float size = 14;
+                    if (style == Text.TITLE) size = 20;
+                    else if (style == Text.HEADING) size = 16;
+                    else if (style == Text.CAPTION) size = 11;
+                    view.setTextSize(size);
+                    return view;
+                }
+
+                @Override
+                public Drawable vector(String name, int color) {
+                    // 无宿主矢量图库：回 null，模块按无图降级，
+                    // 不假造图标。
+                    return null;
+                }
+            };
         }
 
         @Override

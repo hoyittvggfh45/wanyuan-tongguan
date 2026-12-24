@@ -66,7 +66,8 @@ class VoiceSettingsSheet extends StatelessWidget {
               noticeText,
               key: const Key('voice_settings_notice'),
               style: TextStyle(
-                color: palette.ink.withValues(alpha: 0.62),
+                // palette 在弹层外捕获，字色与弹层底成对取，不用页面 ink。
+                color: homeSheetMuted(palette),
                 fontSize: 12,
                 height: 1.45,
               ),

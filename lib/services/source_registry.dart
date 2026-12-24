@@ -2392,6 +2392,15 @@ class SourceRegistry {
     JsSpiderForm? form,
     String interfaceUrl = '',
     String md5 = '',
+
+    /// 市场源包登记带 pluginId（源检测自动删对账，py 同口径；
+    /// 此前 js 行不带，自动删对不上账）。
+    Map<String, dynamic> extra = const {},
+
+    /// _lib/worker 依赖文件（文件名→源码）：随源落盘到
+    /// imported_js/<id>_lib/，运行时注入模块注册表解析
+    /// 相对 import 与 ctx.lib（央视频 worker 同路）。
+    Map<String, String> libFiles = const {},
   }) async {
     await load();
     final text = source.trim();
@@ -2406,6 +2415,17 @@ class SourceRegistry {
     if (!await dir.exists()) await dir.create(recursive: true);
     final file = File('${dir.path}/$id.js');
     await file.writeAsString(text);
+    var libDirPath = '';
+    if (libFiles.isNotEmpty) {
+      final libDir = Directory('${dir.path}/${id}_lib');
+      await libDir.create(recursive: true);
+      for (final e in libFiles.entries) {
+        final base = e.key.split('/').last;
+        if (base.isEmpty || base.contains('..')) continue;
+        await File('${libDir.path}/$base').writeAsString(e.value);
+      }
+      libDirPath = libDir.path;
+    }
     final label = switch (effectiveForm) {
       JsSpiderForm.catvodServer => '路由型 js 接口',
       JsSpiderForm.xptv => 'XPTV 单站蜘蛛',
@@ -2413,6 +2433,8 @@ class SourceRegistry {
       JsSpiderForm.classic => 'JS 蜘蛛',
       JsSpiderForm.websiteBundle => '网页应用包',
       JsSpiderForm.shunAudio => '听书插件包',
+      JsSpiderForm.drRule => 'dr2/ds 规则源',
+      JsSpiderForm.catRule => 'cat 形态源',
       JsSpiderForm.unknown => 'JS 源码',
     };
     var detail = '$label · 已导入';
@@ -2454,6 +2476,8 @@ class SourceRegistry {
         if (importZone != null) 'importZone': importZone.key,
         'jsForm': effectiveForm.name,
         'siteKey': siteKey,
+        if (libDirPath.isNotEmpty) 'libDir': libDirPath,
+        ...extra,
         if (interfaceUrl.isNotEmpty) 'interfaceUrl': interfaceUrl,
         if (md5.isNotEmpty) 'md5': md5,
       },
@@ -2463,6 +2487,84 @@ class SourceRegistry {
     await _persist();
     _triggerCategoryExtraction(entry.id);
     return entry;
+  }
+
+  /// vpm 引擎模块 registerSource 登记真进站源列表
+  /// （dr引擎/猫源引擎，2026-12-24 审计：此前只记日志存
+  /// map 无消费端）。同 moduleId+api 重复注册覆盖旧行；
+  /// 打开走 JsSiteContentClient 的 vpmEngine 分支经宿主
+  /// engineCall 调模块 CrawlerEngine.create 的 Spider。
+  Future<SourceEntry> addVpmEngineSource({
+    required String moduleId,
+    required String instanceId,
+    required String name,
+    required String api,
+    String extension = '',
+  }) async {
+    await load();
+    SourceEntry? existing;
+    for (final entry in _custom) {
+      if (entry.extra['vpmEngineModuleId'] == moduleId &&
+          entry.extra['vpmEngineApi'] == api) {
+        existing = entry;
+        break;
+      }
+    }
+    final id = existing?.id ?? _nextImportId();
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_js');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final file = File('${dir.path}/$id.js');
+    if (!await file.exists()) {
+      await file.writeAsString('// vpm engine source $moduleId $api');
+    }
+    final entry = SourceEntry(
+      id: id,
+      name: name.trim().isEmpty ? api : name.trim(),
+      kind: SourceKind.jsImport,
+      address: '$id.js',
+      detail: '引擎模块源 · 已登记',
+      enabled: existing?.enabled ?? true,
+      extra: {
+        'path': file.path,
+        'contentType': ContentType.video.key,
+        'jsForm': JsSpiderForm.classic.name,
+        'siteKey': instanceId,
+        'vpmEngineModuleId': moduleId,
+        'vpmEngineApi': api,
+        'ext': extension,
+        'pluginId': moduleId,
+      },
+    );
+    _custom = [
+      for (final old in _custom)
+        if (old.id != id) old,
+      entry,
+    ];
+    _registerCustomSites();
+    await _persist();
+    return entry;
+  }
+
+  /// vpm 引擎 removeSource：按 moduleId+instanceId/api 摘行。
+  Future<void> removeVpmEngineSource(String moduleId, String instanceId) async {
+    await load();
+    final removed = <String>[];
+    _custom = [
+      for (final entry in _custom)
+        if (entry.extra['vpmEngineModuleId'] == moduleId &&
+            (entry.extra['siteKey'] == instanceId ||
+                entry.extra['vpmEngineApi'] == instanceId))
+          () {
+            removed.add(entry.id);
+            return null;
+          }()
+        else
+          entry,
+    ].whereType<SourceEntry>().toList();
+    if (removed.isEmpty) return;
+    _registerCustomSites();
+    await _persist();
   }
 
   /// 市场单站行身份（B8）：extra 带 pluginId+marketStationId
@@ -4215,6 +4317,9 @@ class SourceRegistry {
           // ext 给 dr3 init(ctx, ext)。
           registryId: custom.id,
           ext: custom.extra['ext'] as String? ?? '',
+          libDir: custom.extra['libDir'] as String? ?? '',
+          vpmEngineModuleId: custom.extra['vpmEngineModuleId'] as String? ?? '',
+          vpmEngineApi: custom.extra['vpmEngineApi'] as String? ?? '',
         );
       }
       if (custom.kind == SourceKind.legadoImport) {

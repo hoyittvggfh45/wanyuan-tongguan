@@ -1863,7 +1863,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
             alignment: Alignment.centerRight,
             child: Text(
               page.scoreLabel,
-              style: TextStyle(color: palette.muted, fontSize: 12),
+              style: TextStyle(color: homeSheetMuted(palette), fontSize: 12),
             ),
           ),
         SizedBox(
@@ -1882,7 +1882,10 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
   ) {
     if (_failed) {
       return Center(
-        child: Text('暂时无法加载书评', style: TextStyle(color: palette.muted)),
+        child: Text(
+          '暂时无法加载书评',
+          style: TextStyle(color: homeSheetMuted(palette)),
+        ),
       );
     }
     if (page == null) {
@@ -1892,7 +1895,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
     }
     if (_comments.isEmpty) {
       return Center(
-        child: Text('还没有书评', style: TextStyle(color: palette.muted)),
+        child: Text('还没有书评', style: TextStyle(color: homeSheetMuted(palette))),
       );
     }
     return _commentList(palette, hasMore);
@@ -1921,7 +1924,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
               onPressed: _loadMore,
               child: Text(
                 '加载更多书评',
-                style: TextStyle(color: palette.accentText, fontSize: 13),
+                style: TextStyle(color: homeSheetAccent(palette), fontSize: 13),
               ),
             ),
     ),
@@ -1940,7 +1943,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: palette.ink,
+                  color: homeSheetInk(palette),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1948,7 +1951,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
             ),
             Text(
               comment.relativeTime(),
-              style: TextStyle(color: palette.muted, fontSize: 11),
+              style: TextStyle(color: homeSheetMuted(palette), fontSize: 11),
             ),
           ],
         ),
@@ -1956,7 +1959,11 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
         if (comment.text.isNotEmpty)
           Text(
             comment.text,
-            style: TextStyle(color: palette.ink, fontSize: 13, height: 1.65),
+            style: TextStyle(
+              color: homeSheetInk(palette),
+              fontSize: 13,
+              height: 1.65,
+            ),
           ),
         if (comment.imageUrls.isNotEmpty) ...[
           if (comment.text.isNotEmpty) const SizedBox(height: 8),
@@ -2081,10 +2088,16 @@ class _AudioCatalogState extends State<_AudioCatalog> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: TextField(
+            // 弹层底不跟随外观，字色与弹层底成对（浅色外观下深字压
+            // 深紫底看不见，2026-12-24 用户截图）。
+            style: TextStyle(color: homeSheetInk(palette)),
             decoration: InputDecoration(
               hintText: _hintLabel,
-              hintStyle: TextStyle(color: palette.muted),
-              prefixIcon: Icon(LucideIcons.search, color: palette.muted),
+              hintStyle: TextStyle(color: homeSheetMuted(palette)),
+              prefixIcon: Icon(
+                LucideIcons.search,
+                color: homeSheetMuted(palette),
+              ),
             ),
             onChanged: (value) {
               setState(() => _query = value.trim().toLowerCase());
@@ -2098,7 +2111,7 @@ class _AudioCatalogState extends State<_AudioCatalog> {
               ? Center(
                   child: Text(
                     _emptyLabel,
-                    style: TextStyle(color: palette.muted),
+                    style: TextStyle(color: homeSheetMuted(palette)),
                   ),
                 )
               : ListView.builder(
@@ -2116,20 +2129,33 @@ class _AudioCatalogState extends State<_AudioCatalog> {
   Widget _row(BuildContext context, int index, HomePalette palette) {
     final chapter = widget.chapters[index];
     final current = index == widget.currentIndex;
+    // 章节名/卷名/序号字色与弹层底成对，不继承页面主题（浅色外观下
+    // 继承深字压深紫底整行看不见，2026-12-24 用户截图）。
     return ListTile(
       key: ValueKey('audio-chapter-$index'),
       selected: current,
-      leading: Text('${index + 1}'),
-      title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      leading: Text(
+        '${index + 1}',
+        style: TextStyle(
+          color: current ? homeSheetAccent(palette) : homeSheetMuted(palette),
+        ),
+      ),
+      title: Text(
+        chapter.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: homeSheetInk(palette)),
+      ),
       subtitle: chapter.volumeName.isEmpty
           ? null
           : Text(
               chapter.volumeName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: homeSheetMuted(palette)),
             ),
       trailing: current
-          ? Icon(LucideIcons.audio_lines, color: palette.accentText)
+          ? Icon(LucideIcons.audio_lines, color: homeSheetAccent(palette))
           : null,
       onTap: () => Navigator.pop(context, index),
     );

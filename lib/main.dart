@@ -60,6 +60,7 @@ import 'pages/bottom_nav_manage_page.dart';
 import 'pages/ds_plugin_page.dart';
 import 'services/ds_binary_plugin.dart';
 import 'services/ds_server_plugin.dart';
+import 'services/fxp/plugin_market_store.dart';
 import 'services/vpm_module.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
@@ -1200,6 +1201,20 @@ class _RootShellState extends State<RootShell>
       // 去市场装。资产未到静默，不挡界面。
       await VpmModuleStore.instance.ensureBuiltinKtvModule();
       final vpmInstalled = await VpmModuleStore.instance.installed();
+      // autoStart 服务启动拉起（danmu/epg/iptv/pan 等后台
+      // 服务重启 app 即停的定根）：不阻塞界面，运行时缺失
+      // 自动补装。
+      unawaited(
+        DsServerPluginStore.instance.startAutoStartServices(
+          ensureRuntime: PluginMarketStore.instance.ensureDsRuntime,
+        ),
+      );
+      // vpm 引擎模块启动即加载登记站源（registerSource
+      // 真进站源列表，不等打开模块页）。
+      ensureVpmHostHandler();
+      for (final info in vpmInstalled.values) {
+        if (info.isEngine) unawaited(vpmLoadModule(info));
+      }
       // 音乐数据库内置自动加载：唱KTV 已装则启动即后台预载
       // 曲库（装/卸变更走同一路），打开模块直接出歌。
       if (vpmInstalled.containsKey(kKtvModuleId)) {
@@ -1230,7 +1245,9 @@ class _RootShellState extends State<RootShell>
           for (final info in dsInstalled.values)
             (id: info.id, title: info.title),
           for (final info in serverInstalled.values)
-            (id: info.id, title: info.name),
+            // 成人服务（hentai-node）未开门控不摆底栏钮。
+            if (!info.adult || MidnightGate.activated.value)
+              (id: info.id, title: info.name),
           for (final info in vpmInstalled.values)
             (id: info.id, title: info.name),
         ], iconPaths: iconPaths);

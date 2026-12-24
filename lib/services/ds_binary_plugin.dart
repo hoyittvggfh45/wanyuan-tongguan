@@ -27,6 +27,7 @@ class DsBinaryPluginInfo {
     this.params = '',
     this.env = const <String, String>{},
     this.healthPath = '',
+    this.homePath = '',
   });
 
   /// ascii 标识（取二进制名前缀，如 duojudrama），落盘目录名。
@@ -47,8 +48,38 @@ class DsBinaryPluginInfo {
   /// plugin.json healthCheck.path（如 `/`）；空走 /health 兜底。
   final String healthPath;
 
-  String get homeUrl => 'http://127.0.0.1:$port/';
+  /// 打开页路径（plugin.json homePath/homeUrl 路径段；
+  /// clash-meta 面板在 /ui，根路径只是 REST 接口）。
+  final String homePath;
 
+  String get homeUrl =>
+      'http://127.0.0.1:$port${homePath.isEmpty ? '/' : homePath}';
+
+  /// params/env 写死 sdcard 路径（OpenList 数据、frp/clash
+  /// 配置、filebrowser 根目录）：打开前须查所有文件访问
+  /// 权限，没授子进程写失败只报启动超时，用户无从下手。
+  bool get needsAllFilesAccess {
+    final text = '$params ${env.values.join(' ')}';
+    return text.contains('/storage/emulated/0') || text.contains('/sdcard/');
+  }
+
+  /// params 里声明的配置文件路径（frp -c / clash -f）：
+  /// 打开页明示并给编辑入口，不让用户自己翻 sdcard。
+  List<String> get configPaths {
+    final args = splitDsBinaryParams(params);
+    final out = <String>[];
+    for (var i = 0; i + 1 < args.length; i++) {
+      if (args[i] == '-c' || args[i] == '-f' || args[i] == '--config') {
+        out.add(args[i + 1]);
+      }
+    }
+    return out;
+  }
+
+  // params/env/healthPath/homePath 必须落盘（2026-12-24
+  // MuseTV 审计定根：toJson 漏写三字段，装完读回全空，
+  // ensureRunning 永远走 -port/-dir 兜底，OpenList/frp/
+  // clash/filebrowser/mediaProxy 等不认 -dir 的包全起不来）。
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -57,6 +88,10 @@ class DsBinaryPluginInfo {
     'desc': desc,
     'port': port,
     'binaryName': binaryName,
+    'params': params,
+    'env': env,
+    'healthPath': healthPath,
+    'homePath': homePath,
   };
 
   static DsBinaryPluginInfo? fromJson(Map<String, dynamic> raw) {
@@ -76,6 +111,7 @@ class DsBinaryPluginInfo {
           ? (raw['env'] as Map).map((k, v) => MapEntry('$k', '$v'))
           : const <String, String>{},
       healthPath: '${raw['healthPath'] ?? ''}',
+      homePath: '${raw['homePath'] ?? ''}',
     );
   }
 }
@@ -111,6 +147,18 @@ List<String> splitDsBinaryParams(String params) {
 String _asciiId(String raw) =>
     raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]+'), '');
 
+/// params/env 占位符统一替换：{port}/{dir}/__filesDir__
+/// 三种两边都认（此前 params 不认 __filesDir__、env 不认
+/// {dir}，包作者写哪种都可能原样传给子进程）。
+String expandDsPlaceholders(
+  String value, {
+  required int port,
+  required String dir,
+}) => value
+    .replaceAll('{port}', '$port')
+    .replaceAll('{dir}', dir)
+    .replaceAll('__filesDir__', dir);
+
 /// 聚多星已删除（用户 2026-12-23 18:30 令「聚多星删除」，
 /// 18:31 令「包括市场那边」）：市场条目已下架，壳内设置入口/
 /// 专页/后端服务全摘；已装存量由 [DsBinaryPluginStore.installed]
@@ -134,7 +182,7 @@ bool looksLikeDsBinaryZip(List<int> bytes) {
 
 /// 解析 DS 二进制 zip；不是该形态返回 null，形态对但包坏抛
 /// FormatException 给中文原因（不装完假活）。
-DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
+DsBinaryPackage? parseDsBinaryZip(List<int> bytes, {String preferredId = ''}) {
   if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) return null;
   final Archive archive;
   try {
@@ -273,12 +321,36 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
     extraFiles[rel] = file.content as List<int>;
   }
   final binaryBase = binaryRel.split('/').last;
-  var id = _asciiId(binaryBase.split('-').first.split('.').first);
+  // 落盘 id 优先市场 id（2026-12-24 审计：二进制名推导
+  // duoju/xjpan/hg/frpc 与市场 id 对不上，记账一丢打开/
+  // 卸载找错目录、角色表也对不上）；本地导入无市场 id
+  // 再按清单 name 全量、最后二进制名推导。
+  var id = _asciiId(preferredId);
   if (id.isEmpty) id = _asciiId('${manifest['name'] ?? ''}');
+  if (id.isEmpty) {
+    id = _asciiId(binaryBase.split('-').first.split('.').first);
+  }
   if (id.isEmpty) {
     throw const FormatException('DS 插件取不出英文标识，已拒装');
   }
   final name = '${manifest['name'] ?? id}'.trim();
+  var homePath = '${manifest['homePath'] ?? ''}'.trim();
+  if (homePath.isEmpty) {
+    final homeUrl = '${manifest['homeUrl'] ?? ''}'.trim();
+    final uri = Uri.tryParse(homeUrl);
+    if (uri != null && uri.path.isNotEmpty && uri.path != '/') {
+      homePath = uri.path;
+    }
+  }
+  // clash-meta 面板在 /ui（包说明明示），根路径是 REST
+  // 接口打开只见 JSON；清单没声明 homePath 时按已知包补。
+  if (homePath.isEmpty &&
+      (id == 'clash-meta' || name.toLowerCase().contains('clash'))) {
+    homePath = '/ui';
+  }
+  if (homePath.isNotEmpty && !homePath.startsWith('/')) {
+    homePath = '/$homePath';
+  }
   return DsBinaryPackage(
     DsBinaryPluginInfo(
       id: id,
@@ -295,6 +367,7 @@ DsBinaryPackage? parseDsBinaryZip(List<int> bytes) {
           ? (manifest['env'] as Map).map((k, v) => MapEntry('$k', '$v'))
           : const <String, String>{},
       healthPath: healthPath,
+      homePath: homePath,
     ),
     binary,
     iconFile?.content as List<int>?,
@@ -389,11 +462,17 @@ class DsBinaryPluginStore {
       (await installed())[id];
 
   /// 装 DS 二进制 zip：同 id 覆盖更新（先停旧进程），数据目录保留。
-  Future<DsBinaryPluginInfo> installBytes(List<int> bytes) =>
-      _serialized(() => _installBytes(bytes));
+  /// [preferredId] 为市场 id，落盘目录优先用它（见 parse）。
+  Future<DsBinaryPluginInfo> installBytes(
+    List<int> bytes, {
+    String preferredId = '',
+  }) => _serialized(() => _installBytes(bytes, preferredId: preferredId));
 
-  Future<DsBinaryPluginInfo> _installBytes(List<int> bytes) async {
-    final pkg = parseDsBinaryZip(bytes);
+  Future<DsBinaryPluginInfo> _installBytes(
+    List<int> bytes, {
+    String preferredId = '',
+  }) async {
+    final pkg = parseDsBinaryZip(bytes, preferredId: preferredId);
     if (pkg == null) {
       throw const FormatException('不是 DS 二进制插件包（缺 plugin.json runtime=binary）');
     }
@@ -403,6 +482,17 @@ class DsBinaryPluginStore {
     }
     await stop(info.id);
     final dir = await _pluginDir(info.id);
+    // 覆盖装清旧文件（陈旧网页资产/旧二进制不留），只保留
+    // data/ 数据目录；config 模板在 sdcard 的包不受影响。
+    if (await dir.exists()) {
+      await for (final entity in dir.list()) {
+        final base = entity.path.split('/').last;
+        if (base == 'data') continue;
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
     await dir.create(recursive: true);
     final binaryFile = File('${dir.path}/bin/${info.binaryName}');
     await binaryFile.parent.create(recursive: true);
@@ -497,9 +587,8 @@ class DsBinaryPluginStore {
         ? ['-port', '${info.port}', '-dir', dataDir.path]
         : splitDsBinaryParams(info.params)
               .map(
-                (a) => a
-                    .replaceAll('{port}', '${info.port}')
-                    .replaceAll('{dir}', dataDir.path),
+                (a) =>
+                    expandDsPlaceholders(a, port: info.port, dir: dataDir.path),
               )
               .toList();
     final env = {
@@ -507,9 +596,11 @@ class DsBinaryPluginStore {
       'TMPDIR': dataDir.path,
       'DS_PLUGIN_DIR': dir.path,
       for (final e in info.env.entries)
-        e.key: e.value
-            .replaceAll('__filesDir__', dataDir.path)
-            .replaceAll('{port}', '${info.port}'),
+        e.key: expandDsPlaceholders(
+          e.value,
+          port: info.port,
+          dir: dataDir.path,
+        ),
     };
     try {
       _processes[id] = await Process.start(
@@ -533,16 +624,91 @@ class DsBinaryPluginStore {
         return false;
       }
     }
+    _watchProcess(id, dir);
     for (var i = 0; i < 40; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       if (await _healthy(info.port, info.healthPath)) return true;
+      if (!_processes.containsKey(id)) break;
     }
-    lastError = '「${info.title}」后端启动超时，稍后重试';
+    final tail = await _logTail(dir);
+    lastError =
+        '「${info.title}」后端启动失败'
+        '${tail.isEmpty ? '，稍后重试' : '：$tail'}'
+        '${info.needsAllFilesAccess ? '（此插件要写手机根目录，请确认已授予所有文件访问权限）' : ''}';
     return false;
   }
 
+  /// 进程日志落盘 + pid 落盘 + 秒退监听：启动失败能看
+  /// 到子进程原话，不再只有一句「启动超时」；pid 供
+  /// app 重启后杀孤儿后端。
+  void _watchProcess(String id, Directory dir) {
+    final process = _processes[id];
+    if (process == null) return;
+    unawaited(
+      File('${dir.path}/plugin.pid')
+          .writeAsString('${process.pid}', flush: true)
+          .catchError((_) => File('${dir.path}/plugin.pid')),
+    );
+    final logFile = File('${dir.path}/plugin.log');
+    void sink(List<int> chunk) {
+      unawaited(
+        logFile
+            .writeAsBytes(chunk, mode: FileMode.append)
+            .catchError((_) => logFile),
+      );
+    }
+
+    process.stdout.listen(sink, onError: (_) {});
+    process.stderr.listen(sink, onError: (_) {});
+    unawaited(
+      process.exitCode.then((_) {
+        if (identical(_processes[id], process)) {
+          _processes.remove(id);
+        }
+      }),
+    );
+  }
+
+  Future<String> _logTail(Directory dir) async {
+    try {
+      final file = File('${dir.path}/plugin.log');
+      if (!await file.exists()) return '';
+      final text = await file.readAsString();
+      final lines = text
+          .split('\n')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (lines.isEmpty) return '';
+      final tail = lines.length > 2 ? lines.sublist(lines.length - 2) : lines;
+      final joined = tail.join(' ');
+      return joined.length > 160
+          ? joined.substring(joined.length - 160)
+          : joined;
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<void> stop(String id) async {
-    _processes.remove(id)?.kill();
+    final process = _processes.remove(id);
+    if (process != null) {
+      await _killTree(process.pid);
+      process.kill();
+    }
+    // app 重启后的孤儿后端：按落盘 pid 杀（含子进程），
+    // 卸载删目录时不再有进程占端口/写文件。
+    try {
+      final dir = await _pluginDir(id);
+      final pidFile = File('${dir.path}/plugin.pid');
+      if (await pidFile.exists()) {
+        final pid = int.tryParse((await pidFile.readAsString()).trim());
+        if (pid != null && pid > 0 && pid != process?.pid) {
+          await _killTree(pid);
+        }
+        await pidFile.delete();
+      }
+    } catch (_) {}
     // 进程可能是上次启动留下的：走后端自带 shutdown 口（有则关）。
     final info = await infoOf(id);
     if (info == null) return;
@@ -558,4 +724,15 @@ class DsBinaryPluginStore {
       client.close(force: true);
     }
   }
+}
+
+/// 杀进程树：先子进程后本体（detached 后端常再拉子进程，
+/// 只 kill 本体子进程还占端口）。pkill 不可用静默。
+Future<void> _killTree(int pid) async {
+  try {
+    await Process.run('pkill', ['-TERM', '-P', '$pid']);
+  } catch (_) {}
+  try {
+    await Process.run('kill', ['-TERM', '$pid']);
+  } catch (_) {}
 }

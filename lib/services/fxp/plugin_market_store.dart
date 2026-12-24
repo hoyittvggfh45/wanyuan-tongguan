@@ -26,6 +26,7 @@ import '../enc_plugin_store.dart';
 import '../hope_plugin.dart';
 import '../idj_plugin_store.dart';
 import '../jar_bridge.dart';
+import '../js_spider_package.dart';
 import '../live_sources.dart';
 import '../live_subscriptions.dart';
 import '../site_library.dart';
@@ -142,6 +143,8 @@ class MarketPluginEntry {
     this.author = '',
     this.sourceMarket = '',
     this.tags = const [],
+    this.pkg = '',
+    this.adult = false,
   });
 
   final String pluginId;
@@ -166,6 +169,13 @@ class MarketPluginEntry {
 
   /// 市场标签（MuseTV 条目带，角色判定用）。
   final List<String> tags;
+
+  /// apk 系统包名（MuseTV 条目 pkg 字段）：查包真记账/
+  /// 卡片打开调起/卸载走系统，缺了只能假记账。
+  final String pkg;
+
+  /// 成人条目（hentai-node）：市场/底栏过成人门控。
+  final bool adult;
 
   bool get isMuseTv => sourceMarket == 'musetv';
 
@@ -420,8 +430,23 @@ class MarketPluginEntry {
       updatedAt: '${raw['updatedAt'] ?? ''}'.trim(),
       desc: '${raw['desc'] ?? ''}'.trim(),
       author: '${raw['author'] ?? ''}'.trim(),
+      pkg: '${raw['pkg'] ?? ''}'.trim(),
+      adult: raw['adult'] == true,
     );
   }
+}
+
+/// 市场卡「打开」分发（2026-12-24 审计定根：卡片双钮
+/// 只判 isDsBinary、ds-server 误走 vpm 报模块没装好；
+/// apk/runtime/engine 已装只有卸载没有打开）。
+enum MarketOpenAction { dsPlugin, vpm, apk, info, none }
+
+MarketOpenAction marketOpenActionFor(MarketPluginEntry entry) {
+  if (entry.isVpm) return MarketOpenAction.vpm;
+  if (entry.isDsBinary || entry.isDsServer) return MarketOpenAction.dsPlugin;
+  if (entry.isApk) return MarketOpenAction.apk;
+  if (entry.isDsRuntime || entry.isDsEngine) return MarketOpenAction.info;
+  return MarketOpenAction.none;
 }
 
 /// MuseTV 系统引擎条目（2026-12-24 用户令有的是系统
@@ -472,8 +497,12 @@ const Set<String> kMuseTvBinaryIds = {
   'tgdrama',
   'chinaciv',
   'huangli',
-  'hentai-node',
 };
+
+/// 无 server.json 的 Node 源码树服务（hentai-node）：
+/// 合成 server.json 走 ds-server + 自动补 nodejs，
+/// 成人门控角色（2026-12-24 审计误分类装不了）。
+const Set<String> kMuseTvSynthServerIds = {'hentai-node'};
 
 /// MuseTV 运行时包 id（binary-runtime）：走运行时仓库。
 const Set<String> kMuseTvRuntimeIds = {'nodejs', 'php', 'python', 'proot'};
@@ -523,7 +552,7 @@ MarketPluginEntry? museTvEntryFromJson(
   } else if (kMuseTvSystemEngineIds.contains(id)) {
     format = 'ds-engine';
     pluginId = 'musetv.$id';
-  } else if (type == 'server') {
+  } else if (type == 'server' || kMuseTvSynthServerIds.contains(id)) {
     format = 'ds-server';
     pluginId = 'musetv.$id';
   } else if (type == 'source') {
@@ -563,6 +592,8 @@ MarketPluginEntry? museTvEntryFromJson(
     desc: '${raw['desc'] ?? ''}'.trim(),
     author: '${raw['author'] ?? ''}'.trim(),
     sourceMarket: 'musetv',
+    pkg: '${raw['pkg'] ?? ''}'.trim(),
+    adult: id == 'hentai-node' || raw['adult'] == true,
     tags: [
       if (raw['tags'] is List)
         for (final t in raw['tags'] as List) '$t',
@@ -1019,19 +1050,38 @@ class PluginMarketStore {
       final runtimes = await DsServerPluginStore.instance.installedRuntimes();
       for (final entry in _entries) {
         final recorded = dsLedger[entry.pluginId] ?? const <String>[];
+        // 落盘 id 优先市场 id 后，记账丢了按尾段也能对上；
+        // 旧版二进制名推导 id 靠记账兜底。
+        final tail = entry.pluginId.split('.').last.toLowerCase();
+        final candidates = {...recorded, tail};
         if (entry.isDsBinary) {
-          for (final id in recorded) {
+          for (final id in candidates) {
             final info = dsInstalled[id];
             if (info != null) installed[entry.pluginId] = info.version;
           }
         } else if (entry.isDsServer) {
-          for (final id in recorded) {
-            final info = serverInstalled[id];
+          for (final id in candidates) {
+            final info = serverInstalled[id] ?? serverInstalled[tail];
             if (info != null) installed[entry.pluginId] = info.version;
           }
         } else if (entry.isDsRuntime &&
             runtimes.containsKey(entry.pluginId.split('.').last)) {
           installed.putIfAbsent(entry.pluginId, () => entry.version);
+        }
+      }
+      // apk 真装才记账：查系统包在不在，用户在安装器取消
+      // 不显已装；账本旧假记账查不到包即摘掉。
+      for (final entry in _entries) {
+        if (!entry.isApk || entry.pkg.isEmpty) continue;
+        final version = await AppUpdateBridge.instance.packageInstalledVersion(
+          entry.pkg,
+        );
+        if (version != null) {
+          installed[entry.pluginId] = entry.version.isEmpty
+              ? version
+              : entry.version;
+        } else {
+          installed.remove(entry.pluginId);
         }
       }
       final engines = await SystemEngineStore.instance.installed();
@@ -1458,7 +1508,10 @@ class PluginMarketStore {
     if (entry.isDsBinary) {
       onProgress?.call(0.65, '正在安装 DS 插件…');
       try {
-        final info = await DsBinaryPluginStore.instance.installBytes(bytes);
+        final info = await DsBinaryPluginStore.instance.installBytes(
+          bytes,
+          preferredId: entry.isMuseTv ? entry.pluginId.split('.').last : '',
+        );
         final ledger = await _readIdLedger(_dsIdsKey);
         ledger[entry.pluginId] = [info.id];
         await _writeIdLedger(_dsIdsKey, ledger);
@@ -1467,7 +1520,9 @@ class PluginMarketStore {
         await _writeInstalled(installed);
         return MarketInstallOutcome(
           ok: true,
-          message: '已安装「${info.title}」，点打开即可使用',
+          message:
+              '已安装「${info.title}」，点打开即可使用'
+              '${_dsBinaryNote(entry, info)}',
         );
       } catch (e) {
         return MarketInstallOutcome(
@@ -1488,7 +1543,10 @@ class PluginMarketStore {
         await _writeInstalled(installed);
         return MarketInstallOutcome(
           ok: true,
-          message: '已安装运行时「${entry.name}」（$id），服务包可直接引用',
+          message: id == 'proot'
+              ? '已安装运行时「${entry.name}」（链接名已补齐）；'
+                    '本壳暂无 Linux 沙盒界面，此运行时未适配打开，不假报能用'
+              : '已安装运行时「${entry.name}」（$id），服务包可直接引用',
         );
       } catch (e) {
         return MarketInstallOutcome(
@@ -1501,7 +1559,11 @@ class PluginMarketStore {
     if (entry.isDsServer) {
       onProgress?.call(0.65, '正在安装服务包…');
       try {
-        final info = parseDsServerZip(bytes);
+        final synthId =
+            kMuseTvSynthServerIds.contains(entry.pluginId.split('.').last)
+            ? entry.pluginId.split('.').last
+            : '';
+        final info = parseDsServerZip(bytes, synthId: synthId);
         if (info == null) {
           return const MarketInstallOutcome(
             ok: false,
@@ -1510,39 +1572,17 @@ class PluginMarketStore {
         }
         // 依赖运行时自动补装：缺 nodejs/php 先从 MuseTV
         // 市场同源条目下载装好，不让用户手动先装。
-        final runtimeId = info.runtimeMarketId;
-        if (await DsServerPluginStore.instance.runtimeExe(runtimeId) == null) {
-          MarketPluginEntry? runtimeEntry;
-          for (final e in _entries) {
-            if (e.isDsRuntime && e.pluginId == 'musetv.$runtimeId') {
-              runtimeEntry = e;
-              break;
-            }
-          }
-          if (runtimeEntry == null) {
-            return MarketInstallOutcome(
-              ok: false,
-              message: '「${info.name}」需要 $runtimeId 运行时，市场里没找到对应条目',
-            );
-          }
-          onProgress?.call(0.68, '正在自动补装 $runtimeId 运行时…');
-          final runtimeBytes = await _download(runtimeEntry);
-          if (runtimeBytes == null ||
-              (runtimeEntry.sha256.isNotEmpty &&
-                  sha256.convert(runtimeBytes).toString() !=
-                      runtimeEntry.sha256)) {
-            return MarketInstallOutcome(
-              ok: false,
-              message: '$runtimeId 运行时下载/校验失败，检查网络后重试',
-            );
-          }
-          await DsServerPluginStore.instance.installRuntimeBytes(runtimeBytes);
-          final versions = await _installedVersionsRaw();
-          versions[runtimeEntry.pluginId] = runtimeEntry.version;
-          await _writeInstalled(versions);
+        if (!await ensureDsRuntime(info.runtimeMarketId)) {
+          return MarketInstallOutcome(
+            ok: false,
+            message:
+                '「${info.name}」需要 ${info.runtimeMarketId} 运行时，'
+                '自动补装失败，检查网络后重试',
+          );
         }
         final installedInfo = await DsServerPluginStore.instance.installBytes(
           bytes,
+          synthId: synthId,
         );
         final ledger = await _readIdLedger(_dsIdsKey);
         ledger[entry.pluginId] = [installedInfo.id];
@@ -1550,9 +1590,10 @@ class PluginMarketStore {
         final installed = await _installedVersionsRaw();
         installed[entry.pluginId] = entry.version;
         await _writeInstalled(installed);
+        final wireNote = await _wireDsServerConsumer(installedInfo);
         return MarketInstallOutcome(
           ok: true,
-          message: '已安装服务「${installedInfo.name}」，点打开即可使用',
+          message: '已安装服务「${installedInfo.name}」，点打开即可使用$wireNote',
         );
       } catch (e) {
         return MarketInstallOutcome(
@@ -1572,8 +1613,8 @@ class PluginMarketStore {
           bytes: bytes,
           isApk: entry.url.toLowerCase().endsWith('.apk'),
         );
-        var note = '已安装系统引擎「${entry.name}」，${info.capability}已登记生效';
-        if (entry.url.toLowerCase().endsWith('.apk')) {
+        var note = '已安装系统引擎「${entry.name}」：${info.honestNote}';
+        if (info.installMode == 'apk') {
           final failure = await AppUpdateBridge.instance.installApk(
             '${info.dirPath}/engine.apk',
           );
@@ -1583,7 +1624,7 @@ class PluginMarketStore {
               message: '系统安装器没打开：${failure.message}',
             );
           }
-          note = '已打开系统安装器安装引擎「${entry.name}」，装完${info.capability}生效';
+          note = '已打开系统安装器安装引擎「${entry.name}」：${info.honestNote}';
         }
         final installed = await _installedVersionsRaw();
         installed[entry.pluginId] = entry.version;
@@ -1619,12 +1660,11 @@ class PluginMarketStore {
             message: '系统安装器没打开：${failure.message}',
           );
         }
-        final installed = await _installedVersionsRaw();
-        installed[entry.pluginId] = entry.version;
-        await _writeInstalled(installed);
+        // 不假记账：安装器里取消不算装好；装完回市场按
+        // pkg 查包自动认已装（installedVersions 对账）。
         return MarketInstallOutcome(
           ok: true,
-          message: '已打开系统安装器安装「${entry.name}」，按提示完成安装',
+          message: '已打开系统安装器安装「${entry.name}」，装完回市场自动认已装、点打开调起应用',
         );
       } catch (e) {
         return MarketInstallOutcome(ok: false, message: 'apk 安装失败：$e');
@@ -1650,9 +1690,17 @@ class PluginMarketStore {
             await SourceRegistry.instance.syncBuiltinPanKtvJarSite();
           } catch (_) {}
         }
+        // 引擎模块装完即加载登记站源（attach+engine+
+        // registerSource），不等打开页面。
+        if (info.isEngine) {
+          unawaited(vpmLoadModule(info));
+        }
         return MarketInstallOutcome(
           ok: true,
-          message: '已安装${entry.role.category}模块「${info.name}」，点打开即可使用',
+          message:
+              '已安装${entry.role.category}模块「${info.name}」，点打开即可使用'
+              '${info.isVpn ? '；设备 VPN 须整包声明 VpnService，本版只开界面与本地代理，VPN 模式明示不支持' : ''}'
+              '${info.isEngine ? '；引擎已加载，登记的站源进站点列表' : ''}',
         );
       } catch (e) {
         return MarketInstallOutcome(
@@ -1690,6 +1738,119 @@ class PluginMarketStore {
       entry,
       onProgress: onProgress,
     );
+  }
+
+  /// 运行时自动补装公用口：安装服务包与打开服务（运行时
+  /// 后被卸载/损坏）共用，不让用户手动先装、不输命令。
+  Future<bool> ensureDsRuntime(String runtimeId) async {
+    if (await DsServerPluginStore.instance.runtimeExe(runtimeId) != null) {
+      return true;
+    }
+    if (_entries.isEmpty) await load();
+    MarketPluginEntry? runtimeEntry;
+    for (final e in _entries) {
+      if (e.isDsRuntime && e.pluginId == 'musetv.$runtimeId') {
+        runtimeEntry = e;
+        break;
+      }
+    }
+    if (runtimeEntry == null) return false;
+    final runtimeBytes = await _download(runtimeEntry);
+    if (runtimeBytes == null ||
+        (runtimeEntry.sha256.isNotEmpty &&
+            sha256.convert(runtimeBytes).toString() != runtimeEntry.sha256)) {
+      return false;
+    }
+    await DsServerPluginStore.instance.installRuntimeBytes(runtimeBytes);
+    final versions = await _installedVersionsRaw();
+    versions[runtimeEntry.pluginId] = runtimeEntry.version;
+    await _writeInstalled(versions);
+    return true;
+  }
+
+  String _dsBinaryNote(MarketPluginEntry entry, DsBinaryPluginInfo info) {
+    final tail = entry.pluginId.split('.').last.toLowerCase();
+    return switch (tail) {
+      'mediaproxy' => '；这是媒体代理服务形态，播放链暂未走此代理，打开页看服务状态',
+      'frp' ||
+      'clash-meta' => '；配置文件 ${info.configPaths.join('、')}，打开页可编辑，改完重启服务生效',
+      'openlist' || 'filebrowser' => '；要写手机根目录，打开前会检查所有文件访问权限并引导授权',
+      _ => '',
+    };
+  }
+
+  /// 服务消费端接线（2026-12-24 审计：服务能起页能开，
+  /// 但弹幕/EPG/朗读/直播订阅没人接，用户自己抄地址）：
+  /// 装完自动写对应设置/登记订阅，卸载时同路摘除。
+  Future<String> _wireDsServerConsumer(DsServerInfo info) async {
+    try {
+      final prefs = await _prefs;
+      switch (info.id) {
+        case 'danmu-api':
+          await prefs.setString(
+            'danmu_api_url',
+            'http://127.0.0.1:${info.port}',
+          );
+          unawaited(DsServerPluginStore.instance.ensureRunning(info.id));
+          return '；弹幕接口已接入播放器（自动匹配弹幕）';
+        case 'epg-tool':
+          await prefs.setString(
+            'live_epg_url',
+            'http://127.0.0.1:${info.port}/t.xml',
+          );
+          unawaited(DsServerPluginStore.instance.ensureRunning(info.id));
+          return '；直播节目单已接入本机 EPG 服务';
+        case 'ra-tts':
+          await prefs.setString(
+            'ra_tts_url',
+            'http://127.0.0.1:${info.port}/api/text-to-speech'
+                '?voice=zh-CN-XiaoxiaoNeural&rate={{speakSpeedPct}}'
+                '&volume=100&pitch=0&text={{speakText}}',
+          );
+          return '；网络朗读已接入听书朗读';
+        case 'iptv':
+        case 'iptv-service':
+          await LiveSubscriptionStore.instance.upsertMarket(
+            id: 'musetv_iptv_service',
+            name: 'iPTV 直播源管理',
+            kind: LiveSubscription.kindUrl,
+            url: 'http://127.0.0.1:${info.port}/interface.m3u',
+            epg: 'http://127.0.0.1:${info.port}/playback.xml',
+          );
+          unawaited(DsServerPluginStore.instance.ensureRunning(info.id));
+          return '；直播订阅已登记（首次抓取约 1-2 分钟后频道可用）';
+        case 'pan-driver':
+          await prefs.setString(
+            'pan_driver_url',
+            'http://127.0.0.1:${info.port}',
+          );
+          return '；网盘驱动服务已起，本壳暂无 fm.pan 消费端，'
+              '打开页可管理登录（明示，不假报已接网盘）';
+        default:
+          return '';
+      }
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _unwireDsServerConsumer(String id) async {
+    try {
+      final prefs = await _prefs;
+      switch (id) {
+        case 'danmu-api':
+          await prefs.remove('danmu_api_url');
+        case 'epg-tool':
+          await prefs.remove('live_epg_url');
+        case 'ra-tts':
+          await prefs.remove('ra_tts_url');
+        case 'iptv':
+        case 'iptv-service':
+          await LiveSubscriptionStore.instance.remove('musetv_iptv_service');
+        case 'pan-driver':
+          await prefs.remove('pan_driver_url');
+      }
+    } catch (_) {}
   }
 
   Future<List<int>?> _download(
@@ -2194,7 +2355,11 @@ class PluginMarketStore {
 
   /// DS 源包安装：抽 spider/js|dr2|dr3 的 js 源与
   /// spider/hipy 的 py 源逐个登记（同名重装先摘旧行），
-  /// html Web 源本壳无消费端跳过并在结果里明示个数。
+  /// html Web 源本壳无消费端跳过并明示；dr2/ds/cat 规则
+  /// 形态无引擎不登记坏站并明示个数与名字；_lib/worker
+  /// 依赖随源落盘；js 登记带 pluginId 对账；配套主模块/
+  /// 服务自动补装并拉起（legado-node-source→legado-node、
+  /// duoju-ting-source→duoju-ting）。
   Future<MarketInstallOutcome> _installDsSourceBytes(
     List<int> bytes,
     MarketPluginEntry entry,
@@ -2207,15 +2372,29 @@ class PluginMarketStore {
     }
     final registry = SourceRegistry.instance;
     await registry.load();
-    // 重装/更新先摘上一版登记行，不叠重复站。
     final ledger = await _readIdLedger(_dsSourceIdsKey);
     for (final id in ledger[entry.pluginId] ?? const <String>[]) {
       try {
         await registry.removeCustom(id);
       } catch (_) {}
     }
+    // 先收 _lib/worker 依赖（按目录归组），登记源时随源落盘。
+    final libByDir = <String, Map<String, String>>{};
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+      final name = file.name.replaceAll('\\', '/');
+      final base = name.split('/').last;
+      if (!base.startsWith('_lib.') && !base.contains('.worker.')) continue;
+      final dir = name.contains('/')
+          ? name.substring(0, name.lastIndexOf('/'))
+          : '';
+      libByDir.putIfAbsent(dir, () => {})[base] = utf8.decode(
+        file.content as List<int>,
+        allowMalformed: true,
+      );
+    }
     final addedIds = <String>[];
-    final addedNames = <String>[];
+    final skippedNames = <String>[];
     var skippedHtml = 0;
     for (final file in archive.files) {
       if (!file.isFile) continue;
@@ -2233,13 +2412,33 @@ class PluginMarketStore {
         continue;
       }
       if (!isJs && !isPy) continue;
-      // dr3 辅助 worker/lib 不是独立源，登记了也是坏站。
       if (base.startsWith('_lib.') || base.contains('.worker.')) continue;
       final source = utf8.decode(
         file.content as List<int>,
         allowMalformed: true,
       );
       final title = base.replaceAll(RegExp(r'\.(js|py)$'), '');
+      if (isJs) {
+        // 形态判读：dr2/ds/cat/unknown/网页包无引擎不登记
+        // 坏站，明示跳过（dr3/经典/XPTV/路由型照登记）。
+        final form = analyzeJsSpider(source).form;
+        if (form == JsSpiderForm.drRule ||
+            form == JsSpiderForm.catRule ||
+            form == JsSpiderForm.unknown ||
+            form == JsSpiderForm.websiteBundle) {
+          skippedNames.add(
+            '$title（${form == JsSpiderForm.drRule
+                ? 'dr2/ds规则无引擎'
+                : form == JsSpiderForm.catRule
+                ? 'cat形态无消费端'
+                : '形态认不出'}）',
+          );
+          continue;
+        }
+      }
+      final dir = name.contains('/')
+          ? name.substring(0, name.lastIndexOf('/'))
+          : '';
       try {
         final row = isPy
             ? await registry.addPyImport(
@@ -2247,19 +2446,30 @@ class PluginMarketStore {
                 source,
                 extra: {'pluginId': entry.pluginId},
               )
-            : await registry.addJsImport(title, source);
+            : await registry.addJsImport(
+                title,
+                source,
+                extra: {'pluginId': entry.pluginId},
+                libFiles: libByDir[dir] ?? const {},
+              );
         addedIds.add(row.id);
-        addedNames.add(row.name);
       } catch (_) {
-        // 单个源登记失败不拖死整包，其余照装。
+        skippedNames.add(title);
       }
     }
+    // 配套主模块/服务自动补装+拉起（不让用户先去市场手动装）。
+    final companionNote = await _ensureCompanionForSource(entry);
     if (addedIds.isEmpty) {
       return MarketInstallOutcome(
-        ok: false,
-        message: skippedHtml > 0
-            ? '这个源包只有 html Web 源，本版没有对应运行入口'
-            : '源包里没有能登记的 js/py 源',
+        ok: companionNote.isNotEmpty,
+        message: [
+          if (skippedHtml > 0) '这个源包只有 html Web 源，本版没有对应运行入口',
+          if (skippedNames.isNotEmpty)
+            '跳过 ${skippedNames.length} 个无引擎源：${skippedNames.join('、')}',
+          if (companionNote.isNotEmpty) companionNote,
+          if (skippedHtml == 0 && skippedNames.isEmpty && companionNote.isEmpty)
+            '源包里没有能登记的 js/py 源',
+        ].join('；'),
       );
     }
     ledger[entry.pluginId] = addedIds;
@@ -2270,10 +2480,51 @@ class PluginMarketStore {
     return MarketInstallOutcome(
       ok: true,
       message:
-          '已安装源包「${entry.name}」：登记 ${addedIds.length} 个源'
-          '${skippedHtml > 0 ? '，跳过 $skippedHtml 个 html Web 源' : ''}',
+          '已安装源包「${entry.name}」：登记 ${addedIds.length} 个可用源'
+          '${skippedNames.isNotEmpty ? '，跳过 ${skippedNames.length} 个无引擎源（${skippedNames.join('、')}）' : ''}'
+          '${skippedHtml > 0 ? '，跳过 $skippedHtml 个 html Web 源' : ''}'
+          '${companionNote.isEmpty ? '' : '；$companionNote'}',
       addedSites: addedIds.length,
     );
+  }
+
+  /// 配套关系：源包依赖的主服务/主模块自动补装并拉起。
+  Future<String> _ensureCompanionForSource(MarketPluginEntry entry) async {
+    final tail = entry.pluginId.split('.').last;
+    final companionId = switch (tail) {
+      'legado-node-source' => 'legado-node',
+      'duoju-ting-source' => 'duoju-ting',
+      _ => '',
+    };
+    if (companionId.isEmpty) return '';
+    try {
+      if (_entries.isEmpty) await load();
+      MarketPluginEntry? companion;
+      for (final e in _entries) {
+        if (e.pluginId == 'musetv.$companionId') {
+          companion = e;
+          break;
+        }
+      }
+      if (companion == null) return '配套 $companionId 市场里没找到条目';
+      final installed = await installedVersions();
+      if (!installed.containsKey(companion.pluginId)) {
+        final outcome = await _installInner(companion);
+        if (!outcome.ok) {
+          return '配套「${companion.name}」自动补装失败：${outcome.message}';
+        }
+      }
+      // 拉起配套服务/后台，打开源时数据口已在听。
+      final dsId = await dsModuleIdFor(companion) ?? companionId;
+      final ok = companion.isDsServer
+          ? await DsServerPluginStore.instance.ensureRunning(dsId)
+          : await DsBinaryPluginStore.instance.ensureRunning(dsId);
+      return ok
+          ? '配套「${companion.name}」已自动装好并启动'
+          : '配套「${companion.name}」已自动装好，启动失败稍后点打开重试';
+    } catch (e) {
+      return '配套 $companionId 自动补装失败：$e';
+    }
   }
 
   /// DS 二进制/服务条目对应的实装 id（打开用）：先认装时
@@ -2434,6 +2685,7 @@ class PluginMarketStore {
       final ids = ledger[entry.pluginId] ?? [entry.dsId];
       for (final id in ids) {
         if (entry.isDsServer) {
+          await _unwireDsServerConsumer(id);
           await DsServerPluginStore.instance.uninstall(id);
         } else {
           await DsBinaryPluginStore.instance.uninstall(id);
@@ -2457,14 +2709,26 @@ class PluginMarketStore {
       await _writeInstalled(installed);
       return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');
     }
-    // 系统引擎卸载：删引擎仓落盘、摘能力登记。
+    // 系统引擎卸载：删引擎仓落盘、摘能力登记；apk 形态
+    // （ffmpeg）系统包走系统卸载页，不留残留假报。
     if (entry.isDsEngine) {
-      await SystemEngineStore.instance.uninstall(
-        entry.pluginId.split('.').last,
-      );
+      final engineId = entry.pluginId.split('.').last;
+      final info = (await SystemEngineStore.instance.installed())[engineId];
+      await SystemEngineStore.instance.uninstall(engineId);
       final installed = await _installedVersionsRaw();
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
+      if (info != null && info.installMode == 'apk' && info.pkg.isNotEmpty) {
+        final opened = await AppUpdateBridge.instance.uninstallPackage(
+          info.pkg,
+        );
+        return MarketInstallOutcome(
+          ok: true,
+          message: opened
+              ? '已删引擎仓并打开系统卸载页，请确认卸载「${entry.name}」系统包'
+              : '已删引擎仓；系统包 ${info.pkg} 请到系统设置里卸载',
+        );
+      }
       return MarketInstallOutcome(ok: true, message: '已卸载系统引擎「${entry.name}」');
     }
     // DS 源包卸载：按账摘登记的站点行。
@@ -2487,15 +2751,20 @@ class PluginMarketStore {
         message: '已卸载「${entry.name}」（摘除 $removed 个源）',
       );
     }
-    // apk 应用卸载：系统应用本壳删不了，只摘市场账并明示
-    // 去系统设置卸载，不假报已删。
+    // apk 应用卸载走系统卸载页（pkg 查包口径），摘市场账；
+    // 卸载页打不开明示去系统设置，不假报已删。
     if (entry.isApk) {
       final installed = await _installedVersionsRaw();
       installed.remove(entry.pluginId);
       await _writeInstalled(installed);
+      final opened =
+          entry.pkg.isNotEmpty &&
+          await AppUpdateBridge.instance.uninstallPackage(entry.pkg);
       return MarketInstallOutcome(
         ok: true,
-        message: '已从市场已装列表移除「${entry.name}」，应用本体请到系统设置里卸载',
+        message: opened
+            ? '已打开系统卸载页，请确认卸载「${entry.name}」'
+            : '已从市场已装列表移除「${entry.name}」，应用本体请到系统设置里卸载',
       );
     }
     // vpm 音乐模块卸载：先关模块再删落盘目录，摘账。

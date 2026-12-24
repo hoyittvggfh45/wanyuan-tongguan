@@ -13,14 +13,14 @@ void main() {
   ).readAsStringSync();
 
   test('已装 DS/vpm 模块卡片双钮：打开与卸载都在', () {
-    // 双钮分支认已装模块形态。
+    // 双钮分支认已装模块形态（2026-12-24 适配批扩到
+    // apk/runtime/engine，统一走 marketOpenActionFor 分发，
+    // ds-server 不再误走 vpm）。
     expect(
-      xp.contains(
-        'supported &&\n                    installed &&\n'
-        '                    (entry.isDsBinary || entry.isDsServer || entry.isVpm)',
-      ),
+      xp.contains('marketOpenActionFor(entry) != MarketOpenAction.none'),
       isTrue,
     );
+    expect(xp.contains('unawaited(_openEntry(entry))'), isTrue);
     // 双钮里一颗打开/更新、一颗卸载，卸载走同一 _uninstall。
     final dual = xp.substring(xp.indexOf('新增模块（DS 二进制/vpm 音乐）'));
     expect(dual.contains("label: hasUpdate ? '更新' : '打开'"), isTrue);

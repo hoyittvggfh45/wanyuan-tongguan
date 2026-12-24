@@ -6,6 +6,8 @@ import '../services/file_text_picker.dart';
 import '../services/live_api.dart';
 import '../services/live_catchup.dart';
 import '../services/live_drm.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../services/live_epg.dart';
 import '../services/live_platform.dart';
 import '../services/live_settings.dart';
@@ -579,7 +581,40 @@ class _LivePageState extends State<LivePage> {
   /// 不挡播放与列表，到手后 setState 补显示。
   void _syncEpgForSource(LiveSource source) {
     final loader = liveEpgLoaderForTest;
-    final url = source.epg.trim();
+    var url = source.epg.trim();
+    // epg-tool 服务消费端：源没带节目单地址时回落本机
+    // EPG 服务 XMLTV（市场装完写 prefs live_epg_url=
+    // http://127.0.0.1:5678/t.xml）。
+    if (url.isEmpty) {
+      unawaited(
+        SharedPreferences.getInstance().then((prefs) {
+          final local = (prefs.getString('live_epg_url') ?? '').trim();
+          if (local.isEmpty || !mounted || _source.id != source.id) return;
+          if (_epgUrl == local) return;
+          _epgUrl = local;
+          unawaited(
+            _loadEpgGuide(
+              LiveSource(
+                id: source.id,
+                name: source.name,
+                description: source.description,
+                protocol: source.protocol,
+                endpoints: source.endpoints,
+                script: source.script,
+                headers: source.headers,
+                epg: local,
+                proxies: source.proxies,
+                group: source.group,
+                adult: source.adult,
+                builtin: source.builtin,
+                enabled: source.enabled,
+              ),
+              liveEpgLoaderForTest,
+            ),
+          );
+        }),
+      );
+    }
     if (loader == null && url == _epgUrl) return;
     _epgUrl = url;
     _epgGuide = null;
