@@ -225,6 +225,7 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
     PreviewPlayerBudget.instance.heroActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.filmStripActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     CoverPreviewCoordinator.instance._register(widget.previewId, this);
   }
@@ -424,6 +425,7 @@ class _CoverPreviewLayerState extends State<CoverPreviewLayer>
     PreviewPlayerBudget.instance.heroActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.filmStripActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     CoverPreviewCoordinator.instance._unregister(widget.previewId, this);
     _stop();

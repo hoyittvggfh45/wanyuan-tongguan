@@ -53,11 +53,20 @@ class PreviewPlayerBudget {
   /// >0 时预览名额全收回，正式播放独占解码器与带宽。
   final ValueNotifier<int> formalActive = ValueNotifier<int>(0);
 
+  /// 听书/朗读在播数（2026-12-24 用户报听书听着听着软件自动
+  /// 重启）：此前纯音频明确不压制预览，听书页盖住首页后 8 个
+  /// 预览解码器仍在后台解码（预览面无 RouteAware 停播），叠加
+  /// 热补丁后台下载，低内存/卓易通容器把进程杀掉，前台服务
+  /// 又把软件拉起，看着就是自动重启。听书在播时预览名额全
+  /// 收回，暂停/关闭听书后恢复。
+  final ValueNotifier<int> listeningActive = ValueNotifier<int>(0);
+
   /// 本会话是否已收到系统内存预警并降档。
   final ValueNotifier<bool> pressureReduced = ValueNotifier<bool>(false);
 
   final _stripCounts = <Object, int>{};
   final _formalPlayers = <Object>{};
+  final _listeningPlayers = <Object>{};
   static final _defaultStripKey = Object();
 
   int get effectiveMaxTotal =>
@@ -69,7 +78,7 @@ class PreviewPlayerBudget {
 
   /// 单条胶片带可占上限（已扣 hero 与封面预留）。
   int get filmStripCap {
-    if (formalActive.value > 0) return 0;
+    if (formalActive.value > 0 || listeningActive.value > 0) return 0;
     final cap = effectiveMaxTotal - heroActive.value - effectiveCoverReserve;
     return cap < 0 ? 0 : cap;
   }
@@ -87,7 +96,7 @@ class PreviewPlayerBudget {
   /// [effectiveCoverMax]。胶片带守 [filmStripCap] 时恒为预留数
   /// （hero 在播时 strip 上限同步收紧，预留不被挤）。
   int get coverCap {
-    if (formalActive.value > 0) return 0;
+    if (formalActive.value > 0 || listeningActive.value > 0) return 0;
     final cap = effectiveMaxTotal - heroActive.value - filmStripActive.value;
     if (cap < 0) return 0;
     return cap > effectiveCoverMax ? effectiveCoverMax : cap;
@@ -121,6 +130,19 @@ class PreviewPlayerBudget {
   void formalStopped(Object player) {
     if (_formalPlayers.remove(player)) {
       formalActive.value = _formalPlayers.length;
+    }
+  }
+
+  /// 听书/朗读起播：预览全停让路（防后台解码叠加杀进程重启）。
+  void listeningStarted(Object player) {
+    if (_listeningPlayers.add(player)) {
+      listeningActive.value = _listeningPlayers.length;
+    }
+  }
+
+  void listeningStopped(Object player) {
+    if (_listeningPlayers.remove(player)) {
+      listeningActive.value = _listeningPlayers.length;
     }
   }
 
@@ -172,6 +194,8 @@ class PreviewPlayerBudget {
     filmStripActive.value = 0;
     _formalPlayers.clear();
     formalActive.value = 0;
+    _listeningPlayers.clear();
+    listeningActive.value = 0;
     pressureReduced.value = false;
     _startGate = Future<void>.value();
     _startQueue = 0;

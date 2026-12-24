@@ -186,6 +186,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
     });
     FilmStripPreviewPreferences.instance.enabled.addListener(_onSwitch);
     PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     _armTimer();
     _schedulePreview();
@@ -241,6 +242,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
   void _onBudget() {
     // 正式播放器在场或内存预警降档：hero 预览立即让路停播。
     if (PreviewPlayerBudget.instance.formalActive.value > 0 ||
+        PreviewPlayerBudget.instance.listeningActive.value > 0 ||
         PreviewPlayerBudget.instance.pressureReduced.value) {
       _stopPreview();
     }
@@ -397,6 +399,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
         _phase == HeroPreviewPhase.playing ||
         !_routeCurrent ||
         PreviewPlayerBudget.instance.formalActive.value > 0 ||
+        PreviewPlayerBudget.instance.listeningActive.value > 0 ||
         !TickerMode.valuesOf(context).enabled) {
       return;
     }
@@ -496,6 +499,7 @@ class _MoyiHeroCarouselState extends State<MoyiHeroCarousel>
     WidgetsBinding.instance.removeObserver(this);
     FilmStripPreviewPreferences.instance.enabled.removeListener(_onSwitch);
     PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     _timer?.cancel();
     _stopPreview();

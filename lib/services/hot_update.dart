@@ -42,6 +42,7 @@ import 'package:http/http.dart' as http;
 import '../security/hardening.dart';
 import 'hot_asset_override.dart';
 import 'app_log.dart';
+import 'listening_session.dart';
 
 /// 清补丁 dex 的 dex-opt 旧 oat 缓存（2026-12-24 用户
 /// 10:19 截图 MusicK「本版还没有音乐模块宿主」、10:20
@@ -1660,6 +1661,11 @@ class HotUpdateService {
   /// 启动/回前台自动检查：不可用或未到节流点直接返回。
   Future<void> checkAutomatically({bool force = false}) {
     if (!_gateway.isAvailable) return Future.value();
+    // 听书在播时不查不下补丁（2026-12-24 自动重启）：19MB
+    // bundle 后台下载+解包的内存/IO 峰值叠加预览解码会把
+    // 进程推过查杀线，杀后前台服务拉起像自动重启；听书
+    // 停下后呈现器立刻补查。手动检查不受此限。
+    if (ListeningSession.instance.playing) return Future.value();
     final last = _lastAutoCheck;
     final minGap = force ? lifecycleCheckInterval : autoCheckInterval;
     if (last != null && _now().difference(last) < minGap) {
@@ -1673,6 +1679,7 @@ class HotUpdateService {
   /// 触发完整检查+后台下载（不等 3 分钟定时、不等回前台）。
   Future<void> pollPushSignal() async {
     if (!_gateway.isAvailable || _inFlight != null) return;
+    if (ListeningSession.instance.playing) return;
     final signal = await _gateway.pollPushSignal();
     if (signal == null) return;
     final knownPatch = state.value.nextPatch ?? state.value.currentPatch ?? 0;
@@ -1901,6 +1908,8 @@ class HotUpdateService {
   /// 不许把提示悄悄丢掉。返回是否已发起重启。
   Future<bool> promptRestartIfNeeded(BuildContext context) async {
     if (!needsRestartPrompt || !context.mounted) return false;
+    // 听书在播绝不弹重启框打断（更不许误触立即重启）。
+    if (ListeningSession.instance.playing) return false;
     final patch = state.value.nextPatch;
     _promptShowing = true;
     bool? choice;
@@ -1982,6 +1991,7 @@ class HotUpdatePresenter with WidgetsBindingObserver {
     }
     _listening = true;
     HotUpdateService.instance.state.addListener(_onState);
+    ListeningSession.instance.addListener(_onListeningChanged);
     WidgetsBinding.instance.addObserver(this);
     // 软件一直开着也要自动更新：前台定时查（服务里 10 分钟
     // 节流），补丁上架后不用等冷启动/切后台，下载完自动弹窗。
@@ -2027,7 +2037,16 @@ class HotUpdatePresenter with WidgetsBindingObserver {
     if (HotUpdateService.instance.needsRestartPrompt) _tryPrompt();
   }
 
+  /// 听书停下后补上被延后的补丁检查与重启弹窗。
+  void _onListeningChanged() {
+    if (ListeningSession.instance.playing) return;
+    unawaited(HotUpdateService.instance.pollPushSignal());
+    unawaited(HotUpdateService.instance.checkAutomatically(force: true));
+    _tryPrompt();
+  }
+
   void _tryPrompt() {
+    if (ListeningSession.instance.playing) return;
     if (!HotUpdateService.instance.needsRestartPrompt) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     // 在后台不弹窗（弹了用户也看不见还记成已弹），回前台再弹。

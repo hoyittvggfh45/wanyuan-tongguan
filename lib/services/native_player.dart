@@ -473,9 +473,14 @@ class NativePlayer {
   ) async {
     // 正式视频 create 开始即压制预览（不等建成，起播缓冲窗口
     // 内预览不再叠播）；失败/暂停/销毁注销，入池暂停不长期
-    // 压死列表预览。纯音频/朗读不压制。
+    // 压死列表预览。听书/朗读同样压制（2026-12-24 自动重启
+    // 定根：纯音频此前不压制，听书页后面 8 个预览解码器继续
+    // 解码叠加补丁下载，进程被杀后前台服务拉起像自动重启）。
     if (!preview && !audioOnly && !systemTts) {
       PreviewPlayerBudget.instance.formalStarted(this);
+    }
+    if (audioOnly || systemTts) {
+      PreviewPlayerBudget.instance.listeningStarted(this);
     }
     // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
     // 服务（本地代理/直播中继）在听、没在听先拉起再取流，避免冷启
@@ -558,6 +563,7 @@ class NativePlayer {
     } catch (_) {
       _creationFailed = true;
       PreviewPlayerBudget.instance.formalStopped(this);
+      PreviewPlayerBudget.instance.listeningStopped(this);
       await _releaseNative();
       rethrow;
     }
@@ -582,6 +588,13 @@ class NativePlayer {
         PreviewPlayerBudget.instance.formalStarted(this);
       } else {
         PreviewPlayerBudget.instance.formalStopped(this);
+      }
+    }
+    if (audioOnly || systemTts) {
+      if (value) {
+        PreviewPlayerBudget.instance.listeningStarted(this);
+      } else {
+        PreviewPlayerBudget.instance.listeningStopped(this);
       }
     }
     final generation = ++_playWhenReadyGeneration;
@@ -1029,6 +1042,7 @@ class NativePlayer {
   Future<void> _dispose() async {
     _disposed = true;
     PreviewPlayerBudget.instance.formalStopped(this);
+    PreviewPlayerBudget.instance.listeningStopped(this);
     if (_createFuture != null && !_createdCompleter.isCompleted) {
       _createdCompleter.completeError(StateError('NativePlayer disposed'));
     }
