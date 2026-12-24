@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/ds_server_plugin.dart';
 import '../services/file_text_picker.dart';
 import '../services/live_api.dart';
 import '../services/live_catchup.dart';
@@ -587,32 +588,37 @@ class _LivePageState extends State<LivePage> {
     // http://127.0.0.1:5678/t.xml）。
     if (url.isEmpty) {
       unawaited(
-        SharedPreferences.getInstance().then((prefs) {
-          final local = (prefs.getString('live_epg_url') ?? '').trim();
-          if (local.isEmpty || !mounted || _source.id != source.id) return;
-          if (_epgUrl == local) return;
-          _epgUrl = local;
-          unawaited(
-            _loadEpgGuide(
-              LiveSource(
-                id: source.id,
-                name: source.name,
-                description: source.description,
-                protocol: source.protocol,
-                endpoints: source.endpoints,
-                script: source.script,
-                headers: source.headers,
-                epg: local,
-                proxies: source.proxies,
-                group: source.group,
-                adult: source.adult,
-                builtin: source.builtin,
-                enabled: source.enabled,
-              ),
-              liveEpgLoaderForTest,
-            ),
-          );
-        }),
+        // 先拉起 epg-tool 再读地址：autoStart 失败/服务中途
+        // 死掉/自动换口后，节目单不指死端口。
+        DsServerPluginStore.instance
+            .ensureRunning('epg-tool')
+            .then((_) => SharedPreferences.getInstance())
+            .then((prefs) {
+              final local = (prefs.getString('live_epg_url') ?? '').trim();
+              if (local.isEmpty || !mounted || _source.id != source.id) return;
+              if (_epgUrl == local) return;
+              _epgUrl = local;
+              unawaited(
+                _loadEpgGuide(
+                  LiveSource(
+                    id: source.id,
+                    name: source.name,
+                    description: source.description,
+                    protocol: source.protocol,
+                    endpoints: source.endpoints,
+                    script: source.script,
+                    headers: source.headers,
+                    epg: local,
+                    proxies: source.proxies,
+                    group: source.group,
+                    adult: source.adult,
+                    builtin: source.builtin,
+                    enabled: source.enabled,
+                  ),
+                  liveEpgLoaderForTest,
+                ),
+              );
+            }),
       );
     }
     if (loader == null && url == _epgUrl) return;

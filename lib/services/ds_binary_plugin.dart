@@ -249,6 +249,25 @@ String rewriteDsPortText(String text, int from, int to) {
     RegExp('(--port|-port|-p)(\\s+|=)$from\\b'),
     (m) => '${m[1]}${m[2]}$to',
   );
+  // --listen :8999 / --addr 0.0.0.0:8999 / --bind=:8999 形态。
+  out = out.replaceAllMapped(
+    RegExp(
+      '(--listen|-listen|--addr|--address|--bind)(\\s+|=)([^\\s]*:)$from\\b',
+    ),
+    (m) => '${m[1]}${m[2]}${m[3]}$to',
+  );
+  out = out.replaceAllMapped(
+    RegExp('(--listen|-listen|--addr|--address|--bind)(\\s+|=)$from\\b'),
+    (m) => '${m[1]}${m[2]}$to',
+  );
+  // port=8999 / listen=8999 键值形态（词界防误伤 mport 等）。
+  out = out.replaceAllMapped(
+    RegExp(
+      r'(?<![\w.-])(port|listen|addr|address)(\s*=\s*)'
+      '$from\\b',
+    ),
+    (m) => '${m[1]}${m[2]}$to',
+  );
   out = out.replaceAllMapped(
     RegExp('(127\\.0\\.0\\.1|0\\.0\\.0\\.0|localhost):$from\\b'),
     (m) => '${m[1]}:$to',
@@ -266,10 +285,163 @@ Map<String, String> rewriteDsPortEnv(
   if (from == to) return env;
   return {
     for (final e in env.entries)
-      e.key: (e.key.toUpperCase().contains('PORT') && e.value.trim() == '$from')
-          ? '$to'
-          : rewriteDsPortText(e.value, from, to),
+      e.key: _dsEnvPortValue(e.key, e.value, from, to),
   };
+}
+
+String _dsEnvPortValue(String key, String value, int from, int to) {
+  final upper = key.toUpperCase();
+  final trimmed = value.trim();
+  final portKey =
+      upper.contains('PORT') ||
+      upper.contains('ADDR') ||
+      upper.contains('LISTEN') ||
+      upper.contains('BIND');
+  if (portKey && trimmed == '$from') return '$to';
+  if (portKey && trimmed == ':$from') return ':$to';
+  return rewriteDsPortText(value, from, to);
+}
+
+/// 壳自己占的本机端口（KTV 明文代理 1899、本地媒体代理
+/// 9978-9998）：模块改口/自动换口不许占上，代理没起时
+/// 端口空闲检查挡不住。
+const Set<int> kDsShellReservedPorts = {
+  1899,
+  9978,
+  9979,
+  9980,
+  9981,
+  9982,
+  9983,
+  9984,
+  9985,
+  9986,
+  9987,
+  9988,
+  9989,
+  9990,
+  9991,
+  9992,
+  9993,
+  9994,
+  9995,
+  9996,
+  9997,
+  9998,
+};
+
+/// 跨家族端口注册表（binary 与 server 两店共用）：撞口
+/// 检查此前只看同家族，把模块改到另一家族停机模块的
+/// 落盘端口上会持久化撞口。两店 installed/setPort/move
+/// 时登记自家端口，避让集合读这里（owner 为模块 id）。
+final Map<int, String> dsCrossFamilyPortOwners = {};
+
+void dsRegisterModulePort(String owner, int port) {
+  dsCrossFamilyPortOwners.removeWhere((_, o) => o == owner);
+  if (port > 0) dsCrossFamilyPortOwners[port] = owner;
+}
+
+Set<int> dsAvoidPortsFor(String owner) => {
+  ...kDsShellReservedPorts,
+  for (final e in dsCrossFamilyPortOwners.entries)
+    if (e.value != owner) e.key,
+};
+
+/// pid 文件里的进程是否还活着：孤儿复用先验身份——pid
+/// 已死而端口还健康，听的是占口的别人服务，不许误认
+/// 成自己（自动换口会被误认短路，2026-12-24 审计）。
+Future<bool> dsPidFileAlive(File pidFile) async {
+  try {
+    if (!await pidFile.exists()) return false;
+    final pid = int.tryParse((await pidFile.readAsString()).trim());
+    if (pid == null || pid <= 0) return false;
+    return await dsProcessAlive(pid);
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 配置文件第二处端口通用同步：模块把端口写进自己的
+/// 配置文件并优先于参数/环境读时（iptv system-config
+/// 同病），改口/自动换口/拉起前把 [roots] 下配置文件里
+/// 的旧端口同步成实际端口。只碰常见配置扩展名、1MB
+/// 内、明确形态（"port":旧 / port:旧 / port=旧 /
+/// adminPort=任意 / external-controller host:任意 /
+/// host:旧），不误伤数据库与二进制。返回同步过的文件。
+Future<List<String>> syncDsConfigPortFiles({
+  required List<Directory> roots,
+  required int from,
+  required int to,
+  List<String> extraFiles = const [],
+}) async {
+  if (from == to) return const [];
+  const exts = {
+    '.json',
+    '.yaml',
+    '.yml',
+    '.toml',
+    '.ini',
+    '.conf',
+    '.cfg',
+    '.txt',
+    '.env',
+    '.properties',
+  };
+  final synced = <String>[];
+  final seen = <String>{};
+  Future<void> syncFile(File file) async {
+    if (!seen.add(file.path)) return;
+    try {
+      if (!await file.exists()) return;
+      if (await file.length() > 1024 * 1024) return;
+      var text = await file.readAsString();
+      final before = text;
+      // adminPort/external-controller 是 frp/clash 的第二处，
+      // 配置值可能已偏离落盘口，认任意旧值直接钉实际口。
+      text = text.replaceAllMapped(
+        RegExp(r'(adminPort\s*=\s*)\d+'),
+        (m) => '${m[1]}$to',
+      );
+      text = text.replaceAllMapped(
+        RegExp(r'(external-controller\s*:\s*[^\s:]+:)\d+'),
+        (m) => '${m[1]}$to',
+      );
+      text = text.replaceAllMapped(
+        RegExp('("port"\\s*:\\s*)$from\\b'),
+        (m) => '${m[1]}$to',
+      );
+      text = text.replaceAllMapped(
+        RegExp(
+          r'(?<![\w.-])(port\s*[:=]\s*)'
+          '$from\\b',
+        ),
+        (m) => '${m[1]}$to',
+      );
+      text = rewriteDsPortText(text, from, to);
+      if (text != before) {
+        await file.writeAsString(text, flush: true);
+        synced.add(file.path);
+      }
+    } catch (_) {}
+  }
+
+  for (final path in extraFiles) {
+    await syncFile(File(path));
+  }
+  for (final root in roots) {
+    try {
+      if (!await root.exists()) continue;
+      await for (final entity in root.list(recursive: true)) {
+        if (entity is! File) continue;
+        final lower = entity.path.toLowerCase();
+        if (!exts.any(lower.endsWith)) continue;
+        // 源码与日志不碰，只同步数据/配置目录文件。
+        if (lower.endsWith('.log')) continue;
+        await syncFile(entity);
+      }
+    } catch (_) {}
+  }
+  return synced;
 }
 
 /// 这个模块的端口能不能靠改参数/环境换掉：没声明 params
@@ -541,7 +713,11 @@ class DsBinaryPluginStore {
     if (info == null) throw const FormatException('插件未安装');
     if (newPort == info.port) return info;
     final others = await installed();
-    if (others.values.any((e) => e.id != id && e.port == newPort)) {
+    for (final e in others.values) {
+      dsRegisterModulePort(e.id, e.port);
+    }
+    if (others.values.any((e) => e.id != id && e.port == newPort) ||
+        dsAvoidPortsFor(id).contains(newPort)) {
       throw FormatException('端口 $newPort 已被其它已装模块占用，换一个');
     }
     if (!await dsPortIsFree(newPort)) {
@@ -549,24 +725,18 @@ class DsBinaryPluginStore {
     }
     await stop(id);
     final updated = info.copyWithPort(newPort);
-    if (!dsBinaryCanRewritePort(info)) {
-      // 端口写死在配置文件（frp adminPort）：同步改文件，
-      // 文件不存在时首次启动生成后再改一次。
-      for (final path in info.configPaths) {
-        try {
-          final file = File(path);
-          if (!await file.exists()) continue;
-          var text = await file.readAsString();
-          text = text.replaceAllMapped(
-            RegExp('(adminPort\\s*=\\s*)${info.port}\\b'),
-            (m) => '${m[1]}$newPort',
-          );
-          text = rewriteDsPortText(text, info.port, newPort);
-          await file.writeAsString(text, flush: true);
-        } catch (_) {}
-      }
-    }
+    // 配置文件第二处端口通用同步（不只 frp）：可改写
+    // 参数的模块（clash/OpenList）配置里也可能写死旧口
+    // 并优先读，改口当场同步数据目录+声明配置路径。
+    final dir = await _pluginDir(id);
+    await syncDsConfigPortFiles(
+      roots: [Directory('${dir.path}/data')],
+      from: info.port,
+      to: newPort,
+      extraFiles: info.configPaths,
+    );
     await _persistInfo(updated);
+    dsRegisterModulePort(id, newPort);
     _actualPorts.remove(id);
     lastPortNotice = '「${info.title}」端口已改为 $newPort';
     installedRevision.value++;
@@ -577,14 +747,24 @@ class DsBinaryPluginStore {
   /// 落盘保存，返回新信息；找不到回 null。
   Future<DsBinaryPluginInfo?> _moveToFreePort(DsBinaryPluginInfo info) async {
     final others = await installed();
-    final avoid = {
-      for (final e in others.values)
-        if (e.id != info.id) e.port,
-    };
-    final free = await findFreeDsPort(info.port, avoid: avoid);
+    for (final e in others.values) {
+      dsRegisterModulePort(e.id, e.port);
+    }
+    final free = await findFreeDsPort(
+      info.port,
+      avoid: dsAvoidPortsFor(info.id),
+    );
     if (free == null) return null;
     final updated = info.copyWithPort(free);
+    final dir = await _pluginDir(info.id);
+    await syncDsConfigPortFiles(
+      roots: [Directory('${dir.path}/data')],
+      from: info.port,
+      to: free,
+      extraFiles: info.configPaths,
+    );
     await _persistInfo(updated);
+    dsRegisterModulePort(info.id, free);
     lastPortNotice = '「${info.title}」端口 ${info.port} 被占用，已自动改用 $free';
     installedRevision.value++;
     return updated;
@@ -783,25 +963,40 @@ class DsBinaryPluginStore {
   /// [lastError]。端口被占（且不是自己已在跑的进程/孤儿
   /// 后端）时自动换空闲端口落盘再拉起，参数/环境旧端口
   /// 同步改写（2026-12-24 群反馈端口冲突打不开）。
-  Future<bool> ensureRunning(String id) async {
+  final Map<String, Future<bool>> _ensureInFlight = {};
+
+  Future<bool> ensureRunning(String id) {
+    // 并发拉起串行共飞：autoStart 与打开页/消费端撞上
+    // 不重复起两份、不各自动换口竞相落盘。
+    // whenComplete 回调必须回 void：回 remove 的 Future
+    // 本身会等自己死锁。
+    return _ensureInFlight[id] ??= _ensureRunning(id).whenComplete(() {
+      _ensureInFlight.remove(id);
+    });
+  }
+
+  Future<bool> _ensureRunning(String id) async {
     final loaded = await infoOf(id);
     if (loaded == null) {
       lastError = '插件未安装';
       return false;
     }
     var info = loaded;
+    dsRegisterModulePort(id, info.port);
     final dir = await _pluginDir(id);
-    // 自己拉起的进程还活着且健康：直接复用。
+    // 自己拉起的进程还活着且健康：直接复用。进程已死
+    // 而端口还健康是占口的别人服务，清记录走换口路。
     if (_processes.containsKey(id) &&
+        await dsProcessAlive(_processes[id]!.pid) &&
         await _healthy(info.port, info.healthPath)) {
       _actualPorts[id] = info.port;
       return true;
     }
-    // app 重启后的孤儿后端（pid 落盘在）：健康就复用，
-    // 不误判成端口冲突换口起第二份。
+    _processes.remove(id);
+    // app 重启后的孤儿后端：pid 还活着且健康才复用，
+    // pid 已死不误认占口者（自动换口不被短路）。
     final pidFile = File('${dir.path}/plugin.pid');
-    if (!_processes.containsKey(id) &&
-        await pidFile.exists() &&
+    if (await dsPidFileAlive(pidFile) &&
         await _healthy(info.port, info.healthPath)) {
       _actualPorts[id] = info.port;
       return true;
@@ -830,6 +1025,14 @@ class DsBinaryPluginStore {
         }
         info = moved;
       }
+      // 拉起前同步配置第二处：覆盖装保留的旧配置端口
+      // （清单口/上次实际口）钉到本轮实际端口。
+      await syncDsConfigPortFiles(
+        roots: [dataDir],
+        from: info.manifestPort,
+        to: info.port,
+        extraFiles: info.configPaths,
+      );
       // 清单 params 拆 argv：先把清单端口改写成实际端口，
       // 再替换 {port}/{dir} 占位；没声明 params 的老包
       // （多聚）照旧 -port/-dir。
@@ -891,14 +1094,27 @@ class DsBinaryPluginStore {
       var exited = false;
       for (var i = 0; i < 40; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
-        if (await _healthy(info.port, info.healthPath)) {
-          _actualPorts[id] = info.port;
-          return true;
-        }
         if (!await dsProcessAlive(_processes[id]?.pid ?? -1)) {
+          // 自己进程已退：日志是绑定失败说明端口被抢，
+          // 健康的是占口者不许误认成功；无绑定失败且
+          // 健康是守护化子进程在听，算起成功。
+          final tail0 = await _logTail(dir);
+          final bind0 =
+              tail0.contains('address already in use') ||
+              tail0.contains('EADDRINUSE') ||
+              tail0.contains('bind:') ||
+              tail0.contains('listen tcp');
+          if (!bind0 && await _healthy(info.port, info.healthPath)) {
+            _actualPorts[id] = info.port;
+            return true;
+          }
           _processes.remove(id);
           exited = true;
           break;
+        }
+        if (await _healthy(info.port, info.healthPath)) {
+          _actualPorts[id] = info.port;
+          return true;
         }
       }
       final tail = await _logTail(dir);

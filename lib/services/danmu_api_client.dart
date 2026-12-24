@@ -23,11 +23,12 @@ class DanmuApiClient {
     final keyword = title.trim();
     if (keyword.isEmpty) return const [];
     try {
+      // 先拉起再读地址：服务没在跑且原口被占时 ensureRunning
+      // 会自动换口并同步 prefs，先读旧址本次请求打旧口。
+      await DsServerPluginStore.instance.ensureRunning('danmu-api');
       final prefs = await SharedPreferences.getInstance();
       final base = (prefs.getString('danmu_api_url') ?? '').trim();
       if (base.isEmpty) return const [];
-      // 服务没在跑先拉起（装完 autoStart 覆盖不到的情形）。
-      await DsServerPluginStore.instance.ensureRunning('danmu-api');
       final search = await _getJson(
         '$base/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
       );

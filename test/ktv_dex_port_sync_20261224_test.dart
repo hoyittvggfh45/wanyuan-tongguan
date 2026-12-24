@@ -34,7 +34,7 @@ void main() {
     final entry = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
     ).readAsStringSync();
-    expect(entry, contains('DEX_VERSION = 6'));
+    expect(entry, contains('DEX_VERSION = 7'));
   });
 
   test('入口类在 dex 内校验：真包在、错入口不在', () {

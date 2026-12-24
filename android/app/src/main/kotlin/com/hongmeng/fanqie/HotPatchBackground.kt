@@ -20,6 +20,7 @@ import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.security.AlgorithmParameters
+import java.util.zip.ZipFile
 import org.json.JSONObject
 
 /**
@@ -68,7 +69,16 @@ object HotPatchBackground {
 
     private fun fetchText(url: String, timeoutMs: Int = 20000): String? {
         return try {
-            val conn = URL(url).openConnection() as HttpURLConnection
+            // jsDelivr @main 边缘缓存滞后数小时（2026-12-24
+            // raw 补丁78、jsDelivr 停补丁73），带 5 分钟桶
+            // 查询串绕旧缓存，与 Dart 侧 hotPatchCacheBustUrl 同口径。
+            val effective = if (url.contains("cdn.jsdelivr.net")) {
+                val bucket = System.currentTimeMillis() / (5L * 60L * 1000L)
+                if (url.contains("?")) "$url&v=$bucket" else "$url?v=$bucket"
+            } else {
+                url
+            }
+            val conn = URL(effective).openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("Cache-Control", "no-cache")
@@ -83,6 +93,22 @@ object HotPatchBackground {
         }
     }
 
+    /** 条目/信号是否适用于已装基线：带 min/max 认范围（上界
+     * 缺省认目标版），不带认 baseVersionCode 精确相等。与 Dart
+     * HotPatchEntry.appliesToBase 同口径。 */
+    private fun appliesToBase(json: JSONObject, base: Long): Boolean {
+        val min = json.optLong("minBaseVersionCode")
+        val max = json.optLong("maxBaseVersionCode")
+        if (min <= 0 && max <= 0) {
+            return json.optLong("baseVersionCode") == base
+        }
+        if (min > 0 && base < min) return false
+        val effectiveMax = if (max > 0) max
+        else json.optLong("targetVersionCode")
+            .takeIf { it > 0 } ?: json.optLong("baseVersionCode")
+        return base <= effectiveMax
+    }
+
     /** 查信号+清单，有新补丁就下载落盘。已下载/已应用不重复下。 */
     fun checkAndDownload(context: Context) {
         val status = HotPatchStore.status(context)
@@ -92,13 +118,19 @@ object HotPatchBackground {
             (status["nextPatch"] as? Int) ?: 0,
         )
         // 推送信号四路取最大号；信号不比已装新直接收工省流量。
+        // 信号 baseVersionCode 恒为范围下界（151），适用认
+        // min/max 范围+perBase，旧口径只认基线相等时 152-154
+        // 信号恒 0（靠清单兜底才没全断）。
         var signal = 0
         for (url in SIGNAL_URLS) {
             val text = fetchText(url, 15000) ?: continue
             try {
                 val json = JSONObject(text)
-                if (json.optLong("baseVersionCode") == base) {
-                    signal = maxOf(signal, json.optInt("patch"))
+                if (appliesToBase(json, base)) {
+                    val perBase = json.optJSONObject("perBase")
+                    val patch = perBase?.optInt(base.toString(), 0)
+                        ?.takeIf { it > 0 } ?: json.optInt("patch")
+                    signal = maxOf(signal, patch)
                 }
             } catch (_: Exception) {
             }
@@ -115,7 +147,10 @@ object HotPatchBackground {
                 for (i in 0 until patches.length()) {
                     val e = patches.optJSONObject(i) ?: continue
                     if (e.optString("flavor") != "auth") continue
-                    if (e.optLong("baseVersionCode") != base) continue
+                    // 条目 baseVersionCode 恒范围下界 151，适用认
+                    // min/max 范围；旧口径认相等时 152-154 后台
+                    // 清单条目全被跳过、后台永远下不到补丁。
+                    if (!appliesToBase(e, base)) continue
                     if (e.optString("flutter") != FLUTTER_VERSION) continue
                     val patch = e.optInt("patch")
                     val target = e.optLong("targetVersionCode").takeIf { it > 0 } ?: base
@@ -275,17 +310,151 @@ object HotPatchBackground {
                 }
                 val hex = digest.digest().joinToString("") { "%02x".format(it) }
                 if (hex != sha) continue
-                val ok = HotPatchStore.install(
-                    context, patch, entry.optLong("baseVersionCode"),
-                    entry.optString("flavor"), sha, tmp.absolutePath,
-                )
+                // 现行补丁全是 bundle 包：旧口径只会单 libapp
+                // install（拿 zip 当 ELF 验必失败）且传条目
+                // baseVersionCode=151 与已装 154 不等，后台
+                // 下载从没落盘成功过。bundle 走解包逐件验
+                // 哈希+继承未变件+installBundle，基线传已装
+                // 基线与 Dart 路同口径。
+                val installedBase = HotPatchStore.versionCodeOf(context)
+                val ok = if (entry.optString("kind") == "bundle") {
+                    installBundleFromZip(context, entry, tmp, installedBase)
+                } else {
+                    HotPatchStore.install(
+                        context, patch, installedBase,
+                        entry.optString("flavor"), sha, tmp.absolutePath,
+                        targetVersionCode = entry.optLong("targetVersionCode"),
+                        targetVersion = entry.optString("targetVersion"),
+                    )
+                }
                 Log.i(TAG, "后台补丁$patch 下载落盘 ok=$ok")
                 tmp.delete()
-                return
+                if (ok) return
             } catch (e: Exception) {
                 Log.w(TAG, "后台下载换路 $url", e)
                 tmp.delete()
             }
+        }
+    }
+
+    /** bundle 包后台落盘：按清单 files 逐件解包验大小+SHA，
+     * 继承现行 bundle 未变 native/dex/assets（瘦身口径与
+     * Dart hotPatchCarryOverPaths 一致，exec/python 不继承
+     * 防已删模块复活，旧双份 assets 归一单份），再交
+     * installBundle 原子落盘。任一件不过整包不落。 */
+    private fun installBundleFromZip(
+        context: Context,
+        entry: JSONObject,
+        zipFile: File,
+        installedBase: Long,
+    ): Boolean {
+        val patch = entry.optInt("patch")
+        val specs = entry.optJSONArray("files") ?: return false
+        if (specs.length() == 0) return false
+        val staging = File(context.cacheDir, "hotpatch-bg-bundle-$patch")
+        staging.deleteRecursively()
+        staging.mkdirs()
+        try {
+            val landed = mutableListOf<String>()
+            ZipFile(zipFile).use { zip ->
+                for (i in 0 until specs.length()) {
+                    val spec = specs.optJSONObject(i) ?: return false
+                    val path = spec.optString("path")
+                    val member = zip.getEntry(path) ?: return false
+                    val target = File(staging, path)
+                    // zip slip 防护：落点必须在 staging 内。
+                    if (!target.canonicalPath.startsWith(
+                            staging.canonicalPath + File.separator,
+                        )
+                    ) {
+                        return false
+                    }
+                    target.parentFile?.mkdirs()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var received = 0L
+                    zip.getInputStream(member).use { input ->
+                        target.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                received += n
+                                digest.update(buf, 0, n)
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    val hex = digest.digest()
+                        .joinToString("") { "%02x".format(it) }
+                    if (received != spec.optLong("size") ||
+                        hex != spec.optString("sha256").lowercase()
+                    ) {
+                        Log.w(TAG, "后台 bundle 件校验不过 $path")
+                        return false
+                    }
+                    landed.add(path)
+                }
+            }
+            // 继承未变持久件：现行 bundle 根由 status 登记。
+            val prevBundle = HotPatchStore.status(context)["bundleDir"]
+                as? String
+            if (!prevBundle.isNullOrEmpty()) {
+                val prevRoot = File(prevBundle)
+                if (prevRoot.isDirectory &&
+                    prevRoot.canonicalPath != staging.canonicalPath
+                ) {
+                    val landedSet = landed.toSet()
+                    prevRoot.walkTopDown().filter { it.isFile }
+                        .forEach { src ->
+                            val raw = src.relativeTo(prevRoot).path
+                                .replace('\\', '/')
+                            var path = raw
+                            while (path.startsWith("assets/assets/")) {
+                                path = path.removePrefix("assets/")
+                            }
+                            val parts = path.split("/")
+                            val inherit =
+                                (parts.size == 2 && parts[0] == "native") ||
+                                    (parts.size == 2 && parts[0] == "dex") ||
+                                    (parts.size >= 2 && parts[0] == "assets")
+                            if (!inherit || path in landedSet ||
+                                src.length() == 0L
+                            ) {
+                                return@forEach
+                            }
+                            try {
+                                val target = File(staging, path)
+                                target.parentFile?.mkdirs()
+                                src.inputStream().use { input ->
+                                    target.outputStream().use { output ->
+                                        input.copyTo(output)
+                                    }
+                                }
+                                landed.add(path)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "后台继承件失败 $path", e)
+                            }
+                        }
+                }
+            }
+            val permissions = mutableListOf<String>()
+            val permArr = entry.optJSONArray("permissions")
+            if (permArr != null) {
+                for (i in 0 until permArr.length()) {
+                    permissions.add(permArr.optString(i))
+                }
+            }
+            return HotPatchStore.installBundle(
+                context, patch, installedBase,
+                entry.optString("flavor"),
+                entry.optString("sha256").lowercase(),
+                staging.absolutePath, landed,
+                targetVersionCode = entry.optLong("targetVersionCode"),
+                targetVersion = entry.optString("targetVersion"),
+                permissions = permissions,
+            )
+        } finally {
+            staging.deleteRecursively()
         }
     }
 }

@@ -73,6 +73,48 @@ void main() {
     expect(fallback.where((e) => e.name == '唱KTV').length, 1);
   });
 
+  test('市场去重残余：自家索引内部双条+MuseTV非vpm形态不双条', () {
+    // 自家索引/缓存本身含别名双条：只留自家条目 id 形态。
+    final ownDup = mergeMarketEntries([
+      ownVpm('org.jmwpower.musick', 'MusicK', '0.3.2'),
+      ownVpm('com.fanren.plugin.vpm.musick', 'MusicK', '0.3.46'),
+      ownVpm('com.fanren.plugin.vpm.ktv', '唱KTV', '2.7'),
+      ownVpm('com.fanren.plugin.vpm.ktv', '唱KTV', '2.7'),
+    ], const []);
+    expect(ownDup.where((e) => e.name == 'MusicK').length, 1);
+    expect(ownDup.where((e) => e.name == 'MusicK').single.version, '0.3.46');
+    expect(ownDup.where((e) => e.name == '唱KTV').length, 1);
+    // MuseTV 以后改 server 形态（pluginId 带 musetv. 前缀）
+    // 别名归一仍撞自家条目，不出双条。
+    final museServer = parseMuseTvMarketText(
+      jsonEncode({
+        'plugins': [
+          {
+            'id': 'org.jmwpower.musick',
+            'name': 'MusicK',
+            'version': '0.3.2',
+            'type': 'server',
+            'url': 'https://e/musick.zip',
+            'platforms': ['android'],
+          },
+        ],
+      }),
+    );
+    final merged = mergeMarketEntries([
+      ownVpm('com.fanren.plugin.vpm.musick', 'MusicK', '0.3.46'),
+    ], museServer);
+    expect(merged.where((e) => e.name == 'MusicK').length, 1);
+    // 别名账集合覆盖全部形态，装卸一并清。
+    expect(
+      marketEntryAliasIds('com.fanren.plugin.vpm.musick'),
+      containsAll([
+        'com.fanren.plugin.vpm.musick',
+        'org.jmwpower.musick',
+        'musetv.org.jmwpower.musick',
+      ]),
+    );
+  });
+
   test('端口改写：参数/环境明确形态换口，不误伤同串数字', () {
     expect(
       rewriteDsPortText('-port 8999 -bind 127.0.0.1', 8999, 9001),
@@ -284,5 +326,62 @@ HTTPServer(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()
     await store.setPort('pysvc', free!);
     expect((await store.infoOf('pysvc'))!.port, free);
     await store.stop('pysvc');
+  });
+
+  test('端口残余：改写形态/配置第二处/跨家族避让/pid验活', () async {
+    expect(rewriteDsPortText('--listen :8999', 8999, 9001), '--listen :9001');
+    expect(
+      rewriteDsPortText('--addr=0.0.0.0:8999', 8999, 9001),
+      '--addr=0.0.0.0:9001',
+    );
+    expect(
+      rewriteDsPortText('port=8999 mport=8999', 8999, 9001),
+      'port=9001 mport=8999',
+    );
+    expect(
+      rewriteDsPortEnv(
+        {'LISTEN': ':8999', 'APP_ADDR': '127.0.0.1:8999'},
+        8999,
+        9001,
+      ),
+      {'LISTEN': ':9001', 'APP_ADDR': '127.0.0.1:9001'},
+    );
+    // 配置文件第二处：json/yaml/frp/clash 形态一并同步。
+    final tmp = await Directory.systemTemp.createTemp('ds_cfg_port_');
+    addTearDown(() => tmp.delete(recursive: true));
+    await File(
+      '${tmp.path}/config.json',
+    ).writeAsString('{"port": 8999, "name": "x"}');
+    await File(
+      '${tmp.path}/config.yaml',
+    ).writeAsString('port: 8999\nexternal-controller: 127.0.0.1:7777\n');
+    await File('${tmp.path}/frpc.toml').writeAsString('adminPort = 7777\n');
+    final synced = await syncDsConfigPortFiles(
+      roots: [tmp],
+      from: 8999,
+      to: 9001,
+    );
+    expect(synced.length, 3);
+    expect(
+      await File('${tmp.path}/config.json').readAsString(),
+      contains('"port": 9001'),
+    );
+    expect(
+      await File('${tmp.path}/config.yaml').readAsString(),
+      contains('external-controller: 127.0.0.1:9001'),
+    );
+    expect(
+      await File('${tmp.path}/frpc.toml').readAsString(),
+      contains('adminPort = 9001'),
+    );
+    // 跨家族注册表+壳保留口避让。
+    dsRegisterModulePort('other-family-mod', 19001);
+    expect(dsAvoidPortsFor('me'), containsAll([19001, 1899, 9978]));
+    expect(dsAvoidPortsFor('other-family-mod'), isNot(contains(19001)));
+    dsRegisterModulePort('other-family-mod', 0);
+    // pid 文件已死不认孤儿。
+    final pidFile = File('${tmp.path}/x.pid');
+    await pidFile.writeAsString('999999');
+    expect(await dsPidFileAlive(pidFile), isFalse);
   });
 }

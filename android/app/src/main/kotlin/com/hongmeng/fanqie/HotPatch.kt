@@ -554,6 +554,13 @@ object HotPatchStore {
             tmpDest.deleteRecursively()
             return false
         }
+        // 带 dex 落盘清 dex-opt 旧 oat（与 Dart 落盘后清同
+        // 口径，原生后台落盘也走这里）：每包 dex 同名
+        // classes.dex 共用 dex-opt，旧 oat 对不上新 dex 时
+        // DexClassLoader 整份拒开、宿主没注册（补丁73定根）。
+        if (files.any { it.startsWith("dex/") }) {
+            File(dir(context), "dex-opt").deleteRecursively()
+        }
         val nativeLibs = files.filter { it.startsWith("native/") }
             .map { "$bundleName/$it" }
         val dexFiles = files.filter { it.startsWith("dex/") }

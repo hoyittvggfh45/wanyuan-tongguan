@@ -120,8 +120,10 @@ void main() {
       updatedAt: '2026-12-23',
     );
     expect(ktv.isRemovedMusicModule, isFalse);
-    expect(ktv.installable, isTrue);
-    expect(ktv.matchesMarketCategory('音乐'), isTrue);
+    // 市场清理（2026-12-24 17:57）：唱KTV 市场条目删除，只留 MusicK。
+    expect(ktv.isMarketPurged, isTrue);
+    expect(ktv.installable, isFalse);
+    expect(ktv.matchesMarketCategory('音乐'), isFalse);
   });
 
   test('MusicBox 已装存量扫除拒装、MusicK 存量保留', () async {

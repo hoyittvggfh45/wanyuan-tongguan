@@ -346,13 +346,51 @@ class MarketPluginEntry {
     return text.contains('musicbox');
   }
 
+  /// MusicK 本体（用户 2026-12-24 17:57 令「插件市场除了
+  /// 站点只要 music ck 其他全部删除」）：自家条目
+  /// com.fanren.plugin.vpm.musick（v0.3.46）保留，MuseTV
+  /// 旧版 org.jmwpower.musick 只作自家索引拉不到时兜底
+  /// （合并去重自家优先，不出双条）。
+  bool get isMusicKEntry =>
+      pluginId == 'com.fanren.plugin.vpm.musick' ||
+      pluginId == 'org.jmwpower.musick';
+
+  /// 站点条目：py/jar/hiker/live/idj/enc/Hope 站点包与
+  /// 站点合集/内置核心（sitemod）。MuseTV 第二索引源整源
+  /// 已删（模块/引擎/工具/服务/源包全不列），其条目一律
+  /// 不算站点；app/env 运行时、爬虫工具、DS 二进制/服务/
+  /// 运行时/引擎、apk、vpm 模块（MusicK 除外）、演员库
+  /// 模块/数据条目都不算站点。
+  bool get isSiteEntry {
+    if (isMuseTv) return false;
+    if (isSiteModule || isHope || isEnc) return true;
+    if (url.toLowerCase().endsWith('.idjplugin')) return true;
+    return const {
+      'py',
+      'jar',
+      'hiker',
+      'live',
+      'idj',
+    }.contains(fxpKindOfPluginId(pluginId));
+  }
+
+  /// 市场清理判定（2026-12-24 17:57 用户令）：插件市场
+  /// 只留站点与 MusicK，其余全部删除——不列、不可装、
+  /// 不自动更新，手机缓存的旧索引与 MuseTV 缓存也不
+  /// 复活。条目本体仍留在索引解析结果里供内部查找
+  /// （女优库自动更新认 actress_db 条目），只是市场面
+  /// 不露脸；已装存量模块的打开/卸载走底栏与模块区，
+  /// 不受市场清理影响，本地导入也不受影响。
+  bool get isMarketPurged => !isSiteEntry && !isMusicKEntry;
+
   bool matchesMarketCategory(String marketCategory) {
     // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
     // 也不例外（2026-12-18 用户再报音乐没删）。
     if (isRemovedCategory ||
         isMusicEntry ||
         isRemovedJuduoxing ||
-        isRemovedMusicModule) {
+        isRemovedMusicModule ||
+        isMarketPurged) {
       return false;
     }
     if (marketCategory == '全部插件') return true;
@@ -371,7 +409,10 @@ class MarketPluginEntry {
   /// idj 运行时接管；其余形态没有消费端，条目级就判不可装并给
   /// 原因，不许类目对得上就假绿放行、让用户下载完才撞墙。
   bool get installable {
-    if (isRemovedCategory || isRemovedJuduoxing || isRemovedMusicModule) {
+    if (isRemovedCategory ||
+        isRemovedJuduoxing ||
+        isRemovedMusicModule ||
+        isMarketPurged) {
       return false;
     }
     if (isSiteModule) return true;
@@ -403,6 +444,7 @@ class MarketPluginEntry {
   /// 给人看的不支持原因（可装的条目返回空串）。
   String get unsupportedReason {
     if (installable) return '';
+    if (isMarketPurged) return '已下架：插件市场只保留站点与 MusicK';
     return switch (fxpKind) {
       'module' => '这是模块包（演员库/海阔），本版没有对应页面',
       'idj' => '包里是 JS 载荷，本版暂不支持随包 JS 插件',
@@ -639,8 +681,34 @@ const Map<String, String> kMarketEntryIdAliases = {
   'com.fanren.plugin.vpm.ktv': 'org.local.ktv',
 };
 
-String marketEntryCanonicalId(MarketPluginEntry entry) =>
-    kMarketEntryIdAliases[entry.pluginId] ?? entry.pluginId;
+String marketEntryCanonicalId(MarketPluginEntry entry) {
+  // MuseTV 非 vpm 形态 pluginId 带 musetv. 前缀（如以后
+  // MusicK 改 server 形态变 musetv.org.jmwpower.musick），
+  // 剥前缀再认别名，形态变了也不出双条。
+  final bare = entry.pluginId.startsWith('musetv.')
+      ? entry.pluginId.substring('musetv.'.length)
+      : entry.pluginId;
+  return kMarketEntryIdAliases[bare] ?? bare;
+}
+
+/// 同一模块的全部别名 id（自家条目 id/模块本体 id/MuseTV
+/// 前缀形态）：装卸时一并清账，防别名双账假已装——装自家
+/// 版后从 MuseTV 兜底条目卸载，自家账残留会假显示已装、
+/// 点打开找不到模块（2026-12-24 审计）。
+Set<String> marketEntryAliasIds(String pluginId) {
+  final bare = pluginId.startsWith('musetv.')
+      ? pluginId.substring('musetv.'.length)
+      : pluginId;
+  final canonical = kMarketEntryIdAliases[bare] ?? bare;
+  return {
+    pluginId,
+    bare,
+    canonical,
+    'musetv.$canonical',
+    for (final e in kMarketEntryIdAliases.entries)
+      if (e.value == canonical) ...[e.key, 'musetv.${e.key}'],
+  };
+}
 
 /// 两市场合并：自家条目优先，MuseTV 条目与自家同模块
 /// （pluginId 撞车或别名归一同 id，如唱KTV/MusicK vpm）
@@ -651,14 +719,28 @@ List<MarketPluginEntry> mergeMarketEntries(
   List<MarketPluginEntry> own,
   List<MarketPluginEntry> museTv,
 ) {
-  final seenIds = own.map(marketEntryCanonicalId).toSet();
   String vpmNameKey(MarketPluginEntry e) =>
       e.name.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-  final seenVpmNames = {
-    for (final e in own)
-      if (e.isVpm) vpmNameKey(e),
-  };
-  final out = [...own];
+  // 自家索引内部也去重（索引/缓存本身含别名双条或同名
+  // vpm 双条时全入口双条）：别名归一同 id 只留一条，
+  // 自家条目 id 形态（com.fanren.*）优先于模块本体 id。
+  final ownByCanonical = <String, MarketPluginEntry>{};
+  for (final entry in own) {
+    final canonical = marketEntryCanonicalId(entry);
+    final prev = ownByCanonical[canonical];
+    if (prev == null ||
+        (kMarketEntryIdAliases.containsKey(entry.pluginId) &&
+            !kMarketEntryIdAliases.containsKey(prev.pluginId))) {
+      ownByCanonical[canonical] = entry;
+    }
+  }
+  final seenVpmNames = <String>{};
+  final out = <MarketPluginEntry>[];
+  for (final entry in ownByCanonical.values) {
+    if (entry.isVpm && !seenVpmNames.add(vpmNameKey(entry))) continue;
+    out.add(entry);
+  }
+  final seenIds = out.map(marketEntryCanonicalId).toSet();
   for (final entry in museTv) {
     final canonical = marketEntryCanonicalId(entry);
     if (seenIds.contains(canonical)) continue;
@@ -1190,36 +1272,18 @@ class PluginMarketStore {
     }
   }
 
-  /// 自家索引落定后合并 MuseTV 第二市场：刷新时拉新索引
-  /// 并缓存，断网/非刷新用缓存；拉不到不挡自家市场。
+  /// MuseTV 第二市场已删（用户 2026-12-24 17:57 令插件
+  /// 市场除了站点只要 MusicK、其他全部删除）：不再拉取、
+  /// 不再合并，旧缓存一并清掉防复活；市场只剩自家索引
+  /// 的站点条目与 MusicK（列出/安装口径见 isMarketPurged）。
   Future<List<MarketPluginEntry>> _finishLoad(
     SharedPreferences prefs, {
     required bool refresh,
   }) async {
-    if (blockedMessage.isNotEmpty) return _entries;
-    String? text;
-    if (refresh) {
-      for (final url in kMuseTvMarketCandidates) {
-        try {
-          final res = await http
-              .get(Uri.parse(url))
-              .timeout(const Duration(seconds: 20));
-          if (res.statusCode == 200 && res.body.length > 64) {
-            text = res.body;
-            break;
-          }
-        } catch (_) {}
-      }
-      if (text != null) await prefs.setString(_museTvCacheKey, text);
+    if (prefs.containsKey(_museTvCacheKey)) {
+      await prefs.remove(_museTvCacheKey);
     }
-    text ??= prefs.getString(_museTvCacheKey);
-    if (text == null || text.isEmpty) return _entries;
-    final museTv = parseMuseTvMarketText(text);
-    if (museTv.isEmpty) return _entries;
-    _entries = mergeMarketEntries(
-      _entries.where((e) => !e.isMuseTv).toList(),
-      museTv,
-    );
+    _entries = _entries.where((e) => !e.isMuseTv).toList();
     return _entries;
   }
 
@@ -1708,9 +1772,16 @@ class PluginMarketStore {
       try {
         final info = await VpmModuleStore.instance.installBytes(bytes);
         final ledger = await _readIdLedger(_vpmIdsKey);
+        // 别名双账清理：同模块只留当前条目一本账。
+        for (final alias in marketEntryAliasIds(entry.pluginId)) {
+          if (alias != entry.pluginId) ledger.remove(alias);
+        }
         ledger[entry.pluginId] = [info.id];
         await _writeIdLedger(_vpmIdsKey, ledger);
         final installed = await _installedVersionsRaw();
+        for (final alias in marketEntryAliasIds(entry.pluginId)) {
+          if (alias != entry.pluginId) installed.remove(alias);
+        }
         installed[entry.pluginId] = entry.version.isEmpty
             ? info.version
             : entry.version;
@@ -2847,12 +2918,21 @@ class PluginMarketStore {
           await registry.syncBuiltinPanKtvJarSite();
         } catch (_) {}
       }
-      ledger.remove(entry.pluginId);
+      // 别名双账一并清：从任一别名条目卸载，另一别名账
+      // 不残留假已装。
+      for (final alias in marketEntryAliasIds(entry.pluginId)) {
+        ledger.remove(alias);
+      }
       await _writeIdLedger(_vpmIdsKey, ledger);
       final installed = await _installedVersionsRaw();
-      installed.remove(entry.pluginId);
+      for (final alias in marketEntryAliasIds(entry.pluginId)) {
+        installed.remove(alias);
+      }
       for (final moduleId in moduleIds) {
         installed.remove(moduleId);
+        for (final alias in marketEntryAliasIds(moduleId)) {
+          installed.remove(alias);
+        }
       }
       await _writeInstalled(installed);
       return MarketInstallOutcome(ok: true, message: '已卸载「${entry.name}」');

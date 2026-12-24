@@ -121,13 +121,12 @@ bool isValidModuleDexBytes(List<int> bytes) {
   return u32(8) == ((b << 16) | a);
 }
 
-/// dex 里有没有声明的入口类（string_ids 扫
-/// `L<entry 路径>;`）：dex 结构完好、哈希标记也对，但
-/// 落盘 dex 不是这个模块的（串包/旧账 entry 对不上）时，
-/// 宿主 loadClass 照样入口类找不到。此前 ensureBuiltin/
-/// repair 只验结构与哈希就放行，坏账永远不重装
-/// （鸿蒙群 2026-12-24 13:08 MusicK 可以、唱KTV 报
-/// dex 已损坏入口类找不到）。入口不在即视为损坏重装。
+/// dex 里有没有定义声明的入口类：扫 class_defs 经
+/// type_ids 还原描述符比对，不只扫 string_ids 引用——
+/// 只引用不定义的串包 dex 此前会被判完好放行，宿主
+/// loadClass 照样入口类找不到（2026-12-24 审计）。
+/// dex 结构完好、哈希标记也对，但落盘 dex 不是这个
+/// 模块的（串包/旧账 entry 对不上）时入口不在即损坏重装。
 bool dexContainsEntryClass(List<int> dex, String entry) {
   final want = 'L${entry.trim().replaceAll('.', '/')};';
   if (want.length <= 2 || dex.length < 112) return false;
@@ -136,14 +135,27 @@ bool dexContainsEntryClass(List<int> dex, String entry) {
       (dex[off + 1] << 8) |
       (dex[off + 2] << 16) |
       (dex[off + 3] << 24);
-  final count = u32(56);
-  final off = u32(60);
-  if (count <= 0 || count > 200000 || off + count * 4 > dex.length) {
+  final stringCount = u32(56);
+  final stringOff = u32(60);
+  final typeCount = u32(64);
+  final typeOff = u32(68);
+  final classCount = u32(96);
+  final classOff = u32(100);
+  if (stringCount <= 0 ||
+      stringCount > 200000 ||
+      typeCount <= 0 ||
+      typeCount > 200000 ||
+      classCount <= 0 ||
+      classCount > 200000 ||
+      stringOff + stringCount * 4 > dex.length ||
+      typeOff + typeCount * 4 > dex.length ||
+      classOff + classCount * 32 > dex.length) {
     return false;
   }
-  for (var i = 0; i < count; i++) {
-    var pos = u32(off + i * 4);
-    if (pos >= dex.length) continue;
+  String? stringAt(int idx) {
+    if (idx < 0 || idx >= stringCount) return null;
+    var pos = u32(stringOff + idx * 4);
+    if (pos >= dex.length) return null;
     while (pos < dex.length && (dex[pos] & 0x80) != 0) {
       pos++;
     }
@@ -152,8 +164,15 @@ bool dexContainsEntryClass(List<int> dex, String entry) {
     while (pos < dex.length && dex[pos] != 0) {
       pos++;
     }
-    if (pos - start != want.length) continue;
-    if (String.fromCharCodes(dex.sublist(start, pos)) == want) return true;
+    if (pos - start != want.length) return null;
+    return String.fromCharCodes(dex.sublist(start, pos));
+  }
+
+  for (var i = 0; i < classCount; i++) {
+    final classIdx = u32(classOff + i * 32);
+    if (classIdx >= typeCount) continue;
+    final descriptorIdx = u32(typeOff + classIdx * 4);
+    if (stringAt(descriptorIdx) == want) return true;
   }
   return false;
 }
@@ -392,6 +411,12 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
       dex[3] != 0x0A ||
       dex[7] != 0) {
     throw const FormatException('音乐模块 classes.dex 不是合法 dex，已拒装');
+  }
+  // 入口类必须真在 dex class_defs 里定义：清单与 dex
+  // 不一致的包装上也打不开、还会被自愈反复重装同一份
+  // 坏包，装前拒掉明示。
+  if (!dexContainsEntryClass(dex, entry)) {
+    throw FormatException('音乐模块入口类 $entry 不在包内 dex 里，已拒装');
   }
   // files 逐文件 sha256 核对：清单声明的每个文件必须在包内
   // 且哈希对上；包内载荷（manifest/签名件除外）也必须被
@@ -973,10 +998,13 @@ class VpmModuleStore {
           }
         }
         if (current.versionCode > kBuiltinKtvVersionCode) {
-          // 更新版损坏不降级内置：原包修复，修不好如实
-          // 返回现行信息，宿主内存加载兜底再试。
-          await _repairModuleDex(kKtvModuleId);
-          return (await installed())[kKtvModuleId] ?? current;
+          // 更新版损坏先原包修复不降级；原包缺失/修不好
+          // 时落到下面装内置版降级修复——此前无路可退，
+          // 每次打开都原样报入口类找不到，只能手动卸载
+          // 重装（2026-12-24 审计）。能打开优先于版本新。
+          if (await _repairModuleDex(kKtvModuleId)) {
+            return (await installed())[kKtvModuleId] ?? current;
+          }
         }
       }
       // 内置资产优先；读不到/包不对/版本不够（09:16
@@ -1092,36 +1120,48 @@ class VpmModuleStore {
   /// （data/ 保留），并清 dex-opt。完好只清一次无标记
   /// 旧装的 dex-opt 并补标记。唱KTV 另走 ensureBuiltin
   /// 与内置资产比对。
-  Future<void> repairModuleDex(String id) =>
+  Future<bool> repairModuleDex(String id) =>
       _serialized(() => _repairModuleDex(id));
 
-  Future<void> _repairModuleDex(String id) async {
+  /// 回 true=dex 完好或已修复；false=修不好（原包缺失/
+  /// 损坏），调用方决定降级内置或明示，不静默放行坏 dex。
+  Future<bool> _repairModuleDex(String id) async {
     try {
       final dexFile = File(await dexPathOf(id));
-      if (!await dexFile.exists()) return;
+      if (!await dexFile.exists()) {
+        // dex 被删但原包还在：从原包恢复，不报未安装了事。
+        final archive = File('${(await moduleDir(id)).path}/package.vpm');
+        if (!await archive.exists()) return false;
+        final bytes = await archive.readAsBytes();
+        final pkg = parseVpmPackage(bytes);
+        if (pkg == null || pkg.info.id != id) return false;
+        await _installBytes(bytes);
+        return true;
+      }
       final dexBytes = await dexFile.readAsBytes();
       final dexHash = sha256.convert(dexBytes).toString();
       final marker = await _dexHashMarker(id);
       // 入口类不在 dex 里不算完好：落到原包重装。
       final entry = (await installed())[id]?.entry ?? '';
-      final entryOk =
-          entry.isEmpty || dexContainsEntryClass(dexBytes, entry);
+      final entryOk = entry.isEmpty || dexContainsEntryClass(dexBytes, entry);
       if (isValidModuleDexBytes(dexBytes) && entryOk && marker == dexHash) {
-        return;
+        return true;
       }
       if (isValidModuleDexBytes(dexBytes) && entryOk && marker == null) {
         await _writeDexHashMarker(id, dexHash);
         await _clearDexOpt(id);
-        return;
+        return true;
       }
       final archive = File('${(await moduleDir(id)).path}/package.vpm');
-      if (!await archive.exists()) return;
+      if (!await archive.exists()) return false;
       final bytes = await archive.readAsBytes();
       final pkg = parseVpmPackage(bytes);
-      if (pkg == null || pkg.info.id != id) return;
+      if (pkg == null || pkg.info.id != id) return false;
       await _installBytes(bytes);
+      return true;
     } catch (_) {
       // 修复失败不挡打开，宿主内存加载兜底再试。
+      return false;
     }
   }
 
@@ -1139,7 +1179,9 @@ class VpmModuleStore {
     if (_rootOverride != null || !Platform.isAndroid) {
       return Future<void>.value();
     }
-    return _ktvDbPreloadInFlight ??= () async {
+    // 与装/卸串行：预载在 closeModule 后、文件替换完成前
+    // 把旧 dex 加载进原生缓存，打开新版会命中旧入口实例。
+    return _ktvDbPreloadInFlight ??= _serialized(() async {
       try {
         final info = (await installed())[kKtvModuleId];
         if (info == null) return;
@@ -1160,7 +1202,7 @@ class VpmModuleStore {
       } finally {
         _ktvDbPreloadInFlight = null;
       }
-    }();
+    });
   }
 
   /// 通知原生宿主关掉模块（卸载/覆盖更新前）：宿主未到或

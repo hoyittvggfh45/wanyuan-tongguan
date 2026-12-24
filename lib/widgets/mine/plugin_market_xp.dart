@@ -528,8 +528,15 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     final visible = _visible;
     final installedEntries = sortMarketEntries(
       // 音乐全删：存量已装的音乐站源不在已装列表露脸、不
-      // 计数；vpm 音乐模块（MusicBox）最新令放行、照常列。
-      _entries.where((entry) => _isInstalled(entry) && !entry.isMusicEntry),
+      // 计数。市场清理（2026-12-24 17:57 用户令只留站点
+      // 与 MusicK）：已装的非站点模块也不在市场已装块
+      // 露脸，其打开/卸载走底栏与模块区。
+      _entries.where(
+        (entry) =>
+            _isInstalled(entry) &&
+            !entry.isMusicEntry &&
+            !entry.isMarketPurged,
+      ),
       installed: _installed,
     );
     return Container(

@@ -271,6 +271,18 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     });
     try {
       final mountedSub = await _service.download(sub);
+      // 手动选的字幕也核对后写入字幕库（番号片）：下次同
+      // 番号起播直接从库挂，不用再搜再选。
+      final keyword = AutoSubtitle.keywordForTitle(widget.seriesTitle);
+      if (isJavCodeKeyword(keyword)) {
+        unawaited(
+          SubtitleLibrary.storeMounted(
+            SubtitleWorkInfo(code: keyword, title: widget.seriesTitle),
+            mountedSub,
+            candidate: sub,
+          ),
+        );
+      }
       mountedSubtitle.value = mountedSub;
       AutoSubtitle.noteMountedForTitle(widget.seriesTitle);
       _recordSnapshot(mountedSub);
@@ -300,6 +312,16 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     });
     try {
       final mountedSub = await _service.importLocalFile(file.path);
+      final keyword = AutoSubtitle.keywordForTitle(widget.seriesTitle);
+      if (isJavCodeKeyword(keyword)) {
+        unawaited(
+          SubtitleLibrary.storeMounted(
+            SubtitleWorkInfo(code: keyword, title: widget.seriesTitle),
+            mountedSub,
+            site: 'local',
+          ),
+        );
+      }
       mountedSubtitle.value = mountedSub;
       AutoSubtitle.noteMountedForTitle(widget.seriesTitle);
       _recordSnapshot(mountedSub);

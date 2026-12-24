@@ -261,6 +261,17 @@ bool hotPatchNewer(int aTarget, int aPatch, int bTarget, int bPatch) =>
 String hotPatchBlacklistKey(int targetVersionCode, int patch) =>
     '$targetVersionCode:$patch';
 
+/// jsDelivr 清单/信号地址加 5 分钟桶 cache-buster：jsDelivr
+/// @main 边缘缓存能滞后数小时（2026-12-24 实测 raw 已补丁78、
+/// jsDelivr 还停补丁73，raw 不通的用户吃不到市场去重/端口/
+/// 唱KTV dex 三件修复，群反馈原样还在）。带查询串绕过边缘
+/// 旧缓存，5 分钟一桶不把 CDN 打穿；其余镜像不加。
+String hotPatchCacheBustUrl(String url, DateTime now) {
+  if (!url.contains('cdn.jsdelivr.net')) return url;
+  final bucket = now.millisecondsSinceEpoch ~/ (5 * 60 * 1000);
+  return url.contains('?') ? '$url&v=$bucket' : '$url?v=$bucket';
+}
+
 /// 非 Android 时的网关：恒不可用，全链静默。
 class UnavailableHotUpdateGateway implements HotUpdateGateway {
   const UnavailableHotUpdateGateway();
@@ -910,7 +921,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       signalUrls.map((url) async {
         try {
           final r = await _client
-              .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
+              .get(
+                Uri.parse(hotPatchCacheBustUrl(url, DateTime.now())),
+                headers: const {'Cache-Control': 'no-cache'},
+              )
               .timeout(const Duration(seconds: 15));
           if (r.statusCode != 200) return;
           final decoded = jsonDecode(utf8.decode(r.bodyBytes));
@@ -1125,7 +1139,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       unawaited(() async {
         try {
           final response = await _client
-              .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
+              .get(
+                Uri.parse(hotPatchCacheBustUrl(url, DateTime.now())),
+                headers: const {'Cache-Control': 'no-cache'},
+              )
               .timeout(const Duration(seconds: 30));
           if (response.statusCode == 404) {
             notFounds++;

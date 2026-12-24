@@ -24,7 +24,11 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart'
+    show ConflictAlgorithm, Database, openDatabase;
 
+import '../actress/actress_models.dart'
+    show avCodeMatchKeys, avCodesMatch, canonicalAvCodeKey;
 import 'gbk_codec.dart' show gbkDecode;
 
 enum SubtitleSite { assrt, subhd, zimuku, avsub, javsub, xunlei, cat }
@@ -253,8 +257,28 @@ List<String> parseCatSearchPages(String html) {
   ];
 }
 
+/// 文本里是否真出现该番号（归一化包含：去分隔符大写后比
+/// 等价键集合任一键）。字幕核对的番号证据只认这种真出现，
+/// 不认我们自己拼进标题的番号。
+bool subtitleTextContainsCode(String text, String code) {
+  if (text.isEmpty || code.trim().isEmpty) return false;
+  // 先逐 token 按等价键互认（SSIS-001 与 SSIS001、001SSIS-001
+  // 都认同一部）；规范键去前导零（SSIS1）不能拿去子串匹配
+  // SSIS001，必漏。
+  for (final m in RegExp(r'[A-Za-z0-9]+(?:[-_ ][A-Za-z0-9]+)*')
+      .allMatches(text)) {
+    if (avCodesMatch(m.group(0)!, code)) return true;
+  }
+  final hay = text.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  final cleaned = code.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  if (cleaned.isNotEmpty && hay.contains(cleaned)) return true;
+  return avCodeMatchKeys(code).any((key) => key.isNotEmpty && hay.contains(key));
+}
+
 /// 字幕猫详情页解析（纯函数，实探 srt 直链 200 中文）：/subs/{id}/*.srt，
-/// zh-CN 标简体、zh-TW 标繁体。
+/// zh-CN 标简体、zh-TW 标繁体。核对（2026-12-24 用户令拿番号
+/// 核对字幕）：文件名不含番号的条目整条丢——搜索页前几条详情
+/// 可能是别的片，旧口径照单全收会把别片字幕挂上来。
 List<OnlineSubtitle> parseCatDetail(String html, String code) {
   final out = <OnlineSubtitle>[];
   final seen = <String>{};
@@ -262,6 +286,7 @@ List<OnlineSubtitle> parseCatDetail(String html, String code) {
     final path = m.group(1)!;
     if (!seen.add(path)) continue;
     final name = Uri.decodeComponent(m.group(2)!);
+    if (!subtitleTextContainsCode(name, code)) continue;
     out.add(
       OnlineSubtitle(
         site: SubtitleSite.cat,
@@ -324,7 +349,9 @@ List<OnlineSubtitle> parseAvsubDetail(String html, String code) {
 }
 
 /// JavSub 搜索页解析（纯函数；沙箱被 CF 403 挡，手机侧待验）：
-/// /subtitle(s)/{id} 详情链，下载时再解析直链。
+/// /subtitle(s)/{id} 详情链，下载时再解析直链。核对
+/// （2026-12-24 用户令）：链接本身或链接周边文本须真出现
+/// 番号才收——旧口径搜到什么收什么，模糊命中别片也挂。
 List<OnlineSubtitle> parseJavsubSearch(String html, String code) {
   final out = <OnlineSubtitle>[];
   final seen = <String>{};
@@ -332,6 +359,15 @@ List<OnlineSubtitle> parseJavsubSearch(String html, String code) {
     r'href="(/subtitles?/[A-Za-z0-9_-]+)"',
   ).allMatches(html)) {
     if (!seen.add(m.group(1)!)) continue;
+    // 只看链接本身与紧随其后的文本：往前看会把上一条的
+    // 番号算到这一条头上，别片条目蒙混过关。
+    final segEnd = (m.end + 400).clamp(0, html.length);
+    if (!subtitleTextContainsCode(
+      '${m.group(1)} ${html.substring(m.end, segEnd)}',
+      code,
+    )) {
+      continue;
+    }
     out.add(
       OnlineSubtitle(
         site: SubtitleSite.javsub,
@@ -653,6 +689,8 @@ class MountedSubtitle {
     this.sourceId = '',
     this.cacheFile = '',
     this.localPath = '',
+    this.contentText = '',
+    this.fileName = '',
   });
 
   final String name;
@@ -675,6 +713,12 @@ class MountedSubtitle {
   /// 按它拼 file:// 外挂轨；在线为空。
   final String localPath;
 
+  /// 字幕原文（解码后文本）与原文件名：核对通过后整份写入
+  /// 本机字幕库（见 [SubtitleLibrary]），下次同番号直接从库
+  /// 挂、不再联网搜。旧路径构造时可空，空则不入库。
+  final String contentText;
+  final String fileName;
+
   MountedSubtitle copyWith({bool? enabled, int? delayMs, double? fontScale}) {
     return MountedSubtitle(
       name: name,
@@ -685,6 +729,8 @@ class MountedSubtitle {
       sourceId: sourceId,
       cacheFile: cacheFile,
       localPath: localPath,
+      contentText: contentText,
+      fileName: fileName,
     );
   }
 
@@ -976,10 +1022,8 @@ class SubtitleSiteMemory {
       final file = File(path);
       if (!await file.exists()) return false;
       final picked = pickSubtitleFromPack(await file.readAsBytes(), fileName);
-      final cues = parseSubtitleCues(
-        picked.name,
-        decodeSubtitleBytes(picked.bytes),
-      );
+      final contentText = decodeSubtitleBytes(picked.bytes);
+      final cues = parseSubtitleCues(picked.name, contentText);
       if (cues.isEmpty) return false;
       mountedSubtitle.value = MountedSubtitle(
         name: snap.sourceName.isNotEmpty ? snap.sourceName : keyword,
@@ -990,6 +1034,8 @@ class SubtitleSiteMemory {
         sourceId: snap.sourceId,
         cacheFile: snap.cacheFile,
         localPath: snap.localPath,
+        contentText: contentText,
+        fileName: picked.name,
       );
       AutoSubtitle._mountedKeyword = keyword;
       return true;
@@ -1064,7 +1110,11 @@ class OnlineSubtitleService {
         final url = page.startsWith('http')
             ? page
             : 'https://www.subtitlecat.com/$page';
-        out.addAll(parseCatDetail(await _get(url), code));
+        final detailHtml = await _get(url);
+        // 详情页整页须真出现番号才收它的字幕（搜索模糊命中
+        // 别片时整页丢，不把别片字幕挂到本片）。
+        if (!subtitleTextContainsCode(detailHtml, code)) continue;
+        out.addAll(parseCatDetail(detailHtml, code));
       } catch (_) {}
     }
     // 只留番号相关（详情页含多语言同片，标题带番号即可）。
@@ -1152,10 +1202,8 @@ class OnlineSubtitleService {
         ? 'subtitle.zip'
         : Uri.parse(url).pathSegments.last;
     final picked = pickSubtitleFromPack(resp.bodyBytes, fileName);
-    final cues = parseSubtitleCues(
-      picked.name,
-      decodeSubtitleBytes(picked.bytes),
-    );
+    final contentText = decodeSubtitleBytes(picked.bytes);
+    final cues = parseSubtitleCues(picked.name, contentText);
     if (cues.isEmpty) {
       throw SubtitlePackException('字幕文件解析不出内容');
     }
@@ -1165,6 +1213,8 @@ class OnlineSubtitleService {
       cues: cues,
       sourceId: 'online:${sub.site.name}:${sub.id}',
       cacheFile: cacheFileNameFor(sub, picked.name),
+      contentText: contentText,
+      fileName: picked.name,
     );
   }
 
@@ -1217,10 +1267,8 @@ class OnlineSubtitleService {
       throw SubtitlePackException('AVSub 下载失败 HTTP ${resp.statusCode}');
     }
     final picked = pickSubtitleFromPack(resp.bodyBytes, 'avsub.zip');
-    final cues = parseSubtitleCues(
-      picked.name,
-      decodeSubtitleBytes(picked.bytes),
-    );
+    final contentText = decodeSubtitleBytes(picked.bytes);
+    final cues = parseSubtitleCues(picked.name, contentText);
     if (cues.isEmpty) throw SubtitlePackException('字幕文件解析不出内容');
     unawaited(_cacheSubtitle(sub, picked.name, picked.bytes, keyword: keyword));
     return MountedSubtitle(
@@ -1228,6 +1276,8 @@ class OnlineSubtitleService {
       cues: cues,
       sourceId: 'online:${sub.site.name}:${sub.id}',
       cacheFile: cacheFileNameFor(sub, picked.name),
+      contentText: contentText,
+      fileName: picked.name,
     );
   }
 
@@ -1256,10 +1306,8 @@ class OnlineSubtitleService {
       resp.bodyBytes,
       Uri.parse(url).pathSegments.last,
     );
-    final cues = parseSubtitleCues(
-      picked.name,
-      decodeSubtitleBytes(picked.bytes),
-    );
+    final contentText = decodeSubtitleBytes(picked.bytes);
+    final cues = parseSubtitleCues(picked.name, contentText);
     if (cues.isEmpty) throw SubtitlePackException('字幕文件解析不出内容');
     unawaited(_cacheSubtitle(sub, picked.name, picked.bytes, keyword: keyword));
     return MountedSubtitle(
@@ -1267,6 +1315,8 @@ class OnlineSubtitleService {
       cues: cues,
       sourceId: 'online:${sub.site.name}:${sub.id}',
       cacheFile: cacheFileNameFor(sub, picked.name),
+      contentText: contentText,
+      fileName: picked.name,
     );
   }
 
@@ -1326,10 +1376,8 @@ class OnlineSubtitleService {
     final bytes = await file.readAsBytes();
     final name = path.split(Platform.pathSeparator).last;
     final picked = pickSubtitleFromPack(bytes, name);
-    final cues = parseSubtitleCues(
-      picked.name,
-      decodeSubtitleBytes(picked.bytes),
-    );
+    final contentText = decodeSubtitleBytes(picked.bytes);
+    final cues = parseSubtitleCues(picked.name, contentText);
     if (cues.isEmpty) {
       throw SubtitlePackException('字幕文件解析不出内容');
     }
@@ -1338,6 +1386,8 @@ class OnlineSubtitleService {
       cues: cues,
       sourceId: 'local:$name',
       localPath: path,
+      contentText: contentText,
+      fileName: picked.name,
     );
   }
 }
@@ -1507,6 +1557,7 @@ class AutoSubtitle {
     String title, {
     OnlineSubtitleService? service,
     String siteKey = '',
+    SubtitleWorkInfo? workInfo,
   }) async {
     final keyword = keywordForTitle(title);
     _wantedKeyword = keyword;
@@ -1528,6 +1579,23 @@ class AutoSubtitle {
       await _applySiteSnapshot(key, keyword);
       return;
     }
+    // 字幕库优先（2026-12-24 用户令提前写入数据库）：详情
+    // 预取已入库的同番号字幕起播秒挂，不联网、不等搜索。
+    final info = workInfo ??
+        (isJavCodeKeyword(keyword)
+            ? SubtitleWorkInfo(code: keyword, title: title)
+            : null);
+    if (info != null && info.hasCode) {
+      final fromDb = await SubtitleLibrary.mountFromDb(info);
+      if (fromDb != null) {
+        if (_wantedKeyword != keyword) return;
+        mountedSubtitle.value = fromDb;
+        _mountedKeyword = keyword;
+        _tried.add(keyword);
+        await _applySiteSnapshot(key, keyword);
+        return;
+      }
+    }
     if (!_tried.add(keyword)) {
       // 本会话试过：只走缓存直挂（详情预取后点播即挂）。
       if (await _mountFromCache(keyword)) {
@@ -1537,7 +1605,26 @@ class AutoSubtitle {
     }
     try {
       if (await _mountFromCache(keyword)) {
+        // 旧文件缓存命中的也核对后补写入字幕库，下次走库。
+        final cached = mountedSubtitle.value;
+        if (info != null && cached != null) {
+          unawaited(SubtitleLibrary.storeMounted(info, cached));
+        }
         await _applySiteSnapshot(key, keyword);
+        return;
+      }
+      if (info != null && info.hasCode) {
+        // 番号片走字幕库预取路：搜四站→核对→入库→挂载，
+        // miss 未过期不重复打网络。
+        final mounted = await SubtitleLibrary.prefetch(
+          info,
+          service: service,
+        );
+        if (mounted != null && _wantedKeyword == keyword) {
+          mountedSubtitle.value = mounted;
+          _mountedKeyword = keyword;
+          await _applySiteSnapshot(key, keyword);
+        }
         return;
       }
       final svc = service ?? OnlineSubtitleService();
@@ -1588,7 +1675,8 @@ class AutoSubtitle {
       final file = File('${dir.path}/online_subtitles/$fileName');
       if (!await file.exists()) return false;
       final bytes = await file.readAsBytes();
-      final cues = parseSubtitleCues(fileName, decodeSubtitleBytes(bytes));
+      final contentText = decodeSubtitleBytes(bytes);
+      final cues = parseSubtitleCues(fileName, contentText);
       if (cues.isEmpty) return false;
       if (_wantedKeyword != keyword) return false;
       mountedSubtitle.value = MountedSubtitle(
@@ -1596,11 +1684,662 @@ class AutoSubtitle {
         cues: cues,
         sourceId: 'cache:$fileName',
         cacheFile: fileName,
+        contentText: contentText,
+        fileName: fileName,
       );
       _mountedKeyword = keyword;
       return true;
     } catch (_) {
       return false;
     }
+  }
+}
+
+/// 数据库里一部作品的相关信息（字幕核对的依据，2026-12-24
+/// 用户令：「拿数据库里面的番号和其他相关信息去核对字幕，
+/// 提前把字幕写入数据库」）：番号是主键，标题/女优/发行
+/// 日期/时长/厂商用来给候选字幕打分与内容核对，缺哪项
+/// 就少哪项证据，不编造。
+class SubtitleWorkInfo {
+  const SubtitleWorkInfo({
+    required this.code,
+    this.title = '',
+    this.actresses = const [],
+    this.releaseDate = '',
+    this.durationMinutes = 0,
+    this.maker = '',
+  });
+
+  final String code;
+  final String title;
+  final List<String> actresses;
+
+  /// 发行日期文本（库内原样，如 2023-05-02 或仅年份）。
+  final String releaseDate;
+
+  /// 库内时长（分钟，0 = 不知道，不拿它核对）。
+  final int durationMinutes;
+  final String maker;
+
+  /// 字幕库主键：正番号规范键（与女优库 code_key 同口径，
+  /// 前缀形与正番号同键，不会存两份）。
+  String get codeKey => canonicalAvCodeKey(code);
+
+  int get releaseYear {
+    final m = RegExp(r'(19|20)\d{2}').firstMatch(releaseDate);
+    return m == null ? 0 : int.parse(m.group(0)!);
+  }
+
+  bool get hasCode => code.trim().isNotEmpty && codeKey.isNotEmpty;
+}
+
+/// 时长文本 → 分钟（纯函数）：认「120 分钟」「120分」
+/// 「2:05:00」「125 min」；认不出回 0（不核对时长）。
+int parseSubtitleDurationMinutes(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return 0;
+  final hms = RegExp(r'^(\d+):(\d{2})(?::(\d{2}))?$').firstMatch(t);
+  if (hms != null) {
+    final a = int.parse(hms.group(1)!);
+    final b = int.parse(hms.group(2)!);
+    return hms.group(3) != null ? a * 60 + b : a;
+  }
+  final m = RegExp(r'(\d{2,3})\s*(?:分钟|分|min)', caseSensitive: false)
+      .firstMatch(t);
+  if (m != null) return int.parse(m.group(1)!);
+  final bare = int.tryParse(t);
+  return (bare != null && bare >= 20 && bare <= 600) ? bare : 0;
+}
+
+/// 一次核对的结论：[ok] 是否放行、[score] 证据分、
+/// [reasons] 人话依据（入库时一并存，方便日后查为什么
+/// 这条字幕被认作本片的）。
+class SubtitleVerifyResult {
+  const SubtitleVerifyResult({
+    required this.ok,
+    required this.score,
+    required this.reasons,
+  });
+
+  final bool ok;
+  final int score;
+  final List<String> reasons;
+}
+
+/// 候选字幕核对（纯函数，下载前）：拿库内番号+相关信息
+/// 对候选的标题/版本名/下载链。
+/// - 硬拒：候选文本里出现别的番号形态且不含本番号
+///   （模糊命中别片）；候选年份与库内发行年差 2 年以上
+///   且无番号证据。
+/// - 加分：番号真出现、女优名出现、厂商出现、年份对上、
+///   简体中文。
+/// 我们自己拼进标题的番号（猫/AVSub/JavSub 的合成标题）
+/// 不算证据——这三站的番号证据在搜索/详情页核对里已验
+/// （文件名/详情页/slug 含番号才进候选），这里只认
+/// release 与下载链里的真出现。
+SubtitleVerifyResult verifySubtitleCandidate(
+  SubtitleWorkInfo info,
+  OnlineSubtitle sub,
+) {
+  final reasons = <String>[];
+  var score = 0;
+  final syntheticTitle =
+      sub.site == SubtitleSite.cat ||
+      sub.site == SubtitleSite.avsub ||
+      sub.site == SubtitleSite.javsub;
+  final evidenceText = syntheticTitle
+      ? '${sub.release} ${sub.downloadUrl}'
+      : '${sub.title} ${sub.release} ${sub.downloadUrl}';
+  final codeHit = info.hasCode &&
+      subtitleTextContainsCode(evidenceText, info.code);
+  if (codeHit) {
+    score += 50;
+    reasons.add('番号对上');
+  } else if (syntheticTitle) {
+    // 搜索/详情页已按番号核过才进候选，给基础证据分。
+    score += 30;
+    reasons.add('站内按番号命中');
+  }
+  // 别的番号形态：文本里有 ABC-123 式 token 且与本番号
+  // 不互认，又没有本番号证据 → 是别片，硬拒。
+  if (!codeHit && info.hasCode) {
+    for (final m in RegExp(r'[A-Za-z]{2,6}[-_ ]?\d{2,5}')
+        .allMatches(evidenceText)) {
+      final token = m.group(0)!;
+      if (!subtitleTextContainsCode(token, info.code) &&
+          canonicalAvCodeKey(token).length >= 5) {
+        return SubtitleVerifyResult(
+          ok: false,
+          score: score,
+          reasons: ['候选是别的番号 $token'],
+        );
+      }
+    }
+  }
+  for (final name in info.actresses) {
+    final n = name.trim();
+    if (n.length >= 2 && evidenceText.contains(n)) {
+      score += 15;
+      reasons.add('女优对上');
+      break;
+    }
+  }
+  if (info.maker.trim().length >= 2 &&
+      evidenceText.toLowerCase().contains(info.maker.trim().toLowerCase())) {
+    score += 8;
+    reasons.add('厂商对上');
+  }
+  final year = info.releaseYear;
+  if (year > 0) {
+    final years = RegExp(r'(?:19|20)\d{2}')
+        .allMatches(evidenceText)
+        .map((m) => int.parse(m.group(0)!))
+        .toList();
+    if (years.contains(year)) {
+      score += 10;
+      reasons.add('年份对上');
+    } else if (years.isNotEmpty &&
+        years.every((y) => (y - year).abs() >= 2) &&
+        !codeHit) {
+      return SubtitleVerifyResult(
+        ok: false,
+        score: score,
+        reasons: ['年份对不上（库内 $year，候选 ${years.join('/')}）'],
+      );
+    }
+  }
+  if (sub.lang.contains('简')) {
+    score += 10;
+    reasons.add('简体中文');
+  } else if (sub.lang.contains('繁') || sub.lang.contains('双语')) {
+    score += 5;
+  }
+  return SubtitleVerifyResult(ok: true, score: score, reasons: reasons);
+}
+
+/// 字幕内容核对（纯函数，下载后、入库前）：cue 太少是
+/// 残片/广告；库内时长已知时末条时间须落在片长量级内
+/// （太短是别的短片、太长是合集/别片）；标简体/繁体的
+/// 中文占比须过半，防英文轨冒充中文轨入库。
+SubtitleVerifyResult verifySubtitleCues(
+  SubtitleWorkInfo info,
+  List<SubtitleCue> cues, {
+  String lang = '',
+}) {
+  final reasons = <String>[];
+  var score = 0;
+  if (cues.length < 30) {
+    return SubtitleVerifyResult(
+      ok: false,
+      score: 0,
+      reasons: ['字幕只有 ${cues.length} 条，像残片不入库'],
+    );
+  }
+  score += 10;
+  reasons.add('${cues.length} 条');
+  final lastMs = cues.last.end.inMilliseconds;
+  if (info.durationMinutes > 0) {
+    final durMs = info.durationMinutes * 60 * 1000;
+    if (lastMs < durMs * 0.45 || lastMs > durMs * 1.2) {
+      return SubtitleVerifyResult(
+        ok: false,
+        score: score,
+        reasons: [
+          '末条 ${(lastMs / 60000).toStringAsFixed(0)} 分钟与库内时长 '
+              '${info.durationMinutes} 分钟对不上',
+        ],
+      );
+    }
+    score += 20;
+    reasons.add('时长对上');
+  }
+  if (lang.contains('简') || lang.contains('繁') || lang.contains('双语')) {
+    var han = 0, letters = 0;
+    for (final cue in cues) {
+      for (final rune in cue.text.runes) {
+        if (rune >= 0x4E00 && rune <= 0x9FFF) {
+          han++;
+          letters++;
+        } else if ((rune >= 0x41 && rune <= 0x5A) ||
+            (rune >= 0x61 && rune <= 0x7A)) {
+          letters++;
+        }
+      }
+    }
+    if (letters > 0 && han / letters < 0.3) {
+      return SubtitleVerifyResult(
+        ok: false,
+        score: score,
+        reasons: ['标中文但中文占比太低'],
+      );
+    }
+    score += 10;
+    reasons.add('中文内容');
+  }
+  return SubtitleVerifyResult(ok: true, score: score, reasons: reasons);
+}
+
+/// 字幕库里存好的一条（按番号键）：原文整份在库，挂载
+/// 时解析 cue 并落一份缓存文件给 MPV 内核面。
+class StoredSubtitle {
+  const StoredSubtitle({
+    required this.codeKey,
+    required this.codeDisplay,
+    required this.title,
+    required this.actresses,
+    required this.releaseDate,
+    required this.durationMinutes,
+    required this.site,
+    required this.sourceId,
+    required this.lang,
+    required this.format,
+    required this.fileName,
+    required this.contentText,
+    required this.cueCount,
+    required this.lastCueMs,
+    required this.verifyScore,
+    required this.verifyNotes,
+    required this.updatedAtMs,
+  });
+
+  final String codeKey;
+  final String codeDisplay;
+  final String title;
+  final String actresses;
+  final String releaseDate;
+  final int durationMinutes;
+  final String site;
+  final String sourceId;
+  final String lang;
+  final String format;
+  final String fileName;
+  final String contentText;
+  final int cueCount;
+  final int lastCueMs;
+  final int verifyScore;
+  final String verifyNotes;
+  final int updatedAtMs;
+
+  Map<String, Object?> toRow() => {
+    'code_key': codeKey,
+    'code_display': codeDisplay,
+    'title': title,
+    'actresses': actresses,
+    'release_date': releaseDate,
+    'duration_min': durationMinutes,
+    'site': site,
+    'source_id': sourceId,
+    'lang': lang,
+    'format': format,
+    'file_name': fileName,
+    'content': contentText,
+    'cue_count': cueCount,
+    'last_cue_ms': lastCueMs,
+    'verify_score': verifyScore,
+    'verify_notes': verifyNotes,
+    'updated_at': updatedAtMs,
+  };
+
+  static StoredSubtitle fromRow(Map<String, Object?> row) => StoredSubtitle(
+    codeKey: '${row['code_key'] ?? ''}',
+    codeDisplay: '${row['code_display'] ?? ''}',
+    title: '${row['title'] ?? ''}',
+    actresses: '${row['actresses'] ?? ''}',
+    releaseDate: '${row['release_date'] ?? ''}',
+    durationMinutes: (row['duration_min'] as num?)?.toInt() ?? 0,
+    site: '${row['site'] ?? ''}',
+    sourceId: '${row['source_id'] ?? ''}',
+    lang: '${row['lang'] ?? ''}',
+    format: '${row['format'] ?? ''}',
+    fileName: '${row['file_name'] ?? ''}',
+    contentText: '${row['content'] ?? ''}',
+    cueCount: (row['cue_count'] as num?)?.toInt() ?? 0,
+    lastCueMs: (row['last_cue_ms'] as num?)?.toInt() ?? 0,
+    verifyScore: (row['verify_score'] as num?)?.toInt() ?? 0,
+    verifyNotes: '${row['verify_notes'] ?? ''}',
+    updatedAtMs: (row['updated_at'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// 字幕库存储口：生产走 sqflite 本机库，测试注入内存假件
+/// （本机无 sqflite_common_ffi，与树内既有口径一致）。
+abstract class SubtitleDbBackend {
+  Future<StoredSubtitle?> get(String codeKey);
+  Future<void> put(StoredSubtitle stored);
+  Future<int?> missAtMs(String codeKey);
+  Future<void> putMiss(String codeKey, int atMs);
+  Future<void> clearMiss(String codeKey);
+  Future<int> count();
+}
+
+/// 内存实现（测试用；生产不用）。
+class MemorySubtitleDbBackend implements SubtitleDbBackend {
+  final _rows = <String, StoredSubtitle>{};
+  final _misses = <String, int>{};
+
+  @override
+  Future<StoredSubtitle?> get(String codeKey) async => _rows[codeKey];
+
+  @override
+  Future<void> put(StoredSubtitle stored) async {
+    _rows[stored.codeKey] = stored;
+    _misses.remove(stored.codeKey);
+  }
+
+  @override
+  Future<int?> missAtMs(String codeKey) async => _misses[codeKey];
+
+  @override
+  Future<void> putMiss(String codeKey, int atMs) async {
+    _misses[codeKey] = atMs;
+  }
+
+  @override
+  Future<void> clearMiss(String codeKey) async {
+    _misses.remove(codeKey);
+  }
+
+  @override
+  Future<int> count() async => _rows.length;
+}
+
+/// sqflite 实现：独立字幕库文件 `subtitle_library.db`
+/// （应用支持目录）。不写进女优库本体——女优库整包更新
+/// 会换文件，写进去的字幕会被冲掉；独立库按番号键存，
+/// 女优库怎么更新字幕都在，下次打开同番号直接挂。
+class SqfliteSubtitleDbBackend implements SubtitleDbBackend {
+  SqfliteSubtitleDbBackend({this.dbPath = ''});
+
+  /// 测试/特殊路径注入；空走应用支持目录默认名。
+  final String dbPath;
+  Future<Database>? _opening;
+
+  Future<Database> _db() {
+    return _opening ??= () async {
+      final path = dbPath.isNotEmpty
+          ? dbPath
+          : '${(await getApplicationSupportDirectory()).path}'
+                '/subtitle_library.db';
+      return openDatabase(
+        path,
+        version: 1,
+        singleInstance: false,
+        onCreate: (db, _) async {
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS work_subtitles ('
+            'code_key TEXT PRIMARY KEY, code_display TEXT, title TEXT, '
+            'actresses TEXT, release_date TEXT, duration_min INTEGER, '
+            'site TEXT, source_id TEXT, lang TEXT, format TEXT, '
+            'file_name TEXT, content TEXT, cue_count INTEGER, '
+            'last_cue_ms INTEGER, verify_score INTEGER, '
+            'verify_notes TEXT, updated_at INTEGER)',
+          );
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS subtitle_misses ('
+            'code_key TEXT PRIMARY KEY, tried_at INTEGER)',
+          );
+        },
+      );
+    }();
+  }
+
+  @override
+  Future<StoredSubtitle?> get(String codeKey) async {
+    final db = await _db();
+    final rows = await db.query(
+      'work_subtitles',
+      where: 'code_key = ?',
+      whereArgs: [codeKey],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : StoredSubtitle.fromRow(rows.first);
+  }
+
+  @override
+  Future<void> put(StoredSubtitle stored) async {
+    final db = await _db();
+    await db.insert(
+      'work_subtitles',
+      stored.toRow(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await clearMiss(stored.codeKey);
+  }
+
+  @override
+  Future<int?> missAtMs(String codeKey) async {
+    final db = await _db();
+    final rows = await db.query(
+      'subtitle_misses',
+      where: 'code_key = ?',
+      whereArgs: [codeKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return (rows.first['tried_at'] as num?)?.toInt();
+  }
+
+  @override
+  Future<void> putMiss(String codeKey, int atMs) async {
+    final db = await _db();
+    await db.delete(
+      'subtitle_misses',
+      where: 'code_key = ?',
+      whereArgs: [codeKey],
+    );
+    await db.insert('subtitle_misses', {
+      'code_key': codeKey,
+      'tried_at': atMs,
+    });
+  }
+
+  @override
+  Future<void> clearMiss(String codeKey) async {
+    final db = await _db();
+    await db.delete(
+      'subtitle_misses',
+      where: 'code_key = ?',
+      whereArgs: [codeKey],
+    );
+  }
+
+  @override
+  Future<int> count() async {
+    final db = await _db();
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM work_subtitles',
+    );
+    return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+}
+
+/// 本机字幕库（2026-12-24 用户令）：详情页一打开就按
+/// 库内番号+相关信息提前搜、核对、把字幕原文写入库；
+/// 起播先查库秒挂，库里没有才走在线搜（搜到核对通过
+/// 同样入库）。查无字幕记 miss（7 天内不重复全网搜，
+/// 手动搜索不受限），防每开一次详情打一轮四站。
+class SubtitleLibrary {
+  SubtitleLibrary._();
+
+  static SubtitleDbBackend _backend = SqfliteSubtitleDbBackend();
+
+  /// 查无记录有效期：过期才允许自动重搜（新字幕可能后上）。
+  static const missTtl = Duration(days: 7);
+
+  static final _inFlight = <String, Future<MountedSubtitle?>>{};
+
+  @visibleForTesting
+  static void resetForTest(SubtitleDbBackend backend) {
+    _backend = backend;
+    _inFlight.clear();
+  }
+
+  /// 库里有没有这部的字幕（不挂载，只查）。
+  static Future<StoredSubtitle?> lookup(SubtitleWorkInfo info) async {
+    if (!info.hasCode) return null;
+    try {
+      return await _backend.get(info.codeKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 从库挂载：解析 cue + 落缓存文件（MPV 内核面要文件
+  /// 路径）。库里没有/解析不出回 null。
+  static Future<MountedSubtitle?> mountFromDb(SubtitleWorkInfo info) async {
+    final stored = await lookup(info);
+    if (stored == null || stored.contentText.isEmpty) return null;
+    final fileName = stored.fileName.isEmpty
+        ? '${stored.codeKey}.srt'
+        : stored.fileName;
+    final cues = parseSubtitleCues(fileName, stored.contentText);
+    if (cues.isEmpty) return null;
+    final cacheFile = 'db_${stored.codeKey}_$fileName'.replaceAll(
+      RegExp(r'[^\w.\-]'),
+      '_',
+    );
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final cacheDir = Directory('${dir.path}/online_subtitles');
+      await cacheDir.create(recursive: true);
+      await File(
+        '${cacheDir.path}/$cacheFile',
+      ).writeAsString(stored.contentText);
+    } catch (_) {}
+    return MountedSubtitle(
+      name: '${stored.codeDisplay} · 字幕库',
+      cues: cues,
+      sourceId: stored.sourceId.isEmpty
+          ? 'db:${stored.codeKey}'
+          : stored.sourceId,
+      cacheFile: cacheFile,
+      contentText: stored.contentText,
+      fileName: fileName,
+    );
+  }
+
+  /// 把一份已下载/已导入字幕核对后写入库（手动选字幕也
+  /// 走这里：用户亲手选的也要过内容核对，残片不入库；
+  /// 候选核对只在有 [candidate] 时做）。回是否入库。
+  static Future<bool> storeMounted(
+    SubtitleWorkInfo info,
+    MountedSubtitle mounted, {
+    OnlineSubtitle? candidate,
+    String site = '',
+    String lang = '',
+  }) async {
+    if (!info.hasCode || mounted.contentText.isEmpty) return false;
+    final cueCheck = verifySubtitleCues(info, mounted.cues, lang: lang);
+    if (!cueCheck.ok) return false;
+    var score = cueCheck.score;
+    final notes = [...cueCheck.reasons];
+    if (candidate != null) {
+      final candCheck = verifySubtitleCandidate(info, candidate);
+      if (!candCheck.ok) return false;
+      score += candCheck.score;
+      notes.addAll(candCheck.reasons);
+    }
+    try {
+      await _backend.put(
+        StoredSubtitle(
+          codeKey: info.codeKey,
+          codeDisplay: info.code,
+          title: info.title,
+          actresses: info.actresses.join('/'),
+          releaseDate: info.releaseDate,
+          durationMinutes: info.durationMinutes,
+          site: site.isNotEmpty
+              ? site
+              : (candidate?.site.name ?? ''),
+          sourceId: mounted.sourceId,
+          lang: lang.isNotEmpty ? lang : (candidate?.lang ?? ''),
+          format: candidate?.format ?? '',
+          fileName: mounted.fileName,
+          contentText: mounted.contentText,
+          cueCount: mounted.cues.length,
+          lastCueMs: mounted.cues.last.end.inMilliseconds,
+          verifyScore: score,
+          verifyNotes: notes.join('；'),
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 提前预取（详情页打开即调，不等起播）：库里已有回
+  /// 库挂载件；miss 未过期且不强制回 null 不打网络；
+  /// 否则按番号搜四站、候选核对排序、逐条下载内容核对，
+  /// 第一份全过写入库并回挂载件。全失败记 miss 回 null。
+  /// 同番号并发共飞，不重复搜。
+  static Future<MountedSubtitle?> prefetch(
+    SubtitleWorkInfo info, {
+    OnlineSubtitleService? service,
+    bool ignoreMiss = false,
+  }) {
+    if (!info.hasCode) return Future.value(null);
+    final flying = _inFlight[info.codeKey];
+    if (flying != null) return flying;
+    final future = _prefetch(info, service: service, ignoreMiss: ignoreMiss);
+    _inFlight[info.codeKey] = future;
+    return future.whenComplete(() => _inFlight.remove(info.codeKey));
+  }
+
+  static Future<MountedSubtitle?> _prefetch(
+    SubtitleWorkInfo info, {
+    OnlineSubtitleService? service,
+    bool ignoreMiss = false,
+  }) async {
+    final inDb = await mountFromDb(info);
+    if (inDb != null) return inDb;
+    if (!ignoreMiss) {
+      try {
+        final missAt = await _backend.missAtMs(info.codeKey);
+        if (missAt != null &&
+            DateTime.now().millisecondsSinceEpoch - missAt <
+                missTtl.inMilliseconds) {
+          return null;
+        }
+      } catch (_) {}
+    }
+    final svc = service ?? OnlineSubtitleService();
+    try {
+      final results = await svc.searchAll(info.code);
+      // 候选先核对：硬拒的剔掉，其余按核对分+原挑最佳分排序。
+      final ranked = <(OnlineSubtitle, SubtitleVerifyResult)>[];
+      for (final sub in results) {
+        final check = verifySubtitleCandidate(info, sub);
+        if (check.ok) ranked.add((sub, check));
+      }
+      ranked.sort((a, b) {
+        final byVerify = b.$2.score.compareTo(a.$2.score);
+        if (byVerify != 0) return byVerify;
+        final best = AutoSubtitle.pickBest([a.$1, b.$1], info.code);
+        return best == a.$1 ? -1 : 1;
+      });
+      for (final (sub, _) in ranked.take(4)) {
+        try {
+          final mounted = await svc.download(sub, keyword: info.code);
+          final stored = await storeMounted(
+            info,
+            mounted,
+            candidate: sub,
+          );
+          if (stored) return mounted;
+          // 内容核对不过（残片/时长对不上/假中文）：换下一条。
+        } catch (_) {
+          continue;
+        }
+      }
+    } catch (_) {}
+    try {
+      await _backend.putMiss(
+        info.codeKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {}
+    return null;
   }
 }

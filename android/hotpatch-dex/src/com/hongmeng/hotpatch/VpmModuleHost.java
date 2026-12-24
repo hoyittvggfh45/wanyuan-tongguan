@@ -422,6 +422,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         final String moduleId;
         final String dexPath;
         final String entryClass;
+        // dex 内容指纹（长度+修改时间）：路径固定不变，
+        // 换 dex 后缓存命中只比路径会拿旧入口实例。
+        long dexLength;
+        long dexModified;
         ClassLoader loader;
         ModuleEntry entry;
         EnvImpl env;
@@ -621,9 +625,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             String dexPath, String entryClass, File dataDir)
             throws Exception {
         sanitizeKtvDbConfig(moduleId);
+        File dexFileEarly = new File(dexPath);
         LoadedModule cached = MODULES.get(moduleId);
         if (cached != null && cached.dexPath.equals(dexPath)
-                && cached.entryClass.equals(entryClass)) {
+                && cached.entryClass.equals(entryClass)
+                && cached.dexLength == dexFileEarly.length()
+                && cached.dexModified == dexFileEarly.lastModified()) {
             if (dataDir != null) cached.env.dataDir = dataDir;
             cached.env.moduleDir = new File(dexPath).getParentFile();
             return cached;
@@ -656,13 +663,17 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 "lib/arm64-v8a");
         String librarySearchPath = moduleLibDir.isDirectory()
                 ? moduleLibDir.getAbsolutePath() : null;
-        ClassLoader loader = new DexClassLoader(
-                dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
-                librarySearchPath, parent);
+        ClassLoader loader = null;
         Class<?> clazz;
         try {
+            // 构造器也在兜底内：optDir 被弄成普通文件/不可写
+            // 时构造器直接抛，此前在 try 外内存兜底走不到。
+            loader = new DexClassLoader(
+                    dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
+                    librarySearchPath, parent);
             clazz = loader.loadClass(entryClass);
-        } catch (ClassNotFoundException | NoClassDefFoundError e) {
+        } catch (ClassNotFoundException | NoClassDefFoundError
+                | RuntimeException e) {
             // DexPathList 为空（用户 2026-12-24 01:23 与
             // 07:18 两次截图唱KTV 入口类找不到）是系统整份
             // 拒开 dex 文件：dex-opt 旧 oat 与现 dex 对不上、
@@ -681,12 +692,13 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             deleteRecursively(optDir);
             //noinspection ResultOfMethodCallIgnored
             optDir.mkdirs();
-            loader = new DexClassLoader(
-                    dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
-                    librarySearchPath, parent);
             try {
+                loader = new DexClassLoader(
+                        dexFile.getAbsolutePath(), optDir.getAbsolutePath(),
+                        librarySearchPath, parent);
                 clazz = loader.loadClass(entryClass);
-            } catch (ClassNotFoundException | NoClassDefFoundError e2) {
+            } catch (ClassNotFoundException | NoClassDefFoundError
+                    | RuntimeException e2) {
                 Log.w(TAG, "模块 dex 文件仍被拒开，改内存加载: "
                         + moduleId, e2);
                 ClassLoader memoryLoader = null;
@@ -719,6 +731,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                     "模块入口未实现 ModuleEntry: " + entryClass);
         }
         LoadedModule module = new LoadedModule(moduleId, dexPath, entryClass);
+        module.dexLength = dexFile.length();
+        module.dexModified = dexFile.lastModified();
         module.loader = loader;
         module.entry = (ModuleEntry) instance;
         module.env = new EnvImpl(baseDir, dexFile.getParentFile(), moduleId);
@@ -1165,6 +1179,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         private final ArrayDeque<PageRecord> stack = new ArrayDeque<>();
         private LoadedModule module;
         private boolean disposed;
+        private final String dexPathParam;
+        private final String entryParam;
+        private final String routeParam;
+        private final String dataDirParam;
         private final Handler loopGuardHandler =
                 new Handler(Looper.getMainLooper());
         private boolean loopGuardRunning;
@@ -1180,10 +1198,23 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                     ViewGroup.LayoutParams.MATCH_PARENT));
             String id = strParam(params, "moduleId");
             moduleId = id != null ? id : "unknown";
-            String dexPath = strParam(params, "dexPath");
-            String entry = strParam(params, "entry");
-            String route = strParam(params, "route");
-            String dataDirPath = strParam(params, "dataDir");
+            dexPathParam = strParam(params, "dexPath");
+            entryParam = strParam(params, "entry");
+            routeParam = strParam(params, "route");
+            dataDirParam = strParam(params, "dataDir");
+            openModule(ctx);
+            startSingleLoopGuard();
+        }
+
+        /** 打开模块（构造与错误页重试共用）：失败摆带重试
+         * 钮的错误页——此前纯文本错误页在保活视图里永不
+         * 重试，切走切回还是旧错误页，必须完全退出进程
+         * 才恢复（2026-12-24 审计）。 */
+        private void openModule(Context ctx) {
+            String dexPath = dexPathParam;
+            String entry = entryParam;
+            String route = routeParam;
+            String dataDirPath = dataDirParam;
             try {
                 if (dexPath == null || entry == null) {
                     throw new IllegalStateException(
@@ -1212,7 +1243,6 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 Log.e(TAG, "VPM 模块打开失败: " + moduleId, t);
                 showError(ctx, t);
             }
-            startSingleLoopGuard();
         }
 
         /**
@@ -1319,16 +1349,35 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
 
         private void showError(Context ctx, Throwable t) {
-            TextView text = new TextView(ctx);
             String detail = t.getMessage() != null
                     ? t.getMessage() : t.toString();
-            text.setText("音乐模块打开失败\n" + detail);
-            text.setTextSize(15);
             int pad = (int) (24 * ctx.getResources()
                     .getDisplayMetrics().density);
-            text.setPadding(pad, pad, pad, pad);
+            LinearLayout box = new LinearLayout(ctx);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(pad, pad, pad, pad);
+            TextView text = new TextView(ctx);
+            text.setText("音乐模块打开失败\n" + detail);
+            text.setTextSize(15);
+            box.addView(text, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            Button retry = new Button(ctx);
+            retry.setText("重试");
+            retry.setOnClickListener(v -> {
+                // 重试前清缓存实例与页面栈，dex 已被 Dart
+                // 自愈重装时拿新入口，不命中旧坏实例。
+                closeModuleLocked(moduleId);
+                destroyAllPages();
+                Context live = liveContext() != null
+                        ? liveContext() : ctx;
+                openModule(live);
+            });
+            box.addView(retry, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
             container.removeAllViews();
-            container.addView(text, new FrameLayout.LayoutParams(
+            container.addView(box, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
         }

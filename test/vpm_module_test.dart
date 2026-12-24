@@ -27,6 +27,20 @@ List<int> _dex() {
   put32(32, bytes.length);
   put32(36, 112);
   put32(40, 0x12345678);
+  // 真定义入口类 Lorg/local/ktv/KtvModule;：string_ids/
+  // type_ids/class_defs 各一条，parse 验入口在 dex 内。
+  put32(56, 1);
+  put32(60, 112);
+  put32(64, 1);
+  put32(68, 116);
+  put32(96, 1);
+  put32(100, 120);
+  put32(112, 152);
+  put32(116, 0);
+  put32(120, 0);
+  const descriptor = 'Lorg/local/ktv/KtvModule;';
+  bytes[152] = descriptor.length;
+  bytes.setRange(153, 153 + descriptor.length, utf8.encode(descriptor));
   bytes.setRange(12, 32, sha1.convert(bytes.sublist(32)).bytes);
   var a = 1;
   var b = 0;
@@ -703,7 +717,7 @@ void main() {
     final entry = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
     ).readAsStringSync();
-    expect(entry, contains('DEX_VERSION = 6'));
+    expect(entry, contains('DEX_VERSION = 7'));
     final hotPatch = File(
       'android/app/src/main/kotlin/com/hongmeng/fanqie/HotPatch.kt',
     ).readAsStringSync();

@@ -33,6 +33,8 @@ import '../services/native_player.dart' show NativePlayer;
 import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
 import '../services/player_history.dart' show PlayerHistory;
+import '../services/subtitle_online.dart'
+    show SubtitleLibrary, SubtitleWorkInfo, parseSubtitleDurationMinutes;
 import '../services/playback_resume.dart' show PlaybackResume;
 import 'actress_avatar.dart';
 import 'actress_adapter_http.dart'
@@ -1235,8 +1237,31 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
 
   // ================= 后台补充（不挡开页） =================
 
+  /// 字幕提前入库（2026-12-24 用户令：拿数据库里面的番号
+  /// 和其他相关信息核对字幕、提前把字幕写入数据库）：开页
+  /// 先按番号+已有信息预取，补全落定后带齐女优/日期/时长/
+  /// 厂商再补一轮（首轮 miss 不挡第二轮）。只入库不挂载，
+  /// 起播时字幕层先查库秒挂；8k 内部编号无番号不搜。
+  void _prefetchSubtitle({bool ignoreMiss = false}) {
+    if (_code.isEmpty || isInternal8kCode(_code)) return;
+    unawaited(
+      SubtitleLibrary.prefetch(
+        SubtitleWorkInfo(
+          code: _code,
+          title: _title,
+          actresses: [for (final c in _cast) c.name],
+          releaseDate: _date,
+          durationMinutes: parseSubtitleDurationMinutes(_duration),
+          maker: _maker,
+        ),
+        ignoreMiss: ignoreMiss,
+      ),
+    );
+  }
+
   void _startSupplements() {
     _fillSettled = false;
+    _prefetchSubtitle();
     final fills = <Future<void>>[
       _loadCodeMeta(),
       _loadSameCodeFill(),
@@ -1281,6 +1306,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     unawaited(
       Future.wait(fills).whenComplete(() {
         if (mounted) setState(() => _fillSettled = true);
+        // 补全落定：女优/日期/时长/厂商齐了再核对预取一轮。
+        _prefetchSubtitle(ignoreMiss: true);
       }),
     );
   }

@@ -259,10 +259,12 @@ class EdgeTtsSynthesizer {
     // （{{speakText}}/{{speakSpeedPct}} 占位），优先走本机
     // 网络朗读服务，失败回落内置 Edge，不假报。
     try {
+      // 先拉起再读模板：自动换口后 prefs 已同步新口，
+      // 先读旧模板这一句会打旧口回落内置。
+      await DsServerPluginStore.instance.ensureRunning('ra-tts');
       final prefs = await SharedPreferences.getInstance();
       final template = (prefs.getString('ra_tts_url') ?? '').trim();
       if (template.isNotEmpty) {
-        await DsServerPluginStore.instance.ensureRunning('ra-tts');
         final url = template
             .replaceAll('{{speakText}}', Uri.encodeQueryComponent(text))
             .replaceAll('{{speakSpeedPct}}', '${((rate - 1) * 100).round()}');

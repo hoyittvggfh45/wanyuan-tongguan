@@ -59,6 +59,9 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 7（2026-12-24）：VpmModuleHost 错误页加重试
+ * （保活视图旧错误页永不重试）、DexClassLoader 构造进兜底、
+ * 模块缓存认 dex 指纹不拿旧入口；bump 强制下一包带 dex。
  * DEX_VERSION 6（2026-12-24）：VpmModuleHost 内存加载改
  * direct buffer——wrap().asReadOnlyBuffer() 的 array() 抛
  * ReadOnlyBufferException，兜底从没成功过，唱KTV 文件加载
@@ -84,7 +87,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 6;
+    public static final int DEX_VERSION = 7;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;

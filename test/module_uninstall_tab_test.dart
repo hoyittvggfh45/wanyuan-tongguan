@@ -27,6 +27,17 @@ List<int> _validDex() {
   put32(32, bytes.length);
   put32(36, 112);
   put32(40, 0x12345678);
+  // 真定义入口类 Lorg/local/ktv/Entry;（parse 验入口在 dex）。
+  put32(56, 1);
+  put32(60, 112);
+  put32(64, 1);
+  put32(68, 116);
+  put32(96, 1);
+  put32(100, 120);
+  put32(112, 152);
+  const descriptor = 'Lorg/local/ktv/Entry;';
+  bytes[152] = descriptor.length;
+  bytes.setRange(153, 153 + descriptor.length, utf8.encode(descriptor));
   bytes.setRange(12, 32, sha1.convert(bytes.sublist(32)).bytes);
   var a = 1;
   var b = 0;

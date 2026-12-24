@@ -21,11 +21,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ds_binary_plugin.dart'
     show
+        dsAvoidPortsFor,
+        dsPidFileAlive,
         dsPortIsFree,
         dsProcessAlive,
+        dsRegisterModulePort,
         expandDsPlaceholders,
         findFreeDsPort,
-        rewriteDsPortEnv;
+        rewriteDsPortEnv,
+        syncDsConfigPortFiles;
 import 'live_subscriptions.dart';
 
 /// server.json 解析结果。
@@ -335,14 +339,22 @@ Future<List<String>> syncIptvSystemConfigPort({
   required int port,
   Map<String, String> env = const {},
 }) async {
+  // env 占位符按拉起口径展开（{dir}=serverDir/data）：
+  // 清单写 mdataDir={dir}/iptv-data 时服务真读
+  // serverDir/data/iptv-data，同步不能去找字面量路径。
+  String expand(String v) =>
+      expandDsPlaceholders(v, port: port, dir: '${serverDir.path}/data');
   final candidates = <String>{
     if ((env['mdataDir'] ?? '').isNotEmpty)
-      '${env['mdataDir']}/system-config.json',
+      '${expand(env['mdataDir']!)}/system-config.json',
     if ((env['DATA_DIR'] ?? '').isNotEmpty)
-      '${env['DATA_DIR']}/system-config.json',
+      '${expand(env['DATA_DIR']!)}/system-config.json',
     '${serverDir.path}/iptv-data/system-config.json',
     '${workDir.path}/iptv-data/system-config.json',
     '${serverDir.path}/data/system-config.json',
+    '${serverDir.path}/data/iptv-data/system-config.json',
+    '${workDir.path}/data/system-config.json',
+    '${workDir.path}/data/iptv-data/system-config.json',
     '${workDir.path}/system-config.json',
   };
   final synced = <String>[];
@@ -397,6 +409,16 @@ class DsServerPluginStore {
   /// 端口变更后同步消费端地址（弹幕/EPG/朗读/网盘驱动
   /// prefs 与 iPTV 订阅）：不改的话服务换了口、消费端
   /// 还指旧口等于没接（端口冲突修复口径）。
+  // 消费端 id 归一：serviceId/workDir 形态不一
+  // （iptv-ccsh、epg workDir 不是字面量）按包含认，
+  // 不因 id 对不上整条同步链静默失效。
+  static bool _isIptv(String id) => id.toLowerCase().contains('iptv');
+  static bool _isDanmu(String id) => id.toLowerCase().contains('danmu');
+  static bool _isEpg(String id) => id.toLowerCase().contains('epg');
+  static bool _isTts(String id) =>
+      id.toLowerCase().contains('tts') || id.toLowerCase().contains('ra-');
+  static bool _isPanDriver(String id) => id.toLowerCase().contains('pan');
+
   Future<void> _rewireConsumer(DsServerInfo info) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -432,6 +454,38 @@ class DsServerPluginStore {
             url: 'http://127.0.0.1:${info.port}/interface.m3u',
             epg: 'http://127.0.0.1:${info.port}/playback.xml',
           );
+        default:
+          if (_isDanmu(info.id)) {
+            await prefs.setString(
+              'danmu_api_url',
+              'http://127.0.0.1:${info.port}',
+            );
+          } else if (_isEpg(info.id)) {
+            await prefs.setString(
+              'live_epg_url',
+              'http://127.0.0.1:${info.port}/t.xml',
+            );
+          } else if (_isTts(info.id)) {
+            await prefs.setString(
+              'ra_tts_url',
+              'http://127.0.0.1:${info.port}/api/text-to-speech'
+                  '?voice=zh-CN-XiaoxiaoNeural&rate={{speakSpeedPct}}'
+                  '&volume=100&pitch=0&text={{speakText}}',
+            );
+          } else if (_isPanDriver(info.id)) {
+            await prefs.setString(
+              'pan_driver_url',
+              'http://127.0.0.1:${info.port}',
+            );
+          } else if (_isIptv(info.id)) {
+            await LiveSubscriptionStore.instance.upsertMarket(
+              id: 'musetv_iptv_service',
+              name: 'iPTV 直播源管理',
+              kind: LiveSubscription.kindUrl,
+              url: 'http://127.0.0.1:${info.port}/interface.m3u',
+              epg: 'http://127.0.0.1:${info.port}/playback.xml',
+            );
+          }
       }
     } catch (_) {}
   }
@@ -447,7 +501,11 @@ class DsServerPluginStore {
     if (info == null) throw const FormatException('服务未安装');
     if (newPort == info.port) return info;
     final others = await installed();
-    if (others.values.any((e) => e.id != id && e.port == newPort)) {
+    for (final e in others.values) {
+      dsRegisterModulePort(e.id, e.port);
+    }
+    if (others.values.any((e) => e.id != id && e.port == newPort) ||
+        dsAvoidPortsFor(id).contains(newPort)) {
       throw FormatException('端口 $newPort 已被其它已装服务占用，换一个');
     }
     if (!await dsPortIsFree(newPort)) {
@@ -456,19 +514,32 @@ class DsServerPluginStore {
     await stop(id);
     final updated = info.copyWithPort(newPort);
     await _persistInfo(updated);
-    // iPTV 第二处端口（system-config.json）改口当场同步，
-    // 不等下次拉起（拉起前还会再同步一次兜底）。
-    if (id == 'iptv' || id == 'iptv-service') {
-      final dir = await _serverDir(id);
+    dsRegisterModulePort(id, newPort);
+    // 配置第二处端口改口当场同步：iptv system-config
+    // 特判 + 其余服务数据/配置目录通用同步（shelf/epg/
+    // danmu 等把端口写进自己配置优先读时同病）。
+    final dir = await _serverDir(id);
+    final workDir = info.workDir == '.'
+        ? dir
+        : Directory('${dir.path}/${info.workDir}');
+    if (_isIptv(id)) {
       await syncIptvSystemConfigPort(
         serverDir: dir,
-        workDir: info.workDir == '.'
-            ? dir
-            : Directory('${dir.path}/${info.workDir}'),
+        workDir: workDir,
         port: newPort,
         env: info.env,
       );
     }
+    await syncDsConfigPortFiles(
+      roots: [
+        Directory('${dir.path}/data'),
+        Directory('${dir.path}/config'),
+        Directory('${workDir.path}/data'),
+        Directory('${workDir.path}/config'),
+      ],
+      from: info.port,
+      to: newPort,
+    );
     await _rewireConsumer(updated);
     lastPortNotice = '「${info.name}」端口已改为 $newPort';
     installedRevision.value++;
@@ -477,14 +548,39 @@ class DsServerPluginStore {
 
   Future<DsServerInfo?> _moveToFreePort(DsServerInfo info) async {
     final others = await installed();
-    final avoid = {
-      for (final e in others.values)
-        if (e.id != info.id) e.port,
-    };
-    final free = await findFreeDsPort(info.port, avoid: avoid);
+    for (final e in others.values) {
+      dsRegisterModulePort(e.id, e.port);
+    }
+    final free = await findFreeDsPort(
+      info.port,
+      avoid: dsAvoidPortsFor(info.id),
+    );
     if (free == null) return null;
     final updated = info.copyWithPort(free);
     await _persistInfo(updated);
+    dsRegisterModulePort(info.id, free);
+    final dir = await _serverDir(info.id);
+    final workDir = info.workDir == '.'
+        ? dir
+        : Directory('${dir.path}/${info.workDir}');
+    if (_isIptv(info.id)) {
+      await syncIptvSystemConfigPort(
+        serverDir: dir,
+        workDir: workDir,
+        port: free,
+        env: info.env,
+      );
+    }
+    await syncDsConfigPortFiles(
+      roots: [
+        Directory('${dir.path}/data'),
+        Directory('${dir.path}/config'),
+        Directory('${workDir.path}/data'),
+        Directory('${workDir.path}/config'),
+      ],
+      from: info.port,
+      to: free,
+    );
     await _rewireConsumer(updated);
     lastPortNotice = '「${info.name}」端口 ${info.port} 被占用，已自动改用 $free';
     installedRevision.value++;
@@ -768,23 +864,37 @@ class DsServerPluginStore {
   /// （且不是自己已在跑的进程/孤儿服务）时自动换空闲
   /// 端口落盘再拉起，PORT 环境与 env 旧端口同步改写、
   /// 消费端地址同步（2026-12-24 群反馈端口冲突）。
-  Future<bool> ensureRunning(String id) async {
+  final Map<String, Future<bool>> _ensureInFlight = {};
+
+  Future<bool> ensureRunning(String id) {
+    // whenComplete 回调必须回 void：回 remove 的 Future
+    // 本身会等自己死锁。
+    return _ensureInFlight[id] ??= _ensureRunning(id).whenComplete(() {
+      _ensureInFlight.remove(id);
+    });
+  }
+
+  Future<bool> _ensureRunning(String id) async {
     final loaded = await infoOf(id);
     if (loaded == null) {
       lastError = '服务未安装';
       return false;
     }
     var info = loaded;
+    dsRegisterModulePort(id, info.port);
     final dir = await _serverDir(id);
-    if (_processes.containsKey(id) && await _healthy(info.port)) {
-      _actualPorts[id] = info.port;
-      return true;
-    }
-    final pidFile = File('${dir.path}/server.pid');
-    if (!_processes.containsKey(id) &&
-        await pidFile.exists() &&
+    if (_processes.containsKey(id) &&
+        await dsProcessAlive(_processes[id]!.pid) &&
         await _healthy(info.port)) {
       _actualPorts[id] = info.port;
+      await _rewireConsumer(info);
+      return true;
+    }
+    _processes.remove(id);
+    final pidFile = File('${dir.path}/server.pid');
+    if (await dsPidFileAlive(pidFile) && await _healthy(info.port)) {
+      _actualPorts[id] = info.port;
+      await _rewireConsumer(info);
       return true;
     }
     final runtime = await runtimeInfo(info.runtimeMarketId);
@@ -842,7 +952,7 @@ class DsServerPluginStore {
       // iPTV 持久化 system-config.json 旧端口优先于
       // PORT/mport：拉起前同步第二处（改口/自动换口后
       // 本轮 attempt 的实际端口为准）。
-      if (info.id == 'iptv' || info.id == 'iptv-service') {
+      if (_isIptv(info.id)) {
         await syncIptvSystemConfigPort(
           serverDir: dir,
           workDir: workDir,
@@ -850,6 +960,16 @@ class DsServerPluginStore {
           env: info.env,
         );
       }
+      await syncDsConfigPortFiles(
+        roots: [
+          dataDir,
+          Directory('${dir.path}/config'),
+          Directory('${workDir.path}/data'),
+          Directory('${workDir.path}/config'),
+        ],
+        from: info.manifestPort,
+        to: info.port,
+      );
       final phpExe = info.runtime == 'php' ? exe : await runtimeExe('php');
       final env = <String, String>{
         'HOME': dataDir.path,
@@ -878,9 +998,8 @@ class DsServerPluginStore {
         // 的旧口对不上就漏）不许盖回宿主实际端口，
         // 两处同步以落盘实际端口为唯一口径。
         'PORT': '${info.port}',
-        if (info.id == 'iptv' || info.id == 'iptv-service')
-          'mport': '${info.port}',
-        if (info.id == 'danmu-api') 'DANMU_API_PORT': '${info.port}',
+        if (_isIptv(info.id)) 'mport': '${info.port}',
+        if (_isDanmu(info.id)) 'DANMU_API_PORT': '${info.port}',
       };
       try {
         await File('${dir.path}/server.log').writeAsString('', flush: true);
@@ -928,8 +1047,10 @@ class DsServerPluginStore {
       var exited = false;
       for (var i = 0; i < 120; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
-        if (await _healthy(info.port)) {
+        if (await _healthy(info.port) &&
+            await dsProcessAlive(_processes[id]?.pid ?? -1)) {
           _actualPorts[id] = info.port;
+          await _rewireConsumer(info);
           return true;
         }
         final actual = await _readPortFile(dir, workDir);

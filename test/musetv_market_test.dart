@@ -45,36 +45,37 @@ void main() {
     final binary = museTvEntryFromJson(row('mediaProxy'))!;
     expect(binary.format, 'ds-binary');
     expect(binary.isDsBinary, isTrue);
-    expect(binary.installable, isTrue);
+    expect(binary.isMarketPurged, isTrue);
+    expect(binary.installable, isFalse);
     // 媒体代理是系统引擎，不全堆 MuseTV模块/音乐。
     expect(binary.zone, '系统引擎');
     expect(binary.category, '系统引擎');
-    expect(binary.matchesMarketCategory('系统引擎'), isTrue);
-    expect(binary.matchesMarketCategory(kMuseTvMarketCategory), isTrue);
+    expect(binary.matchesMarketCategory('系统引擎'), isFalse);
+    expect(binary.matchesMarketCategory(kMuseTvMarketCategory), isFalse);
     expect(binary.pluginId, 'musetv.mediaProxy');
 
     final server = museTvEntryFromJson(
       row('danmu-api', type: 'server', category: 'app'),
     )!;
     expect(server.isDsServer, isTrue);
-    expect(server.installable, isTrue);
+    expect(server.installable, isFalse);
     expect(server.isIdj, isFalse);
 
     final source = museTvEntryFromJson(
       row('legado-node-source', type: 'source', category: 'app'),
     )!;
     expect(source.isDsSource, isTrue);
-    expect(source.installable, isTrue);
+    expect(source.installable, isFalse);
 
     final runtime = museTvEntryFromJson(row('nodejs'))!;
     expect(runtime.isDsRuntime, isTrue);
-    expect(runtime.installable, isTrue);
+    expect(runtime.installable, isFalse);
 
     final apk = museTvEntryFromJson(
       row('aigw', type: 'apk', category: 'app', url: 'https://e/a.apk'),
     )!;
     expect(apk.isApk, isTrue);
-    expect(apk.installable, isTrue);
+    expect(apk.installable, isFalse);
 
     final vpm = museTvEntryFromJson(
       row(
@@ -114,7 +115,7 @@ void main() {
     )!;
     expect(mpv.isDsEngine, isTrue);
     expect(mpv.zone, '系统引擎');
-    expect(mpv.installable, isTrue);
+    expect(mpv.installable, isFalse);
     expect(museTvEntryFromJson(row('jar'))!.isDsEngine, isTrue);
     expect(museTvEntryFromJson(row('magnet'))!.isDsEngine, isTrue);
     expect(

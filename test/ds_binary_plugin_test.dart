@@ -79,9 +79,11 @@ void main() {
     );
     expect(entry.isDsBinary, isTrue);
     expect(entry.isIdj, isFalse);
-    expect(entry.installable, isTrue);
+    // 市场清理（2026-12-24 17:57 只留站点+MusicK）：DS 模块市场不列不可装。
+    expect(entry.isMarketPurged, isTrue);
+    expect(entry.installable, isFalse);
     expect(entry.dsId, 'duojudrama');
-    expect(entry.matchesMarketCategory('短剧'), isTrue);
+    expect(entry.matchesMarketCategory('短剧'), isFalse);
   });
 
   test('装卸落盘往返', () async {
