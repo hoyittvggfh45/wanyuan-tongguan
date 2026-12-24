@@ -125,7 +125,8 @@ void main() {
     expect(calls, ['0/', '20/s1']);
   });
 
-  test('番茄短剧目录：跳页不回错页数据', () async {
+  test('番茄短剧翻页：跳页顺序走游标补齐不抛错', () async {
+    final offsets = <int>[];
     final client = OriginalContentClient(
       homepageLoader:
           ({
@@ -134,15 +135,77 @@ void main() {
             int offset = 0,
             String? sessionId,
           }) async {
+            offsets.add(offset);
             return HomepagePage(
-              items: [feedItem('s1', '剧一')],
-              nextOffset: 20,
-              sessionId: 's1',
+              items: [feedItem('s$offset', '剧$offset')],
+              nextOffset: offset + 20,
+              sessionId: 'sess',
             );
           },
     );
     await client.catalog('all', 1);
-    expect(() => client.catalog('all', 3), throwsStateError);
+    final third = await client.catalog('all', 3);
+    expect(third.items.map((e) => e.id), ['s40']);
+    expect(offsets, [0, 0, 20, 40]);
+  });
+
+  test('番茄短剧翻页：缓存首屏新客户端直接要第2页能翻', () async {
+    // 网格 24 小时缓存命中时首屏不出网络、只备新客户端，
+    // 点加载更多直接 catalog(all, 2)：旧口径游标在第 0 页
+    // 跳页抛 StateError，网格记加载更多失败后重试永远失败，
+    // 用户实报全部分类不能翻页。
+    final offsets = <int>[];
+    final client = OriginalContentClient(
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            offsets.add(offset);
+            return HomepagePage(
+              items: [feedItem('s$offset', '剧$offset')],
+              nextOffset: offset + 20,
+              sessionId: 'sess',
+            );
+          },
+    );
+    final second = await client.catalog('all', 2);
+    expect(second.items.map((e) => e.id), ['s20']);
+    expect(second.hasMore, isTrue);
+    final third = await client.catalog('all', 3);
+    expect(third.items.map((e) => e.id), ['s40']);
+    expect(offsets, [0, 20, 40]);
+  });
+
+  test('番茄短剧翻页：同页并发重复要只取一次', () async {
+    final offsets = <int>[];
+    final client = OriginalContentClient(
+      homepageLoader:
+          ({
+            int tabType = 8,
+            int tabIndex = 2,
+            int offset = 0,
+            String? sessionId,
+          }) async {
+            offsets.add(offset);
+            return HomepagePage(
+              items: [feedItem('s$offset', '剧$offset')],
+              nextOffset: offset + 20,
+              sessionId: 'sess',
+            );
+          },
+    );
+    await client.catalog('all', 1);
+    // 预取与点加载更多并发要同一页：串行后第二路回已取页。
+    final both = await Future.wait([
+      client.catalog('all', 2),
+      client.catalog('all', 2),
+    ]);
+    expect(both[0].items.map((e) => e.id), ['s20']);
+    expect(both[1].items.map((e) => e.id), ['s20']);
+    expect(offsets, [0, 20]);
   });
 
   test('番茄短剧详情：目录成选集，书详情宽松取标题封面简介', () async {

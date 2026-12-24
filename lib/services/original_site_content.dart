@@ -12,6 +12,11 @@ import 'episode_source_cache.dart';
 /// 看剧流（tab_type=8），推荐走视频流（16），漫剧走动态漫流（24）；
 /// 此前只回“全部”，分类条被这一颗占位冲掉（2026-12-21 用户报
 /// 番茄短剧分类和翻页呢）。目录按各分类自己的游标顺序翻页；
+/// 调用方直接要第 N 页（网格 24 小时缓存命中时首屏不出网络、
+/// 新客户端游标还在第 0 页，点加载更多直接要第 2 页）时，
+/// 从头顺序走游标补齐到该页，不抛跳页错（2026-12-24 用户报
+/// 番茄短剧全部分类不能翻页：旧口径跳页抛 StateError，网格
+/// 把它记成加载更多失败、重试同一页永远失败）。
 /// 详情走短剧目录，取流走短剧 content（stream）。
 /// 导出模型每条只记一个地址：详情多集时记第一集可播地址。
 class OriginalContentClient extends DramaSiteContentClient {
@@ -67,6 +72,11 @@ class OriginalContentClient extends DramaSiteContentClient {
   /// 页码倒退或重进该分类时从头开始。
   final Map<String, _OriginalFeedCursor> _cursors = {};
 
+  /// 同分类 catalog 串行尾：网格预取下一页与用户点加载更多会
+  /// 并发要同一页，不串行两路同读一个游标、重复取同一 offset
+  /// 还互相覆盖 lastPage。串行后第二路命中已取页缓存直接回。
+  final Map<String, Future<void>> _catalogTails = {};
+
   static const _categoryTabs = <String, ({int tabType, int tabIndex})>{
     'all': (tabType: 8, tabIndex: 2),
     'recommend': (tabType: 16, tabIndex: 7),
@@ -85,19 +95,52 @@ class OriginalContentClient extends DramaSiteContentClient {
   }
 
   @override
-  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final tab = _categoryTabs[categoryId] ?? _categoryTabs['all']!;
+  Future<DramaSiteCatalogPage> catalog(String categoryId, int page) {
+    final tail = _catalogTails[categoryId] ?? Future<void>.value();
+    final result = tail.then((_) => _catalogLocked(categoryId, page));
+    _catalogTails[categoryId] = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  Future<DramaSiteCatalogPage> _catalogLocked(
+    String categoryId,
+    int page,
+  ) async {
     final cursor = _cursors.putIfAbsent(categoryId, _OriginalFeedCursor.new);
     if (page <= 1) {
       cursor.reset();
-    } else if (cursor.exhausted || page != cursor.lastPage + 1) {
-      // 已到流尾，或调用方跳页（短剧流是游标不是页码，跳页拿不到
-      // 对应页）：直接回空页，让调用方按“无更多”收尾，不回错页数据。
-      if (cursor.exhausted) {
-        return const DramaSiteCatalogPage(items: [], hasMore: false);
-      }
-      throw StateError('番茄短剧流只支持顺序翻页');
+      return _fetchPage(categoryId, cursor, 1);
     }
+    // 同页重复要（预取与点按撞同一页、失败重试同一页）：回已取
+    // 的那一页，不再打网络、不推进游标。
+    if (page == cursor.lastPage && cursor.lastResult != null) {
+      return cursor.lastResult!;
+    }
+    if (cursor.exhausted && page > cursor.lastPage) {
+      return const DramaSiteCatalogPage(items: [], hasMore: false);
+    }
+    if (page != cursor.lastPage + 1) {
+      // 跳页/新客户端直接要第 N 页（网格缓存命中首屏不出网络、
+      // 游标还在第 0 页就点加载更多要第 2 页）：短剧流是游标
+      // 不是页码，从头顺序走游标补齐前面的页再回目标页，不抛
+      // 错让网格记成加载更多失败后重试同一页永远失败。
+      cursor.reset();
+      for (var p = 1; p < page; p++) {
+        await _fetchPage(categoryId, cursor, p);
+        if (cursor.exhausted) {
+          return const DramaSiteCatalogPage(items: [], hasMore: false);
+        }
+      }
+    }
+    return _fetchPage(categoryId, cursor, page);
+  }
+
+  Future<DramaSiteCatalogPage> _fetchPage(
+    String categoryId,
+    _OriginalFeedCursor cursor,
+    int page,
+  ) async {
+    final tab = _categoryTabs[categoryId] ?? _categoryTabs['all']!;
     final offset = cursor.nextOffset ?? 0;
     final feed = await _homepageLoader(
       tabType: tab.tabType,
@@ -125,7 +168,7 @@ class OriginalContentClient extends DramaSiteContentClient {
           ? upstreamNext
           : offset + feed.items.length;
     }
-    return DramaSiteCatalogPage(
+    final result = DramaSiteCatalogPage(
       items: [
         for (final item in feed.items)
           DramaSiteItem(
@@ -137,6 +180,8 @@ class OriginalContentClient extends DramaSiteContentClient {
       ],
       hasMore: !cursor.exhausted,
     );
+    cursor.lastResult = result;
+    return result;
   }
 
   String _firstString(Map<String, dynamic> data, List<String> keys) {
@@ -224,6 +269,7 @@ class _OriginalFeedCursor {
   int? nextOffset;
   String? sessionId;
   bool exhausted = false;
+  DramaSiteCatalogPage? lastResult;
   final Set<String> seenIds = <String>{};
 
   void reset() {
@@ -231,6 +277,7 @@ class _OriginalFeedCursor {
     nextOffset = null;
     sessionId = null;
     exhausted = false;
+    lastResult = null;
     seenIds.clear();
   }
 }
