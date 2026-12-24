@@ -317,6 +317,63 @@ Future<void> _chmod755(String path) async {
   }
 }
 
+/// iPTV 第二处端口同步（鸿蒙群 2026-12-24 13:08 反馈
+/// 「IPTV 直播改端口也不行，需同步改另一处端口，hentai
+/// node 成人源同理」）：iptv 包 dsp-start.js 把宿主 PORT
+/// 转 mport，但 bundle 读配置时
+/// `parseInt(system-config.json.port ?? mport)`——数据目录
+/// 里持久化的 system-config.json 旧端口优先于宿主给的
+/// PORT/mport。首跑写下 1905 后，宿主改口/冲突自动换口
+/// 只改 server-info 与 PORT 环境，服务仍听旧口、健康检查
+/// 等新口永远不通。拉起前把候选数据目录的
+/// system-config.json port 同步成实际端口（保留其它
+/// 字段）；一处都不存在时在主数据目录 iptv-data 预写
+/// {"port":实际口} 钉住。返回同步过的文件路径。
+Future<List<String>> syncIptvSystemConfigPort({
+  required Directory serverDir,
+  required Directory workDir,
+  required int port,
+  Map<String, String> env = const {},
+}) async {
+  final candidates = <String>{
+    if ((env['mdataDir'] ?? '').isNotEmpty)
+      '${env['mdataDir']}/system-config.json',
+    if ((env['DATA_DIR'] ?? '').isNotEmpty)
+      '${env['DATA_DIR']}/system-config.json',
+    '${serverDir.path}/iptv-data/system-config.json',
+    '${workDir.path}/iptv-data/system-config.json',
+    '${serverDir.path}/data/system-config.json',
+    '${workDir.path}/system-config.json',
+  };
+  final synced = <String>[];
+  for (final path in candidates) {
+    final file = File(path);
+    if (!await file.exists()) continue;
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      final config = decoded is Map<String, dynamic>
+          ? decoded
+          : <String, dynamic>{};
+      if (config['port'] == port) {
+        synced.add(path);
+        continue;
+      }
+      config['port'] = port;
+      await file.writeAsString(jsonEncode(config), flush: true);
+      synced.add(path);
+    } catch (_) {}
+  }
+  if (synced.isEmpty) {
+    try {
+      final primary = File('${serverDir.path}/iptv-data/system-config.json');
+      await primary.parent.create(recursive: true);
+      await primary.writeAsString(jsonEncode({'port': port}), flush: true);
+      synced.add(primary.path);
+    } catch (_) {}
+  }
+  return synced;
+}
+
 /// DS 运行时 + 服务包仓库。
 class DsServerPluginStore {
   DsServerPluginStore({this._rootOverride});
@@ -399,6 +456,19 @@ class DsServerPluginStore {
     await stop(id);
     final updated = info.copyWithPort(newPort);
     await _persistInfo(updated);
+    // iPTV 第二处端口（system-config.json）改口当场同步，
+    // 不等下次拉起（拉起前还会再同步一次兜底）。
+    if (id == 'iptv' || id == 'iptv-service') {
+      final dir = await _serverDir(id);
+      await syncIptvSystemConfigPort(
+        serverDir: dir,
+        workDir: info.workDir == '.'
+            ? dir
+            : Directory('${dir.path}/${info.workDir}'),
+        port: newPort,
+        env: info.env,
+      );
+    }
     await _rewireConsumer(updated);
     lastPortNotice = '「${info.name}」端口已改为 $newPort';
     installedRevision.value++;
@@ -760,16 +830,30 @@ class DsServerPluginStore {
           if (runtime.pythonBin.isNotEmpty) runtime.pythonBin,
           entryPath,
         ],
-        _ => [entryPath],
+        // hentai-node 入口认 --port 优先于 PORT 环境
+        // （src/server.js portArg || PORT || 13001）：显式
+        // 传实际端口，两处同步不靠环境兜底。
+        _ => [
+          entryPath,
+          if (info.id == 'hentai-node') '--port',
+          if (info.id == 'hentai-node') '${info.port}',
+        ],
       };
+      // iPTV 持久化 system-config.json 旧端口优先于
+      // PORT/mport：拉起前同步第二处（改口/自动换口后
+      // 本轮 attempt 的实际端口为准）。
+      if (info.id == 'iptv' || info.id == 'iptv-service') {
+        await syncIptvSystemConfigPort(
+          serverDir: dir,
+          workDir: workDir,
+          port: info.port,
+          env: info.env,
+        );
+      }
       final phpExe = info.runtime == 'php' ? exe : await runtimeExe('php');
       final env = <String, String>{
         'HOME': dataDir.path,
         'TMPDIR': dataDir.path,
-        'PORT': '${info.port}',
-        // danmu-api 认 DANMU_API_PORT（不设走默认 9321，
-        // 换口后必须同步给它）。
-        if (info.id == 'danmu-api') 'DANMU_API_PORT': '${info.port}',
         'DS_PLUGIN_DIR': dir.path,
         // drpyS 类服务找 php 解释器走 PHP_PATH 桥。
         if (phpExe != null) 'PHP_PATH': phpExe,
@@ -789,6 +873,14 @@ class DsServerPluginStore {
             port: info.port,
             dir: dataDir.path,
           ),
+        // 实际端口最后强制覆盖：清单 env 里写死的旧
+        // PORT/mport（改写只认等于清单口的值，用户改过
+        // 的旧口对不上就漏）不许盖回宿主实际端口，
+        // 两处同步以落盘实际端口为唯一口径。
+        'PORT': '${info.port}',
+        if (info.id == 'iptv' || info.id == 'iptv-service')
+          'mport': '${info.port}',
+        if (info.id == 'danmu-api') 'DANMU_API_PORT': '${info.port}',
       };
       try {
         await File('${dir.path}/server.log').writeAsString('', flush: true);

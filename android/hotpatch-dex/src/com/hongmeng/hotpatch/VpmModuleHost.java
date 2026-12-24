@@ -796,9 +796,18 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             throw new IllegalStateException(
                     "本机安卓版本不支持内存加载 dex");
         }
-        // ByteBuffer 须只读且内容完整，ART 直接 mmap 这份字节，
-        // 不走文件权限/dex-opt，系统拒开文件时照样能加载。
-        ByteBuffer buffer = ByteBuffer.wrap(dexBytes).asReadOnlyBuffer();
+        // 必须 direct buffer：AOSP DexFile.openInMemoryDexFiles
+        // 对非 direct buffer 调 array() 取 backing array，而
+        // ByteBuffer.wrap(bytes).asReadOnlyBuffer() 是只读堆
+        // buffer、array() 直接抛 ReadOnlyBufferException——
+        // 此前内存加载兜底每次都抛、从没成功过，唱KTV 文件
+        // 加载被系统拒开后兜底也死，报「dex 已损坏入口类
+        // 找不到」（鸿蒙群 2026-12-24 13:08 MusicK 可以、
+        // 唱KTV 不行）。direct buffer 走 GetDirectBufferAddress，
+        // 不看文件权限/dex-opt，系统拒开文件时照样能加载。
+        ByteBuffer buffer = ByteBuffer.allocateDirect(dexBytes.length);
+        buffer.put(dexBytes);
+        buffer.flip();
         return new InMemoryDexClassLoader(buffer, parent);
     }
 

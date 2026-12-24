@@ -121,6 +121,43 @@ bool isValidModuleDexBytes(List<int> bytes) {
   return u32(8) == ((b << 16) | a);
 }
 
+/// dex 里有没有声明的入口类（string_ids 扫
+/// `L<entry 路径>;`）：dex 结构完好、哈希标记也对，但
+/// 落盘 dex 不是这个模块的（串包/旧账 entry 对不上）时，
+/// 宿主 loadClass 照样入口类找不到。此前 ensureBuiltin/
+/// repair 只验结构与哈希就放行，坏账永远不重装
+/// （鸿蒙群 2026-12-24 13:08 MusicK 可以、唱KTV 报
+/// dex 已损坏入口类找不到）。入口不在即视为损坏重装。
+bool dexContainsEntryClass(List<int> dex, String entry) {
+  final want = 'L${entry.trim().replaceAll('.', '/')};';
+  if (want.length <= 2 || dex.length < 112) return false;
+  int u32(int off) =>
+      dex[off] |
+      (dex[off + 1] << 8) |
+      (dex[off + 2] << 16) |
+      (dex[off + 3] << 24);
+  final count = u32(56);
+  final off = u32(60);
+  if (count <= 0 || count > 200000 || off + count * 4 > dex.length) {
+    return false;
+  }
+  for (var i = 0; i < count; i++) {
+    var pos = u32(off + i * 4);
+    if (pos >= dex.length) continue;
+    while (pos < dex.length && (dex[pos] & 0x80) != 0) {
+      pos++;
+    }
+    pos++;
+    final start = pos;
+    while (pos < dex.length && dex[pos] != 0) {
+      pos++;
+    }
+    if (pos - start != want.length) continue;
+    if (String.fromCharCodes(dex.sublist(start, pos)) == want) return true;
+  }
+  return false;
+}
+
 class VpmModuleInfo {
   const VpmModuleInfo({
     required this.id,
@@ -890,7 +927,10 @@ class VpmModuleStore {
         // 原包 package.vpm 修复。
         final dexFile = File(await dexPathOf(kKtvModuleId));
         final dexBytes = await dexFile.readAsBytes();
-        if (isValidModuleDexBytes(dexBytes)) {
+        // 入口类不在 dex 里同样算损坏（串包/旧账 entry 对
+        // 不上）：结构与哈希都对也落到下面重装，不放行。
+        if (isValidModuleDexBytes(dexBytes) &&
+            dexContainsEntryClass(dexBytes, current.entry)) {
           final dexHash = sha256.convert(dexBytes).toString();
           final marker = await _dexHashMarker(kKtvModuleId);
           if (marker == dexHash) return current;
@@ -1062,8 +1102,14 @@ class VpmModuleStore {
       final dexBytes = await dexFile.readAsBytes();
       final dexHash = sha256.convert(dexBytes).toString();
       final marker = await _dexHashMarker(id);
-      if (isValidModuleDexBytes(dexBytes) && marker == dexHash) return;
-      if (isValidModuleDexBytes(dexBytes) && marker == null) {
+      // 入口类不在 dex 里不算完好：落到原包重装。
+      final entry = (await installed())[id]?.entry ?? '';
+      final entryOk =
+          entry.isEmpty || dexContainsEntryClass(dexBytes, entry);
+      if (isValidModuleDexBytes(dexBytes) && entryOk && marker == dexHash) {
+        return;
+      }
+      if (isValidModuleDexBytes(dexBytes) && entryOk && marker == null) {
         await _writeDexHashMarker(id, dexHash);
         await _clearDexOpt(id);
         return;

@@ -59,6 +59,10 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 6（2026-12-24）：VpmModuleHost 内存加载改
+ * direct buffer——wrap().asReadOnlyBuffer() 的 array() 抛
+ * ReadOnlyBufferException，兜底从没成功过，唱KTV 文件加载
+ * 被拒开后报 dex 损坏入口类找不到；bump 强制下一包带 dex。
  * DEX_VERSION 5（2026-12-24）：MuseTV 市场适配批——
  * apk 查包/拉起/卸载通道、vpm 契约补齐（NativeLibraries/
  * ModuleUi/PageWidgets/Proxy/Vpn 桩）、引擎 engineCall
@@ -80,7 +84,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 5;
+    public static final int DEX_VERSION = 6;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;

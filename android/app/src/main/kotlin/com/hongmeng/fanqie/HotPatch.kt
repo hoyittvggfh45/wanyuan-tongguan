@@ -346,8 +346,15 @@ object HotPatchStore {
                 Log.w(TAG, "补丁 dex 文件加载失败，清 dex-opt 改内存加载", e)
                 optDir.deleteRecursively()
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) throw e
+                // direct buffer：只读堆 buffer 的 array() 会抛
+                // ReadOnlyBufferException，内存加载兜底必死
+                // （唱KTV dex 损坏同根，2026-12-24 群反馈）。
                 val buffers = paths.map {
-                    ByteBuffer.wrap(File(it).readBytes())
+                    val bytes = File(it).readBytes()
+                    ByteBuffer.allocateDirect(bytes.size).apply {
+                        put(bytes)
+                        flip()
+                    }
                 }.toTypedArray()
                 InMemoryDexClassLoader(buffers, context.classLoader)
                     .loadClass(DEX_ENTRY_CLASS)
