@@ -9,4 +9,13 @@ public interface HostServices {
 
     /** 注册模块站源（同 moduleId+instanceId 重复注册覆盖）。 */
     void registerSource(ModuleSource source);
+
+    /** 注销模块站源（dr引擎/猫源引擎引用）：宿主摘站源行。 */
+    default void removeSource(String moduleId, String instanceId) {
+    }
+
+    /** 打开模块页（dr引擎引用）：宿主切核心模块区展开。 */
+    default void showModulePage(String moduleId, String route,
+            String title) {
+    }
 }

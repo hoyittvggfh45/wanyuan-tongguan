@@ -21,6 +21,7 @@ import '../widgets/player/related_series_sheet.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
+import '../services/danmu_api_client.dart';
 import '../services/backend_transport.dart' show BackendRequest;
 import '../services/decoder_compatibility.dart';
 import '../services/hongguo_account_sync.dart';
@@ -170,8 +171,7 @@ class PlayerPage extends StatefulWidget {
   /// 按番号取互通线路（数据库在前、在线搜索在后）。缺省走
   /// [crossPlayLines] 真查库加在线搜。
 
-  final Future<List<CrossPlayLine>> Function(String code)?
-  crossFallbackLoader;
+  final Future<List<CrossPlayLine>> Function(String code)? crossFallbackLoader;
 
   /// 互动发表层的可注入实现（默认走真实接口）。测试注入用，与
   /// [danmakuFetcher] 同一套缝。
@@ -1363,6 +1363,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ? (_player?.position.inMilliseconds ?? 0)
         : (resumeMs ?? 0);
     _danmakuLoader.reset(vid: vid, startMs: startMs < 0 ? 0 : startMs);
+    // danmu-api 服务消费端：装了市场弹幕服务时按标题自动
+    // 匹配外部弹幕并入时间轴（没装 prefs 为空直接回空）。
+    final episodeIndex = _index;
+    unawaited(
+      DanmuApiClient.fetchForTitle(
+        title: _seriesTitle.isNotEmpty ? _seriesTitle : widget.title,
+        episodeIndex: episodeIndex,
+      ).then((entries) {
+        if (!mounted || _index != episodeIndex || entries.isEmpty) return;
+        _mergeExternalDanmaku(entries);
+      }),
+    );
   }
 
   void _rememberDanmakuResume(int index, int positionMs) {
@@ -2440,7 +2452,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _playing = false;
     });
   }
-
 
   /// 互通换链尝试：有番号且（队列还有线 / 还没为本集取
   /// 过互通线）时接管这次失败，异步取线后逐条续播；接

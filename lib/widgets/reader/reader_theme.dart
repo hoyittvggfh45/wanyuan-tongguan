@@ -55,6 +55,8 @@ extension ReaderThemeColors on ReaderThemePreset {
     ReaderThemePreset.dark => const Color(0xFFE9AD82),
     ReaderThemePreset.eink => Colors.black,
     ReaderThemePreset.mistBlue => const Color(0xFF3D668C),
+    // 纸张底 #F3E4C2 上通用棕 #9B6743 只有 3.78:1，纸张档压深一档。
+    ReaderThemePreset.parchment => const Color(0xFF85552F),
     _ => const Color(0xFF9B6743),
   };
 
@@ -62,7 +64,9 @@ extension ReaderThemeColors on ReaderThemePreset {
     if (isEink) return Colors.black;
     // 纯黑底上 60% 的前景色只剩 #7E7E7E，12sp 提示字偏灰；OLED 用固定值。
     if (isOled) return const Color(0xFF9E9A94);
-    return textColor.withValues(alpha: 0.6);
+    // 60% 正文色在浅色预设上只有 3.1–4.0:1（纸张最差），次级小字
+    // 读不清；提到 78% 后各预设都 ≥4.5:1（2026-12-24 全主题检查）。
+    return textColor.withValues(alpha: 0.78);
   }
 
   /// 官方每个阅读主题一个选区强调色(un4.j.t / ReaderCommonColor.getHighlightColor
@@ -79,8 +83,7 @@ extension ReaderThemeColors on ReaderThemePreset {
   /// The wash behind a text selection. 官方 markingConfig.b()(ReaderViewLayout
   /// 的 ie5.a 实现)= un4.j.C(theme, 0.16f) —— 强调色 @ 16%,C 会整体重设
   /// alpha,所以夜间也是 16% 橙。
-  Color get selectionWashColor =>
-      selectionAccentColor.withValues(alpha: 0.16);
+  Color get selectionWashColor => selectionAccentColor.withValues(alpha: 0.16);
 
   /// 控点实色(un4.j.t):夜间降到 60% 的橙,其余主题用强调色原色。
   Color get selectionHandleColor =>

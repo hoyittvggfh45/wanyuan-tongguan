@@ -367,8 +367,8 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _mergeToneVoices(AudioExtras loaded, Map<String, AudioVoice> byId) {
     // Real tone names beat the CSV fallback's placeholder labels. 真人讲书
-    // narrators only arrive here; their ids were resolved exactly by
-    // AudioToneSet.fromPayload, which drops any unresolved narrator.
+    // narrators only arrive here; AudioToneSet.fromPayload recovers their
+    // exact ids from book_infos and never drops a narrator entry.
     final tones = _uniqueTones([
       ...loaded.tones.ttsTones,
       ...loaded.tones.narratorTones,
@@ -393,6 +393,9 @@ class _AudioPlaybackController extends ChangeNotifier
     }
   }
 
+  int _extrasRetryGeneration = -1;
+  Timer? _extrasRetryTimer;
+
   Future<void> _publishExtras(
     Future<AudioExtras> extras, [
     int? generation,
@@ -412,6 +415,47 @@ class _AudioPlaybackController extends ChangeNotifier
     _update(() {
       _extras = loaded;
       _voices = List.unmodifiable(byId.values);
+    });
+    _retryExtrasIfNarratorMissing(loaded, generation);
+  }
+
+  /// 真人讲书只靠 extras.tones.narratorTones 出入口；extras 三路并行
+  /// 任一路慢过 10 秒超时、或 tones 一路瞬时失败，整份 extras 就空了，
+  /// 智能朗读还能靠详情 CSV 兜底显示、真人入口却整场消失且永不重试
+  /// （2026-12-24 用户两次报真人讲书没有修复回来）。真人为空时延迟
+  /// 单独重拉一次 tones，拉到就合并发布，不动已显示的详情/相关。
+  void _retryExtrasIfNarratorMissing(AudioExtras loaded, int? generation) {
+    if (_offline || loaded.tones.narratorTones.isNotEmpty) return;
+    final gen = generation ?? _settingsGeneration;
+    if (_extrasRetryGeneration == gen) return;
+    _extrasRetryGeneration = gen;
+    final bookId = _bookId;
+    _extrasRetryTimer?.cancel();
+    _extrasRetryTimer = Timer(const Duration(milliseconds: 1500), () async {
+      if (_closed || gen != _settingsGeneration || bookId != _bookId) return;
+      AudioToneSet tones;
+      try {
+        tones = await ApiClient.instance
+            .bookTones(bookId)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {
+        return;
+      }
+      if (_closed || gen != _settingsGeneration || bookId != _bookId) return;
+      if (tones.narratorTones.isEmpty && tones.ttsTones.isEmpty) return;
+      final merged = AudioExtras(
+        tones: tones,
+        related: _extras.related,
+        detail: _extras.detail,
+      );
+      final byId = <String, AudioVoice>{
+        for (final voice in _voices) voice.id: voice,
+      };
+      _mergeToneVoices(merged, byId);
+      _update(() {
+        _extras = merged;
+        _voices = List.unmodifiable(byId.values);
+      });
     });
   }
 
@@ -1846,6 +1890,7 @@ class _AudioPlaybackController extends ChangeNotifier
     ++_settingsGeneration;
     _saveTimer?.cancel();
     _backgroundRetryTimer?.cancel();
+    _extrasRetryTimer?.cancel();
     _autoNextRetryTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();

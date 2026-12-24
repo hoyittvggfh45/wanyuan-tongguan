@@ -42,6 +42,7 @@ const ModuleRole kRoleReading = ModuleRole('阅读', 'reading');
 const ModuleRole kRolePan = ModuleRole('网盘', 'media');
 const ModuleRole kRoleLive = ModuleRole('直播', 'media');
 const ModuleRole kRoleFilm = ModuleRole('影视', 'media');
+const ModuleRole kRoleAdult = ModuleRole('成人', 'media');
 
 /// 已知模块 id → 角色（MuseTV 市场 + 自家 DS/vpm）。
 /// id 认市场 id、模块 id、DS 落盘 id 三种形态。
@@ -62,7 +63,7 @@ const Map<String, ModuleRole> kModuleRolesById = {
   'org.local.catengine': kRoleSystemEngine,
   'clash-meta': kRoleSystemEngine,
   'org.vodplus.mihomo': kRoleSystemEngine,
-  'mediaProxy': kRoleSystemEngine,
+  'mediaproxy': kRoleSystemEngine,
   // 系统运行时。
   'nodejs': kRoleSystemRuntime,
   'php': kRoleSystemRuntime,
@@ -105,7 +106,17 @@ const Map<String, ModuleRole> kModuleRolesById = {
   'demo-sources': kRoleFilm,
   'web-rules': kRoleFilm,
   'my-home': kRoleFilm,
-  'hentai-node': kRoleFilm,
+  // hentai-node 是成人源服务：归成人档过成人门控，
+  // 不混影视（2026-12-24 审计）。
+  'hentai-node': kRoleAdult,
+  // DS 二进制落盘 id（旧版二进制名推导存量）：与市场 id
+  // 同角色，存量已装不串组。
+  'duoju': kRoleAudio,
+  'xjpan': kRolePan,
+  'hg': kRoleDrama,
+  'openlist': kRolePan,
+  'frpc': kRoleTool,
+  'clash': kRoleSystemEngine,
 };
 
 /// 按 id/名/tags 判角色：已知表优先，其余按关键词对应，
@@ -116,7 +127,13 @@ ModuleRole moduleRoleFor({
   List<String> tags = const [],
 }) {
   final cleanId = id.startsWith('musetv.') ? id.substring(7) : id;
-  final known = kModuleRolesById[cleanId] ?? kModuleRolesById[id];
+  // 大小写不敏感查表：mediaProxy/OpenList 市场 id 与
+  // 落盘小写 id 都要对上（审计定根 mediaproxy 误进多媒体）。
+  final known =
+      kModuleRolesById[cleanId] ??
+      kModuleRolesById[id] ??
+      kModuleRolesById[cleanId.toLowerCase()] ??
+      kModuleRolesById[id.toLowerCase()];
   if (known != null) return known;
   final text = '$cleanId $name ${tags.join(' ')}'.toLowerCase();
   bool has(List<String> words) => words.any(text.contains);
@@ -143,7 +160,7 @@ ModuleRole moduleRoleFor({
 /// 系统是系统的，不与内容模块混排冒充。
 int moduleRoleSortRank(ModuleRole role) => switch (role.category) {
   '音乐' => 0,
-  '听书' || '短剧' || '阅读' || '网盘' || '直播' || '影视' => 1,
+  '听书' || '短剧' || '阅读' || '网盘' || '直播' || '影视' || '成人' => 1,
   '工具' => 2,
   '系统引擎' => 3,
   '系统运行时' => 4,

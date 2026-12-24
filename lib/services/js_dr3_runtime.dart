@@ -257,6 +257,25 @@ const String dr3DriverTemplate = r'''
       return out;
     },
     getProxyUrl: async function () { return __args.proxyBase || ''; },
+    // _lib/worker 依赖托管（央视频 wasm 胶水同路）：源包
+    // _lib 文件随源落盘并注入模块注册表，ctx.lib.wasm.load
+    // /ctx.lib.load 按文件名取模块，ctx.lib.read 回源码。
+    lib: {
+      load: async function (path) {
+        if (typeof __hmLibRequire !== 'function') {
+          throw new Error('源依赖库未随源落盘：' + path);
+        }
+        return __hmLibRequire(path);
+      },
+      wasm: {
+        load: async function (path) {
+          if (typeof __hmLibRequire !== 'function') {
+            throw new Error('源依赖库未随源落盘：' + path);
+          }
+          return __hmLibRequire(path);
+        }
+      }
+    },
     log: function () {
       var text = Array.prototype.map.call(arguments, function (v) {
         return String(v);

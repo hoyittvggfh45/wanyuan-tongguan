@@ -24,7 +24,22 @@ import 'package:crypto/crypto.dart';
 /// - [websiteBundle]：`globalThis.websiteBundle` 里包着整段网页应用源码，
 ///   是整站前端而不是接口，只能当网页开，不能当蜘蛛调。
 /// - [unknown]：都认不出，按 classic 试着调，失败如实报。
-enum JsSpiderForm { classic, catvodServer, xptv, dr3, websiteBundle, shunAudio, unknown }
+enum JsSpiderForm {
+  classic,
+  catvodServer,
+  xptv,
+  dr3,
+  websiteBundle,
+  shunAudio,
+
+  /// dr2/ds 规则对象（var rule={...}，lang dr2/ds）：
+  /// 壳无 drpy2 规则引擎，登记了也是坏站。
+  drRule,
+
+  /// cat 形态（lang cat / __jsEvalReturn）：壳无此消费端。
+  catRule,
+  unknown,
+}
 
 /// 路由型接口里的一个站（对应一段 `meta:{key,name,type}`）。
 class JsSpiderSite {
@@ -93,6 +108,8 @@ class JsSpiderPackage {
     JsSpiderForm.dr3 => 'dr3 JS 源',
     JsSpiderForm.websiteBundle => '网页应用包',
     JsSpiderForm.shunAudio => '听书插件包',
+    JsSpiderForm.drRule => 'dr2/ds 规则源',
+    JsSpiderForm.catRule => 'cat 形态源',
     JsSpiderForm.unknown => 'JS 源码',
   };
 
@@ -106,6 +123,12 @@ class JsSpiderPackage {
         form == JsSpiderForm.shunAudio ||
         form == JsSpiderForm.dr3) {
       return '';
+    }
+    if (form == JsSpiderForm.drRule) {
+      return 'dr2/ds 规则形态本壳没有规则引擎，登记了也打不开';
+    }
+    if (form == JsSpiderForm.catRule) {
+      return 'cat 形态本壳没有消费端，登记了也打不开';
     }
     if (needsNodeCrypto && needsCheerio) {
       return '依赖 Node 运行时（node:crypto / cheerio），当前引擎跑不全';
@@ -139,13 +162,24 @@ final _metaTypePattern = RegExp(r'type\s*:\s*(\d+)');
 /// 静态分析一份 js 源码：认形态、抽站点、判运行依赖。
 JsSpiderPackage analyzeJsSpider(String source) {
   final code = source;
-  final hasMeta = _metaPattern.hasMatch(code) || extractJsSpiderSites(code).isNotEmpty;
+  final hasMeta =
+      _metaPattern.hasMatch(code) || extractJsSpiderSites(code).isNotEmpty;
   final hasRoutes = _serverRoutePattern.hasMatch(code);
   final hasClassic = _classicFnPattern.hasMatch(code);
   final hasWebBundle = code.contains('websiteBundle');
 
+  final langMatch = RegExp(
+    r'''lang\s*:\s*['"](dr2|ds|cat)['"]''',
+  ).firstMatch(code);
   final form = switch (true) {
-    _ when code.contains('registerSource') &&
+    _ when langMatch != null && langMatch.group(1) == 'cat' =>
+      JsSpiderForm.catRule,
+    _ when langMatch != null => JsSpiderForm.drRule,
+    _ when code.contains('__jsEvalReturn') => JsSpiderForm.catRule,
+    _ when RegExp(r'\bvar\s+rule\s*=\s*\{').hasMatch(code) && !hasClassic =>
+      JsSpiderForm.drRule,
+    _
+        when code.contains('registerSource') &&
             (code.contains('categoryMenus') || code.contains('bookDetail')) =>
       JsSpiderForm.shunAudio,
     _ when looksLikeDr3SpiderSource(code) => JsSpiderForm.dr3,
@@ -188,10 +222,11 @@ List<JsSpiderSite> extractJsSpiderSites(String code) {
     final block = match.group(0) ?? '';
     final rawName = _metaNamePattern.firstMatch(block)?.group(1)?.trim() ?? '';
     final name = decodeJsStringLiteral(rawName);
-    final type = int.tryParse(
-      _metaTypePattern.firstMatch(block)?.group(1) ?? '',
-    ) ?? 3;
-    out.add(JsSpiderSite(key: key, name: name.isEmpty ? key : name, type: type));
+    final type =
+        int.tryParse(_metaTypePattern.firstMatch(block)?.group(1) ?? '') ?? 3;
+    out.add(
+      JsSpiderSite(key: key, name: name.isEmpty ? key : name, type: type),
+    );
   }
   return out;
 }
@@ -306,11 +341,16 @@ JsInterfaceTarget resolveJsInterfaceTarget(String raw) {
     return JsInterfaceTarget(jsUrl: text, kind: JsInterfaceTargetKind.archive);
   }
   if (path.endsWith('.js.md5')) {
-    return JsInterfaceTarget(jsUrl: text.substring(0, text.length - 4), md5Url: text);
+    return JsInterfaceTarget(
+      jsUrl: text.substring(0, text.length - 4),
+      md5Url: text,
+    );
   }
   if (path.endsWith('.md5')) {
     final stripped = text.substring(0, text.length - 4);
-    final js = stripped.toLowerCase().endsWith('.js') ? stripped : '$stripped.js';
+    final js = stripped.toLowerCase().endsWith('.js')
+        ? stripped
+        : '$stripped.js';
     return JsInterfaceTarget(jsUrl: js, md5Url: text);
   }
   if (path.endsWith('.js')) {

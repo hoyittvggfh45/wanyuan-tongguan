@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'drama_playback.dart';
 import 'local_media_proxy.dart';
@@ -6,6 +7,7 @@ import 'maccms_play_page.dart';
 import 'player_tracks.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
+import 'catlib_runtime.dart';
 import 'jar_bridge.dart';
 import 'js_bridge.dart';
 import 'js_catvod_runtime.dart';
@@ -16,6 +18,7 @@ import 'js_xptv_runtime.dart';
 import 'nonvideo_play.dart';
 import 'py_bridge.dart';
 import 'shell_proxy_url.dart';
+import 'vpm_module.dart';
 import 'web_sniff.dart';
 
 String _text(Object? value) => '${value ?? ''}'.trim();
@@ -862,6 +865,9 @@ class JsSiteContentClient extends DramaSiteContentClient
     this.form = JsSpiderForm.classic,
     this.registryId = '',
     this.ext = '',
+    this.libDir = '',
+    this.vpmEngineModuleId = '',
+    this.vpmEngineApi = '',
   });
 
   final String script;
@@ -879,6 +885,66 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   /// 蜘蛛 ext（TVBox 配置里给的扩展参数），dr3 `init(ctx, ext)` 用。
   final String ext;
+
+  /// _lib/worker 依赖目录（市场源包随源落盘）：注入模块
+  /// 注册表解析相对 import，dr3 ctx.lib 同路。
+  final String libDir;
+
+  /// vpm 引擎模块源（dr引擎/猫源引擎 registerSource 登记）：
+  /// 非空时调用走宿主 engineCall，不跑本地 JS。
+  final String vpmEngineModuleId;
+  final String vpmEngineApi;
+
+  bool get _vpmEngineForm => vpmEngineModuleId.isNotEmpty;
+
+  Future<Map<String, dynamic>> _vpm(
+    String operation, {
+    String tid = '',
+    int page = 1,
+    String query = '',
+    String vodId = '',
+    String flag = '',
+    String playId = '',
+    Map<String, String> params = const {},
+  }) => vpmEngineCall(
+    moduleId: vpmEngineModuleId,
+    api: vpmEngineApi,
+    extension: ext,
+    operation: operation,
+    tid: tid,
+    page: page,
+    query: query,
+    vodId: vodId,
+    flag: flag,
+    playId: playId,
+    params: params,
+  );
+
+  String? _scriptWithLibCache;
+
+  /// 源脚本 + _lib 注册表前导（相对 import 改写 require）。
+  String get _scriptWithLib {
+    if (libDir.isEmpty) return script;
+    final cached = _scriptWithLibCache;
+    if (cached != null) return cached;
+    final modules = <String, String>{};
+    try {
+      final dir = Directory(libDir);
+      if (dir.existsSync()) {
+        for (final entity in dir.listSync()) {
+          if (entity is File && entity.path.endsWith('.js')) {
+            modules[entity.path.split('/').last] = entity.readAsStringSync();
+          }
+        }
+      }
+    } catch (_) {}
+    final out = modules.isEmpty
+        ? script
+        : '${buildModuleRegistryPrelude(modules)}\n'
+              '${rewriteEsmImports(script)}';
+    _scriptWithLibCache = out;
+    return out;
+  }
 
   bool get _serverForm => form == JsSpiderForm.catvodServer;
 
@@ -902,7 +968,7 @@ class JsSiteContentClient extends DramaSiteContentClient
     String vodId = '',
     String playId = '',
   }) => callShunSource(
-    script: script,
+    script: _scriptWithLib,
     sourceId: siteKey,
     operation: operation,
     tid: tid,
@@ -926,7 +992,7 @@ class JsSiteContentClient extends DramaSiteContentClient
   }) {
     final proxyKey = registryId.isNotEmpty ? registryId : siteKey;
     return callDr3Spider(
-      script: script,
+      script: _scriptWithLib,
       operation: operation,
       tid: tid,
       page: page,
@@ -963,7 +1029,7 @@ class JsSiteContentClient extends DramaSiteContentClient
   Future<Map<String, dynamic>> _xptv(
     String action, [
     Map<String, dynamic> ext = const {},
-  ]) => callXptvSpider(script: script, action: action, ext: ext);
+  ]) => callXptvSpider(script: _scriptWithLib, action: action, ext: ext);
 
   /// getCards/search 的卡片表归一：vod_id 换成 ext 编码（详情回传用），
   /// 其余字段与 TVBox 列表同名直接走 parseTvboxItems。
@@ -995,8 +1061,9 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   /// Node 风格 JS 源（require/module.exports/Buffer/process）拼
   /// Node 兼容垫片再跑；普通源原样，垫片不进普通源免得改全局。
-  String get _plainScript =>
-      isNodeStyleScript(script) ? '$nodeCompatPrelude\n$script' : script;
+  String get _plainScript => isNodeStyleScript(_scriptWithLib)
+      ? '$nodeCompatPrelude\n$_scriptWithLib'
+      : _scriptWithLib;
 
   /// 路由型接口按 TVBox 协议先打一次 `/init`（不少包在里面做鉴权/预热），
   /// 失败不算致命——直接往下走，真取不到数再报。
@@ -1013,7 +1080,7 @@ class JsSiteContentClient extends DramaSiteContentClient
     Map<String, dynamic> body,
   ) async {
     return callCatVodRoute(
-      script: script,
+      script: _scriptWithLib,
       siteKey: siteKey,
       route: path,
       body: body,
@@ -1022,6 +1089,9 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   @override
   Future<List<DramaSiteCategory>> categories() async {
+    if (_vpmEngineForm) {
+      return parseTvboxCategories(await _vpm('home'));
+    }
     if (_xptvForm) {
       final config = await _xptv('getConfig');
       final cats = [
@@ -1047,6 +1117,15 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    if (_vpmEngineForm) {
+      if (categoryId == 'all' || categoryId.isEmpty) {
+        final items = parseTvboxItems(await _vpm('home'));
+        return DramaSiteCatalogPage(items: items, hasMore: false);
+      }
+      return parseTvboxCatalog(
+        await _vpm('category', tid: categoryId, page: page),
+      );
+    }
     if (_xptvForm) {
       final ext = _xptvDecode(categoryId);
       final json = await _xptv('getCards', {...ext, 'page': page});
@@ -1097,6 +1176,9 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   @override
   Future<DramaSiteDetail> detail(String seriesId) async {
+    if (_vpmEngineForm) {
+      return parseTvboxDetail(await _vpm('detail', vodId: seriesId));
+    }
     if (_xptvForm) {
       final card = _xptvDecode(seriesId);
       final ext = card['ext'];
@@ -1165,6 +1247,9 @@ class JsSiteContentClient extends DramaSiteContentClient
 
   @override
   Future<List<DramaSiteItem>> search(String query) async {
+    if (_vpmEngineForm) {
+      return parseTvboxItems(await _vpm('search', query: query, page: 1));
+    }
     if (_xptvForm) {
       final json = await _xptv('search', {'text': query, 'page': 1});
       return parseTvboxItems(_xptvCardsJson(json));
@@ -1197,6 +1282,12 @@ class JsSiteContentClient extends DramaSiteContentClient
       throw StateError('选集缺少播放线路信息');
     }
     final playId = parts.sublist(1).join('\u0001');
+    if (_vpmEngineForm) {
+      return parseTvboxPlayResolved(
+        await _vpm('player', flag: parts[0], playId: playId),
+        pageUrl: playId,
+      );
+    }
     if (_xptvForm) {
       final track = _xptvDecode(playId);
       final pan = _text(track['pan']);
@@ -1258,6 +1349,9 @@ class JsSiteContentClient extends DramaSiteContentClient
       if (query != null && query.isNotEmpty) {
         params = Uri.splitQueryString(query);
       }
+    }
+    if (_vpmEngineForm) {
+      return parseLocalProxyResponse(await _vpm('proxy', params: params));
     }
     if (_dr3Form) {
       // dr3 proxy 元组已在驱动层归一成 {status,mime,bodyBase64,headers}。

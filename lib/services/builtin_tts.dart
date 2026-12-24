@@ -5,7 +5,11 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'ds_server_plugin.dart';
 
 import 'native_player.dart';
 
@@ -251,6 +255,27 @@ class EdgeTtsSynthesizer {
   NovelNarrationStyle style = NovelNarrationStyle.standard;
 
   Future<Uint8List> call(String text) async {
+    // ra-tts 服务消费端：市场装完写 prefs ra_tts_url 模板
+    // （{{speakText}}/{{speakSpeedPct}} 占位），优先走本机
+    // 网络朗读服务，失败回落内置 Edge，不假报。
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final template = (prefs.getString('ra_tts_url') ?? '').trim();
+      if (template.isNotEmpty) {
+        await DsServerPluginStore.instance.ensureRunning('ra-tts');
+        final url = template
+            .replaceAll('{{speakText}}', Uri.encodeQueryComponent(text))
+            .replaceAll('{{speakSpeedPct}}', '${((rate - 1) * 100).round()}');
+        final response = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          return response.bodyBytes;
+        }
+      }
+    } catch (_) {
+      // 本机服务没起/超时：回落内置 Edge 在线合成。
+    }
     final uri = Uri.parse(
       'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
       '?TrustedClientToken=$_trustedToken'

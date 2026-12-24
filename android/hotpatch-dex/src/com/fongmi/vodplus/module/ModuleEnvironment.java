@@ -46,6 +46,24 @@ public interface ModuleEnvironment {
         return null;
     }
 
+    /**
+     * 模块 assets 目录（劳动光荣/猫源引擎引用，2026-12-24
+     * 审计缺口打开黑屏）：宿主 EnvImpl 回模块根 assets/，
+     * 旧实现缺省回 dataDirectory 下 assets 不崩。
+     */
+    default File assetsDirectory() {
+        File data = dataDirectory();
+        return data == null ? null : new File(data, "assets");
+    }
+
+    /**
+     * 代理宿主（Mihomo 引用）：宿主回状态桩，设备流量
+     * 接管须整包 VpnService，不假报已接管。
+     */
+    default ProxyHost proxy() {
+        return null;
+    }
+
     /** 宿主能力探测（sdk 11）：未知能力回 false。 */
     default boolean supports(String capability) {
         return false;

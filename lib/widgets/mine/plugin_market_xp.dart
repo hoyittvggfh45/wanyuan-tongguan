@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter/foundation.dart';
 
+import '../../services/app_update.dart';
 import '../../services/app_variant.dart';
+import '../../services/midnight_gate.dart';
+import '../../services/system_engine_plugin.dart';
 import '../../services/bottom_nav_prefs.dart';
 import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
@@ -286,6 +289,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       '阅读',
       '网盘',
       '音乐',
+      '成人',
       '系统引擎',
       '系统运行时',
       '工具',
@@ -311,6 +315,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       _entries.where((entry) {
         // 市场只列能真正装进本版的站点插件，别的分类不混进来。
         if (!entry.installable) return false;
+        // 成人条目（hentai-node）未开成人门控不显示。
+        if (entry.adult && !MidnightGate.activated.value) return false;
         if (!entry.matchesMarketCategory(_category)) return false;
         if (keyword.isEmpty) return true;
         return entry.name.toLowerCase().contains(keyword) ||
@@ -1539,7 +1545,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   )
                 else if (supported &&
                     installed &&
-                    (entry.isDsBinary || entry.isDsServer || entry.isVpm))
+                    marketOpenActionFor(entry) != MarketOpenAction.none)
                   // 新增模块（DS 二进制/vpm 音乐）已装后卡片摆双钮：
                   // 打开（有更新时先更新）+ 卸载。此前单钮只显「打开」，
                   // 卸载被顶掉、只能去已安装展开列表里找（2026-12-23
@@ -1556,9 +1562,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         enabled: !_bulkBusy,
                         onTap: hasUpdate
                             ? () => unawaited(_install(entry))
-                            : entry.isDsBinary
-                            ? () => unawaited(_openDsPlugin(entry))
-                            : () => unawaited(_openVpmModule(entry)),
+                            : () => unawaited(_openEntry(entry)),
                       ),
                       const SizedBox(width: 4),
                       XpSilverButton(
@@ -1598,6 +1602,64 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 卡片/已装列表打开统一分发（2026-12-24 审计定根：
+  /// ds-server 误走 vpm；apk/runtime/engine 没打开钮）。
+  Future<void> _openEntry(MarketPluginEntry entry) async {
+    switch (marketOpenActionFor(entry)) {
+      case MarketOpenAction.vpm:
+        await _openVpmModule(entry);
+      case MarketOpenAction.dsPlugin:
+        await _openDsPlugin(entry);
+      case MarketOpenAction.apk:
+        final ok = await AppUpdateBridge.instance.launchPackage(entry.pkg);
+        if (!mounted) return;
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                entry.pkg.isEmpty
+                    ? '这个应用条目没带包名，调不起来'
+                    : '「${entry.name}」还没装到系统里，点安装装完再打开',
+              ),
+            ),
+          );
+        }
+      case MarketOpenAction.info:
+        await _showRuntimeEngineInfo(entry);
+      case MarketOpenAction.none:
+        break;
+    }
+  }
+
+  Future<void> _showRuntimeEngineInfo(MarketPluginEntry entry) async {
+    var message = entry.desc;
+    if (entry.isDsEngine) {
+      final info = (await SystemEngineStore.instance
+          .installed())[entry.pluginId.split('.').last];
+      message = info?.honestNote ?? '引擎还没装好，重新安装后再看';
+    } else if (entry.isDsRuntime) {
+      final id = entry.pluginId.split('.').last;
+      message = id == 'proot'
+          ? 'proot 运行时已装（libtalloc.so.2 链接名、'
+                'LD_LIBRARY_PATH、PROOT_LOADER 已修）；'
+                '本壳暂无 Linux 沙盒界面，此运行时未适配打开，不假报能用'
+          : id == 'python'
+          ? 'python 运行时已装：musl 加载器 + pyRuntime.pythonBin '
+                '口径，python 服务包可直接引用'
+          : '运行时已装，服务包打开时自动引用；缺失时打开服务会自动补装';
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _XpConfirmDialog(
+        title: entry.name,
+        message: message,
+        confirmText: '知道了',
+        hideCancel: true,
       ),
     );
   }
@@ -1722,14 +1784,11 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                           ),
                         ),
                       ],
-                      if (entry.isDsBinary ||
-                          entry.isDsServer ||
-                          entry.isVpm) ...[
+                      if (marketOpenActionFor(entry) !=
+                          MarketOpenAction.none) ...[
                         const SizedBox(width: 8),
                         GestureDetector(
-                          onTap: () => entry.isVpm
-                              ? unawaited(_openVpmModule(entry))
-                              : unawaited(_openDsPlugin(entry)),
+                          onTap: () => unawaited(_openEntry(entry)),
                           child: const Text(
                             '打开',
                             style: TextStyle(

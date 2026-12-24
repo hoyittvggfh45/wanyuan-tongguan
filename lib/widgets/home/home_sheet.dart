@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/app_skin.dart';
+import '../../services/app_theme.dart';
 import 'home_design.dart';
 import '../series_detail/moyi_detail_theme.dart';
 
@@ -49,6 +51,80 @@ class HomeSheetFrame extends StatelessWidget {
   final bool showHandle;
   final Key? scrollKey;
 
+  /// 弹层内统一字面主题：底色不跟随外观（常规恒深紫、樱花粉浅粉、
+  /// 墨水屏纯白、OLED 近黑），前景必须跟底色成对。此前只给标题写死
+  /// 白字，内容继承页面主题——浅色外观下 ListTile / 输入框是深字，
+  /// 直接压在深紫底上看不见（2026-12-24 用户截图听书目录）；樱花粉
+  /// 下标题白字压浅粉同样看不见。照 MoyiPageBackground 的成对做法：
+  /// 整套色板走色板主题，其余走深色字面，墨水屏保持纯黑白。
+  ThemeData _sheetTheme(BuildContext context, HomePalette palette) {
+    final base = Theme.of(context);
+    if (palette.eink) return base;
+    final bg = backgroundNotifier.value;
+    if (bg.palette != null) {
+      return AppTheme.createTheme(
+        bg.palette!.dark ? Brightness.dark : Brightness.light,
+        background: bg,
+        skin: skinNotifier.value,
+      );
+    }
+    final ink = homeSheetInk(palette);
+    final muted = homeSheetMuted(palette);
+    return base.copyWith(
+      brightness: Brightness.dark,
+      colorScheme: ColorScheme(
+        brightness: Brightness.dark,
+        primary: moyiPink,
+        onPrimary: onColorFor(moyiPink),
+        primaryContainer: const Color(0xFF3B1D63),
+        onPrimaryContainer: Colors.white,
+        secondary: moyiCyan,
+        onSecondary: onColorFor(moyiCyan),
+        secondaryContainer: const Color(0xFF123A4D),
+        onSecondaryContainer: Colors.white,
+        tertiary: moyiGold,
+        onTertiary: onColorFor(moyiGold),
+        surface: homeSheetColor(palette),
+        onSurface: ink,
+        surfaceContainerLowest: const Color(0xFF0E0724),
+        surfaceContainerLow: const Color(0xFF150B33),
+        surfaceContainer: const Color(0xFF1A0F3C),
+        surfaceContainerHigh: const Color(0xFF241547),
+        surfaceContainerHighest: const Color(0xFF2E1B62),
+        onSurfaceVariant: muted,
+        outline: moyiPurple.withValues(alpha: 0.55),
+        outlineVariant: moyiPurple.withValues(alpha: 0.35),
+        error: const Color(0xFFFFB4AB),
+        onError: const Color(0xFF690005),
+        errorContainer: const Color(0xFF93000A),
+        onErrorContainer: const Color(0xFFFFDAD6),
+      ),
+      textTheme: Typography.material2021().white.apply(
+        bodyColor: ink,
+        displayColor: ink,
+      ),
+      iconTheme: IconThemeData(color: ink),
+      listTileTheme: ListTileThemeData(
+        titleTextStyle: TextStyle(fontSize: 15, color: ink),
+        subtitleTextStyle: TextStyle(fontSize: 12.5, color: muted),
+        textColor: ink,
+        iconColor: muted,
+        selectedColor: homeSheetAccent(palette),
+      ),
+      inputDecorationTheme: base.inputDecorationTheme.copyWith(
+        hintStyle: TextStyle(color: muted),
+        labelStyle: TextStyle(color: muted),
+        prefixIconColor: muted,
+        suffixIconColor: muted,
+      ),
+      dividerTheme: DividerThemeData(
+        color: moyiPurple.withValues(alpha: 0.35),
+        thickness: 0.6,
+        space: 1,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -56,61 +132,71 @@ class HomeSheetFrame extends StatelessWidget {
     final bottomInset =
         MediaQuery.viewInsetsOf(context).bottom +
         MediaQuery.paddingOf(context).bottom;
-    return AnimatedContainer(
-      // 墨水屏：插值动画会留残影，面板直接跳变。
-      duration: palette.eink
-          ? Duration.zero
-          : const Duration(milliseconds: 160),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
-      ),
-      decoration: BoxDecoration(
-        color: homeSheetColor(palette),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(radius)),
-        // 只描上缘：弹层底边贴着屏幕，画一圈会在手势条上方多一条线。
-        border: Border(top: homeSheetShape(palette, top: radius).side),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: bottomInset),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (showHandle) _handle(),
-              _header(context),
-              Flexible(
-                child: SingleChildScrollView(
-                  key: scrollKey,
-                  padding: contentPadding,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: children,
-                  ),
+    return Theme(
+      data: _sheetTheme(context, palette),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: homeSheetInk(palette)),
+        child: IconTheme.merge(
+          data: IconThemeData(color: homeSheetInk(palette)),
+          child: AnimatedContainer(
+            // 墨水屏：插值动画会留残影，面板直接跳变。
+            duration: palette.eink
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+            ),
+            decoration: BoxDecoration(
+              color: homeSheetColor(palette),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(radius),
+              ),
+              // 只描上缘：弹层底边贴着屏幕，画一圈会在手势条上方多一条线。
+              border: Border(top: homeSheetShape(palette, top: radius).side),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: bottomInset),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (showHandle) _handle(palette),
+                    _header(context),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        key: scrollKey,
+                        padding: contentPadding,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: children,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _handle() => Container(
+  Widget _handle(HomePalette palette) => Container(
     margin: const EdgeInsets.only(top: 10, bottom: 4),
     width: 36,
     height: 4,
     decoration: BoxDecoration(
-      color: moyiMutedOnDark,
+      color: homeSheetMuted(palette),
       borderRadius: BorderRadius.circular(2),
     ),
   );
 
   Widget _header(BuildContext context) {
-    // 墨水屏下面板是纯白底，标题与关闭按钮必须用黑字/黑图标；
-    // 常规外观下面板是深紫底，用白字/白图标。
-    final headerColor =
-        HomePalette.of(context).eink ? Colors.black : Colors.white;
+    // 标题字色与弹层底成对：深紫/色板深底白字、樱花粉浅底深梅字、
+    // 墨水屏黑字（见 homeSheetInk）。
+    final headerColor = homeSheetInk(HomePalette.of(context));
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 8, 2),
       child: Row(

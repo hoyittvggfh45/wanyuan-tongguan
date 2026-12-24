@@ -43,14 +43,14 @@ class MineTopBooks extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.2,
-                          color: palette.eink ? palette.muted : moyiMutedOnDark,
+                          color: palette.eink ? palette.muted : moyiMutedNow,
                         ),
                       ),
                       const SizedBox(width: 2),
                       Icon(
                         LucideIcons.chevron_right,
                         size: 13,
-                        color: palette.eink ? palette.muted : moyiMutedOnDark,
+                        color: palette.eink ? palette.muted : moyiMutedNow,
                       ),
                     ],
                   ),
@@ -65,7 +65,7 @@ class MineTopBooks extends StatelessWidget {
               style: TextStyle(
                 fontSize: 13,
                 height: 1.4,
-                color: palette.eink ? palette.muted : moyiMutedOnDark,
+                color: palette.eink ? palette.muted : moyiMutedNow,
               ),
             ),
           )
@@ -106,12 +106,12 @@ class _MineSectionHeader extends StatelessWidget {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 19,
                 height: 1.25,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,
-                color: Colors.white,
+                color: moyiInkNow,
               ),
             ),
           ),
@@ -181,7 +181,7 @@ class MineRankRow extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                   color: rank <= 3
                       ? (palette.eink ? palette.accentText : moyiGold)
-                      : (palette.eink ? palette.muted : moyiMutedOnDark),
+                      : (palette.eink ? palette.muted : moyiMutedNow),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -200,7 +200,7 @@ class MineRankRow extends StatelessWidget {
                       fontSize: 14,
                       height: 1.3,
                       fontWeight: FontWeight.w600,
-                      color: palette.eink ? palette.ink : Colors.white,
+                      color: palette.eink ? palette.ink : moyiInkNow,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -211,7 +211,7 @@ class MineRankRow extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.3,
-                      color: palette.eink ? palette.muted : moyiMutedOnDark,
+                      color: palette.eink ? palette.muted : moyiMutedNow,
                     ),
                   ),
                 ],
@@ -223,7 +223,7 @@ class MineRankRow extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 height: 1.3,
-                color: palette.eink ? palette.muted : moyiMutedOnDark,
+                color: palette.eink ? palette.muted : moyiMutedNow,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -266,7 +266,7 @@ class _Cover extends StatelessWidget {
       child: Icon(
         LucideIcons.book_open,
         size: 16,
-        color: palette.eink ? palette.muted : moyiMutedOnDark,
+        color: palette.eink ? palette.muted : moyiMutedNow,
       ),
     );
     return ClipRRect(

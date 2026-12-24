@@ -134,6 +134,17 @@ for cls in (b'com/fongmi/vodplus/module/HostServices',
             b'com/fongmi/vodplus/module/media/ModuleEpisode',
             b'com/github/catvod/crawler/Spider'):
     assert cls in data, 'dex 里没有 ' + cls.decode()
+# MuseTV 市场适配批（2026-12-24）：新契约类与 apk/引擎通道
+# 缺一对应模块装完打开黑屏或假记账。
+for cls in (b'com/fongmi/vodplus/module/NativeLibraries',
+            b'com/fongmi/vodplus/module/ModuleUi',
+            b'com/fongmi/vodplus/module/PageWidgets',
+            b'com/fongmi/vodplus/module/ProxyHost',
+            b'com/fongmi/vodplus/module/VpnControl',
+            b'com/fongmi/vodplus/module/VpnHost',
+            b'packageInstalled', b'launchPackage',
+            b'uninstallPackage', b'engineCall', b'loadModule'):
+    assert cls in data, 'dex 里没有 ' + cls.decode()
 print(f'hotpatch dex {path} {len(data)} B '
       f'sha256 {hashlib.sha256(data).hexdigest()}')
 PY

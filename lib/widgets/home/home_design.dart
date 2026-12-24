@@ -84,8 +84,7 @@ class HomePalette {
   Color get muted => eink ? Colors.black : (_bgPalette?.muted ?? _skin.muted);
   Color get accentText => eink
       ? Colors.black
-      : (_bgPalette?.accent ??
-            (dark ? _skin.accentDark : _skin.accentStrong));
+      : (_bgPalette?.accent ?? (dark ? _skin.accentDark : _skin.accentStrong));
 
   Color get soft {
     if (eink) return Colors.white;
@@ -117,7 +116,10 @@ class HomePalette {
   Color get searchBarText => eink
       ? Colors.black
       : (_bgPalette?.muted ??
-            (dark ? const Color(0xFF8E8A85) : const Color(0x66000000)));
+            // 深色搜索框底 #2A2950 上原 #8E8A85 只有 4.0:1、浅色官方
+            // 40% 黑在白底只有 2.85:1，提示字都读不清；深色提亮一档、
+            // 浅色走皮肤次级字（2026-12-24 全主题字体检查）。
+            (dark ? const Color(0xFFA8A49E) : _skin.muted));
 
   /// 官方正文次级色 `skin_color_gray_40_light` = **#66000000**（60% 黑）。
   ///
@@ -127,7 +129,9 @@ class HomePalette {
   Color get body => eink
       ? Colors.black
       : (_bgPalette?.muted ??
-            (dark ? const Color(0x99FFFFFF) : const Color(0x66000000)));
+            // 浅色原 0x66000000 是 40% 黑不是注释写的 60%，在画布上
+            // 只有约 2.7:1；改回真 60% 黑 0x99000000。
+            (dark ? const Color(0x99FFFFFF) : const Color(0x99000000)));
 }
 
 /// 底部弹层（bottom sheet）的底色。
@@ -140,15 +144,39 @@ Color homeSheetColor(HomePalette palette) =>
     // 这两档画成深紫会丢掉省电/纯黑白的本意（见 audio_page_test 弹层断言）。
     // 紫红 / 中国红色板时弹层跟色板 dialog 走。
     palette.eink || (palette.oled && palette.dark)
-        ? palette.surface
-        : moyiSheetFillNow;
+    ? palette.surface
+    : moyiSheetFillNow;
 
 /// 弹层里成组的卡片：深色下比 [homeSheetColor] 再错一档（字段色），
 /// 浅色仍是白卡。
 Color homeSheetCardColor(HomePalette palette) =>
     palette.eink || (palette.oled && palette.dark)
-        ? palette.soft
-        : moyiSheetCardFill;
+    ? palette.soft
+    : moyiSheetCardFill;
+
+/// 弹层底色对应的字面亮度：弹层底不跟随外观——常规外观恒深紫、整套
+/// 色板跟 dialog（樱花粉是浅粉）、墨水屏纯白、OLED 近黑。弹层内控件
+/// 的 Theme / 默认字色必须按这个亮度走，不能按页面外观走，否则浅色
+/// 外观下深字压深紫底（2026-12-24 用户截图听书目录章节名看不见）、
+/// 樱花粉下白字压浅粉底，两种都读不清。
+Brightness homeSheetBrightness(HomePalette palette) {
+  if (palette.eink) return Brightness.light;
+  final bg = activeBackgroundPalette();
+  if (bg != null) return bg.dark ? Brightness.dark : Brightness.light;
+  return Brightness.dark;
+}
+
+/// 弹层正文字色，与 [homeSheetColor] 成对（对比度单测钉住 ≥4.5:1）。
+Color homeSheetInk(HomePalette palette) =>
+    palette.eink ? Colors.black : moyiInkNow;
+
+/// 弹层次级字色，与 [homeSheetColor] 成对。
+Color homeSheetMuted(HomePalette palette) =>
+    palette.eink ? Colors.black : moyiMutedNow;
+
+/// 弹层强调字色（选中态 / 当前项），与 [homeSheetColor] 成对。
+Color homeSheetAccent(HomePalette palette) =>
+    palette.eink ? Colors.black : moyiGold;
 
 /// 弹层上缘的一圈发丝线：OLED 下画布与浮层都是近黑，没有它边界仍不明显。
 ///

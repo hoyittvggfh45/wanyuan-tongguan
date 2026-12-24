@@ -152,7 +152,7 @@ class MineEntryRow extends StatelessWidget {
               Icon(
                 icon,
                 size: 19,
-                color: palette.eink ? palette.ink : Colors.white,
+                color: palette.eink ? palette.ink : moyiInkNow,
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -161,7 +161,7 @@ class MineEntryRow extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     height: 1.3,
-                    color: palette.eink ? palette.ink : Colors.white,
+                    color: palette.eink ? palette.ink : moyiInkNow,
                   ),
                 ),
               ),
@@ -172,7 +172,7 @@ class MineEntryRow extends StatelessWidget {
                     trailing!,
                     style: TextStyle(
                       fontSize: 13,
-                      color: palette.eink ? palette.muted : moyiMutedOnDark,
+                      color: palette.eink ? palette.muted : moyiMutedNow,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -184,7 +184,7 @@ class MineEntryRow extends StatelessWidget {
               Icon(
                 LucideIcons.chevron_right,
                 size: 16,
-                color: palette.eink ? palette.muted : moyiMutedOnDark,
+                color: palette.eink ? palette.muted : moyiMutedNow,
               ),
             ],
           ),

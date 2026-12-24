@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
@@ -57,6 +59,10 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 5（2026-12-24）：MuseTV 市场适配批——
+ * apk 查包/拉起/卸载通道、vpm 契约补齐（NativeLibraries/
+ * ModuleUi/PageWidgets/Proxy/Vpn 桩）、引擎 engineCall
+ * 真进站源；bump 强制下一包带 dex。
  * DEX_VERSION 4（2026-12-24）：宿主缺失自愈配套 bump，
  * 强制下一包带 dex（Dart 装补丁清 dex-opt 旧 oat、宿主
  * ping 不通当场清缓存待重启），跳包用户也拿到新宿主。
@@ -74,7 +80,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 4;
+    public static final int DEX_VERSION = 5;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -179,7 +185,8 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 info.put("features", Arrays.asList(
                         "display_refresh_rate", "system_insets",
                         "pickBookFiles", "pickBookFolder", "vpm_module",
-                        "vpm_inmemory_fallback", "host_dexopt_self_heal"));
+                        "vpm_inmemory_fallback", "host_dexopt_self_heal",
+                        "apk_package", "vpm_engine_call"));
                 result.success(info);
                 break;
             }
@@ -194,6 +201,22 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 }
                 result.success(navBarBottomPx);
                 break;
+            case "packageInstalled": {
+                // apk 真装才记账：查系统包版本号，没装回 null。
+                String pkg = call.argument("pkg");
+                result.success(packageInstalledVersion(pkg));
+                break;
+            }
+            case "launchPackage": {
+                String pkg = call.argument("pkg");
+                result.success(launchPackage(pkg));
+                break;
+            }
+            case "uninstallPackage": {
+                String pkg = call.argument("pkg");
+                result.success(uninstallPackage(pkg));
+                break;
+            }
             case "pickBookFile":
             case "pickBookFiles":
             case "pickBookFolder":
@@ -202,6 +225,57 @@ public class Entry implements FlutterPlugin, ActivityAware,
             default:
                 result.notImplemented();
                 break;
+        }
+    }
+
+    // ---------- apk 应用查包/拉起/卸载（MuseTV 市场） ----------
+
+    private String packageInstalledVersion(String pkg) {
+        if (pkg == null || pkg.isEmpty() || appContext == null) {
+            return null;
+        }
+        try {
+            PackageInfo info = appContext.getPackageManager()
+                    .getPackageInfo(pkg, 0);
+            return info.versionName != null
+                    ? info.versionName : String.valueOf(info.versionCode);
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private boolean launchPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty() || appContext == null) {
+            return false;
+        }
+        try {
+            Intent intent = appContext.getPackageManager()
+                    .getLaunchIntentForPackage(pkg);
+            if (intent == null) return false;
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Context ctx = activity != null ? activity : appContext;
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean uninstallPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty() || appContext == null) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_DELETE,
+                    Uri.parse("package:" + pkg));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Context ctx = activity != null ? activity : appContext;
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
