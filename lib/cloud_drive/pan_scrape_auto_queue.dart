@@ -30,6 +30,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/fair_memory.dart';
+import '../services/listening_session.dart';
 import '../tmdb/tmdb_config.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
@@ -2604,6 +2605,9 @@ class PanScrapeAutoBootstrap {
     // 退避到点的任务靠定时器催泵（30 秒一档，队列空转无开销）。
     // 掉队／撞顶的活没轮可续时同档起新轮自愈，不用等用户回页。
     _tickTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      // 听书中不泵刮削队列（三报仍重启）：30 秒一泵的网络/
+      // 解图峰值叠在听书上；会话结束下一拍自动续泵。
+      if (ListeningSession.instance.active) return;
       queue.pumpNow();
       queue.resumeUnfinished();
     });

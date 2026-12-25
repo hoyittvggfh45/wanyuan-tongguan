@@ -65,13 +65,17 @@ Future<RecentListen?> loadRecentListen() async {
 /// The capsule half of [_AudioPlaybackScopeState]: it lives in the
 /// Navigator's Overlay, while the state owns sessions and their queue.
 extension _AudioCapsule on _AudioPlaybackScopeState {
-  Future<void> _resumeRecent(RecentListen recent, {required bool open}) async {
-    if (_resuming) return;
+  Future<bool> _resumeRecent(
+    RecentListen recent, {
+    required bool open,
+    bool quiet = false,
+  }) async {
+    if (_resuming) return false;
     _resuming = true;
     _changed();
     try {
       final request = await recent.request();
-      if (!mounted || !identical(_recent, recent)) return;
+      if (!mounted || !identical(_recent, recent)) return false;
       final navigator = widget.navigatorKey.currentState;
       if (open && navigator != null) {
         unawaited(
@@ -80,8 +84,10 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
       } else {
         await acquire(request);
       }
+      return true;
     } catch (_) {
-      _toast('暂时无法继续收听，请稍后重试');
+      if (!quiet) _toast('暂时无法继续收听，请稍后重试');
+      return false;
     } finally {
       _resuming = false;
       _changed();

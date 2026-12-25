@@ -1833,6 +1833,22 @@ class HotUpdateService {
         );
         return;
       }
+      // 已启动的检查在听书开始后才走到下载：入口那道 active
+      // 闸拦不住在途轮次，下载 19MB 前再核一次，会话在场就
+      // 整轮延后（不记失败、不吃节流，停下后呈现器补查）。
+      if (ListeningSession.instance.active) {
+        _lastAutoCheck = null;
+        state.value = state.value.copyWith(
+          phase: HotUpdatePhase.upToDate,
+          currentPatch: current,
+          currentTargetVersionCode: currentTarget.targetVersionCode,
+          currentTargetVersion: currentTarget.targetVersion,
+          latestPatch: latest ?? current,
+          latestTargetVersionCode: latestTarget,
+          message: '听书中，补丁下载延后',
+        );
+        return;
+      }
       var lastPercent = -1;
       await _gateway.download(
         onInstalling: (stage) {

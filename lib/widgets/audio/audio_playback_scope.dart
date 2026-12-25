@@ -135,6 +135,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope>
   final _timelinePending = <String, Future<SubtitleTrack>>{};
 
   bool _wasListeningPlaying = false;
+  String? _lastListeningChapter;
+  bool _dexGuardActive = false;
 
   @override
   void initState() {
@@ -149,12 +151,33 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope>
   /// 页盖住首页后那些图一时用不上，先把内存还给系统，离
   /// 查杀线远一点；回首页图片按需重解。只在起播边沿清一次。
   void _onListeningSessionChanged() {
-    final playing = ListeningSession.instance.playing;
-    if (playing && !_wasListeningPlaying) {
+    final session = ListeningSession.instance;
+    final playing = session.playing;
+    // 起播清一次还不够：听一章十几分钟，底栏头像/列表轮换
+    // 等残余解图会把 48MB 图片缓存慢慢填回去。换章再清一
+    // 次，把内存峰值按章重置（三报听一段时间就重启）。
+    final chapterKey = '${session.bookId}|${session.chapterId}';
+    if (playing &&
+        (!_wasListeningPlaying || chapterKey != _lastListeningChapter)) {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
     }
+    if (playing) _lastListeningChapter = chapterKey;
     _wasListeningPlaying = playing;
+    // 原生后台补丁闹钟每 15 分钟唤醒查信号（Dart 防护认不
+    // 到它）：会话在场经 dex 通道取消闹钟，结束重排。旧 dex
+    // 没这口静默失败，随本包 dex 一起下发后生效。
+    if (session.active != _dexGuardActive) {
+      _dexGuardActive = session.active;
+      unawaited(
+        const MethodChannel('fqapp/hotpatch_dex')
+            .invokeMethod<bool>('listeningGuard', {
+              'active': _dexGuardActive,
+            })
+            .timeout(const Duration(seconds: 2))
+            .catchError((Object _) => false),
+      );
+    }
   }
 
   /// 系统内存预警：听书在场先清图片缓存让路，不等查杀。
@@ -206,7 +229,22 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope>
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _session != null || _tts != null) return;
     if (!identical(_recent, recent)) return;
-    await _resumeRecent(recent, open: true);
+    // 冷启动刚回来网络常还没通，目录拉取失败旧口径只弹一句
+    // 就丢回首页、还被防循环标记挡 15 分钟（三报）。退避
+    // 重试三次，真失败才亮胶囊等用户点。
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(seconds: attempt * 4));
+        if (!mounted || _session != null || _tts != null) return;
+        if (!identical(_recent, recent)) return;
+      }
+      final ok = await _resumeRecent(
+        recent,
+        open: true,
+        quiet: attempt < 2,
+      );
+      if (ok) return;
+    }
   }
 
   /// 挂起听书/朗读的其他媒体播放器与其停播监听：对方暂停或销毁后

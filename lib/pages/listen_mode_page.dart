@@ -11,6 +11,7 @@ import '../services/audio_floating_routes.dart';
 import '../services/audio_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../services/library_store.dart';
+import '../services/listening_session.dart';
 import '../services/local_media_proxy.dart';
 import '../services/poster_cache.dart';
 import '../services/shell_proxy_url.dart';
@@ -118,9 +119,16 @@ class _ListenModePageState extends State<ListenModePage>
     AudioFloatingRouteScope.configure(context, hidden: true);
   }
 
+  /// 听视频会话 id：此前本页不发布 ListeningSession，补丁/
+  /// 站点库/女优库等防护全认不到这条听书路，照跑重活叠加
+  /// 查杀（三报仍重启）。前缀防与小说 bookId 撞车误跟随。
+  String get _sessionId =>
+      'listen-mode:${widget.historyId ?? widget.seriesTitle}';
+
   @override
   void initState() {
     super.initState();
+    ListeningSession.instance.begin(_sessionId);
     WidgetsBinding.instance.addObserver(this);
     unawaited(AudioPreferences.instance.load());
     NativePlayer.setRemoteCommandHandler(
@@ -276,6 +284,7 @@ class _ListenModePageState extends State<ListenModePage>
   @override
   void dispose() {
     _popped = true;
+    ListeningSession.instance.clearIfBook(_sessionId);
     _persistTimer?.cancel();
     // 顺序要紧：先按还没释放的播放器读一次位置，再释放。
     unawaited(_savePosition());

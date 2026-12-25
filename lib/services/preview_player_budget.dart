@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'listening_session.dart';
+
 /// 同屏预览播放器共享预算：首页 hero + 胶片轮播 + 列表封面预览
 /// 合并计，总上限 [maxTotal]。
 ///
@@ -23,8 +25,23 @@ import 'package:flutter/foundation.dart';
 /// 总 4），不再按满额建解码器。另预览建播错峰
 /// （[waitPreviewStartSlot]），6 部不同一帧齐建。
 class PreviewPlayerBudget {
-  PreviewPlayerBudget._();
+  PreviewPlayerBudget._() {
+    // 会话级压制：换章时旧播放器先 dispose、新播放器取流
+    // 数秒后才 create，按播放器计数 listeningActive 会在
+    // 换章间隙掉回 0，首页预览整批回潮重建解码器——听一
+    // 章（十几分钟）回潮一次，正是「听一段时间就重启」
+    // 的周期（三报）。会话还在就恒压制，不认播放器间隙。
+    ListeningSession.instance.addListener(_syncListening);
+  }
   static final PreviewPlayerBudget instance = PreviewPlayerBudget._();
+
+  void _syncListening() {
+    final floor = ListeningSession.instance.active ? 1 : 0;
+    final value = _listeningPlayers.length > floor
+        ? _listeningPlayers.length
+        : floor;
+    if (listeningActive.value != value) listeningActive.value = value;
+  }
 
   static const int maxTotal = 8;
 
@@ -135,15 +152,13 @@ class PreviewPlayerBudget {
 
   /// 听书/朗读起播：预览全停让路（防后台解码叠加杀进程重启）。
   void listeningStarted(Object player) {
-    if (_listeningPlayers.add(player)) {
-      listeningActive.value = _listeningPlayers.length;
-    }
+    _listeningPlayers.add(player);
+    _syncListening();
   }
 
   void listeningStopped(Object player) {
-    if (_listeningPlayers.remove(player)) {
-      listeningActive.value = _listeningPlayers.length;
-    }
+    _listeningPlayers.remove(player);
+    _syncListening();
   }
 
   /// 系统内存预警（Flutter didHaveMemoryPressure / 小米公平内存
@@ -195,7 +210,7 @@ class PreviewPlayerBudget {
     _formalPlayers.clear();
     formalActive.value = 0;
     _listeningPlayers.clear();
-    listeningActive.value = 0;
+    _syncListening();
     pressureReduced.value = false;
     _startGate = Future<void>.value();
     _startQueue = 0;

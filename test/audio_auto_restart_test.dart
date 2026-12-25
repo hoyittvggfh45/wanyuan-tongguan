@@ -148,14 +148,28 @@ void main() {
       ),
       isFalse,
     );
-    // 恢复后 15 分钟内又死：防崩溃循环，只亮胶囊。
+    // 恢复后没听满 2 分钟就又死（开页就崩）：防循环只亮胶囊。
+    expect(
+      shouldAutoRestoreListening(
+        marker(
+          ageMs: const Duration(minutes: 4).inMilliseconds,
+          restoredAgeMs: const Duration(minutes: 5).inMilliseconds,
+        ),
+        recentBookId: 'book',
+        nowMs: now,
+      ),
+      isFalse,
+    );
+    // 恢复后真听了几分钟再被杀：不是崩溃循环，照常自动回
+    // 听书页（旧口径 15 分钟内一律挡，用户听一段时间被杀
+    // 回来再听一段时间又被杀就只剩首页，三报）。
     expect(
       shouldAutoRestoreListening(
         marker(restoredAgeMs: const Duration(minutes: 5).inMilliseconds),
         recentBookId: 'book',
         nowMs: now,
       ),
-      isFalse,
+      isTrue,
     );
     // 上次恢复已是半小时前、这次又在播被杀：照常恢复。
     expect(
@@ -184,5 +198,40 @@ void main() {
     expect(ListeningRestoreMarker.parse(''), isNull);
     expect(ListeningRestoreMarker.parse('not json'), isNull);
     expect(ListeningRestoreMarker.parse('{"bookId":"","atMs":1}'), isNull);
+  });
+
+  test('chapter switch gap keeps previews suppressed by session', () {
+    // 换章：旧播放器 dispose、新播放器取流数秒后才 create，
+    // 按播放器计数 listeningActive 间隙掉 0，首页预览整批
+    // 回潮重建解码器，听一章回潮一次（三报听一段时间重启）。
+    final budget = PreviewPlayerBudget.instance;
+    ListeningSession.instance.begin('book');
+    expect(ListeningSession.instance.active, isTrue);
+    expect(budget.listeningActive.value, 1);
+    expect(budget.coverCap, 0);
+    expect(budget.filmStripCap, 0);
+
+    final oldPlayer = Object();
+    budget.listeningStarted(oldPlayer);
+    budget.listeningStopped(oldPlayer);
+    // 间隙：没有播放器在册，会话还在，名额仍全收回。
+    expect(budget.listeningActive.value, 1);
+    expect(budget.coverCap, 0);
+
+    ListeningSession.instance.clear();
+    expect(budget.listeningActive.value, 0);
+    expect(budget.coverCap, greaterThan(0));
+  });
+
+  test('session begin registers before first chapter loads', () {
+    expect(ListeningSession.instance.active, isFalse);
+    ListeningSession.instance.begin('book');
+    expect(ListeningSession.instance.active, isTrue);
+    expect(ListeningSession.instance.playing, isFalse);
+    // 听视频页退出只清自己的会话，不误清小说听书。
+    ListeningSession.instance.clearIfBook('listen-mode:剧');
+    expect(ListeningSession.instance.active, isTrue);
+    ListeningSession.instance.clearIfBook('book');
+    expect(ListeningSession.instance.active, isFalse);
   });
 }

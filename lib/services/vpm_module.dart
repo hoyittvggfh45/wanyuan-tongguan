@@ -26,6 +26,7 @@ import 'music_mini_player.dart';
 import 'source_registry.dart';
 import 'hot_asset_override.dart';
 import 'ktv_cleartext_proxy.dart';
+import 'listening_session.dart';
 
 /// 本壳支持的 vpm 模块 sdk 上限：清单 sdk 高于它拒装，
 /// 不装完打不开假活。
@@ -1176,6 +1177,9 @@ class VpmModuleStore {
   /// 未到/通道不通静默，下次启动再试；同批重复触发只跑
   /// 一份（启动扫装与装好回调会撞上）。
   Future<void> preloadKtvMusicDb() {
+    // 听书中不预载曲库（121MB 下载，见听书重启三报）；打开
+    // 唱KTV时模块自己 ensureDb，下次启动也会再预载。
+    if (ListeningSession.instance.active) return Future<void>.value();
     if (_rootOverride != null || !Platform.isAndroid) {
       return Future<void>.value();
     }

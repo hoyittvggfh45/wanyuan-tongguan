@@ -70,7 +70,7 @@ void main() {
     final entry = File(
       'android/hotpatch-dex/src/com/hongmeng/hotpatch/Entry.java',
     ).readAsStringSync();
-    expect(entry, contains('DEX_VERSION = 8'));
+    expect(entry, contains('DEX_VERSION = 9'));
   });
 
   test('iptv 配置解析失败备份不覆盖+原子写（在树）', () {

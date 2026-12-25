@@ -24,6 +24,21 @@ class ListeningSession extends ChangeNotifier {
   /// clear 后才算结束。
   bool get active => bookId != null;
 
+  /// 会话一建立就登记（不等首章加载完第一次 update）：首章
+  /// 取流/缓冲那几秒旧口径 active 还是 false，补丁/站点库
+  /// 检查与预览全放开，正好叠在起播峰值上（三报仍重启）。
+  void begin(String id) {
+    if (id.isEmpty || bookId == id) return;
+    bookId = id;
+    playing = false;
+    notifyListeners();
+  }
+
+  /// 只清自己那本书的会话（听视频页退出不误清小说听书）。
+  void clearIfBook(String id) {
+    if (bookId == id) clear();
+  }
+
   /// 真人讲书的别名：会话按音频（专辑）id 发布，阅读页按原著 id 打开。
   ///
   /// 固定录音的 `bookId` 是听书版本自己的 id，而「边听边读」打开的是关联

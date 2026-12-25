@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'actress_avatar.dart';
 import 'actress_database.dart' show SqfliteActressDatabase, actressPseudoNames;
+import '../services/listening_session.dart';
 import 'actress_models.dart' show ActressSexFilter;
 
 /// 底栏演员库图标：女优头像圆形图定时轮换（2026-12-09 用户令）。
@@ -43,6 +44,9 @@ class _ActressNavAvatarIconState extends State<ActressNavAvatarIcon> {
     super.initState();
     unawaited(_load());
     _timer = Timer.periodic(widget.interval, (_) {
+      // 听书中不轮换底栏头像：每 30 秒解一张新图回填图片
+      // 缓存，听久了内存又涨回查杀线（三报仍重启）。
+      if (ListeningSession.instance.active) return;
       if (mounted && _entries.length > 1) setState(() => _tick++);
     });
   }

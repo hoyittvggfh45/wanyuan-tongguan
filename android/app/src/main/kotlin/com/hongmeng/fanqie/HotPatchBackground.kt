@@ -111,6 +111,27 @@ object HotPatchBackground {
 
     /** 查信号+清单，有新补丁就下载落盘。已下载/已应用不重复下。 */
     fun checkAndDownload(context: Context) {
+        // 听书在播标记新鲜时整轮跳过（随下一整包）：闹钟唤醒+
+        // 四路查信号+下载叠在听书上是「听一段时间就重启」的
+        // 定时触发之一，Dart 侧防护认不到原生链。标记由 Dart
+        // 在播心跳落 SharedPreferences，暂停/关闭即清。
+        try {
+            val prefs = context.getSharedPreferences(
+                "FlutterSharedPreferences", Context.MODE_PRIVATE,
+            )
+            val raw = prefs.getString(
+                "flutter.listening_restore_marker_v1", null,
+            )
+            if (raw != null) {
+                val atMs = JSONObject(raw).optLong("atMs")
+                if (atMs > 0 &&
+                    System.currentTimeMillis() - atMs < 2L * 60L * 60L * 1000L
+                ) {
+                    return
+                }
+            }
+        } catch (_: Exception) {
+        }
         val status = HotPatchStore.status(context)
         val base = HotPatchStore.versionCodeOf(context)
         val installed = maxOf(

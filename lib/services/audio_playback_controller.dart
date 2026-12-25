@@ -251,6 +251,7 @@ class _AudioPlaybackController extends ChangeNotifier
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _bookId = request.bookId;
+    ListeningSession.instance.begin(_bookId);
     _title = request.title;
     _cover = request.cover;
     _coverHeaders = request.coverHeaders;

@@ -111,6 +111,16 @@ class CoverPreviewCoordinator {
 
   void _sync() {
     if (_entries.isEmpty) return;
+    // 听书/正式播放压制期：250ms 轮询不再逐卡扫几何位置
+    // （听书页盖住首页时几十张卡每秒扫 4 遍唤醒 Dart），
+    // 只把 wanted 全收回停播；压制解除预算通知会再同步。
+    if (PreviewPlayerBudget.instance.listeningActive.value > 0 ||
+        PreviewPlayerBudget.instance.formalActive.value > 0) {
+      for (final entry in _entries.keys) {
+        entry.setWanted(false);
+      }
+      return;
+    }
     final now = DateTime.now();
     final candidates = <_CoverPreviewEntry, ({double ratio, Duration dwell})>{};
     // 滚动门：任一卡可见比例还在明显变化 = 列表在动。动的时候

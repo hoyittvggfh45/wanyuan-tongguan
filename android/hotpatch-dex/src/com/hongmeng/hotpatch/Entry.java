@@ -1,6 +1,8 @@
 package com.hongmeng.hotpatch;
 
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -12,6 +14,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.Display;
@@ -59,6 +62,10 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 9（2026-12-25）：listeningGuard——听书会话
+ * 在场取消原生后台补丁 15 分钟闹钟（唤醒+四路查信号，
+ * Dart 防护认不到这条原生链），会话结束重排；bump 强制
+ * 下一包带 dex。
  * DEX_VERSION 8（2026-12-24）：错误页重试走同步 close、
  * 内存加载带 librarySearchPath、dex 被删不驱逐活实例，
  * 强制下一包带 dex。
@@ -90,7 +97,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 8;
+    public static final int DEX_VERSION = 9;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -196,8 +203,14 @@ public class Entry implements FlutterPlugin, ActivityAware,
                         "display_refresh_rate", "system_insets",
                         "pickBookFiles", "pickBookFolder", "vpm_module",
                         "vpm_inmemory_fallback", "host_dexopt_self_heal",
-                        "apk_package", "vpm_engine_call"));
+                        "apk_package", "vpm_engine_call",
+                        "listening_guard"));
                 result.success(info);
+                break;
+            }
+            case "listeningGuard": {
+                Boolean active = call.argument("active");
+                result.success(listeningGuard(active != null && active));
                 break;
             }
             case "getRefreshRate":
@@ -235,6 +248,42 @@ public class Entry implements FlutterPlugin, ActivityAware,
             default:
                 result.notImplemented();
                 break;
+        }
+    }
+
+    // ---------- 听书守护：原生补丁闹钟让路 ----------
+
+    /**
+     * 听书会话在场取消 HotPatchBackground 的 15 分钟闹钟
+     * （请求码 148001 与整包侧 schedule 同口径），结束按
+     * 原周期重排。闹钟每轮唤醒进程+持唤醒锁四路查信号，
+     * 听一段时间正好撞一轮，是 Dart 侧防护覆盖不到的
+     * 定时触发（三报听一段时间就重启）。
+     */
+    private boolean listeningGuard(boolean active) {
+        if (appContext == null) return false;
+        try {
+            AlarmManager alarm = (AlarmManager) appContext
+                    .getSystemService(Context.ALARM_SERVICE);
+            if (alarm == null) return false;
+            Intent intent = new Intent();
+            intent.setClassName(appContext.getPackageName(),
+                    "com.hongmeng.fanqie.HotPatchAlarmReceiver");
+            PendingIntent pending = PendingIntent.getBroadcast(
+                    appContext, 148001, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE);
+            if (active) {
+                alarm.cancel(pending);
+            } else {
+                alarm.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + 15L * 60L * 1000L,
+                        pending);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

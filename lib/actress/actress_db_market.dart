@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../auth/tg_group_auth.dart';
 import '../services/fxp/plugin_market_store.dart';
+import '../services/listening_session.dart';
 import '../services/site_library.dart';
 import 'actress_db_import.dart';
 import 'actress_db_remote.dart';
@@ -212,6 +213,15 @@ class ActressDbOnlineAutoLoad {
     required DateTime Function() now,
     required Future<ActressDbAccessMode> Function() modeLoader,
   }) async {
+    // 听书会话在场不自动下 145MB 整包（三报仍重启）：进演员
+    // 库触发的自动更新若与听书重叠，下载+解包+激活的峰值
+    // 足以把进程推过查杀线；下次进演员库再查，手动导入不受限。
+    if (!force && ListeningSession.instance.active) {
+      return const ActressDbOnlineAutoResult(
+        ActressDbOnlineAutoOutcome.busy,
+        message: '听书中，在线数据库更新延后',
+      );
+    }
     // 双路：远程读取模式不自动加载整包（手动在线导入仍可用）。
     if (!(await modeLoader()).allowsAutoLoad) {
       return const ActressDbOnlineAutoResult(

@@ -69,8 +69,13 @@ bool shouldAutoRestoreListening(
   final age = nowMs - marker.atMs;
   if (age < 0 || age > freshWindow.inMilliseconds) return false;
   final restoredAt = marker.restoredAtMs;
+  // 防崩溃循环只拦「恢复后没听几分钟就又死」：恢复后真听
+  // 了五分钟以上再被杀不是开页就崩，旧口径 15 分钟内一律
+  // 不恢复，用户听一段时间被杀、自动回来、再听一段时间又
+  // 被杀就只剩首页（三报）。听够 2 分钟即放行再恢复。
   if (restoredAt != null &&
-      nowMs - restoredAt < loopGuardWindow.inMilliseconds) {
+      nowMs - restoredAt < loopGuardWindow.inMilliseconds &&
+      marker.atMs - restoredAt < const Duration(minutes: 2).inMilliseconds) {
     return false;
   }
   return true;

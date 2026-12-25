@@ -327,6 +327,16 @@ class BuiltinSiteUpdateService {
         );
         return;
       }
+      // 在途轮次听书开始后才走到下载：下载+装载前再核会话，
+      // 在场整轮延后不吃节流，会话结束呈现器补查（三报）。
+      if (ListeningSession.instance.active) {
+        _lastAutoCheck = null;
+        state.value = state.value.copyWith(
+          phase: BuiltinSiteUpdatePhase.upToDate,
+          message: '听书中，站点库更新延后',
+        );
+        return;
+      }
       final sqlBytes = await _downloadVerified(entry.sql, '内置站点库');
       final rosterBytes = await _downloadVerified(entry.roster, '内置站点名单');
       await _validatePair(entry, sqlBytes, rosterBytes);

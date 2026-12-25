@@ -27,6 +27,7 @@ import '../actress/actress_magnet_web_sources.dart';
 import '../actress/actress_models.dart' show avCodesMatch, canonicalAvCodeKey;
 import '../actress/javdb_api.dart';
 import '../auth/tg_group_auth.dart';
+import '../services/listening_session.dart';
 import 'auto_offline.dart';
 import 'cloud_115_offline.dart';
 import 'cloud_drive_factory.dart';
@@ -1672,6 +1673,16 @@ class MpAutoOfflineService {
   }
 
   Future<MpRunResult> runOnce() async {
+    // 听书中不跑自动化离线整轮（三报仍重启）：多源搜磁力+
+    // 云端拉任务是整轮网络峰值；5 分钟后重试，会话结束照跑。
+    if (ListeningSession.instance.active) {
+      _retryTimer?.cancel();
+      _retryTimer = Timer(
+        const Duration(minutes: 5),
+        () => unawaited(runOnce()),
+      );
+      return const MpRunResult(message: '听书中，自动化离线延后');
+    }
     if (_running) {
       // 连点订阅多张卡：本轮快照没带上新订阅，排一轮补跑，
       // 不许把后点的订阅吞掉等 30 分钟定时。
