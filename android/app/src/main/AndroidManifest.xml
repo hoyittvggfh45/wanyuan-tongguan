@@ -90,12 +90,16 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"/>
+        <!-- singleTask：听书返回桌面后点图标重新打开必须回到
+             原任务原页面。旧 singleTop+空 taskAffinity 在卓易通
+             容器里可能另起一个任务/引擎进首页，旧听书还在播、
+             新页再起一路成两个声音（2026-12-26 问题一）。
+             Manifest 改动热补丁带不了，随下一整包生效。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
-            android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"

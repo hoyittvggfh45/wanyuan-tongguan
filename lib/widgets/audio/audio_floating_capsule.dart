@@ -29,7 +29,22 @@ typedef RecentListenLoader = Future<RecentListen?> Function();
 Future<RecentListen?> loadRecentListen() async {
   final history = await LibraryStore.instance.history();
   if (history.isEmpty) return null;
-  final entry = history.first;
+  // 有在播恢复标记时按标记那本书找历史，不只认历史第一条：
+  // 切桌面听书期间历史首条可能被别的阅读/观看顶掉，旧口径
+  // 首条不是这本听书就整条恢复链断掉、冷启动只剩首页
+  // （2026-12-26 问题一）。没标记照旧只认首条听书。
+  final marker = await ListeningRestoreStore.instance.read();
+  Map<String, dynamic>? entry;
+  if (marker != null) {
+    for (final candidate in history) {
+      if (candidate['kind'] == 'audio' &&
+          historyContentId(candidate) == marker.bookId) {
+        entry = candidate;
+        break;
+      }
+    }
+  }
+  entry ??= history.first;
   if (entry['kind'] != 'audio') return null;
   final bookId = historyContentId(entry);
   if (bookId.isEmpty) return null;

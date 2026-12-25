@@ -139,10 +139,20 @@ void main() {
       shouldAutoRestoreListening(marker(), recentBookId: 'other', nowMs: now),
       isFalse,
     );
-    // 标记太旧（隔天打开）不自动开页。
+    // 切桌面后心跳被冻结、听了几小时才重新打开：标记虽旧
+    // 仍在 6 小时窗内，照常自动回听书页（问题一）。
     expect(
       shouldAutoRestoreListening(
         marker(ageMs: const Duration(hours: 3).inMilliseconds),
+        recentBookId: 'book',
+        nowMs: now,
+      ),
+      isTrue,
+    );
+    // 标记太旧（隔天打开）不自动开页。
+    expect(
+      shouldAutoRestoreListening(
+        marker(ageMs: const Duration(hours: 7).inMilliseconds),
         recentBookId: 'book',
         nowMs: now,
       ),
@@ -233,5 +243,73 @@ void main() {
     expect(ListeningSession.instance.active, isTrue);
     ListeningSession.instance.clearIfBook('book');
     expect(ListeningSession.instance.active, isFalse);
+  });
+
+  test('resume brings listening page back only while playing', () {
+    // 问题一：听书时返回桌面，听着听着重新打开进首页。
+    // 切走时听书页是当前页：回来必须还是听书页。
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: true,
+        wantPlay: true,
+        pageCurrent: false,
+        pageWasCurrent: true,
+        backgrounded: const Duration(seconds: 5),
+      ),
+      isTrue,
+    );
+    // 边听边逛首页、短暂切出去：不拽人。
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: true,
+        wantPlay: true,
+        pageCurrent: false,
+        pageWasCurrent: false,
+        backgrounded: const Duration(seconds: 5),
+      ),
+      isFalse,
+    );
+    // 后台听满一分钟再打开：进听书界面。
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: true,
+        wantPlay: true,
+        pageCurrent: false,
+        pageWasCurrent: false,
+        backgrounded: const Duration(minutes: 2),
+      ),
+      isTrue,
+    );
+    // 已暂停/已在听书页/无会话：不带页。
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: true,
+        wantPlay: false,
+        pageCurrent: false,
+        pageWasCurrent: true,
+        backgrounded: const Duration(minutes: 2),
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: true,
+        wantPlay: true,
+        pageCurrent: true,
+        pageWasCurrent: true,
+        backgrounded: const Duration(minutes: 2),
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRestoreListeningPageOnResume(
+        sessionActive: false,
+        wantPlay: false,
+        pageCurrent: false,
+        pageWasCurrent: true,
+        backgrounded: const Duration(minutes: 2),
+      ),
+      isFalse,
+    );
   });
 }

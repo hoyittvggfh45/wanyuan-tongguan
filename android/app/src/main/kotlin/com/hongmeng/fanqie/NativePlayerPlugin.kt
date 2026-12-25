@@ -99,6 +99,31 @@ class NativePlayerPlugin internal constructor(
         private const val POST_NOTIFICATIONS_REQUEST = 7412
 
         @Volatile private var instance: NativePlayerPlugin? = null
+
+        // 全部引擎的插件实例：返回桌面后容器另起引擎时旧引擎
+        // 的听书播放器还活着、新引擎账上没有它，Dart 侧
+        // pauseOthers 停不到，两个声音一前一后（2026-12-26
+        // 问题一）。纯音频起播时原生层跨实例暂停其他纯音频，
+        // 单声音互斥不依赖 Dart 注册表。随下一整包生效。
+        private val instances: MutableSet<NativePlayerPlugin> =
+            ConcurrentHashMap.newKeySet()
+
+        private fun pauseOtherAudioOnly(owner: NativePlayerPlugin, keepId: Int) {
+            for (plugin in instances) {
+                for (other in plugin.players.values) {
+                    if (!other.audioOnly) continue
+                    if (plugin === owner && other.id == keepId) continue
+                    plugin.handler.post {
+                        try {
+                            if (plugin.players[other.id] === other) {
+                                other.player.pause()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
         private val floatingOwners = AtomicLong(0)
         private val floatingSurfaces = AtomicLong(0)
         private var latestFloatingStart = 0L
@@ -274,6 +299,7 @@ class NativePlayerPlugin internal constructor(
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         attachedToEngine = true
         instance = this
+        instances.add(this)
         flutterBinding = binding
         // applicationInfo 在 JVM 单测里是 null（Context 是 mock），这里必须容忍；
         // 生产环境的 applicationContext 由 Flutter 引擎给出，不受影响。
@@ -366,6 +392,7 @@ class NativePlayerPlugin internal constructor(
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         attachedToEngine = false
         if (instance === this) instance = null
+        instances.remove(this)
         floatingAllocation?.let { allocation ->
             try {
                 if (currentFloating === allocation) retireFloatingOwner(allocation.owner)
@@ -604,7 +631,14 @@ class NativePlayerPlugin internal constructor(
 
             "play" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
-                players[id]?.player?.play()
+                val target = players[id]
+                if (target != null && target.audioOnly) {
+                    pauseOtherAudioOnly(this, id)
+                    // 系统朗读的旧声也要停：跨引擎孤儿朗读不在
+                    // Dart 账上，纯音频起播原生层一并停掉。
+                    SystemTtsPlugin.stopAll()
+                }
+                target?.player?.play()
                 result.success(null)
             }
 
@@ -1663,6 +1697,12 @@ class NativePlayerPlugin internal constructor(
         // must stay cancelled even if the platform thread stalls.
         pendingPlayerIds.remove(id)
         val instance = players.remove(id) ?: return
+        // 先暂停再释放：release 抛错时也不能让旧声音继续播，
+        // 与新会话叠成两个声音（问题一）。
+        try {
+            instance.player.pause()
+        } catch (_: Throwable) {
+        }
         try {
             instance.loudnessEnhancer?.release()
         } catch (_: Throwable) {

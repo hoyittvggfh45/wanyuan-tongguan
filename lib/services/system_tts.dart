@@ -120,8 +120,7 @@ class SystemTts {
     // 真人/说书是自带在线音色的演绎，系统引擎换不了音色：选了这两种
     // 风格首选恒走自带引擎，不受引擎下拉选择影响（失败仍可回退）。
     final preferBuiltin =
-        prefs.style.usesBuiltinVoice ||
-        prefs.engine == builtinTtsEnginePackage;
+        prefs.style.usesBuiltinVoice || prefs.engine == builtinTtsEnginePackage;
     String? defaultEngine;
     if (!preferBuiltin) {
       try {
@@ -212,21 +211,42 @@ class SystemTts {
     if (_fallbackIndex < 0) return;
     final kept = <({bool builtin, String? engine, NovelNarrationStyle style})>[
       for (var i = 0; i < _fallbackChain.length; i++)
-        if (i <= _fallbackIndex || _fallbackChain[i].builtin)
-          _fallbackChain[i],
+        if (i <= _fallbackIndex || _fallbackChain[i].builtin) _fallbackChain[i],
     ];
     _fallbackChain = kept;
   }
 
+  /// 本进程是否真的出过声：没出过声就没有孤儿朗读可停，
+  /// 新听书会话起播前的停孤儿声据此跳过无谓的通道调用。
+  static bool _everSpoke = false;
+
   /// Speaks [text] as utterance [id]. [queue] appends it behind the utterance
   /// already playing instead of cutting it off, which is what lets one sentence
   /// follow the previous one without a gap.
-  static Future<void> speak(String text, String id, {bool queue = false}) =>
-      _usingBuiltin
-      ? _builtin.speak(text, id, queue: queue)
-      : _call<void>('speak', {'text': text, 'id': id, 'queue': queue});
+  static Future<void> speak(String text, String id, {bool queue = false}) {
+    _everSpoke = true;
+    return _usingBuiltin
+        ? _builtin.speak(text, id, queue: queue)
+        : _call<void>('speak', {'text': text, 'id': id, 'queue': queue});
+  }
+
   static Future<void> stop() =>
       _usingBuiltin ? _builtin.stop() : _call<void>('stop');
+
+  /// 停可能没人认领的朗读声（问题一双声音）：本进程从没
+  /// 出过声就直接返回，不发通道调用拖起播。
+  static Future<void> stopOrphan() async {
+    if (!_everSpoke && !_usingBuiltin) return;
+    if (_usingBuiltin) {
+      await _builtin.stop();
+      return;
+    }
+    // 不走 _call 的 20 秒超时：停孤儿声是起播前清理，通道
+    // 无响应 300ms 就放弃，不能拖住新会话。
+    await _channel
+        .invokeMethod<void>('stop')
+        .timeout(const Duration(milliseconds: 300));
+  }
 
   /// Stops the engine but **keeps** the audio focus: a pause must not abandon
   /// the focus, or the system never sends the GAIN that follows a call, and
@@ -722,9 +742,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         await _engineCall<void>(() => SystemTts.stop());
       } catch (_) {}
       if (closed || token != _generation || !wantPlay) return;
-      final maxLength = await _engineCall<int?>(
-        SystemTts.switchToNextFallback,
-      );
+      final maxLength = await _engineCall<int?>(SystemTts.switchToNextFallback);
       if (closed || token != _generation || !wantPlay) return;
       if (maxLength == null) {
         await _fail(StateError('朗读失败，已自动换音色和引擎重试仍不可用，请稍后再试'));

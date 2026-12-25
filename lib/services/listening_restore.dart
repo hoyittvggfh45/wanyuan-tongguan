@@ -62,7 +62,11 @@ bool shouldAutoRestoreListening(
   ListeningRestoreMarker? marker, {
   required String recentBookId,
   required int nowMs,
-  Duration freshWindow = const Duration(hours: 2),
+  // 6 小时：切桌面后 Dart 心跳可能被容器冻结、标记停在切走
+  // 那一拍，声音却一直在播；旧口径 2 小时，听久了重新打开
+  // 就只剩首页（2026-12-26 问题一）。暂停/关闭会清标记，
+  // 放宽窗口不会把正常停下的会话误拉起来。
+  Duration freshWindow = const Duration(hours: 6),
   Duration loopGuardWindow = const Duration(minutes: 15),
 }) {
   if (marker == null || marker.bookId != recentBookId) return false;
@@ -79,6 +83,30 @@ bool shouldAutoRestoreListening(
     return false;
   }
   return true;
+}
+
+/// 回前台是否应把听书页带回前台（2026-12-26 问题一：听书
+/// 时返回桌面，听着听着重新打开软件进的是首页不是听书界面）。
+///
+/// 进程没死、会话还在时旧口径回前台什么都不做：导航被容器
+/// 重置到首页、或切走时听书页本就是当前页，回来都停在首页，
+/// 用户再手动进听书页又容易起第二路声音。判定：
+/// - 会话不在播（暂停/关闭/听完）不带页，不打扰；
+/// - 听书页已经是当前页不用带；
+/// - 切走时听书页是当前页，回来必须还是它（导航被重置也
+///   恢复），与切走时长无关；
+/// - 切走时不在听书页（边听边逛首页）只在后台听满
+///   [longBackground] 后才带页，短暂切出去回消息不拽人。
+bool shouldRestoreListeningPageOnResume({
+  required bool sessionActive,
+  required bool wantPlay,
+  required bool pageCurrent,
+  required bool pageWasCurrent,
+  required Duration backgrounded,
+  Duration longBackground = const Duration(seconds: 60),
+}) {
+  if (!sessionActive || !wantPlay || pageCurrent) return false;
+  return pageWasCurrent || backgrounded >= longBackground;
 }
 
 class ListeningRestoreStore {

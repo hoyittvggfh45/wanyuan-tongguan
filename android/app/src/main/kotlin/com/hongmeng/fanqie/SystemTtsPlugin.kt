@@ -22,6 +22,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sin
 
 // Note: .agents/notes/implemented/feature/2026-10-15-system-tts.md
@@ -36,6 +37,33 @@ private const val TTS_STALL_TIMEOUT_MS = 60_000L
 private const val TTS_STALL_POLL_MS = 15_000L
 
 class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+    companion object {
+        // 全部引擎的实例：返回桌面后容器另起引擎时旧引擎的
+        // 朗读还活着，新会话起播必须跨实例停掉旧声，单声音
+        // 互斥不依赖 Dart 注册表（2026-12-26 问题一双声音）。
+        // 随下一整包生效。
+        private val instances: MutableSet<SystemTtsPlugin> =
+            ConcurrentHashMap.newKeySet()
+
+        /** 停掉全部实例的朗读（纯音频起播时调用）。 */
+        fun stopAll() {
+            for (plugin in instances) {
+                plugin.main.post {
+                    try { plugin.stop() } catch (_: Throwable) { }
+                }
+            }
+        }
+
+        private fun stopOthers(owner: SystemTtsPlugin) {
+            for (plugin in instances) {
+                if (plugin === owner) continue
+                plugin.main.post {
+                    try { plugin.stop() } catch (_: Throwable) { }
+                }
+            }
+        }
+    }
+
     private lateinit var context: Context
     private lateinit var methods: MethodChannel
     private lateinit var events: EventChannel
@@ -114,6 +142,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        instances.add(this)
         context = binding.applicationContext
         methods = MethodChannel(binding.binaryMessenger, "fqapp/system_tts")
         events = EventChannel(binding.binaryMessenger, "fqapp/system_tts_events")
@@ -152,6 +181,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                             result.error("invalid_text", "朗读片段为空或过长", null)
                         !requestFocus() -> result.error("audio_focus", "其他应用正在使用音频，请稍后继续", null)
                         else -> {
+                            stopOthers(this)
                             // 重新开始出声的时刻才打身份脉冲（见 pulseArmed）：
                             // 会话启动或暂停后续播各一次，朗读中途不打。
                             if (pulseArmed) {
@@ -174,7 +204,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                         }
                     }
                 }
-                "stop" -> { stop(); result.success(null) }
+                "stop" -> { stopOthers(this); stop(); result.success(null) }
                 // 暂停：停引擎但保住焦点，等 focus_resume 或用户点继续。
                 "pause" -> { pauseKeepingFocus(); result.success(null) }
                 "shutdown" -> { shutdown(); result.success(null) }
@@ -461,6 +491,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        instances.remove(this)
         shutdown()
         context.unregisterReceiver(noisyReceiver)
         sink = null
