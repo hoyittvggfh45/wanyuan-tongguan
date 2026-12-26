@@ -7,7 +7,7 @@
 //
 // 机器人面板：按钮面板（/start 欢迎语+内联按钮）与 Mini App
 // 网页面板（GET /panel，鸿蒙视界面板）并存——按钮管要注册 ID/
-// 查状态/说明，Mini App 管我的绑定/站点大厅/软件下载三页签，
+// 查状态/说明，Mini App 管我的绑定/观看排行/软件下载三页签，
 // 菜单按钮打开面板（setChatMenuButton 部署侧执行，见 README）。
 //
 // 密钥只放 Worker secret，绝不进仓、绝不进包：
@@ -28,7 +28,15 @@
 //   POST /api/panel  {initData}          → 面板数据（initData HMAC 验签）
 //   POST /api/reg    {initData}          → 面板内要注册 ID
 //   POST /api/checkin {initData}         → 面板签到保活（连签/积分/等级/榜）
+//   POST /api/checkin-exchange {initData,days,request_id}
+//        → 面板积分兑换保活天数（24积分=1天，档位1/7/30天）
+//   POST /api/app-checkin-exchange {device_id,credential,days,request_id}
+//        → app内积分兑换保活天数（同口径）
+//   POST /api/app-checkin {device_id,credential} → app 内自动签到
+//        （打开软件自动签，验凭证+绑定对账+实时查群，走同一签到主路）
 //   POST /api/feedback {initData,text,version?} → 面板个人中心反馈
+//   POST /api/detect-log {device_id,credential,log,summary} → 源检测统一日志发机器人
+//   POST /api/detect-log-list {limit?,since?} → 管理员只读检测日志（x-feedback-admin-token）
 //   POST /api/scrape-notify {device_id,credential,items} → 网盘刮削
 //        新入库私发通知（验绑定凭证，机器人私发绑定本人）
 //   POST /api/feedback-list {initData?,limit?,since?} → 管理员只读反馈清单
@@ -47,7 +55,12 @@
 //   reg:<ID>       → {tg_id, exp}       一次性注册 ID、24 小时
 //   pkgdone:<nonce> → {device_id, tg_id} 个人包令牌已绑回执（同机幂等）
 //   regof:<tg_id>  → <ID>               每人同时只留一个有效注册 ID
-//   device:<id>    → {tg_id, bound_at, last_seen, device_name}
+//   act:<ID>       → {tg_id, device_id} 激活码（Windows 密匙口径
+//                    2026-12-18 用户令）：一 TG 号一激活码一设备 ID
+//                    三者一一绑定，同设备重装不限次认回旧 ID 自动
+//                    写入激活，换设备重绑旧作废，多设备激活拒绝。
+//   actof:<tg_id>  → <ID>               每人只留一个激活码
+//   device:<id>    → {tg_id, bound_at, last_seen, device_name, activation_id}
 //   tg:<tg_id>     → {device_id, bound_at, last_seen, device_name}
 //                    一号一设备；已绑定再要注册 ID 须走换设备重绑
 //                    （二次确认），发码即作废旧绑定，旧凭证不能续期
@@ -55,7 +68,12 @@
 //   preset:pool    → {exp, ids:{<ID>:0|tg_id|-1}, assigned:{<ID>:exp}}
 //                    预设注册 ID 池 300000 个分片存 preset:meta+preset:shard:<n>；注册时
 //                    随机抽一个私发本人，用过作废不重复，未发放不可抢。
-//   checkin:<tg_id> → {day, streak, points, total_days, last_at, name}
+//   checkin:<tg_id> → {day, streak, points, balance, keepalive_until,
+//                    exchanges, total_days, last_at, name}
+//                    points=累计积分（等级/榜），balance=可兑换余额
+//                    （存量无balance按points起算），keepalive_until
+//                    =兑换保活覆盖到的最后一天（含），覆盖期内
+//                    signed_today恒true不盖签到门。
 //                    每日签到保活（2026-12-14 用户令）：当天没签到
 //                    软件盖提示页去群里签到，签完才进界面；每人每天
 //                    只写一次，重复签到读缓存回执不重写不重发群。
@@ -214,6 +232,15 @@ function randomRegId() {
 
 function validDeviceId(id) {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(id);
+}
+
+/// 手机 UID 串码打码显示（2026-12-18 用户令：开头和结尾显示、
+/// 中间 *）：完整 device_id 服务端绑定记录里有，只回打码版
+/// 给面板/机器人，完整串码不下发。
+export function maskDeviceUid(id) {
+  const s = String(id ?? '');
+  if (s.length <= 12) return s ? s.slice(0, 2) + '****' : '';
+  return s.slice(0, 6) + '****' + s.slice(-6);
 }
 
 function normalizeRegId(id) {
@@ -1231,17 +1258,21 @@ async function bindDevice(env, deviceId, tgId, now, deviceName = '',
   // 换设备新记录不继承旧设备 hash。
   const devSecretHash = validSecretHash(secretHash) ||
     (sameDeviceOld ? validSecretHash(sameDeviceOld.secret_hash) : '');
+  const activationId = sameDeviceOld?.activation_id ||
+    (await safeGet(env, `actof:${tgId}`)) || '';
   const okDevice = await safePut(
     env,
     `device:${deviceId}`,
     JSON.stringify({ tg_id: tgId, bound_at: boundAt, last_seen: boundAt,
       device_name: name,
+      ...(activationId ? { activation_id: activationId } : {}),
       ...(devSecretHash ? { secret_hash: devSecretHash } : {}) }),
   );
   const okTg = await safePut(
     env,
     `tg:${tgId}`,
-    JSON.stringify({ device_id: deviceId, bound_at: boundAt, last_seen: boundAt, device_name: name }),
+    JSON.stringify({ device_id: deviceId, bound_at: boundAt, last_seen: boundAt, device_name: name,
+      ...(activationId ? { activation_id: activationId } : {}) }),
   );
   return okDevice && okTg;
 }
@@ -1302,6 +1333,50 @@ async function boundRecord(env, tgId) {
   try { return JSON.parse(raw); } catch (_) { return null; }
 }
 
+/// 激活码一一绑定：确保该 TG 号有且只有一个激活码，绑当前
+/// 设备 ID。已有码只更新设备指向（换设备重绑后旧设备激活
+/// 被拒），不发新码；无码生成一个落 act:/actof: 两条。
+async function ensureActivationId(env, tgId, deviceId) {
+  const existing = await safeGet(env, `actof:${tgId}`);
+  if (existing && /^[A-Z2-9]{10}$/.test(existing)) {
+    const raw = await safeGet(env, `act:${existing}`);
+    let rec = null;
+    try { rec = raw ? JSON.parse(raw) : null; } catch (_) {}
+    if (!rec || String(rec.tg_id) !== String(tgId) ||
+        rec.device_id !== deviceId) {
+      await safePut(env, `act:${existing}`,
+        JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+    }
+    return existing;
+  }
+  for (let i = 0; i < 5; i++) {
+    const code = randomRegId();
+    if (await safeGet(env, `act:${code}`)) continue;
+    const okAct = await safePut(env, `act:${code}`,
+      JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+    const okOf = await safePut(env, `actof:${tgId}`, code);
+    if (okAct && okOf) return code;
+    return '';
+  }
+  return '';
+}
+
+/// 把指定 ID 定为该号激活码（claim 成功时注册 ID 即激活码，
+/// 重装填同一 ID 激活）。旧码与新码不同时删旧码，一号一码。
+async function adoptActivationId(env, tgId, deviceId, code) {
+  if (!/^[A-Z2-9]{10}$/.test(code || '')) {
+    return ensureActivationId(env, tgId, deviceId);
+  }
+  const existing = await safeGet(env, `actof:${tgId}`);
+  if (existing && existing !== code) {
+    await safeDelete(env, `act:${existing}`);
+  }
+  await safePut(env, `act:${code}`,
+    JSON.stringify({ tg_id: tgId, device_id: deviceId }));
+  await safePut(env, `actof:${tgId}`, code);
+  return code;
+}
+
 // 绑定状态对账（2026-12-14 用户报「鉴权状态显示还没绑定，
 // 软件也进去了」）：面板只读 tg: 一条，半写（device: 写成
 // tg: 没写成）/负缓存时显还没绑定，壳却凭 device:/凭证缓存
@@ -1338,6 +1413,11 @@ async function unbindTg(env, tgId) {
   if (regId) {
     await env.TG_AUTH.delete(`reg:${regId}`);
     await env.TG_AUTH.delete(`regof:${tgId}`);
+  }
+  const actId = await safeGet(env, `actof:${tgId}`);
+  if (actId) {
+    await safeDelete(env, `act:${actId}`);
+    await safeDelete(env, `actof:${tgId}`);
   }
   // 退群清新人邀请记录，重新进群再发注册邀请。
   await safeDelete(env, `welcome:${tgId}`);
@@ -1411,6 +1491,51 @@ export function checkinPointsFor(streak) {
   return 10 + Math.min(streak, 10) * 2;
 }
 
+// 签到积分兑换保活天数（2026-12-20 用户令「新增签到积分兑换
+// 保活天数」「24积分兑换一天」）：24 积分 = 1 天保活，档位
+// 1/7/30 天（24/168/720 分，无折扣明示）。兑换扣可兑换余额
+// balance，累计积分 points 不动（等级/积分榜不因兑换掉档）；
+// 保活到期日 keepalive_until 顺延，覆盖期内不签到也放行进
+// 界面；退群照常锁，兑换不绕群成员校验、不复活过期 ID。
+// 防重复兑换：客户端带 request_id，流水 exchanges 留最近
+// 20 笔，同 request_id 重放回原结果不重复扣分。
+export const CHECKIN_EXCHANGE_POINTS_PER_DAY = 24;
+export const CHECKIN_EXCHANGE_PACKS = [1, 7, 30];
+
+function checkinBalance(rec) {
+  if (!rec) return 0;
+  return Math.max(0, rec.balance ?? rec.points ?? 0);
+}
+
+function checkinAddDays(day, n) {
+  const t = Date.parse(`${day}T00:00:00Z`) + n * 24 * 3600 * 1000;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+function keepaliveDaysLeft(rec, today) {
+  const until = rec?.keepalive_until ?? '';
+  if (!until || until < today) return 0;
+  return Math.round(
+    (Date.parse(`${until}T00:00:00Z`) -
+      Date.parse(`${today}T00:00:00Z`)) / 86400000) + 1;
+}
+
+function exchangeView(rec, today) {
+  const balance = checkinBalance(rec);
+  return {
+    balance,
+    keepalive_until: rec?.keepalive_until ?? null,
+    keepalive_days_left: keepaliveDaysLeft(rec, today),
+    exchange: {
+      points_per_day: CHECKIN_EXCHANGE_POINTS_PER_DAY,
+      packs: CHECKIN_EXCHANGE_PACKS.map((days) => ({
+        days, cost: days * CHECKIN_EXCHANGE_POINTS_PER_DAY,
+      })),
+      max_days: Math.floor(balance / CHECKIN_EXCHANGE_POINTS_PER_DAY),
+    },
+  };
+}
+
 function checkinAchievement(rec) {
   if (rec.streak >= 30) return '🔥 连签 30 天';
   if (rec.streak >= 7) return '🔥 连签一周';
@@ -1429,18 +1554,30 @@ async function checkinRecord(env, tgId) {
   try { return JSON.parse(raw); } catch (_) { return null; }
 }
 
+// 作者免签到（2026-12-20 用户令「我是作者要免签到」）：作者本人
+// 绑定壳不盖签到门、不写签到记录、不发群战绩卡；他人签到保活
+// 口径不变，退群失效不变（免签到不绕群成员校验）。
+function checkinExempt(tgId) {
+  return String(tgId) === FEEDBACK_ADMIN_ID;
+}
+
 async function checkinStatus(env, tgId, now) {
   const today = checkinDay(now());
   const rec = await checkinRecord(env, tgId);
-  const signedToday = rec?.day === today;
+  const exempt = checkinExempt(tgId);
+  const keepaliveActive = keepaliveDaysLeft(rec, today) > 0;
+  const signedToday = exempt || rec?.day === today || keepaliveActive;
   const streakAlive = rec && checkinStreakAliveDay(rec.day, today);
   return {
     day: today,
     signed_today: signedToday,
+    exempt,
+    keepalive_active: keepaliveActive,
     streak: streakAlive ? (rec.streak ?? 0) : 0,
     points: rec?.points ?? 0,
     total_days: rec?.total_days ?? 0,
     level: checkinLevel(rec?.points ?? 0),
+    ...exchangeView(rec, today),
   };
 }
 
@@ -1742,6 +1879,17 @@ async function doCheckin(env, fetchImpl, now, user,
   delay = delay ?? env.BG_DELAY ?? null;
   const tgId = user.id;
   const today = checkinDay(now());
+  if (checkinExempt(tgId)) {
+    const prev = await checkinRecord(env, tgId);
+    return {
+      ok: true, already: true, exempt: true, day: today,
+      streak: prev?.streak ?? 0, gained: 0,
+      points: prev?.points ?? 0, total_days: prev?.total_days ?? 0,
+      level: checkinLevel(prev?.points ?? 0),
+      achievement: '作者免签到', rank: null, keepalive: 'exempt',
+      ...exchangeView(prev, today),
+    };
+  }
   let perKv = checkinCache.get(env.TG_AUTH);
   const cached = perKv?.get(String(tgId));
   if (cached && cached.day === today) return { ...cached, already: true };
@@ -1759,7 +1907,7 @@ async function doCheckin(env, fetchImpl, now, user,
       points: prev.points ?? 0, total_days: prev.total_days ?? 1,
       level: checkinLevel(prev.points ?? 0),
       achievement: checkinAchievement(prev), rank: view.rank,
-      keepalive: 'already',
+      keepalive: 'already', ...exchangeView(prev, today),
     };
     if (!perKv) { perKv = new Map(); checkinCache.set(env.TG_AUTH, perKv); }
     perKv.set(String(tgId), card);
@@ -1776,6 +1924,9 @@ async function doCheckin(env, fetchImpl, now, user,
     streak,
     gained,
     points: (prev?.points ?? 0) + gained,
+    balance: checkinBalance(prev) + gained,
+    keepalive_until: prev?.keepalive_until ?? null,
+    exchanges: prev?.exchanges ?? [],
     total_days: (prev?.total_days ?? 0) + 1,
     makeup,
     last_at: now(),
@@ -1792,6 +1943,7 @@ async function doCheckin(env, fetchImpl, now, user,
     points: rec.points, total_days: rec.total_days,
     level: checkinLevel(rec.points),
     achievement: checkinAchievement(rec), rank, keepalive,
+    ...exchangeView(rec, today),
   };
   if (!perKv) { perKv = new Map(); checkinCache.set(env.TG_AUTH, perKv); }
   perKv.set(String(tgId), card);
@@ -1811,6 +1963,68 @@ async function doCheckin(env, fetchImpl, now, user,
     }, { waitUntil, delay }).catch(() => false);
   }
   return card;
+}
+
+// 积分兑换保活天数主路：面板与 app 共用。实时查群（退群不
+// 许兑换保活），作者免签到直接回 exempt 不扣分不写记录。
+async function doCheckinExchange(env, fetchImpl, now, user, body,
+  { member: prefetched = null } = {}) {
+  const tgId = user.id;
+  const today = checkinDay(now());
+  const days = Number(body?.days);
+  if (!CHECKIN_EXCHANGE_PACKS.includes(days)) {
+    return { error: 'bad_days' };
+  }
+  const requestId = String(body?.request_id ?? '').slice(0, 64);
+  if (checkinExempt(tgId)) {
+    const prev = await checkinRecord(env, tgId);
+    return { ok: true, exempt: true, days: 0, cost: 0,
+      ...exchangeView(prev, today) };
+  }
+  const member = prefetched ?? await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { error: 'lookup_failed' };
+  if (!member.inGroup) return { error: 'not_member' };
+  const prev = await checkinRecord(env, tgId);
+  const exchanges = Array.isArray(prev?.exchanges) ? prev.exchanges : [];
+  if (requestId) {
+    const dup = exchanges.find((e) => e.request_id === requestId);
+    if (dup) {
+      return { ok: true, already: true, days: dup.days, cost: dup.cost,
+        ...exchangeView(prev, today) };
+    }
+  }
+  const cost = days * CHECKIN_EXCHANGE_POINTS_PER_DAY;
+  const balance = checkinBalance(prev);
+  if (balance < cost) {
+    return { error: 'insufficient_points', balance, cost,
+      ...exchangeView(prev, today) };
+  }
+  // 到期顺延：覆盖期未过从到期日往后加，已过/没兑换过从
+  // 今天起算（今天没签到兑换完今天也放行）。
+  const base = (prev?.keepalive_until ?? '') >= today
+    ? prev.keepalive_until : checkinAddDays(today, -1);
+  const until = checkinAddDays(base, days);
+  const rec = {
+    day: prev?.day ?? '',
+    streak: prev?.streak ?? 0,
+    gained: prev?.gained ?? 0,
+    points: prev?.points ?? 0,
+    balance: balance - cost,
+    keepalive_until: until,
+    exchanges: [...exchanges, {
+      request_id: requestId, days, cost, at: now(), until,
+    }].slice(-20),
+    total_days: prev?.total_days ?? 0,
+    makeup: prev?.makeup ?? false,
+    last_at: prev?.last_at ?? 0,
+    name: userNameOf(user, prev?.name || ''),
+  };
+  if (!await safePut(env, `checkin:${tgId}`, JSON.stringify(rec))) {
+    return { error: 'quota_exceeded' };
+  }
+  await keepaliveOnCheckin(env, tgId, now);
+  return { ok: true, already: false, days, cost,
+    ...exchangeView(rec, today) };
 }
 
 /// 现有未过期注册 ID 复用判定：分片池（现行 30 万池）→旧单
@@ -2182,7 +2396,8 @@ export function releaseNotesExcerpt(body, tag) {
   const lines = body.split(/\r?\n/)
     .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '')
       .replace(/\*\*/g, '').trim())
-    .filter((l) => l && !/^https?:\/\//.test(l));
+    .filter((l) => l && !/^https?:\/\//.test(l))
+    .filter((l) => !/换签名|不能覆盖|须先卸载|自动注册|ID 自动填|旧绑定作废/.test(l));
   return lines.slice(0, 6).join('\n').slice(0, 600);
 }
 
@@ -2219,11 +2434,11 @@ function publicReleaseView(release) {
   };
 }
 
-/// 149 起换签名不覆盖安装（2026-12-18 用户令）：面板下载弹窗
-/// 内明示卸载旧版重装/装前导出备份/鉴权重绑。149 还没发布，
-/// 按 tag 版本判定，发布后自动生效；148 及以前仍是覆盖安装
-/// 数据保留，不误报。混装提示：旧版与新版签名不同不能共存
-/// 覆盖，装不上先卸旧版，别反复点覆盖安装。
+/// 安装提示（2026-12-19 用户令纠正）：149 起换新钥，150 与
+/// 149 同钥可直接覆盖不用卸载、数据保留；只有 148 及以前
+/// 旧钥用户升 149/150 才须卸载重装。鉴权全手动：面板复制
+/// ID 回软件粘贴绑定，不自动注册不自动填。面板点下载直接
+/// 弹窗给下载链接，文案按此口径。
 const RESIGN_FROM_TAG = 'v2026.12.149';
 function tagVersionNum(tag) {
   const m = String(tag ?? '').match(/v?(\d+)\.(\d+)\.(\d+)/);
@@ -2232,12 +2447,12 @@ function tagVersionNum(tag) {
 function installNotice(tag) {
   if (tagVersionNum(tag) >= tagVersionNum(RESIGN_FROM_TAG)) {
     return {
-      resign: true,
+      resign: false,
       lines: [
-        '⚠ 本版换签名，不能覆盖安装：直接覆盖会报签名冲突/安装失败，须先卸载旧版再装新版。',
-        '卸载会清数据：书架/历史/收藏/已装站点/网盘登录态/鉴权绑定全部丢失，装前先在旧版里导出备份（女优库/书架等导出到 MYTV/db），装后导回。',
-        '装完打开软件自动注册鉴权、ID 自动填，须重新绑定（一号一台，旧绑定作废）；自动注册没通再点面板注册填 ID。',
-        '新旧版签名不同不能混装共存，装不上不要反复覆盖，先确认旧版已卸载。',
+        '✅ 已装 149-152 的直接覆盖安装本版，不用卸载，书架/历史/收藏/已装站点/网盘登录态数据保留。',
+        '⚠ 还在 148 及以前旧版的：149 起换了签名，须先卸载旧版再装本版（卸载清数据，装前先导出备份到 MYTV/db，装后导回）。',
+        '鉴权全手动：装完打开软件，在面板复制鉴权 ID，回软件粘贴点验证绑定（一号一台）；不会自动注册、不会自动填 ID。',
+        '点下面按钮直接下载安装包。',
       ],
     };
   }
@@ -2245,7 +2460,7 @@ function installNotice(tag) {
     resign: false,
     lines: [
       '官方签名整包，覆盖安装数据保留。',
-      '装完打开软件自动注册鉴权：在鸿蒙群内自动绑定，不用输注册 ID。',
+      '鉴权全手动：面板复制鉴权 ID，回软件粘贴验证绑定。',
     ],
   };
 }
@@ -2279,7 +2494,7 @@ async function maybeNotifyRelease(env, fetchImpl, now, release) {
     if (release.notes) lines.push('', '更新要点：', release.notes);
     // 2026-12-18 用户令：群里只通知有新版，不发包、不带下载
     // 直链；下载链接只在网页面板点「下载最新版」时弹窗给出，
-    // 群通知只引导打开面板（换签名卸载重装等提示在面板弹窗内）。
+    // 群通知只引导打开面板（覆盖安装/手动绑定提示在面板弹窗内）。
     lines.push('',
       '点下面「打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接；' +
       '群里不发安装包和下载链接。');
@@ -2611,7 +2826,7 @@ function findSelAsset(release, sel) {
     (a.arch === sel.arch || a.arch === 'universal')) ?? null;
 }
 
-// 站点大厅口径：env.SITES_JSON 可覆盖（[{name,desc,url?}]），
+// 观看排行口径：env.SITES_JSON 可覆盖（[{name,desc,url?}]），
 // 未配时给壳内分区清单（不编造站址），接口状态/线路测速面板实测。
 function siteHall(env) {
   if (env.SITES_JSON) {
@@ -2634,7 +2849,7 @@ function siteHall(env) {
 // ---------------------------------------------------------------------------
 // 面板全量对齐（2026-12-14 用户发 8 张同类面板截图令「机器人面板」
 // 「改成一样的」）：版式/卡片/页签/配色形态照截图，名称文案内容
-// 用咱们自己的。接口状态/线路测速/站点大厅/下载列表/等级进度/
+// 用咱们自己的。接口状态/线路测速/观看排行/下载列表/等级进度/
 // 今日任务/每日答题/补签卡/成就徽章/我的关注/邀请好友/添加到
 // 桌面/主题色，数据全走真实存储，拿不到显 — 不编造。站点列表
 // 用户令「等我更新」：大厅留搜索/分类/推荐/动态接口与占位，
@@ -2676,6 +2891,9 @@ async function addPoints(env, tgId, name, amount) {
     streak: prev?.streak ?? 0,
     gained: prev?.gained ?? 0,
     points: Math.max(0, (prev?.points ?? 0) + amount),
+    balance: Math.max(0, checkinBalance(prev) + amount),
+    keepalive_until: prev?.keepalive_until ?? null,
+    exchanges: prev?.exchanges ?? [],
     total_days: prev?.total_days ?? 0,
     makeup: prev?.makeup ?? false,
     last_at: prev?.last_at ?? 0,
@@ -2746,20 +2964,16 @@ function quizView(prof, today) {
 }
 
 const TASK_DEFS = [
-  ['signin', '完成今日签到', 5],
   ['quiz', '完成每日答题（3 题）', 5],
-  ['hall', '打开站点大厅', 5],
-  ['fetch', '取一个源文件', 10],
+  ['hall', '打开观看排行', 5],
 ];
 
 function tasksView(prof, today, signedToday) {
   const claimed = prof.tasks?.day === today
     ? (prof.tasks.claimed ?? {}) : {};
   const doneMap = {
-    signin: signedToday,
     quiz: prof.quiz?.day === today,
     hall: !!claimed.hall,
-    fetch: !!claimed.fetch,
   };
   const tasks = TASK_DEFS.map(([key, name, points]) => ({
     key, name, points,
@@ -2779,7 +2993,6 @@ function tasksView(prof, today, signedToday) {
 function badgeDefs(stats) {
   return [
     ['report', '🛠 报障达人', '反馈被收录 10 次', stats.reports, 10],
-    ['fetch', '📥 取源大户', '累计取源文件 100 个', stats.fetched, 100],
     ['streak7', '📅 连签一周', '连签达到 7 天', stats.streak, 7],
     ['streak30', '🗓 连签一月', '连签达到 30 天', stats.streak, 30],
     ['streak100', '💯 百日连签', '连签达到 100 天', stats.streak, 100],
@@ -2950,14 +3163,8 @@ async function panelAction(env, fetchImpl, now, user, body) {
   } else if (action === 'task') {
     const key = String(body.key ?? '');
     const ck = await checkinStatus(env, user.id, now);
-    if (key === 'signin') {
-      if (!ck.signed_today) return { error: 'not_done' };
-      await claim('signin', 5);
-    } else if (key === 'hall') {
+    if (key === 'hall') {
       await claim('hall', 5);
-    } else if (key === 'fetch') {
-      prof.fetched = (prof.fetched ?? 0) + 1;
-      await claim('fetch', 10);
     } else if (key === 'quiz') {
       if (prof.quiz?.day !== today) return { error: 'not_done' };
       await claim('quiz', 5);
@@ -3003,7 +3210,7 @@ async function panelAction(env, fetchImpl, now, user, body) {
   } else {
     return { error: 'bad_action' };
   }
-  // 今日任务全完成额外 +20（四项都领过自动结算，只奖一次）。
+  // 今日任务全完成额外 +20（三项都领过自动结算，只奖一次）。
   if (TASK_DEFS.every(([k]) => claimed[k]) && !claimed.all) {
     claimed.all = true;
     gained += 20;
@@ -3207,8 +3414,17 @@ async function feedbackReply(env, fetchImpl, now, user, chatId, payload,
 /// KEYBOARD_ACTIONS 精确分流走对应命令同路。「🏠 打开面板」是
 /// web_app 按键，点开直接进面板带身份，不发消息。群里不发
 /// reply keyboard（会给全群换键盘），群菜单仍走内联按钮。
+/// zaka 每日补给（2026-12-21 用户发邀请链接令「这个」）：全员点
+/// 按钮打开 zaka 聊天，链接带作者邀请参数 start=ref_gyDBe5Cq，
+/// 输入框预填 /checkin，点一次发送即领取每日补给。机器人感知不到
+/// 全员打开 zaka 聊天、也不能替全员发消息，预填点发送是全员
+/// 可行口径；作者本人另有每天 12 点会话自动签到。
+export const ZAKA_CHECKIN_URL =
+  'https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&text=%2Fcheckin';
+
 const KEYBOARD_ACTIONS = {
   '📅 每日签到': 'checkin',
+  '🎁 领取zaka每日补给': 'zaka',
   '📝 注册': 'reg',
   '🐞 反馈问题': 'feedback',
   '📦 软件下载': 'download',
@@ -3224,7 +3440,7 @@ function replyKeyboard(env) {
       [{ text: '🐞 反馈问题' }, { text: '📦 软件下载' }],
       [{ text: '🏠 打开面板', web_app: { url: panelUrlOf(env) } },
         { text: '📊 鉴权状态' }],
-      [{ text: '📖 使用说明' }],
+      [{ text: '📖 使用说明' }, { text: '🎁 领取zaka每日补给' }],
     ],
     resize_keyboard: true,
     is_persistent: true,
@@ -3247,26 +3463,31 @@ function groupKeyboard(env) {
       { text: '🐞 反馈问题', callback_data: 'feedback' },
       { text: '使用说明', callback_data: 'help' },
     ],
+    [
+      { text: '🎁 领取zaka每日补给', url: ZAKA_CHECKIN_URL },
+    ],
   ] };
 }
 
 const MENU_TEXT =
   '鸿蒙视界 · 鸿蒙群菜单\n' +
-  '点「打开面板」自动注册/签到/下载最新版；' +
+  '点「打开面板」手动复制鉴权 ID/签到/下载最新版；' +
   '点「直接注册」注册 ID 私发本人；每天签到保活鉴权 ID，' +
   '没签到软件提示去群里签到。\n' +
-  '老版本鉴权进不去的装最新版，面板自动注册。\n' +
-  '有问题发 /feedback 加说明（可带截图），@wodepachon_bot 收进 bug 清单改善。';
+  '老版本鉴权进不去的装最新版，面板手动复制 ID 回软件粘贴绑定。\n' +
+  '有问题发 /feedback 加说明（可带截图），@wodepachon_bot 收进 bug 清单改善。\n' +
+  '点「🎁 领取zaka每日补给」打开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给。';
 
 const HELP_TEXT =
   '使用说明：\n' +
   '1. 在鸿蒙群内即可，无需关注频道；\n' +
   '2. 点底部「📝 注册」（群里点「直接注册」），在鸿蒙群内直接发一串一次性注册 ID（24 小时有效），不在群不发码；\n' +
-  '3. 点底部「🏠 打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接（机器人私聊/群里不发下载链接）；装完打开软件自动注册鉴权，自动注册没通再回软件填注册 ID 验证；\n' +
+  '3. 点底部「🏠 打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接（机器人私聊/群里不发下载链接）；装完打开软件，面板复制鉴权 ID 回软件粘贴验证绑定（全手动，不自动注册）；\n' +
   '4. 验证通过正常使用；没验证软件 2 分钟后自动退出。\n' +
   '5. 每天打开面板点「签到保活」签到：没签到软件会提示去群里签到，签完才能进界面，签到完成战绩卡发群里。\n' +
   '6. 有问题发 /feedback 加文字说明（可发截图、写版本号），收进 bug 清单排队改善；面板个人中心也能反馈。\n' +
-  '面板里还能看绑定状态、站点大厅和最新版软件下载。';
+  '7. 点底部「🎁 领取zaka每日补给」打开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给（首次打开先点开始）。\n' +
+  '面板里还能看绑定状态、观看排行和最新版软件下载。';
 
 /// 私聊回复统一带底部按键键盘（一条消息只能带一种 reply_markup，
 /// 按键覆盖签到/注册/反馈/下载/面板/状态/说明，私聊不再挂内联
@@ -3381,6 +3602,36 @@ async function latestDownloadAsset(env, fetchImpl, now) {
   return { release, asset };
 }
 
+/// 机器人自动发安装包（2026-12-21 用户令「登入tg发安装包」
+/// 「机器人自动登入tg发安装包」）：91MB 包超 Bot API 上传/URL
+/// 上限，作者登入 TG 账号把整包发给机器人私聊，机器人存
+/// file_id（apk:file）；之后面板点下载/机器人点下载，机器人
+/// 用 file_id 自动私发安装包文件到本人，TG 内置下载不跳
+/// 浏览器。存档包名与最新版资产名不一致不发旧包，回面板
+/// 链接兜底。
+async function storedApkFile(env) {
+  try {
+    const raw = await safeGet(env, 'apk:file');
+    const rec = raw ? JSON.parse(raw) : null;
+    return rec?.file_id && rec?.file_name ? rec : null;
+  } catch (_) { return null; }
+}
+async function sendApkDocument(env, fetchImpl, now, tgId) {
+  const got = await latestDownloadAsset(env, fetchImpl, now);
+  if (!got) return { sent: false, got: null };
+  const rec = await storedApkFile(env);
+  if (!rec || rec.file_name !== got.asset.name) {
+    return { sent: false, got };
+  }
+  const res = await tgApi(env, 'sendDocument', {
+    chat_id: tgId,
+    document: rec.file_id,
+    caption: `鸿蒙视界 ${got.release.tag} 安装包，点文件用 TG 内置下载，` +
+      '可覆盖旧版不用卸载。',
+  }, fetchImpl);
+  return { sent: !!res?.ok, got };
+}
+
 /// 机器人下载引导（2026-12-18 用户令覆盖私发口径）：不用弹窗
 /// 私发，下载链接只在机器人网页面板里点下载时弹出；机器人
 /// 私聊/群里不发下载链接，只引导打开面板。私聊给 web_app
@@ -3397,7 +3648,7 @@ async function sendDownloadPanelGuide(env, fetchImpl, now, tgId,
   const text = ver +
     '下载链接只在机器人网页面板里弹出：打开面板进「软件下载」' +
     '页签，点「下载最新版」，弹窗里就是官方签名包下载链接' +
-    '（换签名卸载重装等提示也在弹窗里）。\n' +
+    '（覆盖安装/手动绑定提示也在弹窗里）。\n' +
     '机器人私聊和群里不发安装包、不发下载链接。';
   const button = fromGroup
     ? { text: '打开面板', url: `https://t.me/${botUsernameOf(env)}?start=panel` }
@@ -3663,6 +3914,22 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
       '✅ 鉴权 ID 已保活，回软件即可进界面。');
     return true;
   }
+  if (action === 'zaka') {
+    // 私聊底部按键点进来：回一条带内联 url 按钮的消息，点按钮
+    // 打开 zaka 聊天（邀请链接+预填 /checkin），点发送领取。
+    // 群里走 groupKeyboard 直达 url 按钮，不经这里。
+    await tgApi(env, 'sendMessage', {
+      chat_id: chatId,
+      text: '🎁 领取 zaka 每日补给\n' +
+        '点下面按钮打开 zaka 聊天，输入框已预填 /checkin，' +
+        '点一次发送就能领取每日补给。首次打开先点「开始」再发送。',
+      reply_markup: { inline_keyboard: [[{
+        text: '🎁 打开zaka领取每日补给',
+        url: ZAKA_CHECKIN_URL,
+      }]] },
+    }, fetchImpl);
+    return true;
+  }
   if (action === 'feedback') {
     // 点反馈按钮：记 pending，下一条私聊文字/截图按反馈收；
     // 群里点则私发提示（反馈内容不发群里）。
@@ -3703,12 +3970,12 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
         '我的设备：还没绑定。点底部「📝 注册」拿到注册 ID，回软件填好验证即绑定本机。');
     } else {
       const rec = JSON.parse(boundRaw);
-      const tail = String(rec.device_id ?? '').slice(-6);
+      const tail = maskDeviceUid(rec.device_id);
       const fmt = (t) => t
         ? new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')
         : '-';
       await botReply(env, fetchImpl, chatId,
-        `我的设备：${rec.device_name || '已绑定设备'}（尾号 …${tail}）\n` +
+        `我的设备：${rec.device_name || '已绑定设备'}（手机 UID ${tail}）\n` +
         `绑定时间：${fmt(rec.bound_at)}（UTC）\n` +
         `最近验证：${fmt(rec.last_seen ?? rec.bound_at)}（UTC）\n` +
         '一号一设备：换手机走「换设备重新绑定」，旧设备凭证作废。');
@@ -3735,7 +4002,8 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
         ]] },
       }, fetchImpl);
     } else {
-      await sendDownloadPanelGuide(env, fetchImpl, now, tgId);
+      const r = await sendApkDocument(env, fetchImpl, now, tgId);
+      if (!r.sent) await sendDownloadPanelGuide(env, fetchImpl, now, tgId);
     }
     return true;
   }
@@ -3745,7 +4013,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
   }
   if (action === 'panel') {
     await botReply(env, fetchImpl, chatId,
-      '点底部「🏠 打开面板」进面板：订阅中心 / 站点大厅 / 软件下载 / 个人中心。');
+      '点底部「🏠 打开面板」进面板：订阅中心 / 观看排行 / 软件下载 / 个人中心。');
     return true;
   }
   if (action === 'channel') {
@@ -3757,7 +4025,7 @@ async function handleBotAction(env, fetchImpl, now, action, tgId, chatId, user =
   await botReply(env, fetchImpl, chatId,
     '欢迎使用鸿蒙视界鉴权机器人（鸿蒙群鉴权）。\n' +
     '点底部「📝 注册」：在鸿蒙群内直接发注册 ID，回软件填好验证即可；' +
-    '点底部「🏠 打开面板」看绑定状态、站点大厅和最新版下载，' +
+    '点底部「🏠 打开面板」看绑定状态、观看排行和最新版下载，' +
     '「📅 每日签到」每天签到保活。');
   return true;
 }
@@ -4318,6 +4586,341 @@ export async function mpCron(env, fetchImpl = fetch,
   return { checked: Math.min(idx.length, 20), added };
 }
 
+// app 内自动签到（2026-12-18 用户令「新增在 app 里面自动
+// 签到」）：打开软件带绑定凭证自动签，不用去群/面板手动签。
+// 身份只认凭证 payload 的 tg_id（不信壳上报身份字段），绑定
+// 记录须指向本机（换绑后旧凭证拒），doCheckin 内实时查群
+// （退群不保活）+连签/积分/保活/群战绩卡与面板签到同路；
+// 已签过回 already 不重写不重发群，壳重试幂等。
+async function appCheckin(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) {
+    return { ok: false, reason: 'bad_credential' };
+  }
+  const payload = await verifyCredential(
+    env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) {
+    return { ok: false, reason: 'unbound' };
+  }
+  const prev = await checkinRecord(env, tgId);
+  // 先实时查群拿真实姓名给战绩卡，查群结果喂 doCheckin 不重复查。
+  const member = await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const card = await doCheckin(env, fetchImpl, now,
+    { id: tgId, first_name: member.user?.first_name || prev?.name || '' },
+    { member });
+  if (card.error) return { ok: false, reason: card.error };
+  return { ok: true, checkin: card };
+}
+
+// app 内积分兑换保活天数：验凭证+绑定对账+实时查群后走兑换
+// 主路（24 积分=1 天），与面板兑换同账同流水防重复。
+async function appCheckinExchange(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) {
+    return { ok: false, reason: 'bad_credential' };
+  }
+  const payload = await verifyCredential(
+    env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) {
+    return { ok: false, reason: 'unbound' };
+  }
+  const prev = await checkinRecord(env, tgId);
+  const member = await checkMember(env, tgId, fetchImpl);
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const r = await doCheckinExchange(env, fetchImpl, now,
+    { id: tgId, first_name: member.user?.first_name || prev?.name || '' },
+    body, { member });
+  if (r.error) return { ok: false, reason: r.error, ...r };
+  return { ok: true, exchange: r };
+}
+
+// 源检测统一日志（2026-12-19 用户令）：壳跑完检测把统一日志
+// 发机器人，服务端落 detect:log（最近 20 份）并私发管理员
+// 分片全文，助手经 /api/detect-log-list（管理员 token）或
+// 机器人消息拿来分析哪个站域名哪步取不到。
+const DETECT_LOG_CAP = 20;
+const DETECT_LOG_MAX_CHARS = 200000;
+
+// 观看排行（2026-12-20 用户令：机器人面板观看排行改为用户观看
+// 某某女优某某作品来排行，面板支持播放器播放；自动化观影自动
+// 接口是数据库可以在面板上播放）：壳真出画后带绑定凭证上报
+// 女优/作品/库内播放线路，服务端按观看次数排行，面板点作品
+// 用库内线路在面板播放器直接播。单键 watch:board 聚合，
+// 女优/作品各封顶修剪，线路只留最近一条真播成的。
+const WATCH_BOARD_CAP = 500;
+// 库内榜单兜底种子（yk83 现行库生成）：观看记录还没攒起来时
+// 女优榜/作品榜先显库内榜，有真观看记录排前面、种子补位。
+const WATCH_SEED = {"actresses":[{"name":"波多野結衣","avatar":"https://c0.jdbstatic.com/avatars/r2/R2Vg.jpg","count":3045,"seed":1},{"name":"大槻ひびき","avatar":"https://v.hersav.me/actress/avatar/524e43026fc04f2d742c87944d3aa5d8_hd.jpg","count":1876,"seed":1},{"name":"風間ゆみ","avatar":"https://v.hersav.me/actress/avatar/b2c036d389baddbcd7f5140b7da27613_hd.jpg","count":1715,"seed":1},{"name":"川上ゆう","avatar":"https://c0.jdbstatic.com/avatars/46/46BR.jpg","count":1567,"seed":1},{"name":"浜崎真緒","avatar":"https://c0.jdbstatic.com/avatars/6v/6v9D.jpg","count":1554,"seed":1},{"name":"篠田ゆう","avatar":"https://v.hersav.me/actress/avatar/bbebce215cba08fbbdf239e1b1e22312_hd.jpg","count":1433,"seed":1},{"name":"澤村レイコ","avatar":"https://c0.jdbstatic.com/avatars/ak/Ak6e.jpg","count":1300,"seed":1},{"name":"AIKA","avatar":"https://c0.jdbstatic.com/avatars/rx/RXbR.jpg","count":1228,"seed":1},{"name":"翔田千里","avatar":"https://c0.jdbstatic.com/avatars/re/REr7.jpg","count":1220,"seed":1},{"name":"つぼみ","avatar":"https://v.hersav.me/actress/avatar/3a2d452910dcf0ed8f3f68b90a0e1086_hd.jpg","count":1208,"seed":1},{"name":"小早川怜子","avatar":"https://c0.jdbstatic.com/avatars/z9/z964.jpg","count":1192,"seed":1},{"name":"森沢かな","avatar":"https://c0.jdbstatic.com/avatars/a0/A0Qy.jpg","count":1175,"seed":1},{"name":"蓮実クレア","avatar":"https://c0.jdbstatic.com/avatars/b0/B0nG.jpg","count":1162,"seed":1},{"name":"新村あかり","avatar":"https://v.hersav.me/actress/avatar/d5476c9796a7b8463f5779781864a25c_hd.jpg","count":1121,"seed":1},{"name":"松本いちか","avatar":"https://v.hersav.me/actress/avatar/d83be1bf752efdbd22056ba59b84bd93_hd.jpg","count":1099,"seed":1},{"name":"北条麻妃","avatar":"https://v.hersav.me/actress/avatar/88d9236fda4ba86382d5944cb944f5b5_hd.jpg","count":1025,"seed":1},{"name":"渚みつき","avatar":"https://v.hersav.me/actress/avatar/ce4d8504eef81e01d0f4db00ed61946c_hd.jpg","count":1010,"seed":1},{"name":"弥生みづき","avatar":"https://v.hersav.me/actress/avatar/156a4f1320b0000e31d40fea10b564d3_hd.jpg","count":970,"seed":1},{"name":"水野朝陽","avatar":"https://c0.jdbstatic.com/avatars/35/35re.jpg","count":949,"seed":1},{"name":"美園和花","avatar":"https://c0.jdbstatic.com/avatars/qa/qA0N.jpg","count":949,"seed":1},{"name":"JULIA","avatar":"https://c0.jdbstatic.com/avatars/1k/1KBW.jpg","count":930,"seed":1},{"name":"吉沢明歩","avatar":"https://c0.jdbstatic.com/avatars/0y/0yVv.jpg","count":912,"seed":1},{"name":"木下ひまり","avatar":"https://c0.jdbstatic.com/avatars/mw/MW44.jpg","count":892,"seed":1},{"name":"あおいれな","avatar":"https://c0.jdbstatic.com/avatars/k5/K5EM.jpg","count":880,"seed":1},{"name":"結城みさ","avatar":"https://c0.jdbstatic.com/avatars/nr/NRp3.jpg","count":879,"seed":1},{"name":"佐々木あき","avatar":"https://v.hersav.me/actress/avatar/ade94a97cd6686d8eeff84354c1f4d28_hd.jpg","count":873,"seed":1},{"name":"美谷朱里","avatar":"https://c0.jdbstatic.com/avatars/gy/gyRE.jpg","count":859,"seed":1},{"name":"枢木あおい","avatar":"https://v.hersav.me/actress/avatar/c64c097c47105545058a5ae405fd35ae_hd.jpg","count":850,"seed":1},{"name":"皆月ひかる","avatar":"https://v.hersav.me/actress/avatar/dfb721b26c8f689c8955eb4292fbffd9_hd.jpg","count":837,"seed":1},{"name":"春菜はな","avatar":"https://c0.jdbstatic.com/avatars/0j/0J0q.jpg","count":836,"seed":1},{"name":"村上涼子","avatar":"https://c0.jdbstatic.com/avatars/ry/RYXD.jpg","count":822,"seed":1},{"name":"篠田あゆみ","avatar":"https://c0.jdbstatic.com/avatars/5r/5R56.jpg","count":820,"seed":1},{"name":"推川ゆうり","avatar":"https://c0.jdbstatic.com/avatars/zq/ZqB6.jpg","count":813,"seed":1},{"name":"北川エリカ","avatar":"https://c0.jdbstatic.com/avatars/9w/9wE.jpg","count":802,"seed":1},{"name":"君島みお","avatar":"https://v.hersav.me/actress/avatar/de57d88922c65a592b85c5597f7afef8_hd.jpg","count":792,"seed":1},{"name":"乙アリス","avatar":"https://v.hersav.me/actress/avatar/3e89fff01c376624f84c58b2dc46d174_hd.jpg","count":787,"seed":1},{"name":"加藤ツバキ","avatar":"https://c0.jdbstatic.com/avatars/g4/g4by.jpg","count":785,"seed":1},{"name":"沙月恵奈","avatar":"https://c0.jdbstatic.com/avatars/zk/zKKN7.jpg","count":772,"seed":1},{"name":"羽月希","avatar":"https://c0.jdbstatic.com/avatars/q8/Q88p.jpg","count":771,"seed":1},{"name":"倉多まお","avatar":"https://v.hersav.me/actress/avatar/1515b0873838312fc8b606bc555aee4b_hd.jpg","count":770,"seed":1},{"name":"真木今日子","avatar":"https://c0.jdbstatic.com/avatars/y3/Y3MD.jpg","count":769,"seed":1},{"name":"吉根ゆりあ","avatar":"https://v.hersav.me/actress/avatar/382acc167c972f950d30d7c26d796a78_hd.jpg","count":759,"seed":1},{"name":"八乃つばさ","avatar":"https://v.hersav.me/actress/avatar/5aafedafc259881c02a63378843ddd91_hd.jpg","count":750,"seed":1},{"name":"田中ねね","avatar":"https://v.hersav.me/actress/avatar/8369de6667cccb1f7dea651c8e50b761_hd.jpg","count":731,"seed":1},{"name":"友田彩也香","avatar":"https://c0.jdbstatic.com/avatars/de/dENv.jpg","count":725,"seed":1},{"name":"春原未来","avatar":"https://c0.jdbstatic.com/avatars/x5/X5AJ.jpg","count":718,"seed":1},{"name":"阿部乃みく","avatar":"https://v.hersav.me/actress/avatar/f088f490776e8f7ddbd7351fac66dbbd_hd.jpg","count":714,"seed":1},{"name":"みひな","avatar":"https://v.hersav.me/actress/avatar/8ef306d99e8b8372ec518f622eeb3bb5_hd.jpg","count":710,"seed":1},{"name":"姫咲はな","avatar":"https://v.hersav.me/actress/avatar/f80fa43be64621d6aba0143b367f1b9d_hd.jpg","count":709,"seed":1},{"name":"広瀬奈々美","avatar":"https://c0.jdbstatic.com/avatars/6x/6x57.jpg","count":709,"seed":1},{"name":"通野未帆","avatar":"https://c0.jdbstatic.com/avatars/05/05OX.jpg","count":699,"seed":1},{"name":"倉本すみれ","avatar":"https://c0.jdbstatic.com/avatars/9d/9DeMq.jpg","count":691,"seed":1},{"name":"紺野ひかる","avatar":"https://v.hersav.me/actress/avatar/7f14b34a5d0a75df8c2825cfececbda7_hd.jpg","count":691,"seed":1},{"name":"加藤ももか","avatar":"https://v.hersav.me/actress/avatar/53e73e4b9223bdb7cf133518f5e08593_hd.jpg","count":687,"seed":1},{"name":"さとう遥希","avatar":"https://c0.jdbstatic.com/avatars/k7/k794.jpg","count":685,"seed":1},{"name":"成瀬心美","avatar":"https://v.hersav.me/actress/avatar/f91283c49b4869ce100f38030cbad475_hd.jpg","count":676,"seed":1},{"name":"天馬ゆい","avatar":"https://c0.jdbstatic.com/avatars/m0/M0xA.jpg","count":672,"seed":1},{"name":"本真ゆり","avatar":"https://v.hersav.me/actress/avatar/218cc88b11e66271f415da81972c3231_hd.jpg","count":671,"seed":1},{"name":"塚田詩織","avatar":"https://c0.jdbstatic.com/avatars/pn/pN8k.jpg","count":668,"seed":1},{"name":"晶エリー","avatar":"https://c0.jdbstatic.com/avatars/1q/1QVd.jpg","count":668,"seed":1},{"name":"さつき芽衣","avatar":"https://v.hersav.me/actress/avatar/218620b83b4b79b1a6df1570e550b8e6_hd.jpg","count":663,"seed":1},{"name":"水城奈緒","avatar":"https://c0.jdbstatic.com/avatars/vw/Vw23.jpg","count":659,"seed":1},{"name":"稲場るか","avatar":"https://v.hersav.me/actress/avatar/aeb43412c3c06fe35d5426e007fbbdfe_hd.jpg","count":656,"seed":1},{"name":"有村のぞみ","avatar":"https://v.hersav.me/actress/avatar/0435e69da7bca6018e123774d3f758df_hd.jpg","count":653,"seed":1},{"name":"有村千佳","avatar":"https://c0.jdbstatic.com/avatars/5d/5dAB.jpg","count":649,"seed":1},{"name":"初美沙希","avatar":"https://c0.jdbstatic.com/avatars/j6/J6Rx.jpg","count":645,"seed":1},{"name":"麻里梨夏","avatar":"https://c0.jdbstatic.com/avatars/g9/G9P5.jpg","count":645,"seed":1},{"name":"冬愛ことね","avatar":"https://v.hersav.me/actress/avatar/7bad21f8823dd8f76fda10fc5f0377cb_hd.jpg","count":640,"seed":1},{"name":"羽生アリサ","avatar":"https://c0.jdbstatic.com/avatars/bk/BkVd.jpg","count":637,"seed":1},{"name":"宝田もなみ","avatar":"https://c0.jdbstatic.com/avatars/gw/GWkD.jpg","count":635,"seed":1},{"name":"佐山愛","avatar":"https://c0.jdbstatic.com/avatars/po/PO5v.jpg","count":632,"seed":1},{"name":"美咲かんな","avatar":"https://v.hersav.me/actress/avatar/9ce18ecdb40252bfa6143eb907f637d9_hd.jpg","count":632,"seed":1},{"name":"椎名ゆな","avatar":"https://v.hersav.me/actress/avatar/a434f1763c3e67181fcd68f27697a4c8_hd.jpg","count":626,"seed":1},{"name":"星奈あい","avatar":"https://v.hersav.me/actress/avatar/14039976bbff6889bc693713d19d7b52_hd.jpg","count":625,"seed":1},{"name":"浜崎りお","avatar":"https://v.hersav.me/actress/avatar/bc2506d3483598917272e926c5dbd472_hd.jpg","count":619,"seed":1},{"name":"森日向子","avatar":"https://c0.jdbstatic.com/avatars/bk/bkxd.jpg","count":609,"seed":1},{"name":"あべみかこ","avatar":"https://v.hersav.me/actress/avatar/6cb576ad341467611614cb9b16a5a96c_hd.jpg","count":604,"seed":1},{"name":"麻美ゆま","avatar":"https://c0.jdbstatic.com/avatars/ex/ex3z.jpg","count":604,"seed":1},{"name":"深田えいみ","avatar":"https://v.hersav.me/actress/avatar/2fd34baece824ef87768d30884578518_hd.jpg","count":603,"seed":1},{"name":"向井藍","avatar":"https://c0.jdbstatic.com/avatars/og/OgK.jpg","count":602,"seed":1},{"name":"優梨まいな","avatar":"https://c0.jdbstatic.com/avatars/ez/EZJ2.jpg","count":597,"seed":1},{"name":"辻井ほのか","avatar":"https://v.hersav.me/actress/avatar/1e0f2516094debe2c09a9ea40a8e530f_hd.jpg","count":597,"seed":1},{"name":"東條なつ","avatar":"https://v.hersav.me/actress/avatar/8118bedf6736092c0b130ccf3ccb72a2_hd.jpg","count":592,"seed":1},{"name":"上原亜衣","avatar":"https://c0.jdbstatic.com/avatars/2d/2D6w.jpg","count":591,"seed":1},{"name":"永瀬ゆい","avatar":"https://v.hersav.me/actress/avatar/6a3d848b620c64f10053f80af0da9aa1_hd.jpg","count":591,"seed":1},{"name":"藤森里穂","avatar":"https://c0.jdbstatic.com/avatars/8p/8pk9.jpg","count":588,"seed":1},{"name":"椿りか","avatar":"https://v.hersav.me/actress/avatar/f44c3e6b0e928b3e5e93d07f5c6e87aa_hd.jpg","count":576,"seed":1},{"name":"今井夏帆","avatar":"https://c0.jdbstatic.com/avatars/vn/vNZ8.jpg","count":570,"seed":1},{"name":"黒川すみれ","avatar":"https://v.hersav.me/actress/avatar/8139370f5b349ac31d56a084c039acd2_hd.jpg","count":565,"seed":1},{"name":"松本菜奈実","avatar":"https://c0.jdbstatic.com/avatars/yz/YZyp.jpg","count":564,"seed":1},{"name":"栄川乃亜","avatar":"https://c0.jdbstatic.com/avatars/5r/5rkM.jpg","count":553,"seed":1},{"name":"桜井あゆ","avatar":"https://c0.jdbstatic.com/avatars/pp/PP4J.jpg","count":550,"seed":1},{"name":"一条みお","avatar":"https://v.hersav.me/actress/avatar/d85283e1b21343ee6fe617b4f61c0ae8_hd.jpg","count":548,"seed":1},{"name":"北野未奈","avatar":"https://c0.jdbstatic.com/avatars/zx/ZXy46.jpg","count":543,"seed":1},{"name":"末広純","avatar":"https://c0.jdbstatic.com/avatars/me/meyAY.jpg","count":542,"seed":1},{"name":"椎名そら","avatar":"https://v.hersav.me/actress/avatar/ec4d0b132e5087688d94bce7f1fa4d4d_hd.jpg","count":541,"seed":1},{"name":"神納花","avatar":"https://c0.jdbstatic.com/avatars/v9/V9yX.jpg","count":541,"seed":1},{"name":"澁谷果歩","avatar":"https://imgcdn10.vcwinford.cc/actress/1027409-t.jpg","count":538,"seed":1},{"name":"中森玲子","avatar":"https://c0.jdbstatic.com/avatars/x4/x43Q.jpg","count":532,"seed":1},{"name":"宮沢ちはる","avatar":"https://v.hersav.me/actress/avatar/6ee2d18003d69869468d33b0556739bc_hd.jpg","count":521,"seed":1}],"works":[{"code":"SMA-438","title":"SMA-438 美脚×ローライズ短パン×露出デート 大槻ひびき","cover":"https://v.hersav.me/images/av/e569f5faddb234dfcd426cb58f62b7db.jpg","actresses":["大槻ひびき"],"play_url":"https://c.surrit.com/e03f77e5-c9fb-4063-b8b5-fca8b53b09ec/playlist.m3u8","play_from":"MissAV","count":0,"seed":1},{"code":"DMBC-001","title":"DMBC-001 きまぐれ☆ボンテージクイーンのM男調教 大槻ひびき","cover":"https://v.hersav.me/images/av/094ffcbcb7793a75c194432847d35e1e.jpg","actresses":["大槻ひびき"],"play_url":"https://surrit.com/e68baac2-6f68-4b3d-af6a-05ca6bfa6f65/playlist.m3u8","play_from":"MissAV","count":0,"seed":1},{"code":"UPSM-082","title":"UPSM-082 Vanilla Body ひびき - 大槻ひびき","cover":"https://v.hersav.me/images/av/fe167eb921d27a1800bc889a9fa32bfb.jpg","actresses":["大槻ひびき"],"play_url":"https://c.surrit.com/2bdfffa0-ab5a-4ef3-8106-b850e56c8f6c/playlist.m3u8","play_from":"MissAV","count":0,"seed":1},{"code":"NPS-087","title":"NPS-087 女監督ハルナの素人レズナンパ49 - 大槻ひびき","cover":"https://v.hersav.me/images/av/7a22cdc78a2417f00d747023ba5bf461.jpg","actresses":["大槻ひびき"],"play_url":"https://c.surrit.com/cadfaae3-5222-425f-9638-726ad8fc65ae/playlist.m3u8","play_from":"MissAV","count":0,"seed":1},{"code":"DIGI-151","title":"DIGI-151 VS. 大槻ひびき","cover":"https://v.hersav.me/images/av/1cacbf618bc068ec6ec0b38d796c8f9f.jpg","actresses":["大槻ひびき"],"play_url":"https://c.surrit.com/d6328146-3bb7-42bb-8311-cfd3aef18c80/playlist.m3u8","play_from":"MissAV","count":0,"seed":1},{"code":"ZZZD-04","title":"ZZZD-04 ベスト・オブ・実録出版 4 - 飯島夏希","cover":"https://v.hersav.me/images/av/14826766b64b64372cf06e042df17b93.jpg","actresses":["彩花ゆめ","春風えみ","有沢りさ","永瀬あき","稲森ケイト","篠原絵梨香","葉月奈穂","辻さき","飯島夏希","麻生梨奈"],"play_url":"https://v.hersav.me/14826766b64b64372cf06e042df17b93/14826766b64b64372cf06e042df17b93.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"可爱的女高中生的高潮 不间断4小时","cover":"https://v.hersav.me/images/av/bf224da170635216e15d5f3ffeb9a146.jpg","actresses":[],"play_url":"https://v.hersav.me/bf224da170635216e15d5f3ffeb9a146/bf224da170635216e15d5f3ffeb9a146.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZZR-048","title":"ZZR-048 首都圈 圆光 48","cover":"https://v.hersav.me/images/av/e4e7acdcf3ea1df36e585b77d6a94709.jpg","actresses":["素人"],"play_url":"https://v.hersav.me/e4e7acdcf3ea1df36e585b77d6a94709/e4e7acdcf3ea1df36e585b77d6a94709.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZZR-042","title":"ZZR-042 首都圈 圆光 42","cover":"https://v.hersav.me/images/av/d79d5a1efedbea6c60bf7f2d701b8abb.jpg","actresses":["素人"],"play_url":"https://v.hersav.me/d79d5a1efedbea6c60bf7f2d701b8abb/d79d5a1efedbea6c60bf7f2d701b8abb.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZZ-002","title":"ZZ-002 生女子校生 …顔射マニアに贈る…ザ ぶっかけ33人","cover":"https://v.hersav.me/images/av/0a186a414456249aad6e112434d86848.jpg","actresses":[],"play_url":"https://v.hersav.me/0a186a414456249aad6e112434d86848/0a186a414456249aad6e112434d86848.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZZ-001","title":"ZZ-001 生女子校生 四つん這いになってまんこ見せて36人","cover":"https://v.hersav.me/images/av/27600baeea865c76654bd2675caa55c7.jpg","actresses":[],"play_url":"https://v.hersav.me/27600baeea865c76654bd2675caa55c7/27600baeea865c76654bd2675caa55c7.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZYON-008","title":"ZYON-008 都心で働くロリ社長 連続ごほうびエッチ4時間 - 佳苗るか","cover":"https://v.hersav.me/images/av/014916107139f2a70ac3fff0dd59d067.jpg","actresses":["佳苗るか","柊木なな","楓ゆうか","水沢みゆ"],"play_url":"https://v.hersav.me/014916107139f2a70ac3fff0dd59d067/014916107139f2a70ac3fff0dd59d067.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"说到底，一切都是为了身体。4小时专注于风格的表演","cover":"https://v.hersav.me/images/av/4f2eee46227a7253ba0260f2a38ee71c.jpg","actresses":["内村りな","川菜美鈴","橘優花","西野ななみ"],"play_url":"https://v.hersav.me/4f2eee46227a7253ba0260f2a38ee71c/4f2eee46227a7253ba0260f2a38ee71c.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"享受5位美女的极致身材、凸显她们超大乳房的姿势和为自慰者精心挑选的角度的4小时。","cover":"https://v.hersav.me/images/av/5b6150e91440a3b8266e7fe196bc5cc2.jpg","actresses":["素人"],"play_url":"https://v.hersav.me/5b6150e91440a3b8266e7fe196bc5cc2/5b6150e91440a3b8266e7fe196bc5cc2.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZYON-0054","title":"ZYON-0054小时年轻变态家庭主妇吃东西","cover":"https://v.hersav.me/images/av/b6c9badf6739a90e2cd26c5e4c92298e.jpg","actresses":["素人"],"play_url":"https://v.hersav.me/b6c9badf6739a90e2cd26c5e4c92298e/b6c9badf6739a90e2cd26c5e4c92298e.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZYON-003","title":"ZYON-003 140cm台のミニマムサイズ！な・の・に おっぱいだけドデカサイズ！4時間大長編！ - 南ほのか","cover":"https://v.hersav.me/images/av/9e13975b09c71eb2a529aedd76b4be50.jpg","actresses":["南ほのか","持田美琴","新田麻里"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/13/8183bd6d/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZXY-020","title":"ZXY-020 緊急ハメ撮り！ 「今日、私AV出ます…」 埼玉県出身 さくら23歳 - 藤森さくら","cover":"https://v.hersav.me/images/av/ce61d88cba4fc4c6b9433f9e4643c7be.jpg","actresses":["藤森さくら"],"play_url":"https://v.hersav.me/ce61d88cba4fc4c6b9433f9e4643c7be/ce61d88cba4fc4c6b9433f9e4643c7be.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-016","title":"ZXY-016 綺麗なOLさん、ヤラシテください。「まな美さんヤラシテ。」 - 小向まな美","cover":"https://v.hersav.me/images/av/2488c57901933700b246fb1ff960008b.jpg","actresses":["小向まな美"],"play_url":"https://v.hersav.me/2488c57901933700b246fb1ff960008b/2488c57901933700b246fb1ff960008b.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-015","title":"ZXY-015 巨乳の可愛い娘、ヤラシテください。「ひよこちゃんヤラシテ。」 - 森永ひよこ","cover":"https://v.hersav.me/images/av/147b688821eeddc414e1b2566f58373b.jpg","actresses":["森永ひよこ"],"play_url":"https://v.hersav.me/147b688821eeddc414e1b2566f58373b/147b688821eeddc414e1b2566f58373b.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-014","title":"ZXY-014 僕の彼女と友達の彼女どっちがエロい？ - 高橋メイ","cover":"https://v.hersav.me/images/av/11adc684deb9e653cf056ba17c3ee0fb.jpg","actresses":["優喜ゆり","高橋メイ"],"play_url":"https://v.hersav.me/11adc684deb9e653cf056ba17c3ee0fb/11adc684deb9e653cf056ba17c3ee0fb.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-013","title":"ZXY-013 お尻の綺麗なお姉さん、ヤラシテください。「ミキさんヤラシテ。」 - 森山みき","cover":"https://v.hersav.me/images/av/eb2628d52dd4fbb91a8da11283220d9b.jpg","actresses":["森山みき"],"play_url":"https://v.hersav.me/eb2628d52dd4fbb91a8da11283220d9b/eb2628d52dd4fbb91a8da11283220d9b.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-012","title":"ZXY-012 痴女GALマナ☆初めての逆ナンパ - 泉麻那","cover":"https://v.hersav.me/images/av/0ad51b339698df1394cb8701cb240383.jpg","actresses":["泉麻那"],"play_url":"https://v.hersav.me/0ad51b339698df1394cb8701cb240383/0ad51b339698df1394cb8701cb240383.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-007","title":"ZXY-007 人妻 Delivery 04 ゆり（B.83C-cup W.56 H.84） - 愛音ゆり","cover":"https://v.hersav.me/images/av/9fb53db74f961864558091067c2fb1f8.jpg","actresses":["愛音ゆり"],"play_url":"https://v.hersav.me/9fb53db74f961864558091067c2fb1f8/9fb53db74f961864558091067c2fb1f8.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-006","title":"ZXY-006 OL Delivery 03 あんな（B.88D-cup W.57 H.88） - 伊吹杏奈","cover":"https://v.hersav.me/images/av/2da8b5114fe46e64e9c93dc6d7eb9043.jpg","actresses":["伊吹杏奈"],"play_url":"https://v.hersav.me/2da8b5114fe46e64e9c93dc6d7eb9043/2da8b5114fe46e64e9c93dc6d7eb9043.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-005","title":"ZXY-005 人妻 Delivery 03 えりか（B.84D-cup W.59 H.88） - 平松恵理香","cover":"https://v.hersav.me/images/av/480b485a13cf436b68ed80064efcdb75.jpg","actresses":["平松恵理香"],"play_url":"https://v.hersav.me/480b485a13cf436b68ed80064efcdb75/480b485a13cf436b68ed80064efcdb75.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-004","title":"ZXY-004 OL Delivery 02 さな（B.83D-cup W.58 H.86） - 紗奈","cover":"https://v.hersav.me/images/av/90db2f109c408309b1a3712fee8e33d1.jpg","actresses":["紗奈"],"play_url":"https://v.hersav.me/90db2f109c408309b1a3712fee8e33d1/90db2f109c408309b1a3712fee8e33d1.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-003","title":"ZXY-003 人妻 Delivery 02 みちる（B.94F-cup W.58 H.84） - 桜みちる","cover":"https://v.hersav.me/images/av/811678c7bfcd119795ea1ab6faacf565.jpg","actresses":["桜みちる"],"play_url":"https://v.hersav.me/811678c7bfcd119795ea1ab6faacf565/811678c7bfcd119795ea1ab6faacf565.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-002","title":"ZXY-002 OL Delivery 01 りの（B.85D-cup W.59 H.87） - 今野梨乃","cover":"https://v.hersav.me/images/av/42f0c4eb9a66e539f543f4109a4e7de3.jpg","actresses":["今野梨乃"],"play_url":"https://v.hersav.me/42f0c4eb9a66e539f543f4109a4e7de3/42f0c4eb9a66e539f543f4109a4e7de3.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZXY-001","title":"ZXY-001 人妻 Delivery 01 りほ（B.85D-cup W.59 H.88） - 小林里穂","cover":"https://v.hersav.me/images/av/45ce283a83ce6c72df4812d34b0f4d4d.jpg","actresses":["小林里穂"],"play_url":"https://v.hersav.me/45ce283a83ce6c72df4812d34b0f4d4d/45ce283a83ce6c72df4812d34b0f4d4d.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"受虐狂美丽人妻名人已婚妇女x中出调教芦屋由子","cover":"https://v.hersav.me/images/av/7035c37ca01d8c17418e2ee432b24e09.jpg","actresses":["芦屋唯子"],"play_url":"https://v.hersav.me/7035c37ca01d8c17418e2ee432b24e09/7035c37ca01d8c17418e2ee432b24e09.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZURA-06","title":"ZURA-06 凌辱的快感 漣ゆめ","cover":"https://v.hersav.me/images/av/430d2658ab31a1c3a16821ef4d17e31b.jpg","actresses":["漣ゆめ"],"play_url":"https://v.hersav.me/430d2658ab31a1c3a16821ef4d17e31b/430d2658ab31a1c3a16821ef4d17e31b.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZURA-05","title":"ZURA-05 凌辱的快感 麻布じゅん","cover":"https://v.hersav.me/images/av/a7bf14c2de667fe53781c8819e9cd2be.jpg","actresses":["麻布じゅん"],"play_url":"https://v.hersav.me/a7bf14c2de667fe53781c8819e9cd2be/a7bf14c2de667fe53781c8819e9cd2be.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZURA-04","title":"ZURA-04 凌辱的快感 美原咲子 - 園崎美弥","cover":"https://v.hersav.me/images/av/2e640c8e309cd975538647c3db34da01.jpg","actresses":["園崎美弥"],"play_url":"https://v.hersav.me/2e640c8e309cd975538647c3db34da01/2e640c8e309cd975538647c3db34da01.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUMA-001","title":"ZUMA-001一位丰满的素人妻子已经19年没有做爱了，这是一段时间以来第一次沉浸在快乐中。Yurika（41岁/H罩杯）","cover":"https://v.hersav.me/images/av/a259c7d8b15c730bc50bac7f6d65434d.jpg","actresses":["素人"],"play_url":"https://v.hersav.me/a259c7d8b15c730bc50bac7f6d65434d/a259c7d8b15c730bc50bac7f6d65434d.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUM-001","title":"ZUM-001 一日義母 マニアの精子を膣にたっぷりと中だしおねだり陵● 円城ひとみ","cover":"https://v.hersav.me/images/av/23b3545f1dd401145bca8696b50e795c.jpg","actresses":["円城ひとみ"],"play_url":"https://v.hersav.me/23b3545f1dd401145bca8696b50e795c/23b3545f1dd401145bca8696b50e795c.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"沉迷于乳头用媚药霜上门推销的已婚妇女们","cover":"https://v.hersav.me/images/av/6ddfbfb0fe77014b11562a9c4139086c.jpg","actresses":[],"play_url":"https://t33.cdn2020.com/video/m3u8/2019/07/29/78546e3a/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"亲戚的姐姐暗中勾引我让我生孩子","cover":"https://v.hersav.me/images/av/a49f282a0270468d1139f426f69a15ae.jpg","actresses":["佐々木あき","北川エリカ","白石りん","若菜奈央"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/07/06/bb0f47c1/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-137","title":"ZUKO-137 パーソナルトレーナーがスパルタ！エロすぎたから子作り - AIKA","cover":"https://v.hersav.me/images/av/9586a09026e0a9163aa9b5bbe4153129.jpg","actresses":["AIKA","吉川あいみ","水野朝陽","葉月七瀬"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/07/01/374ec992/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"十个姐姐透露你的鸡巴永远可爱。","cover":"https://v.hersav.me/images/av/a98cdb2613c1f2ade1b1e88b20fe33c8.jpg","actresses":["佐藤千明","夏希みなみ","大槻ひびき","新村あかり","新村晶","泉ののか","玉木くるみ","矢澤美々","花崎りこ","跡美しゅり","麻里梨夏"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/07/01/1a1d82f2/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-131","title":"ZUKO-131 おち○ちんを褒めて励まし自信をつける最先端不妊治療クリニック - 羽月希","cover":"https://v.hersav.me/images/av/6d08132213462e0a5e55146ff0ced05b.jpg","actresses":["あず希","彩奈リナ","来栖らいち","相澤ゆりな","美泉咲","羽月希","蓮実クレア"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/07/11/0af290f1/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-129","title":"ZUKO-129 コスプレイヤー達が撮影会のためなら何でもしすぎるから子作り - 水谷心音（藤崎りお）","cover":"https://v.hersav.me/images/av/9f8c3d7b0cc43e186045a8934efe5fcb.jpg","actresses":["向井藍","愛瀬美希","栄川乃亜","水谷心音"],"play_url":"https://v.hersav.me/4bb68f3478a199c5ef6cedc84e3d313a/4bb68f3478a199c5ef6cedc84e3d313a.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"手法诊所的顾客太担心纤细的身体，所以做个孩子","cover":"https://v.hersav.me/images/av/e2763bcc3256f8e506845e78c5049fe0.jpg","actresses":["佐藤千明","夏希みなみ","愛羽なな","相原翼"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/06/22/943cc236/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-127","title":"ZUKO-127 おっぱいインストラクターまるごと全員に種くばり - 水野朝陽","cover":"https://v.hersav.me/images/av/7288774fe04db444781ea9b184173ed2.jpg","actresses":["二宮和香","二階堂ゆり","彩奈リナ","成海さやか","水野朝陽","笹倉杏","若槻みづな","西条沙羅"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/06/22/463c239a/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"我太喜欢和 Shoji 一起玩了。","cover":"https://v.hersav.me/images/av/4918d29045db878e13c4d9d711a70ee7.jpg","actresses":["姫川ゆうな","矢澤美々","長澤ルナ"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/06/22/9b4a5f75/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"姐姐在我家举办的酒会","cover":"https://v.hersav.me/images/av/d4cee8d0c6ee67ad86b75c0bfc9bbd9d.jpg","actresses":["加藤あやの","推川ゆうり","星あんず","涼南佳奈","真島かおる","竹内真琴","篠田ゆう","西崎さやか","青葉優香"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/06/22/4a5afbbd/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"在手术过程中播种所有美容师","cover":"https://v.hersav.me/images/av/70f02a0c941d327bce1707f15ba52c51.jpg","actresses":["中川絢音","丸山れおな","北村玲奈","宮沢ゆかり","小西まりえ","栗原ゆい","河北はるな","立花まゆ","青木真奈美"],"play_url":"https://v.hersav.me/51b3821f765890ac0c488864743e5c75/51b3821f765890ac0c488864743e5c75.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-123","title":"ZUKO-123 厳しい母とその友人がエロすぎたから子作り - 蓮実クレア","cover":"https://v.hersav.me/images/av/961cfe33f0200f5eda4ae60f8523a2aa.jpg","actresses":["二宮和香","花崎りこ","蓮実クレア"],"play_url":"https://v.hersav.me/961cfe33f0200f5eda4ae60f8523a2aa/961cfe33f0200f5eda4ae60f8523a2aa.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-122","title":"ZUKO-122 きゅんきゅんメイド喫茶 まるごと全員に種配り - 水城奈緒","cover":"https://v.hersav.me/images/av/4239367a0c974cf37e1047c5f74db91a.jpg","actresses":["今永亜美","加藤あやの","大槻ひびき","大槻响","宮野ゆかな","星あんず","松本メイ","水城奈緒","波多野結衣","田中かりな","福咲れん","竹内真琴","雛森みこ"],"play_url":"https://t33.cdn2020.com/video/m3u8/2021/08/26/4a7e55ec/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"生孩子是因为我的房子被上帝占领了 JK","cover":"https://v.hersav.me/images/av/3069e7534e30a43c4a4c6835fcb6da3e.jpg","actresses":["あべみかこ","北川ゆず","相原翼","麻里梨夏"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/06/25/9a353d79/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"每个人的超级著名性俱乐部训练营","cover":"https://v.hersav.me/images/av/77f4868743e2798dbbc09ad052526e98.jpg","actresses":["あおいれな","なつめ愛莉","咲坂花恋","川村まや","成海さやか","矢澤美々","神波多一花","神納花","西尾れむ","香山亜衣"],"play_url":"https://t33.cdn2020.com/video/m3u8/2023/02/04/10057e40/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"为我们的精英家庭举办 ● 因为技术太有效而生孩子","cover":"https://v.hersav.me/images/av/3768b80bb609212805ba8c403cbce44f.jpg","actresses":["あべみかこ","佐々木あき","広瀬うみ","神波多一花"],"play_url":"https://t33.cdn2020.com/video/m3u8/2025/06/17/f546ab2b/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"与椎名空叫的朋友一起狂欢","cover":"https://v.hersav.me/images/av/d397b3190773978d3974cb0bcc5b778b.jpg","actresses":["あず希","亞須希","八ッ橋さい子","八橋彩子","宮沢ゆかり","宮澤由香里","幸田ユマ","幸田由真","成海さやか","成海沙也加","春原未来","椎名そら","椎名空","橘メアリー","橘瑪麗"],"play_url":"https://t33.cdn2020.com/video/m3u8/2023/08/12/1359ae84/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"鹤佩塔三姐妹嫉妒她的巨乳，所以要生孩子","cover":"https://v.hersav.me/images/av/340693879ba79192ce5eca878fd55eb5.jpg","actresses":["姫川ゆうな","小谷みのり","笹倉杏","跡美しゅり"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/08/12/14cef896/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-116","title":"ZUKO-116 ぬるぬる！サンバ！闘魂注入！猫！あなたのちん○ん盛り上げ祭 - 吉川あいみ","cover":"https://v.hersav.me/images/av/707ac9339d90f1cd6409f2a84b8564a6.jpg","actresses":["あず希","吉川あいみ","広瀬うみ","相澤ゆりな"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/08/24/19afa37d/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-115","title":"ZUKO-115 妹3人にいたずら子作り 2 - 大島美緒","cover":"https://v.hersav.me/images/av/461458fff54c88cb90657851868aeb73.jpg","actresses":["さくらみゆき","大島美緒","観月奏"],"play_url":"https://t33.cdn2020.com/video/m3u8/2022/02/12/1847f501/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-114","title":"ZUKO-114 巨乳村の御肉体祭がエロすぎたから子作り - 北川エリカ","cover":"https://v.hersav.me/images/av/d629395b892cb1959d757b50c01c2c41.jpg","actresses":["北川エリカ","吉川あいみ","彩奈リナ","水野朝陽"],"play_url":"https://t27.cdn2020.com/video/m3u8/2026/08/17/60179e8e/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-113","title":"ZUKO-113 大島美緒再開発計画 - 蓮実クレア","cover":"https://v.hersav.me/images/av/07438bdaff8e755695558af2666db712.jpg","actresses":["三宅美香","大島美緒","桜木優希音"],"play_url":"https://v.hersav.me/07438bdaff8e755695558af2666db712/07438bdaff8e755695558af2666db712.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-112","title":"ZUKO-112 親友グループが突然女体化したから子作り - 乙葉ななせ","cover":"https://v.hersav.me/images/av/72eda9a0696e15d6f8274f69af3478f9.jpg","actresses":["乙葉ななせ","帆月なつめ","広瀬うみ","鈴屋いちご"],"play_url":"https://t33.cdn2020.com/video/m3u8/2022/07/05/58dcce62/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-111","title":"ZUKO-111 （財）おちん○ん研究所に入所したから子作り - 佳苗るか","cover":"https://v.hersav.me/images/av/7f510a2ef54152e01199ec699a71ae15.jpg","actresses":["ルロア・クララ","佳苗るか","咲乃柑菜","森沢かな"],"play_url":"https://v.hersav.me/5aea718527a7446c0cd375789b4cbb7c/5aea718527a7446c0cd375789b4cbb7c.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-110","title":"ZUKO-110 我が家のメイド達の再教育が完了したから子作り - 蓮実クレア","cover":"https://v.hersav.me/images/av/5c56c85d18d70254bdd2ddbdbd091d61.jpg","actresses":["あゆな虹恋","一ノ瀬恋","浅田結梨","荻野舞","蓮実クレア"],"play_url":"https://v.hersav.me/5c56c85d18d70254bdd2ddbdbd091d61/5c56c85d18d70254bdd2ddbdbd091d61.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-109","title":"ZUKO-109 神波多一花さんが呼んできたお友達と乱交","cover":"https://v.hersav.me/images/av/09854330df8aa01078dc7f6949457066.jpg","actresses":["三宅美香","佐野あおい","倉持りん","日高結愛","相澤ゆりな","神波多一花","美咲ゆう"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/04/55b69a71/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-108","title":"ZUKO-108 うちのギャル姉妹4人がハチャメチャすぎたから子作り - AIKA","cover":"https://v.hersav.me/images/av/7609206279de152b9f979f7b9f0a6bb2.jpg","actresses":["AIKA","丸山れおな","藤本紫媛"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/04/7e1c072a/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"","title":"冲塞约！ !!存在于杉并区的神秘性邪教","cover":"https://v.hersav.me/images/av/31b68a66a2cbf4c3a4e510e7b1d050c3.jpg","actresses":["AIKA","乙葉ななせ","佳苗るか","広瀬奈々美"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/08/29/32c82132/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-106","title":"ZUKO-106 再会した同級生人妻がエロすぎたから子作り - 蓮実クレア","cover":"https://v.hersav.me/images/av/13ed13c2b563b5fc5b4f14ebd77fdae8.jpg","actresses":["卯水咲流","吹石れな","神納花","蓮実クレア"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/08/29/ca03f650/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-105","title":"ZUKO-105 ロリっ娘集団の全力逆ナンちん狩り総会 - 尾上若葉","cover":"https://v.hersav.me/images/av/1b89f74612f49e82907bbfc5f5e6b212.jpg","actresses":["さとう愛理","尾上若葉","白間れおな","跡美しゅり"],"play_url":"https://v.hersav.me/161e8edde8012399b20c859c223ab44c/161e8edde8012399b20c859c223ab44c.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-104","title":"ZUKO-104 娘とその友達がエロすぎたから子作り - 川村まや","cover":"https://v.hersav.me/images/av/bd113801a4d81ffe9acd29be20773b1d.jpg","actresses":["川村まや","椎名そら","渡辺そら","鳥井真央"],"play_url":"https://v.hersav.me/63ed7f02ddb608c6295fc89f28b948f1/63ed7f02ddb608c6295fc89f28b948f1.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-103","title":"ZUKO-103 田舎の親戚の若いのまるごと全員に種くばり - 愛代さやか","cover":"https://v.hersav.me/images/av/9b230f957374e319142d4f719261b171.jpg","actresses":["七瀬ともか","千野くるみ","原千草","大沢ひなの","愛代さやか","斉藤みゆ","柊莉々花","椿かなめ","楠千夏","永原まい","瀬川るか","真崎香奈","葵千恵"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/08/26/d39a604d/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-102","title":"ZUKO-102 裸族がホームステイでやってきた！から子作り - AIKA","cover":"https://v.hersav.me/images/av/eb1a4725e39f7a2e3d26c9094a4f63f8.jpg","actresses":["AIKA","サリー","松本メイ"],"play_url":"https://t33.cdn2020.com/video/m3u8/2020/07/19/54a9d7d2/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-101","title":"ZUKO-101 妹が我が家で開催したクラス会 まるごと全員に種くばり - 春日野結衣","cover":"https://v.hersav.me/images/av/a825799e94eb1a1c32415d90bb05ddb9.jpg","actresses":["吹石みゆ","愛咲えな","日高結愛","春日野結衣","柳あきら","桜ちなみ","森星いまり","槇原愛菜","玉城マイ","美木ななみ","逢沢るる","里美まゆ","間宮つくし"],"play_url":"https://v.hersav.me/2636d65dfcc90affdac6dbb4f7a07fd1/2636d65dfcc90affdac6dbb4f7a07fd1.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-100","title":"ZUKO-100 姪と叔母さんが凄い身体すぎるから子作り - 美月優芽","cover":"https://v.hersav.me/images/av/4d32defbb591826f1f20bc3e6ee69014.jpg","actresses":["吉川あいみ","瀬田奏恵","篠田あゆみ","美月優芽"],"play_url":"https://v.hersav.me/210ca029868eb3fe26e45a3f76fe2863/210ca029868eb3fe26e45a3f76fe2863.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-099","title":"ZUKO-099 町内の奥さま まるごと全員に種くばり - 加山なつこ","cover":"https://v.hersav.me/images/av/ce019027da978754e7917db4e8ece604.jpg","actresses":["内山まい","加山なつこ","南瀬奈","吉田花","松岡みれい","椎名りりこ","澤村レイコ","片瀬仁美","神ユキ","綾瀬みなみ","藤井凛"],"play_url":"https://t33.cdn2020.com/video/m3u8/2022/11/14/df3298a9/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-098","title":"ZUKO-098 うちの真面目な妹達が親戚のギャルに感化されよったから子作り - AIKA","cover":"https://v.hersav.me/images/av/0ec0bdbd6d1e327ac8b9ac7a36930ef4.jpg","actresses":["AIKA","宮崎あや","広瀬うみ","早川瑞希","跡美しゅり"],"play_url":"https://t33.cdn2020.com/video/m3u8/2023/02/04/708f9c5c/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-097","title":"ZUKO-097 女子校の陸上部まるごと全員と中出し乱交 - 橘かえで","cover":"https://v.hersav.me/images/av/b37155bb96cfc8d3d828ee457e6b6eb6.jpg","actresses":["しほのちさ","ゆり菜すず","三井ほのか","嘉門ゆうか","宇野杏奈","宮沢あめり","川菜ひかる","森保さな","橘かえで","花咲かんな"],"play_url":"https://v.hersav.me/808896c56317c5405f5877ed42beb520/808896c56317c5405f5877ed42beb520.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-096","title":"ZUKO-096 超カタブツ一家が真面目エロすぎるから子作り - 神波多一花","cover":"https://v.hersav.me/images/av/6de42a198014e50471d0286ac832adf3.jpg","actresses":["サリー","月島ななこ","河北紗依","神波多一花"],"play_url":"https://t33.cdn2020.com/video/m3u8/2026/01/22/6081274c/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-095","title":"ZUKO-095 女子校の寮まるごと全員と中出し乱交〜冬〜 - 早瀬ありす","cover":"https://v.hersav.me/images/av/07a8d3710507f346d1c735920641dfec.jpg","actresses":["二宮ナナ","佳苗るか","宮下華奈","宮森菜月","早川伊織","早瀬ありす","牧村ひな","稲葉由香","若菜みなみ","荻野舞"],"play_url":"https://v.hersav.me/07a8d3710507f346d1c735920641dfec/07a8d3710507f346d1c735920641dfec.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-094","title":"ZUKO-094 おっぱい保母さんが優しく育ててくれるから子作り - 羽鳥みか","cover":"https://v.hersav.me/images/av/a679dde4355ba22275379fc818679caa.jpg","actresses":["倉多まお","千乃あずみ","澁谷果歩","羽鳥みか"],"play_url":"https://v.hersav.me/a679dde4355ba22275379fc818679caa/a679dde4355ba22275379fc818679caa.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-093","title":"ZUKO-093 我が校の生徒会が厳しすぎるから子作り - 蓮実クレア","cover":"https://v.hersav.me/images/av/c908a8fc995dbaf8bc9fb01a37a4dd15.jpg","actresses":["乙葉ななせ","夏希みなみ","荻野舞","蓮実クレア"],"play_url":"https://v.hersav.me/a09472a06f0b2530660b529f0046cf58/a09472a06f0b2530660b529f0046cf58.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-092","title":"ZUKO-092 超名門セックス部に入部したから子作り2 - 上原亜衣","cover":"https://v.hersav.me/images/av/f63b7e4f416981596cd06626c912aa00.jpg","actresses":["上原亜衣","宮崎あや","片山雫","道重咲"],"play_url":"https://v.hersav.me/34723276e7972528e4b0b514eb1d1b73/34723276e7972528e4b0b514eb1d1b73.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"","title":"我和公司的四位前辈一起参加培训旅行，所以我生了孩子","cover":"https://v.hersav.me/images/av/0bf709e9d07bc83f0499f734677115e7.jpg","actresses":["千乃あずみ","卯水咲流","月島ななこ","朝倉ことみ"],"play_url":"https://t33.cdn2020.com/video/m3u8/2021/10/13/35f3294c/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-090","title":"ZUKO-090 突撃潜入！！素人乱交サークル3 - 上原亜衣","cover":"https://v.hersav.me/images/av/23771299ab40d7e7a9c5637d3a8ee35d.jpg","actresses":["上原亜衣","神波多一花","蓮実クレア","道重咲"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/15/e2fda83c/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-089","title":"ZUKO-089 スチュワーデス研修会まるごと全員と中出し乱交 - 土屋慧","cover":"https://v.hersav.me/images/av/3f2b39d070c7ad5f3cca57a04d9d39d7.jpg","actresses":["初美沙希","吉川いと","土屋慧","星野ひびき","柊木なな","武藤あやか","水原さな","美泉咲","羽月希","聖菜アリサ"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/08/70546800/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-088","title":"ZUKO-088 偉大なる悪魔たちを召喚してしまったから子作り - AIKA","cover":"https://v.hersav.me/images/av/2091e2a3df7cff470d203c9dfc4da180.jpg","actresses":["AIKA","一条リオン","松本メイ","阿部乃みく"],"play_url":"https://t33.cdn2020.com/video/m3u8/2020/07/17/4108bed0/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-087","title":"ZUKO-087 うちの妹4人にいたずら子作り - 宇佐美まい","cover":"https://v.hersav.me/images/av/d89f2730f9da7e327d630537d2b1eba1.jpg","actresses":["さとう愛理","宇佐美まい","星空もあ","若月まりあ"],"play_url":"https://t33.cdn2020.com/video/m3u8/2023/08/31/d15893b3/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-086","title":"ZUKO-086 イベント終わりのコスプレイヤーと中出し乱交2 - 南梨央奈","cover":"https://v.hersav.me/images/av/a3119dc4758cbffc13e3728ce14777dd.jpg","actresses":["さとうみつ","佳苗るか","南梨央奈","大森玲菜","真希瀬るな"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/02/7d7b8161/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-085","title":"ZUKO-085 病院まるごと一棟全員と中出し乱交 - ERIKA（モカ、MOKA）","cover":"https://v.hersav.me/images/av/e41c7cbe86658d0d82bb8b8c54271f26.jpg","actresses":["ERIKA","七緒ゆづき","仁美まどか","春永いずみ","松下美雪","桂希ゆに","桜川かなこ","生駒はるな","葉里さやか","逢月はるな"],"play_url":"https://v.hersav.me/2fbe6b39245fa06c3f0419aa7d1716eb/2fbe6b39245fa06c3f0419aa7d1716eb.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-084","title":"ZUKO-084 職場の先輩が全員ガテン系すぎたから子作り - 北川エリカ","cover":"https://v.hersav.me/images/av/a1581f7dc81484a32727347b4abfeb6a.jpg","actresses":["AIKA","北川エリカ","夏目優希","奥菜アンナ"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/06/85ead9f9/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-083","title":"ZUKO-083 彼女のお姉さん達がイヤラしすぎたから子作り - かすみ果穂","cover":"https://v.hersav.me/images/av/00ad464e39b449653083e06da2bffe2b.jpg","actresses":["かすみ果穂","安城アンナ","桜木優希音"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/07/0242aeaa/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-082","title":"ZUKO-082 うちのギャル姉妹4人がアゲアゲすぎたから子作り - ERIKA（モカ、MOKA）","cover":"https://v.hersav.me/images/av/6fe0eb4ea43ed8c8273535907a815142.jpg","actresses":["ERIKA","松嶋葵","美月優芽"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/06/abeec207/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-081","title":"ZUKO-081 女子校の寮まるごと全員と中出し乱交 - 白石あい","cover":"https://v.hersav.me/images/av/a0d1962306965fde5fa14c30e41e011d.jpg","actresses":["みづのみう","山川詩織","川菜ひかる","木坂舞","桜庭伊織","武藤つぐみ","浅見ゆり","白石あい"],"play_url":"https://v.hersav.me/23f0a0af4e2c4e096f54e039e6688958/23f0a0af4e2c4e096f54e039e6688958.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-080","title":"ZUKO-080 我が家のメイド達のご奉仕が丁寧すぎたから子作り - 二宮沙樹","cover":"https://v.hersav.me/images/av/c19d75e27e5d1ccefa804aac6f7c556f.jpg","actresses":["乙葉ななせ","二宮沙樹","夏目優希","相葉りな"],"play_url":"https://v.hersav.me/52c94dada05f7b899fe9ef77804567be/52c94dada05f7b899fe9ef77804567be.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-079","title":"ZUKO-079 OL女子寮丸ごと全員と中出し乱交 - 青山ゆい","cover":"https://v.hersav.me/images/av/d84795a4c84772c37929b8d0ed60c188.jpg","actresses":["伊織しずく","太田まみ","美里麻衣","青山ゆい","音羽レオン"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/15/a6823c09/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-078","title":"ZUKO-078 女えろまんが家達のアシスタントになったから子作り - あべみかこ","cover":"https://v.hersav.me/images/av/bbb2c1b289ab162ce15a0fe04b95d93c.jpg","actresses":["あべみかこ","桜木郁","真野ゆりあ","阿部乃みく"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/20/6fd332e0/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-077","title":"ZUKO-077 女子大の寮まるごと全員と中出し乱交〜春〜 - 真木今日子","cover":"https://v.hersav.me/images/av/462d23c4ed6709d3a580038c4a2510b1.jpg","actresses":["あゆみ翼","原波瑠","彩城ゆりな","御舟みこと","椎名まりな","椿かなり","真木今日子"],"play_url":"https://v.hersav.me/462d23c4ed6709d3a580038c4a2510b1/462d23c4ed6709d3a580038c4a2510b1.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-076","title":"ZUKO-076 姉とその同僚がエロすぎたから子作り - 板垣あずさ","cover":"https://v.hersav.me/images/av/8fab0dc10c9611a28638233f229ee9ef.jpg","actresses":["朝倉ことみ","板垣あずさ","森沢かな","水野朝陽"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/10/5deb315a/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-075","title":"ZUKO-075 女子大の寮まるごと全員と中出し乱交 - 鈴木愛","cover":"https://v.hersav.me/images/av/0d771728f3649028d067a0c9d2766896.jpg","actresses":["南ゆうな","小峰みこ","本山茉莉","桜リカ","美月優芽","芦川芽依"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/20/429e6c4e/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-074","title":"ZUKO-074 超名門セックス部に入部したから子作り - 蓮実クレア","cover":"https://v.hersav.me/images/av/dbc80a2ce46b974a3b065b6b23596862.jpg","actresses":["乙葉ななせ","川村まや","水野朝陽","蓮実クレア"],"play_url":"https://v.hersav.me/dbc80a2ce46b974a3b065b6b23596862/dbc80a2ce46b974a3b065b6b23596862.m3u8","play_from":"whos.tv","count":0,"seed":1},{"code":"ZUKO-073","title":"ZUKO-073 兄貴の娘達がエロく仕込まれてて子作り - 夏海いく","cover":"https://v.hersav.me/images/av/34836b8c9d830cf4bbd0b3da2cbb5b5c.jpg","actresses":["加賀美シュナ","吉井ありさ","夏海いく"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/26/0cb38a06/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-072","title":"ZUKO-072 制服女子校生と中出し乱交〜卒業〜 - あべみかこ","cover":"https://v.hersav.me/images/av/9d6159ce8317c92f66465d98a25fbd65.jpg","actresses":["あべみかこ","太田まみ","渋谷美希","牧瀬愛","真野ゆりあ","青木みゆ"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/26/8dca6bde/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-071","title":"ZUKO-071 ご近所の人妻と中出し乱交2 - 青山菜々","cover":"https://v.hersav.me/images/av/6ec5fd3aab07f8b33bb3196e3140816d.jpg","actresses":["仁美まどか","朝倉ことみ","武井もな","青山菜々"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/19/0674244a/index.m3u8","play_from":"hsck","count":0,"seed":1},{"code":"ZUKO-070","title":"ZUKO-070 同級生4人にモテすぎて困るから子作り - 波多野結衣","cover":"https://v.hersav.me/images/av/d45dcf6224263dd4107629e8460b036a.jpg","actresses":["上原亜衣","佳苗るか","辻井ゆう"],"play_url":"https://t36.cdn2020.com/video/m3u8/2026/09/19/35761629/index.m3u8","play_from":"hsck","count":0,"seed":1}]};
+export function applyWatchReport(board, body, at) {
+  const b = board && typeof board === 'object' ? board : {};
+  b.actresses = b.actresses && typeof b.actresses === 'object' ? b.actresses : {};
+  b.works = b.works && typeof b.works === 'object' ? b.works : {};
+  const clean = (v, n) => String(v ?? '').trim().slice(0, n);
+  const httpUrl = (v) => {
+    const u = clean(v, 2000);
+    return /^https?:\/\//i.test(u) ? u : '';
+  };
+  // 播放浏览量（2026-12-21 用户令 app 排行榜按用户播放浏览量排）：
+  // kind=play 真出画计播放 count，kind=browse 进详情计浏览
+  // browse_count，榜单按两者合计排；旧客户端不带 kind 按播放。
+  const browse = body.kind === 'browse';
+  const cast = Array.isArray(body.actresses) ? body.actresses.slice(0, 8) : [];
+  for (const c of cast) {
+    const name = clean(c?.name ?? c, 60);
+    if (!name) continue;
+    const prev = b.actresses[name] || { name, avatar: '', count: 0, last_at: 0 };
+    if (browse) prev.browse_count = (prev.browse_count || 0) + 1;
+    else prev.count = (prev.count || 0) + 1;
+    prev.last_at = at;
+    const avatar = httpUrl(c?.avatar);
+    if (avatar) prev.avatar = avatar;
+    b.actresses[name] = prev;
+  }
+  const work = body.work && typeof body.work === 'object' ? body.work : {};
+  const code = clean(work.code, 40).toUpperCase();
+  const title = clean(work.title, 200);
+  const key = code || title;
+  if (key) {
+    const prev = b.works[key] || { code, title, cover: '', actresses: [],
+      play_url: '', play_from: '', headers: {}, count: 0, last_at: 0 };
+    if (browse) prev.browse_count = (prev.browse_count || 0) + 1;
+    else prev.count = (prev.count || 0) + 1;
+    prev.last_at = at;
+    if (title) prev.title = title;
+    if (code) prev.code = code;
+    const cover = httpUrl(work.cover);
+    if (cover) prev.cover = cover;
+    const names = cast.map((c) => clean(c?.name ?? c, 60)).filter(Boolean);
+    if (names.length) prev.actresses = names;
+    const playUrl = browse ? '' : httpUrl(work.play_url);
+    if (playUrl) {
+      prev.play_url = playUrl;
+      prev.play_from = clean(work.play_from, 60);
+      const headers = {};
+      if (work.headers && typeof work.headers === 'object') {
+        for (const [k, v] of Object.entries(work.headers).slice(0, 6)) {
+          if (/^(referer|user-agent|cookie|origin)$/i.test(k)) {
+            headers[k] = clean(v, 500);
+          }
+        }
+      }
+      prev.headers = headers;
+    }
+    b.works[key] = prev;
+  }
+  for (const field of ['actresses', 'works']) {
+    const rows = Object.values(b[field])
+      .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+        (y.last_at - x.last_at));
+    if (rows.length > WATCH_BOARD_CAP) {
+      b[field] = Object.fromEntries(rows.slice(0, WATCH_BOARD_CAP)
+        .map((r) => [field === 'actresses' ? r.name : (r.code || r.title), r]));
+    }
+  }
+  return b;
+}
+function watchTotal(row) {
+  return (row?.count || 0) + (row?.browse_count || 0);
+}
+export function watchRankView(board, limit = 100) {
+  const b = board && typeof board === 'object' ? board : {};
+  const sort = (obj) => Object.values(obj || {})
+    .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+      (y.last_at - x.last_at));
+  const fill = (real, seed, keyOf) => {
+    const seen = new Set(real.map(keyOf));
+    return real.concat(seed.filter((r) => !seen.has(keyOf(r))))
+      .slice(0, limit);
+  };
+  return {
+    actresses: fill(sort(b.actresses), WATCH_SEED.actresses, (r) => r.name),
+    works: fill(sort(b.works), WATCH_SEED.works,
+      (r) => r.code || r.title),
+  };
+}
+export function watchRankAppView(board, limit = 1000) {
+  const b = board && typeof board === 'object' ? board : {};
+  const n = Math.max(1, Math.min(Number(limit) || 1000, 1000));
+  const sort = (obj) => Object.values(obj || {})
+    .filter((r) => watchTotal(r) > 0)
+    .sort((x, y) => (watchTotal(y) - watchTotal(x)) ||
+      ((y.last_at || 0) - (x.last_at || 0)))
+    .slice(0, n);
+  return {
+    actresses: sort(b.actresses).map((r) => ({
+      name: r.name || '', avatar: r.avatar || '',
+      play_count: r.count || 0, browse_count: r.browse_count || 0,
+      total: watchTotal(r), last_at: r.last_at || 0,
+    })),
+    works: sort(b.works).map((r) => ({
+      code: r.code || '', title: r.title || '', cover: r.cover || '',
+      actresses: Array.isArray(r.actresses) ? r.actresses : [],
+      play_count: r.count || 0, browse_count: r.browse_count || 0,
+      total: watchTotal(r), last_at: r.last_at || 0,
+    })),
+  };
+}
+async function watchBoard(env) {
+  try { return JSON.parse(await safeGet(env, 'watch:board') || '{}'); }
+  catch (_) { return {}; }
+}
+async function verifyBoundMember(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
+  const payload = await verifyCredential(env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const bound = await boundRecord(env, payload.tg_id);
+  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  const member = await checkMember(env, payload.tg_id, fetchImpl, { cachePositive: true });
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  return { ok: true, tg_id: payload.tg_id };
+}
+async function watchReportSubmit(env, fetchImpl, now, body) {
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return gate;
+  const board = applyWatchReport(await watchBoard(env), body, now());
+  if (!await safePut(env, 'watch:board', JSON.stringify(board))) {
+    return { ok: false, reason: 'quota_exceeded' };
+  }
+  return { ok: true };
+}
+
+async function watchRankSubmit(env, fetchImpl, now, body) {
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return gate;
+  return { ok: true, ...watchRankAppView(await watchBoard(env), body.limit) };
+}
+
+// 女优库只能走 app 下发（2026-12-23 用户令「不想让别人下载，
+// 只能走 app」）：库文件搬私有仓（env.DB_REPO，缺省鉴权 KV 私有
+// 仓），公开仓只留版本元数据。app 带绑定凭证 POST /api/db-file，
+// 服务端验签+绑定对账+查在群三关全过才给：分片/manifest 服务端
+// 代理回字节（小文件），整包 actress_db.exe 回私有仓 Release 资产
+// 的临时签名直链（GitHub 签名 URL 短时有效，app 立刻下，不经
+// 服务端带宽）。没凭证/未绑定/退群一律不给，仓库地址本身下不到。
+// 路径白名单钉死，只认库文件形状，防拿服务端令牌读私有仓别的文件。
+export function dbFilePathAllowed(path) {
+  return path === 'actress_db.exe' ||
+    /^actress-remote\/(manifest\.json|roster\.json\.gz|(works|actress)\/[A-Za-z0-9._-]+\.json\.gz)$/
+      .test(String(path ?? ''));
+}
+const DB_FILE_DAILY_CAP = 3000;
+const DB_EXE_DAILY_CAP = 30;
+async function dbFileResponse(env, fetchImpl, now, body) {
+  const path = String(body.path ?? '');
+  if (!dbFilePathAllowed(path)) {
+    return json({ ok: false, reason: 'bad_path' }, 400);
+  }
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return json(gate, 403);
+  const repo = env.DB_REPO || 'hoyittvggfh45/hongmeng-auth-kv';
+  const token = env.DB_GH_TOKEN || env.GH_BUILD_TOKEN;
+  if (!token) return json({ ok: false, reason: 'db_unconfigured' }, 503);
+  // 日限流防凭证被拿去整库搬空：分片一天 3000 个足够正常查，
+  // 整包一天 30 次足够更新重试，超限明示。
+  const day = checkinDay(now());
+  const rateKey = `db_file:${gate.tg_id}`;
+  let rate = { day, files: 0, exe: 0 };
+  try {
+    const parsed = JSON.parse(await safeGet(env, rateKey) || '{}');
+    if (parsed.day === day) rate = { ...rate, ...parsed };
+  } catch (_) {}
+  const isExe = path === 'actress_db.exe';
+  if (rate.files >= DB_FILE_DAILY_CAP ||
+      (isExe && rate.exe >= DB_EXE_DAILY_CAP)) {
+    return json({ ok: false, reason: 'rate_limited' }, 429);
+  }
+  const ghHeaders = {
+    authorization: `Bearer ${token}`,
+    'user-agent': 'hongmeng-db-gate',
+    'x-github-api-version': '2022-11-28',
+  };
+  if (isExe) {
+    const relRes = await fetchImpl(
+      `https://api.github.com/repos/${repo}/releases/tags/actress-db`,
+      { headers: { ...ghHeaders, accept: 'application/vnd.github+json' } });
+    if (relRes.status !== 200) {
+      return json({ ok: false, reason: 'db_unavailable' }, 502);
+    }
+    const rel = await relRes.json();
+    const asset = (rel.assets || []).find((a) => a.name === 'actress_db.exe');
+    if (!asset) return json({ ok: false, reason: 'db_unavailable' }, 502);
+    const assetRes = await fetchImpl(asset.url, {
+      headers: { ...ghHeaders, accept: 'application/octet-stream' },
+      redirect: 'manual',
+    });
+    const location = assetRes.headers?.get?.('location') || '';
+    if (!location) return json({ ok: false, reason: 'db_unavailable' }, 502);
+    rate.files += 1; rate.exe += 1;
+    await safePut(env, rateKey, JSON.stringify(rate));
+    return json({ ok: true, url: location, size: asset.size || 0 });
+  }
+  const fileRes = await fetchImpl(
+    `https://api.github.com/repos/${repo}/contents/${path}`,
+    { headers: { ...ghHeaders, accept: 'application/vnd.github.raw' } });
+  if (fileRes.status !== 200) {
+    return json({ ok: false, reason: 'db_unavailable' }, 502);
+  }
+  const bytes = await fileRes.arrayBuffer();
+  rate.files += 1;
+  await safePut(env, rateKey, JSON.stringify(rate));
+  return new Response(bytes, {
+    headers: {
+      'content-type': path.endsWith('.json')
+        ? 'application/json; charset=utf-8' : 'application/gzip',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+async function detectLogSubmit(env, fetchImpl, now, body) {
+  if (!validDeviceId(body.device_id)) return { ok: false, reason: 'bad_credential' };
+  const payload = await verifyCredential(env, body.credential, body.device_id, now);
+  if (!payload) return { ok: false, reason: 'bad_credential' };
+  const tgId = payload.tg_id;
+  const bound = await boundRecord(env, tgId);
+  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  const member = await checkMember(env, tgId, fetchImpl, { cachePositive: true });
+  if (!member.ok) return { ok: false, reason: 'lookup_failed' };
+  if (!member.inGroup) return { ok: false, reason: 'not_member' };
+  const log = String(body.log ?? '').slice(0, DETECT_LOG_MAX_CHARS);
+  if (!log.trim()) return { ok: false, reason: 'empty' };
+  const item = { id: `${now()}-${tgId}`, tg_id: String(tgId),
+    summary: String(body.summary ?? '').slice(0, 200), log, at: now() };
+  let items = [];
+  try { items = JSON.parse(await safeGet(env, 'detect:log') || '{}').items || []; } catch (_) {}
+  items.push(item);
+  if (!await safePut(env, 'detect:log',
+      JSON.stringify({ items: items.slice(-DETECT_LOG_CAP) }))) {
+    return { ok: false, reason: 'quota_exceeded' };
+  }
+  // 私发管理员分片全文（每片 3500 字内）；发不到不影响已落库。
+  let sent = 0;
+  try {
+    const head = `🔎 源检测统一日志（TG ${tgId}）${item.summary}\n`;
+    for (let i = 0; i < log.length; i += 3500) {
+      await tgApi(env, 'sendMessage', { chat_id: FEEDBACK_ADMIN_ID,
+        text: (i === 0 ? head : '') + log.slice(i, i + 3500) }, fetchImpl);
+      sent++;
+    }
+  } catch (_) {}
+  return { ok: true, id: item.id, sent };
+}
+async function detectLogListView(env, { limit = 5, since = 0 } = {}) {
+  let items = [];
+  try { items = JSON.parse(await safeGet(env, 'detect:log') || '{}').items || []; } catch (_) {}
+  const filtered = items.filter((it) => (it.at ?? 0) > (Number(since) || 0));
+  const n = Math.max(1, Math.min(Number(limit) || 5, DETECT_LOG_CAP));
+  return { ok: true, total: items.length, items: filtered.slice(-n).reverse() };
+}
+
 async function scrapeNotify(env, fetchImpl, now, body) {
   if (!validDeviceId(body.device_id)) {
     return { ok: false, reason: 'bad_credential' };
@@ -4571,6 +5174,29 @@ async function handleRequestInner(request, env, deps = {}) {
     return json(await issueUnlock(localEnv, body.device_id, body.tg_id, now, fetchImpl));
   }
 
+  if (url.pathname === '/api/app-checkin') {
+    return json(await appCheckin(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/app-checkin-exchange') {
+    return json(await appCheckinExchange(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/watch-report') {
+    return json(await watchReportSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/watch-rank') {
+    return json(await watchRankSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/db-file') {
+    return dbFileResponse(env, fetchImpl, now, body);
+  }
+  if (url.pathname === '/api/detect-log') {
+    return json(await detectLogSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/detect-log-list' && env.FEEDBACK_ADMIN_TOKEN &&
+      request.headers.get('x-feedback-admin-token') ===
+        env.FEEDBACK_ADMIN_TOKEN) {
+    return json(await detectLogListView(env, body));
+  }
   if (url.pathname === '/api/scrape-notify') {
     return json(await scrapeNotify(env, fetchImpl, now, body));
   }
@@ -4589,6 +5215,34 @@ async function handleRequestInner(request, env, deps = {}) {
     if (!/^[A-Z2-9]{10}$/.test(regId)) {
       return json({ in_group: false, reason: 'bad_format' });
     }
+    // 激活码重装激活（Windows 密匙口径，2026-12-18 用户
+    // 报手动复制卸载前旧ID也不能绑定定根：旧ID绑的是卸载
+    // 前旧设备标识，卸载重装/换签名后新装标识已变，旧口径
+    // 按 boundDevice 严格相等恒 already_bound，同机也激活
+    // 不了）。持码即激活本机并顶掉旧设备记录（一号一设备
+    // 不变，旧设备凭证不能再续期），不限重装次数。
+    const actRaw = await safeGet(env, `act:${regId}`);
+    if (actRaw) {
+      let act = null;
+      try { act = JSON.parse(actRaw); } catch (_) {}
+      if (act?.tg_id) {
+        const member = await checkMember(env, act.tg_id, fetchImpl);
+        if (!member.ok) return json({ in_group: false, reason: 'lookup_failed' });
+        if (!member.inGroup) {
+          return json({ in_group: false, reason: 'not_member', tg_id: act.tg_id });
+        }
+        const wrote = await bindDevice(env, body.device_id, act.tg_id,
+          now, body.device_name,
+          await deviceSecretHash(body.device_secret));
+        if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
+        await adoptActivationId(env, act.tg_id, body.device_id, regId);
+        const unlock = await issueUnlock(env, body.device_id, act.tg_id,
+          now, fetchImpl);
+        return json(await withCheckin(env,
+          { ...unlock, activation_id: regId },
+          act.tg_id, now, fetchImpl));
+      }
+    }
     const raw = await safeGet(env, `reg:${regId}`);
     if (!raw) {
       // 幂等回放：壳超时重试/响应丢失时码已被本机消费，
@@ -4596,7 +5250,7 @@ async function handleRequestInner(request, env, deps = {}) {
       const doneRaw = await safeGet(env, `regdone:${regId}`);
       if (doneRaw) {
         const done = JSON.parse(doneRaw);
-        if (done.device_id === body.device_id) {
+        if (done.tg_id) { // 旧ID持码激活本机顶旧记录（同上）
           const member = await checkMember(env, done.tg_id, fetchImpl);
           if (!member.ok) return json({ in_group: false, reason: 'lookup_failed' });
           if (!member.inGroup) {
@@ -4606,8 +5260,11 @@ async function handleRequestInner(request, env, deps = {}) {
             now, body.device_name,
             await deviceSecretHash(body.device_secret));
           if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
+          const actId = await adoptActivationId(env, done.tg_id,
+            body.device_id, regId);
           return json(await withCheckin(env,
-            await issueUnlock(env, body.device_id, done.tg_id, now, fetchImpl),
+            { ...(await issueUnlock(env, body.device_id, done.tg_id, now, fetchImpl)),
+              activation_id: actId },
             done.tg_id, now, fetchImpl));
         }
         return json({ in_group: false, reason: 'used_reg' });
@@ -4617,8 +5274,11 @@ async function handleRequestInner(request, env, deps = {}) {
         env, body.device_id, regId, body.device_name, now, fetchImpl,
         await deviceSecretHash(body.device_secret));
       if (preset?.ok) {
+        const actId = await adoptActivationId(env, preset.tgId,
+          body.device_id, regId);
         return json(await withCheckin(env,
-          await issueUnlock(env, body.device_id, preset.tgId, now, fetchImpl),
+          { ...(await issueUnlock(env, body.device_id, preset.tgId, now, fetchImpl)),
+            activation_id: actId },
           preset.tgId, now, fetchImpl));
       }
       if (preset?.error) {
@@ -4650,8 +5310,11 @@ async function handleRequestInner(request, env, deps = {}) {
     }
     await safeDelete(env, `reg:${regId}`);
     await safeDelete(env, `regof:${rec.tg_id}`);
+    const actId = await adoptActivationId(env, rec.tg_id,
+      body.device_id, regId);
     return json(await withCheckin(env,
-      await issueUnlock(env, body.device_id, rec.tg_id, now, fetchImpl),
+      { ...(await issueUnlock(env, body.device_id, rec.tg_id, now, fetchImpl)),
+        activation_id: actId },
       rec.tg_id, now, fetchImpl));
   }
 
@@ -4729,8 +5392,31 @@ async function handleRequestInner(request, env, deps = {}) {
         }));
       }
     } catch (_) {}
+    // 存量随机 device_id 迁移到稳定设备 ID（2026-12-18
+    // 卸载重装不能自动激活定根）：旧绑定已验密钥+在群，
+    // 壳带稳定 ID 来就把绑定迁过去并按稳定 ID 发凭证，
+    // 下次卸载重装同签名派生同一稳定 ID 自动认回激活。
+    if (validDeviceId(body.stable_device_id) &&
+        body.stable_device_id !== body.device_id &&
+        validSecretHash(body.stable_secret_hash)) {
+      const wrote = await bindDevice(env, body.stable_device_id,
+        tg_id, now, body.device_name, body.stable_secret_hash);
+      if (wrote) {
+        const migAct = await ensureActivationId(env, tg_id,
+          body.stable_device_id);
+        return json(await withCheckin(env,
+          { ...(await issueUnlock(env, body.stable_device_id,
+              tg_id, now, fetchImpl)),
+            migrated_device_id: body.stable_device_id,
+            ...(migAct ? { activation_id: migAct } : {}) },
+          tg_id, now, fetchImpl));
+      }
+    }
+    const actId = rec.activation_id ||
+      await ensureActivationId(env, tg_id, body.device_id);
     return json(await withCheckin(env,
-      await issueUnlock(env, body.device_id, tg_id, now, fetchImpl),
+      { ...(await issueUnlock(env, body.device_id, tg_id, now, fetchImpl)),
+        ...(actId ? { activation_id: actId } : {}) },
       tg_id, now, fetchImpl));
   }
 
@@ -4741,7 +5427,9 @@ async function handleRequestInner(request, env, deps = {}) {
     return json(await feedbackListView(env, body));
   }
   if (url.pathname === '/api/panel' || url.pathname === '/api/reg' ||
-      url.pathname === '/api/checkin' || url.pathname === '/api/feedback' ||
+      url.pathname === '/api/checkin' ||
+      url.pathname === '/api/checkin-exchange' ||
+      url.pathname === '/api/feedback' ||
       url.pathname === '/api/feedback-list' ||
       url.pathname === '/api/task' || url.pathname === '/api/quiz' ||
       url.pathname === '/api/download-personal' ||
@@ -4766,6 +5454,14 @@ async function handleRequestInner(request, env, deps = {}) {
       if (card.error) return json({ ok: false, reason: card.error });
       const view = await checkinBoardView(env, user.id);
       return json({ ok: true, checkin: card, board: view.top });
+    }
+    if (url.pathname === '/api/checkin-exchange') {
+      // 面板积分兑换保活天数：initData 验签 + 兑换主路实时
+      // 查群，24 积分=1 天，request_id 防重复扣分。
+      const r = await doCheckinExchange(env, fetchImpl, now, user, body);
+      if (r.error) return json({ ok: false, reason: r.error, ...r });
+      const status = await checkinStatus(env, user.id, now);
+      return json({ ok: true, exchange: r, checkin: status });
     }
     if (url.pathname === '/api/feedback-list') {
       // 管理员本人面板只读拉清单，非管理员一律拒。
@@ -4807,11 +5503,13 @@ async function handleRequestInner(request, env, deps = {}) {
         { cachePositive: true });
       if (!member.ok) return json({ ok: false, reason: 'lookup_failed' });
       if (!member.inGroup) return json({ ok: false, reason: 'not_member' });
-      const got = await latestDownloadAsset(env, fetchImpl, now);
+      const sentDoc = await sendApkDocument(env, fetchImpl, now, user.id);
+      const got = sentDoc.got;
       if (!got) return json({ ok: false, reason: 'no_release' }, 503);
       const notice = installNotice(got.release.tag);
       return json({
         ok: true,
+        sent: sentDoc.sent,
         tag: got.release.tag,
         apk: { name: got.asset.name, size: got.asset.size ?? null,
           url: got.asset.url },
@@ -4887,7 +5585,18 @@ async function handleRequestInner(request, env, deps = {}) {
     await maybeAwardInvite(env, fetchImpl, now, user,
       body.invite || '', member, nowBound || autoReg?.ok === true);
     const prof = await profileRecord(env, user.id);
-    const ckNow = await checkinStatus(env, user.id, now);
+    // 已绑定回激活码+打码手机 UID（2026-12-18 用户令：绑定
+    // 设备显示手机 UID 开头结尾中间 *，已绑定鉴权 ID 支持
+    // 复制）：旧绑定没激活码的顺手补建一号一码，复制到真实
+    // 绑定 ID，不再提示先领取。完整 device_id 不下发。
+    const boundDeviceId = bound?.device_id ||
+      (autoBind?.ok ? body.device_id : '');
+    let boundActivationId = bound?.activation_id || '';
+    if (nowBound && boundDeviceId && !boundActivationId) {
+      boundActivationId = await ensureActivationId(env, user.id,
+        boundDeviceId);
+    }
+    let ckNow = await checkinStatus(env, user.id, now);
     const stats = {
       points: ckNow.points,
       streak: ckNow.streak,
@@ -4898,6 +5607,11 @@ async function handleRequestInner(request, env, deps = {}) {
       invite_count: prof.invite_count ?? 0,
     };
     const badgeRes = await badgesView(env, user, prof, stats);
+    // 徽章奖励刚加分：刷新签到状态，面板余额/可兑换天数不滞后。
+    if (badgeRes.gained > 0) {
+      ckNow = await checkinStatus(env, user.id, now);
+      stats.points = ckNow.points;
+    }
     const lines = await probeLines(env, fetchImpl, now, release);
     const today = checkinDay(now());
     return json({
@@ -4927,15 +5641,21 @@ async function handleRequestInner(request, env, deps = {}) {
       bound_source: bound ? resolved.source
         : (autoBind?.ok ? 'auto' : null),
       auto_bound: autoBind?.ok === true,
+      bound_this_device: !!body.device_id &&
+        (bound?.device_id === body.device_id || autoBind?.ok === true),
       auto_reason: autoBind && !autoBind.ok ? autoBind.error : null,
       device: bound ? {
         name: bound.device_name || '',
         tail: String(bound.device_id ?? '').slice(-6),
+        uid_masked: maskDeviceUid(bound.device_id),
+        activation_id: boundActivationId || null,
         bound_at: bound.bound_at ?? null,
         last_seen: bound.last_seen ?? bound.bound_at ?? null,
       } : (autoBind?.ok ? {
         name: '',
         tail: String(body.device_id ?? '').slice(-6),
+        uid_masked: maskDeviceUid(body.device_id),
+        activation_id: boundActivationId || null,
         bound_at: now(),
         last_seen: now(),
       } : null),
@@ -4943,6 +5663,7 @@ async function handleRequestInner(request, env, deps = {}) {
       checkin: { ...ckNow, rank: boardView.rank },
       board: boardView.top,
       sites: siteHall(env),
+      watch_rank: watchRankView(await watchBoard(env)),
       // 站点列表用户令等更新：大厅先留接口/占位，不编站点数据。
       sites_pending: true,
       release: publicReleaseView(release),
@@ -5146,6 +5867,22 @@ async function handleRequestInner(request, env, deps = {}) {
     const photoFileId = Array.isArray(msg.photo) && msg.photo.length
       ? msg.photo[msg.photo.length - 1].file_id : '';
     const caption = typeof msg.caption === 'string' ? msg.caption.trim() : '';
+    // 作者登入 TG 发整包给机器人：存 file_id 供机器人自动私发。
+    if (msg.document?.file_id &&
+        /\.apk$/i.test(msg.document.file_name || '') &&
+        ['8670231448','8766992921'].includes(String(tgId))) {
+      await safePut(benv, 'apk:file', JSON.stringify({
+        file_id: msg.document.file_id,
+        file_name: msg.document.file_name,
+        size: msg.document.file_size ?? null, at: now(),
+      }));
+      await tgApi(benv, 'sendMessage', {
+        chat_id: chatId,
+        text: `安装包已存档 ${msg.document.file_name}，` +
+          '以后面板/机器人点下载自动私发此文件。',
+      }, fetchImpl);
+      return json({ ok: true, apk_stored: msg.document.file_name });
+    }
     if (command === '/bugs') {
       if (String(tgId) === FEEDBACK_ADMIN_ID) {
         const n = Number(text.split(/\s+/)[1]) || 20;
@@ -5269,6 +6006,8 @@ async function handleRequestInner(request, env, deps = {}) {
       await handleBotAction(benv, fetchImpl, now, 'mydev', tgId, chatId, msg.from);
     } else if (command === '/download' || text.includes('下载')) {
       await handleBotAction(benv, fetchImpl, now, 'download', tgId, chatId, msg.from);
+    } else if (command === '/zaka' || text.includes('zaka')) {
+      await handleBotAction(benv, fetchImpl, now, 'zaka', tgId, chatId, msg.from);
     } else if (command === '/checkin' || text.includes('签到')) {
       await handleBotAction(benv, fetchImpl, now, 'checkin', tgId, chatId, msg.from);
     } else if (command === '/reg' || text.includes('注册')) {
@@ -5302,7 +6041,7 @@ export default {
 };
 
 // ---------------------------------------------------------------------------
-// Mini App 面板页（鸿蒙视界面板）：订阅中心 / 站点大厅 / 软件下载 / 个人中心。
+// Mini App 面板页（鸿蒙视界面板）：订阅中心 / 观看排行 / 软件下载 / 个人中心。
 // 版式参考同类机器人面板，名称内容用咱们自己的；签到保活卡
 // （等级/连签/签到分/成就/积分榜）照群签到形态自定文案。
 // ---------------------------------------------------------------------------
@@ -5316,6 +6055,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <!-- 身份不依赖此 CDN：initData 先从 location.hash 自解析（见下方脚本），
      telegram.org 被墙/慢时异步加载不堵页面，tg 对象只作 ready/expand/
      openTelegramLink 等 UI 增强，加载成败记进诊断行显因。 -->
+<script async src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <script async src="https://telegram.org/js/telegram-web-app.js"
   onload="window.__tgScript='loaded'" onerror="window.__tgScript='failed'"></script>
 <style>
@@ -5379,6 +6119,20 @@ export const PANEL_HTML = `<!DOCTYPE html>
   .btn.small { width:auto; padding:10px 22px; border-radius:999px;
     font-size:15px; margin-top:0; flex:0 0 auto; }
   .hide { display:none !important; }
+  .rank-row { display:flex; align-items:center; gap:12px; padding:10px 0;
+    border-bottom:1px solid var(--line); cursor:pointer; }
+  .rank-row:last-child { border-bottom:0; }
+  .rank-no { font-size:17px; font-weight:800; color:var(--accent);
+    min-width:30px; text-align:center; }
+  .rank-img { width:52px; height:52px; border-radius:50%; object-fit:cover;
+    background:var(--accent-soft); flex:0 0 52px; }
+  .rank-img.work { width:84px; height:52px; border-radius:10px; flex-basis:84px; }
+  .rank-main { flex:1; min-width:0; }
+  .rank-name { font-weight:700; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; }
+  .rank-count { color:var(--accent); font-weight:800; }
+  #watch-player { width:100%; border-radius:14px; background:#000;
+    aspect-ratio:16/9; }
   .dot { width:11px; height:11px; border-radius:50%; display:inline-block;
     margin-right:9px; background:#2ea05a; box-shadow:0 0 0 4px rgba(46,160,90,.16); }
   .dot.bad { background:#d83c3c; box-shadow:0 0 0 4px rgba(216,60,60,.14); }
@@ -5551,7 +6305,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     <button class="mode-pill" id="mode-btn" onclick="toggleDark()">☀️</button>
   </div>
 </header>
-<div class="notice">📣 <span>欢迎使用鸿蒙视界鉴权中心！在鸿蒙群内即可注册 · 每天签到保活 · 老版本装最新版面板自动注册 · 祝您观影愉快！</span></div>
+<div class="notice">📣 <span>欢迎使用鸿蒙视界鉴权中心！在鸿蒙群内即可注册 · 每天签到保活 · 老版本装最新版面板手动复制 ID 绑定 · 祝您观影愉快！</span></div>
 <main>
   <section id="page-bind">
     <div class="card">
@@ -5597,6 +6351,18 @@ export const PANEL_HTML = `<!DOCTYPE html>
       </div>
     </div>
     <div class="card">
+      <div class="card-title">🎁 zaka 每日补给</div>
+      <div class="app-row">
+        <div class="app-ic">🎁</div>
+        <div style="flex:1;min-width:0">
+          <div class="app-name">领取zaka每日补给<span class="tag">每天</span></div>
+          <div class="app-desc">点开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给</div>
+        </div>
+        <a class="btn small" href="https://t.me/zakadeep_bot?start=ref_gyDBe5Cq&amp;text=%2Fcheckin"
+          onclick="return openTgLink(this.href)">领取</a>
+      </div>
+    </div>
+    <div class="card">
       <div class="row"><span>鸿蒙群状态</span><b id="u-channel">-</b></div>
       <div class="row"><span>鉴权状态</span><b id="u-bound">-</b></div>
       <div class="row hide" id="dev-row"><span>绑定设备</span><b id="u-device">-</b></div>
@@ -5625,42 +6391,25 @@ export const PANEL_HTML = `<!DOCTYPE html>
   <section id="page-sites" class="hide">
     <div class="search">
       <span>🔍</span>
-      <input id="site-q" placeholder="搜索站点…" oninput="renderSites()">
-      <div class="count" id="site-count">—<br>站</div>
+      <input id="site-q" placeholder="搜索女优 / 番号 / 作品…" oninput="renderSites()">
+      <div class="count" id="site-count">—<br>榜</div>
     </div>
-    <div class="muted" id="hall-state" style="margin-bottom:9px">站点列表更新中，敬请期待。</div>
+    <div class="muted" id="hall-state" style="margin-bottom:9px">按用户观看次数排行，点作品在面板里直接播放。</div>
     <div class="capsules" id="site-caps"></div>
-    <div class="hero-grid">
-      <div class="hero">
-        <div class="h-k">✨ 今日推荐</div>
-        <div class="h-name" id="hero-name">站点列表更新中</div>
-        <div class="h-sub" id="hero-sub">更新后这里显示推荐站点</div>
-        <div class="h-btns">
-          <button onclick="fetchSource('今日推荐')">取源</button>
-          <button onclick="reportSite('今日推荐')">报障</button>
-        </div>
-      </div>
-      <div class="hero hot">
-        <div class="h-k">🔥 热门 TOP 1</div>
-        <div class="h-name" id="hot-name">敬请期待</div>
-        <div class="h-sub">近 7 天热门站点</div>
-        <div class="h-btns">
-          <button onclick="fetchSource('热门站点')">取源</button>
-          <button onclick="reportSite('热门站点')">报障</button>
-        </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-title">🆕 站点动态</div>
-      <div id="site-dyn" style="margin-top:6px">
-        <div class="dyn-row"><span class="dyn-tag up">更新</span>
-          <span>站点列表等更新，新增/更新/下架将显示在这里</span>
-          <span class="when">—</span></div>
-      </div>
+    <div class="card hide" id="watch-player-card">
+      <div class="card-title">▶ <span id="watch-player-title">播放</span></div>
+      <video id="watch-player" controls playsinline></video>
+      <div class="muted" id="watch-player-state" style="margin-top:6px"></div>
+      <button class="btn soft" onclick="closeWatchPlayer()">关闭播放器</button>
     </div>
     <div class="card" id="site-list"><div class="muted">读取中…</div></div>
   </section>
   <section id="page-mp" class="hide">
+    <div class="card">
+      <div class="card-title">👩 演员库</div>
+      <div class="muted">演员库女优与作品全部显示，点作品在面板里直接播放。</div>
+      <div id="mp-library"><div class="muted">读取中…</div></div>
+    </div>
     <div class="card">
       <div class="card-title">🎬 自动化观影</div>
       <div class="muted">云端版：搜索、订阅、任务都在服务器，免填地址。下载落你已登录的网盘离线，刮削在软件里自动入库并通知到群里。</div>
@@ -5712,7 +6461,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
         <div class="app-ic">📺</div>
         <div style="flex:1;min-width:0">
           <div class="app-name">鸿蒙视界<span class="tag">安卓</span></div>
-          <div class="app-desc" id="dl-apk-desc">点「下载最新版」弹窗里拿官方签名包下载链接，打开软件自动注册鉴权</div>
+          <div class="app-desc" id="dl-apk-desc">点「下载最新版」弹窗里直接下载，149 直接覆盖不用卸载，鉴权手动复制 ID 绑定</div>
         </div>
         <button class="btn small" id="dl-btn" onclick="downloadPersonal()">下载最新版</button>
       </div>
@@ -5751,7 +6500,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="muted" style="margin-top:10px">
         每版发布这里自动变最新版，群里只通知有新版不发包不带链接；
         下载链接只在本面板点「下载最新版」时弹窗给出。
-        老版本鉴权进不去的装最新版，打开面板自动注册。
+        老版本鉴权进不去的装最新版，打开面板手动复制 ID 回软件粘贴绑定。
       </div>
     </div>
   </section>
@@ -5790,7 +6539,6 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="progress"><i id="lv-bar"></i></div>
       <div class="stat-grid">
         <div class="stat"><b id="st-join">—</b><span>加入天数</span></div>
-        <div class="stat"><b id="st-fetch">—</b><span>累计取源</span></div>
         <div class="stat"><b id="st-days">—</b><span>累计签到</span></div>
         <div class="stat"><b id="st-report">—</b><span>报障贡献</span></div>
       </div>
@@ -5817,7 +6565,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="card-title">⭐ 我的关注</div>
-      <div class="muted" id="follow-list" style="margin:8px 0">还没关注站点，去站点大厅点 ☆ 关注，状态变化会私聊提醒你。</div>
+      <div class="muted" id="follow-list" style="margin:8px 0">还没关注站点，去观看排行点 ☆ 关注，状态变化会私聊提醒你。</div>
       <div class="app-row" style="border:0;padding-bottom:0">
         <div style="flex:1;min-width:0">
           <div class="app-name" style="font-size:16px">🆕 新站上架提醒</div>
@@ -5856,9 +6604,21 @@ export const PANEL_HTML = `<!DOCTYPE html>
       <div class="row"><span>🏅 等级</span><b id="ck-level">-</b></div>
       <div class="row"><span>🔥 连续签到</span><b id="ck-streak">-</b></div>
       <div class="row"><span>⭐ 签到积分</span><b id="ck-points">-</b></div>
+      <div class="row"><span>🪙 可兑换积分</span><b id="ck-balance">-</b></div>
+      <div class="row"><span>🛡 保活到期</span><b id="ck-keepalive">-</b></div>
       <div class="row"><span>📆 累计签到</span><b id="ck-total">-</b></div>
       <div class="row"><span>🏆 积分榜</span><b id="ck-rank">-</b></div>
       <button class="btn" id="checkin-btn" onclick="doCheckin()">今日签到</button>
+      <div class="muted" style="margin-top:10px">
+        积分兑换保活天数：24 积分 = 1 天，兑换后保活期内不用
+        每天签到也能进软件，到期顺延。当前积分可兑换
+        <b id="ck-maxdays">0</b> 天。
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="ck-ex-1" onclick="doExchange(1)">兑 1 天 · 24 分</button>
+        <button class="btn" id="ck-ex-7" onclick="doExchange(7)">兑 7 天 · 168 分</button>
+        <button class="btn" id="ck-ex-30" onclick="doExchange(30)">兑 30 天 · 720 分</button>
+      </div>
       <div class="muted" id="ck-hint" style="margin-top:8px">
         每天签到保活鉴权 ID：没签到软件会提示去鸿蒙群签到，
         签完才能进界面；签到完成战绩卡发到鸿蒙群显示，60 秒自动消失。
@@ -5882,8 +6642,8 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <div class="modal hide" id="declare-modal">
   <div class="modal-box">
     <h3>⚠ 重要声明</h3>
-    <div class="warn">本站点大厅所提供的源文件仅供学习交流使用。
-      请遵守当地法律法规，取用源文件产生的任何后果由使用者自行承担，
+    <div class="warn">本观看排行仅供学习交流使用。
+      请遵守当地法律法规，使用产生的任何后果由使用者自行承担，
       与本项目无关。</div>
     <button class="btn" onclick="ackDeclare()">我已了解，继续</button>
     <button class="btn soft" onclick="exitDeclare()">退出</button>
@@ -5892,14 +6652,15 @@ export const PANEL_HTML = `<!DOCTYPE html>
 <div class="modal hide" id="dl-modal">
   <div class="modal-box">
     <h3 id="dl-modal-title">下载最新版</h3>
-    <div id="dl-modal-body" style="line-height:1.75;white-space:pre-line"></div>
+    <div id="dl-modal-body" style="line-height:1.75;white-space:pre-line;word-break:break-all;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text"></div>
+    <button class="btn soft" id="dl-modal-copy" onclick="copyDownloadLink()">复制完整下载链接</button>
     <button class="btn" id="dl-modal-go" onclick="goDownload()">下载安装包</button>
     <button class="btn soft" onclick="closeDownloadModal()">关闭</button>
   </div>
 </div>
 <nav class="tabs">
   <button id="tab-bind" class="on" onclick="show('bind')"><span class="ic">📺</span>订阅中心</button>
-  <button id="tab-sites" onclick="show('sites')"><span class="ic">🏛</span>站点大厅</button>
+  <button id="tab-sites" onclick="show('sites')"><span class="ic">🏆</span>观看排行</button>
   <button id="tab-mp" onclick="show('mp')"><span class="ic">🎬</span>自动化观影</button>
   <button id="tab-dl" onclick="show('dl')"><span class="ic">📦</span>软件下载</button>
   <button id="tab-me" onclick="show('me')"><span class="ic">👤</span>个人中心</button>
@@ -6116,9 +6877,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
       var fmtT = function (t) {
         return t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '-';
       };
+      regId = d.device.activation_id || '';
       document.getElementById('u-device').textContent =
         (d.device.name || '已绑定设备') +
-        (d.device.tail ? '（尾号 …' + d.device.tail + '）' : '');
+        (d.device.uid_masked
+          ? '（手机 UID ' + d.device.uid_masked + '）'
+          : (d.device.tail ? '（尾号 …' + d.device.tail + '）' : ''));
       document.getElementById('u-bound-at').textContent = fmtT(d.device.bound_at);
       document.getElementById('u-last-seen').textContent = fmtT(d.device.last_seen);
       ['dev-row','bound-row','seen-row'].forEach(function (id) {
@@ -6126,9 +6890,16 @@ export const PANEL_HTML = `<!DOCTYPE html>
       });
       document.getElementById('claim-btn').classList.add('hide');
       document.getElementById('rebind-btn').classList.remove('hide');
-      document.getElementById('reg-hint').textContent =
-        '注册是一次性的，已绑定不用重复注册。换手机/重装点「换设备重新绑定」，旧设备凭证作废。';
-      document.getElementById('reg-id').textContent = '已绑定';
+      if (deviceId && d.bound_this_device === false) {
+        document.getElementById('reg-hint').textContent =
+          '账号已绑定旧设备记录，本机还没激活（卸载重装/换签名后设备标识变了）：点下面「激活本机」确认后自动绑定本机并回软件解锁，旧记录作废。';
+        document.getElementById('reg-id').textContent = '本机未激活';
+        document.getElementById('rebind-btn').textContent = '激活本机（重装自动认回）';
+      } else {
+        document.getElementById('reg-hint').textContent =
+          '注册是一次性的，已绑定不用重复注册。换手机/重装点「换设备重新绑定」，旧设备凭证作废。';
+        document.getElementById('reg-id').textContent = '已绑定';
+      }
     } else if (d.auto_reg && d.auto_reg.ok) {
       regId = d.auto_reg.reg_id;
       document.getElementById('reg-id').textContent = regId;
@@ -6152,7 +6923,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     renderCheckin(d.checkin, d.board);
     renderProfile(d);
     renderLines(d.lines);
-    renderSites();
+    renderSites(); renderMpLibrary();
     renderTasks(d.tasks);
     renderQuiz(d.quiz);
     renderBadges(d);
@@ -6195,24 +6966,58 @@ export const PANEL_HTML = `<!DOCTYPE html>
   function closeDownloadModal() {
     document.getElementById('dl-modal').classList.add('hide');
   }
+  function copyDownloadLink() {
+    if (!dlUrl) return;
+    var done = function () {
+      document.getElementById('dl-modal-copy').textContent = '已复制完整链接';
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(dlUrl).then(done).catch(function () {});
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = dlUrl; document.body.appendChild(ta);
+      ta.select(); try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+  }
   function goDownload() {
     if (!dlUrl) return;
+    // 2026-12-21 用户令「可以使用tg内置浏览器下载吗不跳浏览器」：
+    // TG 内优先 WebApp.downloadFile 走 TG 内置下载弹框，不 openLink
+    // 跳系统浏览器；老 TG 无 downloadFile 时在当前 WebView 内导航
+    // 到安装包地址由 TG 内置浏览器接管下载，仍不跳外部浏览器。
+    // 普通浏览器用 a[download] 触发下载框。
     var t = getTg();
-    if (t && t.openLink) t.openLink(dlUrl);
-    else window.open(dlUrl, '_blank');
+    if (t && t.downloadFile) {
+      var name = dlUrl.split('/').pop().split('?')[0] || 'hongmeng.apk';
+      try {
+        t.downloadFile({ url: dlUrl, file_name: name }, function () {});
+        return;
+      } catch (e) {}
+    }
+    if (t) { window.location.href = dlUrl; return; }
+    var a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = '';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   }
   function showDownloadModal(title, body, url) {
     dlUrl = url || '';
     document.getElementById('dl-modal-title').textContent = title;
     document.getElementById('dl-modal-body').textContent = body;
     document.getElementById('dl-modal-go').classList.toggle('hide', !dlUrl);
+    document.getElementById('dl-modal-copy').classList.toggle('hide', !dlUrl);
+    document.getElementById('dl-modal-copy').textContent = '复制完整下载链接';
     document.getElementById('dl-modal').classList.remove('hide');
   }
   function downloadPersonal() {
     // 2026-12-18 用户令：下载链接只在网页面板点下载时弹窗
     // 弹出，机器人私聊/群里不发链接。点下载才带 initData 向
     // 服务端要链接（服务端验签+查在鸿蒙群），弹窗内明示
-    // 149 换签名卸载重装/导出备份/鉴权重绑（服务端按版本给）。
+    // 覆盖安装/手动绑定提示（服务端按版本给）。
     if (!initData) {
       showDownloadModal('下载最新版',
         '没拿到 TG 身份，拿不到下载链接。请从机器人私聊底部' +
@@ -6231,12 +7036,17 @@ export const PANEL_HTML = `<!DOCTYPE html>
         showDownloadModal('下载最新版', why, '');
         return;
       }
-      var lines = ['鸿蒙视界最新版 ' + d.tag +
-        (d.apk.size ? '（' + fmtSize(d.apk.size) + '）' : '')];
-      (d.notice || []).forEach(function (x) { lines.push(x); });
-      if (d.notes) lines.push('', '更新要点：', d.notes);
-      lines.push('', '下载链接：', d.apk.url);
-      showDownloadModal('下载最新版 ' + d.tag, lines.join('\\n'), d.apk.url);
+      // 直接弹文件下载框下载 153 安装包；弹窗只留短兜底
+      // （没弹出时复制链接/再点下载），不再塞长更新说明。
+      dlUrl = d.apk.url;
+      if (!d.sent) goDownload();
+      showDownloadModal('下载最新版 ' + d.tag,
+        (d.sent
+          ? '安装包已由机器人自动发到本私聊，关掉面板点文件用 TG 内置下载，不跳浏览器，鸿蒙视界 '
+          : '已用 TG 内置下载弹出文件下载框，不跳浏览器，下载鸿蒙视界 ') + d.tag +
+        (d.apk.size ? '（' + fmtSize(d.apk.size) + '）' : '') +
+        '。可覆盖旧版不用卸载。没弹出就点下面「下载安装包」或复制链接。' +
+        '\\n\\n下载地址：\\n' + d.apk.url, d.apk.url);
     }).catch(function () {
       btn.disabled = false;
       showDownloadModal('下载最新版',
@@ -6289,51 +7099,125 @@ export const PANEL_HTML = `<!DOCTYPE html>
       });
     });
   }
-  // 站点大厅：站点列表等用户更新，先留搜索/分类/推荐/动态接口与
-  // 占位；分区卡是软件内真实分区，取源/报障/关注照常可用。
-  var siteCat = '全部';
-  var SITE_CATS = ['全部', '影视', '短剧', '直播', '演员库', '插件'];
+  // 观看排行：站点列表等用户更新，先留搜索/分类/推荐/动态接口与
+  // 占位；分区卡是软件内真实分区，报障/关注照常可用。
+  var siteCat = '作品榜';
+  var SITE_CATS = ['作品榜', '女优榜'];
   function renderCaps() {
     document.getElementById('site-caps').innerHTML =
       SITE_CATS.map(function (c) {
         return '<button class="capsule' + (c === siteCat ? ' on' : '') +
-          '" onclick="pickCat(\\'' + c + '\\')">' +
-          (c === '全部' ? c : '✨ ' + c) + '</button>';
+          '" onclick="pickCat(\\'' + c + '\\')">' + c + '</button>';
       }).join('');
   }
   function pickCat(c) { siteCat = c; renderCaps(); renderSites(); }
   renderCaps();
+
+  function renderMpLibrary() {
+    var rank = (panelData && panelData.watch_rank) || { actresses: [], works: [] };
+    var el = document.getElementById('mp-library');
+    if (!el) return;
+    var acts = rank.actresses.map(function (r) {
+      return '<div class="rank-row">' +
+        (r.avatar ? '<img class="rank-img" src="' + esc(r.avatar) + '" loading="lazy" onerror="this.remove()">' : '') +
+        '<div class="rank-main"><div class="rank-name">' + esc(r.name) + '</div>' +
+        '<div class="muted">演员库女优</div></div>' +
+        '<div class="rank-count">' + (r.seed ? (r.count || 0) + ' 部' : (r.count || 0) + ' 次') + '</div></div>';
+    }).join('');
+    var works = rank.works.map(function (r, i) {
+      return '<div class="rank-row"' + (r.play_url ? ' onclick="playWatchWork(' + i + ',\\'mp\\')"' : '') + '>' +
+        (r.cover ? '<img class="rank-img work" src="' + esc(r.cover) + '" loading="lazy" onerror="this.remove()">' : '') +
+        '<div class="rank-main"><div class="rank-name">' + esc(r.title || r.code) + '</div>' +
+        '<div class="muted">' + esc((r.code ? r.code + ' · ' : '') + ((r.actresses || []).join('、'))) + '</div></div>' +
+        '<div class="rank-count">' + (r.seed ? '库内' : (r.count || 0) + ' 次') + '</div></div>';
+    }).join('');
+    el.innerHTML = '<div class="muted" style="margin:8px 0">女优 ' + rank.actresses.length +
+      ' · 作品 ' + rank.works.length + '</div>' + acts + works;
+    window.__watchShown = rank.works;
+  }
   function renderSites() {
     var d = panelData;
-    if (!d || !d.sites) return;
-    var q = (document.getElementById('site-q').value || '').trim();
-    var follow = d.follow || [];
-    var list = d.sites.filter(function (s) {
-      if (siteCat !== '全部' && s.name.indexOf(siteCat) < 0 &&
-          (s.desc || '').indexOf(siteCat) < 0) return false;
-      if (q && s.name.indexOf(q) < 0 && (s.desc || '').indexOf(q) < 0) {
-        return false;
-      }
-      return true;
+    var rank = (d && d.watch_rank) || { actresses: [], works: [] };
+    var q = (document.getElementById('site-q').value || '').trim().toLowerCase();
+    var isWork = siteCat === '作品榜';
+    var list = (isWork ? rank.works : rank.actresses).filter(function (r) {
+      if (!q) return true;
+      var hay = ((r.name || '') + ' ' + (r.code || '') + ' ' +
+        (r.title || '') + ' ' + ((r.actresses || []).join(' '))).toLowerCase();
+      return hay.indexOf(q) >= 0;
     });
-    document.getElementById('site-count').innerHTML =
-      (d.sites_pending ? '—' : list.length) + '<br>站';
-    document.getElementById('hall-state').textContent = d.sites_pending
-      ? '站点列表更新中，敬请期待。下方为软件内分区，取源/报障照常可用。'
-      : '共 ' + list.length + ' 个站点';
+    document.getElementById('site-count').innerHTML = list.length + '<br>榜';
+    document.getElementById('hall-state').textContent =
+      '按观看次数排行，观看记录不足时库内榜单补位' + (isWork ? '，点作品在面板里直接播放。' : '。');
     document.getElementById('site-list').innerHTML = list.length
-      ? list.map(function (s) {
-          var fav = follow.indexOf(s.name) >= 0;
-          return '<div class="site"><b>' + esc(s.name) + '</b>' +
-            '<div class="muted">' + esc(s.desc || '') + '</div>' +
-            '<div class="s-btns">' +
-            '<button onclick="fetchSource(\\'' + esc(s.name) + '\\')">取源</button>' +
-            '<button onclick="toggleFollow(\\'' + esc(s.name) + '\\')">' +
-            (fav ? '★ 已关注' : '☆ 关注') + '</button>' +
-            '<button onclick="reportSite(\\'' + esc(s.name) + '\\')">报障</button>' +
-            '</div></div>';
+      ? list.map(function (r, i) {
+          var img = isWork ? r.cover : r.avatar;
+          var name = isWork ? (r.title || r.code) : r.name;
+          var sub = isWork
+            ? ((r.code ? r.code + ' · ' : '') +
+              ((r.actresses || []).join('、') || '') +
+              (r.play_from ? ' · ' + r.play_from : ''))
+            : '观看排行';
+          return '<div class="rank-row"' +
+            (isWork && r.play_url
+              ? ' onclick="playWatchWork(' + i + ',\\'sites\\')"' : '') + '>' +
+            '<div class="rank-no">' + (i + 1) + '</div>' +
+            (img ? '<img class="rank-img' + (isWork ? ' work' : '') +
+              '" src="' + esc(img) + '" loading="lazy" onerror="this.remove()">'
+              : '') +
+            '<div class="rank-main"><div class="rank-name">' + esc(name) +
+            '</div><div class="muted">' + esc(sub) + '</div></div>' +
+            '<div class="rank-count">' + (r.seed ? (isWork ? '库内' : (r.count || 0) + ' 部') : (r.count || 0) + ' 次') + '</div></div>';
         }).join('')
-      : '<div class="muted">没有符合的站点。</div>';
+      : '<div class="muted">还没有观看记录，在软件里播放女优作品后这里自动排行。</div>';
+    window.__watchWorks = rank.works;
+    window.__watchShown = list;
+  }
+  var watchHls = null;
+  function playWatchWork(i, page) {
+    var r = (window.__watchShown || [])[i];
+    if (!r || !r.play_url) return;
+    var card = document.getElementById('watch-player-card');
+    var video = document.getElementById('watch-player');
+    var state = document.getElementById('watch-player-state');
+    document.getElementById('watch-player-title').textContent =
+      (r.code ? r.code + ' ' : '') + (r.title || '');
+    // 播放器卡原在观看排行页，自动化观影点作品时先把卡搬到当前页，
+    // 不然在隐藏页里播、用户看不见（排行榜能看自动化观影不能看定根）。
+    var anchor = document.getElementById(page === 'mp' ? 'mp-library' : 'site-list');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(card, anchor);
+    card.classList.remove('hide');
+    card.scrollIntoView({ behavior: 'smooth' });
+    if (watchHls) { watchHls.destroy(); watchHls = null; }
+    video.pause(); video.removeAttribute('src'); video.load();
+    state.textContent = '线路加载中…';
+    video.onerror = function () {
+      state.textContent = '这条线路在面板里播不了（可能要带头或已失效），回软件里播。';
+    };
+    video.onplaying = function () { state.textContent = '播放中'; };
+    if (r.play_url.toLowerCase().indexOf('.m3u8') >= 0 &&
+        !video.canPlayType('application/vnd.apple.mpegurl') &&
+        window.Hls && Hls.isSupported()) {
+      watchHls = new Hls();
+      watchHls.loadSource(r.play_url);
+      watchHls.attachMedia(video);
+      watchHls.on(Hls.Events.ERROR, function (e, data) {
+        if (data && data.fatal) {
+          state.textContent = '这条线路在面板里播不了（可能要带头或已失效），回软件里播。';
+        }
+      });
+    } else {
+      video.src = r.play_url;
+    }
+    video.play().catch(function () {
+      state.textContent = '点播放器上的播放键开始播放。';
+    });
+  }
+  function closeWatchPlayer() {
+    var video = document.getElementById('watch-player');
+    video.pause();
+    if (watchHls) { watchHls.destroy(); watchHls = null; }
+    document.getElementById('watch-player-card').classList.add('hide');
   }
   var hallClaimed = false;
   window.__onShowSites = function () {
@@ -6355,13 +7239,6 @@ export const PANEL_HTML = `<!DOCTYPE html>
     document.getElementById('declare-modal').classList.add('hide');
     show('bind');
   }
-  function fetchSource(name) {
-    panelAct('task', { key: 'fetch' }, true);
-    if (tg && tg.showAlert) {
-      tg.showAlert('「' + name + '」源文件在软件插件市场内安装，'
-        + '打开软件「我的」一键安装即可。');
-    }
-  }
   function reportSite(name) {
     show('me');
     var ta = document.getElementById('fb-text');
@@ -6380,7 +7257,7 @@ export const PANEL_HTML = `<!DOCTYPE html>
     var follow = d.follow || [];
     document.getElementById('follow-list').textContent = follow.length
       ? '已关注：' + follow.join('、') + '。状态变化会私聊提醒你。'
-      : '还没关注站点，去站点大厅点 ☆ 关注，状态变化会私聊提醒你。';
+      : '还没关注站点，去观看排行点 ☆ 关注，状态变化会私聊提醒你。';
     document.getElementById('notify-btn').textContent =
       d.notify_new ? '已开启' : '开启';
     if (d.invite) {
@@ -6411,13 +7288,12 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function renderTasks(tv) {
     if (!tv || !tv.tasks) return;
-    var icons = { signin: '📅', quiz: '🧠', hall: '🏛', fetch: '📥' };
+    var icons = { quiz: '🧠', hall: '🏛', fetch: '📥' };
     document.getElementById('task-list').innerHTML =
       tv.tasks.map(function (t) {
         var state = t.claimed ? '已完成'
           : t.done ? '领取 +' + t.points : '未完成';
-        var go = t.key === 'signin' ? "show('me')"
-          : t.key === 'hall' || t.key === 'fetch' ? "show('sites')"
+        var go = t.key === 'hall' || t.key === 'fetch' ? "show('sites')"
           : "document.getElementById('quiz-box').scrollIntoView()";
         var click = t.claimed ? ''
           : t.done ? "claimTask('" + t.key + "')" : go;
@@ -6600,19 +7476,33 @@ export const PANEL_HTML = `<!DOCTYPE html>
     var st = d.stats || {};
     document.getElementById('st-join').textContent =
       st.join_days == null ? '—' : st.join_days;
-    document.getElementById('st-fetch').textContent = st.fetched || 0;
     document.getElementById('st-days').textContent = ck.total_days || 0;
     document.getElementById('st-report').textContent = st.reports || 0;
   }
   function renderCheckin(ck, board) {
     if (!ck) return;
-    document.getElementById('ck-state').textContent =
-      ck.signed_today ? '今天已签到 ✅' : '今天还没签到';
+    document.getElementById('ck-state').textContent = ck.exempt
+      ? '作者免签到 ✅'
+      : ck.keepalive_active ? '保活期内 ✅（不用签到）'
+      : ck.signed_today ? '今天已签到 ✅' : '今天还没签到';
     document.getElementById('ck-level').textContent = ck.level || '-';
     document.getElementById('ck-streak').textContent =
       (ck.streak || 0) + ' 天';
     document.getElementById('ck-points').textContent =
       (ck.points || 0) + ' 分';
+    var balance = ck.balance != null ? ck.balance : (ck.points || 0);
+    document.getElementById('ck-balance').textContent = balance + ' 分';
+    document.getElementById('ck-keepalive').textContent = ck.exempt
+      ? '作者免签到'
+      : ck.keepalive_until
+        ? ck.keepalive_until + '（剩 ' + (ck.keepalive_days_left || 0) + ' 天）'
+        : '还没兑换';
+    document.getElementById('ck-maxdays').textContent =
+      Math.floor(balance / 24);
+    [1, 7, 30].forEach(function (d) {
+      var b = document.getElementById('ck-ex-' + d);
+      if (b) b.disabled = !!ck.exempt || balance < d * 24;
+    });
     document.getElementById('ck-total').textContent =
       (ck.total_days || 0) + ' 天';
     document.getElementById('ck-rank').textContent =
@@ -6783,7 +7673,11 @@ export const PANEL_HTML = `<!DOCTYPE html>
         document.getElementById('g-checkin').textContent = '● 已签到';
         document.getElementById('g-checkin').classList.add('ok');
         renderCheckin({ signed_today: true, streak: c.streak,
-          points: c.points, total_days: c.total_days, level: c.level,
+          points: c.points, balance: c.balance,
+          keepalive_until: c.keepalive_until,
+          keepalive_days_left: c.keepalive_days_left,
+          exempt: c.exempt,
+          total_days: c.total_days, level: c.level,
           rank: c.rank }, d.board);
         if (panelData) {
           panelData.checkin.signed_today = true;
@@ -6807,6 +7701,36 @@ export const PANEL_HTML = `<!DOCTYPE html>
       btn.textContent = '今日签到';
       document.getElementById('ck-hint').textContent =
         '连不上鉴权服务器，确认网络后点「今日签到」重试。';
+    });
+  }
+  var exchanging = false;
+  function doExchange(days) {
+    if (exchanging) return;
+    exchanging = true;
+    var hint = document.getElementById('ck-hint');
+    hint.textContent = '兑换中…请稍等';
+    post('/api/checkin-exchange', { initData: initData, days: days,
+      request_id: 'panel-' + Date.now() + '-' +
+        Math.random().toString(36).slice(2, 10) }).then(function (d) {
+      exchanging = false;
+      if (d.ok && d.checkin) {
+        renderCheckin(d.checkin, null);
+        hint.textContent = '兑换成功：保活到期顺延到 ' +
+          d.exchange.keepalive_until + '（剩 ' +
+          d.exchange.keepalive_days_left + ' 天），扣 ' +
+          d.exchange.cost + ' 分，余额 ' + d.exchange.balance + ' 分。';
+      } else {
+        hint.textContent =
+          d.reason === 'insufficient_points'
+            ? '积分不够：兑 ' + days + ' 天要 ' + (days * 24) +
+              ' 分，当前余额 ' + (d.balance || 0) + ' 分。'
+          : d.reason === 'not_member' ? '不在鸿蒙群内，进群后再兑换。'
+          : d.reason === 'quota_exceeded' ? '服务器今日额度满了，明早 8 点恢复后再兑换。'
+          : '兑换没成功，稍后再点一次。';
+      }
+    }).catch(function () {
+      exchanging = false;
+      hint.textContent = '连不上鉴权服务器，确认网络后重试兑换。';
     });
   }
   function confirmRebind() {
@@ -6878,7 +7802,9 @@ export const PANEL_HTML = `<!DOCTYPE html>
   }
   function copyReg(silent) {
     if (!regId) {
-      if (tg && tg.showAlert) tg.showAlert('先领取注册 ID 再复制');
+      if (tg && tg.showAlert) tg.showAlert(panelData && panelData.bound
+        ? '已绑定，但鉴权 ID 暂没取到，刷新面板再复制'
+        : '先领取注册 ID 再复制');
       return;
     }
     var done = function () {
