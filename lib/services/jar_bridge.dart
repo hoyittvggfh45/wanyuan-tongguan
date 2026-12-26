@@ -55,6 +55,8 @@ class JarSiteSpec {
 
   static String classNameForApi(String api) {
     final simple = api.startsWith('csp_') ? api.substring(4) : api;
+    // 本地 jar 枚举回来的是全类名（带包名），不再叠默认包前缀。
+    if (simple.contains('.')) return simple;
     return 'com.github.catvod.spider.$simple';
   }
 

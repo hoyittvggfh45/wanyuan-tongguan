@@ -31,9 +31,8 @@ import 'sql_text_stream.dart' show importFailureZh;
 /// - .sql/.db/.gz（或文件头就是 SQLite/gzip）→ 统一导入分发
 ///   [UnifiedImportDispatch]，由 [ImportJobService] 驱动（与
 ///   数据库管理页「选其他文件」同一条链：认库＋分段导入）；
-/// - 本地 .jar → 本树 jar 桥只认网址导入（登记表 addJarImport
-///   只收 http 地址），这里给中文说明请用户走站源管理填地址，
-///   不硬塞（第一卷登记的后续项）；
+/// - 本地 .jar → 落盘 imported_jars、枚举 Spider 类逐个登记
+///   （importLocalJarBytes，与批量导入同一条链）；
 /// - 文本链认不出的内容 → 保留原名＋中文报错（importFailureZh
 ///   清洗），不改名、不露英文原文。
 ///
@@ -71,7 +70,7 @@ enum ExternalIntakeRoute {
   /// 数据库文件：走统一导入认库分发链。
   library,
 
-  /// 本地 .jar：现行链只收网址，给中文说明、不落账。
+  /// 本地 .jar：落盘枚举登记（importLocalJarBytes）。
   localJar,
 }
 
@@ -243,12 +242,33 @@ class ExternalFileIntakeService {
       ExternalIntakeRoute.hopePlugin => await _importHopePlugin(name, bytes),
       ExternalIntakeRoute.vpmModule => await _importVpmModule(name, bytes),
       ExternalIntakeRoute.library => await _importLibrary(name, path),
-      ExternalIntakeRoute.localJar => ExternalIntakeResult(
+      ExternalIntakeRoute.localJar => await _importLocalJar(name, bytes),
+    };
+  }
+
+  /// 本地 jar：与批量导入同一条落盘枚举登记链。
+  Future<ExternalIntakeResult> _importLocalJar(
+    String name,
+    List<int> bytes,
+  ) async {
+    try {
+      final entries = await importLocalJarBytes(bytes, name);
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: true,
+        message:
+            '已导入 ${entries.length} 个 jar 站：'
+            '${entries.map((e) => e.name).take(5).join('、')}'
+            '${entries.length > 5 ? '等' : ''}',
+        siteIds: [for (final entry in entries) entry.id],
+      );
+    } catch (e) {
+      return ExternalIntakeResult(
         fileName: name,
         ok: false,
-        message: '本地 .jar 文件暂时导不了：请在站源管理的「导入蜘蛛」里填 jar 的网址地址导入',
-      ),
-    };
+        message: importFailureZh(e),
+      );
+    }
   }
 
   /// 文本链：与站源管理页批量导入同一条——单文件成一批，

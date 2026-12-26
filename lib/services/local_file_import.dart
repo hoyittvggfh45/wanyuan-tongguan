@@ -3,6 +3,10 @@ import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:path_provider/path_provider.dart';
+
+import '../hiker/haikuo_codec.dart';
+import '../hiker/haikuo_program.dart' show HaikuoFormatException;
 import '../hiker/haikuo_store.dart';
 import 'file_text_picker.dart';
 import 'ds_binary_plugin.dart';
@@ -10,6 +14,7 @@ import 'vpm_module.dart';
 import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
+import 'jar_bridge.dart';
 import 'js_shun_runtime.dart';
 import 'lx_music_source.dart';
 
@@ -37,6 +42,7 @@ const kLocalImportExtensions = [
   'js',
   'xbpq',
   'zip',
+  'jar',
   'vpm',
   'bin',
 ];
@@ -161,6 +167,13 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
       if (inner != null) return inner;
     }
     if (decoded['sites'] is List) return LocalJsonKind.tvbox;
+    // hgsrc 源记录（{id, name, base, channels, raw}）与
+    // HGhubX 规则（{manifest, code}）：走海阔/HGhubX 导入链。
+    if ((decoded['raw'] is String &&
+            (decoded['raw'] as String).contains('module.exports')) ||
+        (decoded['manifest'] is Map && decoded['code'] is String)) {
+      return LocalJsonKind.hiker;
+    }
     if (_looksLikeHikerRule(decoded)) return LocalJsonKind.hiker;
     if (hasAnyKey(decoded, [
       'base',
@@ -467,6 +480,37 @@ class LocalFileImportService {
           );
           continue;
         }
+        // 本地 .jar：落盘 imported_jars、枚举可实例化 Spider
+        // 类逐个登记（此前只认网址导入，本地 jar 文件导不了）。
+        if (file.name.toLowerCase().endsWith('.jar')) {
+          final entries = await importLocalJarBytes(file.bytes!, file.name);
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                for (final entry in entries)
+                  (name: entry.name, zone: zoneLabelForEntry(entry)),
+              ],
+              siteIds: [for (final entry in entries) entry.id],
+            ),
+          );
+          continue;
+        }
+        // zip 整包源（hghubx/hgsrc 源包、海阔规则包）：包内逐条
+        // JSON 认源批量登记。此前 zip 只在海阔小程序区能导，
+        // 主导入口把 zip 当文本解码必然失败。只认得出
+        // HGhubX/hgsrc 源时才走这条，其余 zip 照旧落文本判型
+        // 报错，不把 TVBox 配置包误登记成链接条目。
+        if (file.bytes!.length > 4 &&
+            file.bytes![0] == 0x50 &&
+            file.bytes![1] == 0x4B) {
+          final zipResult = await _importHghubxZip(file.name, file.bytes!);
+          if (zipResult != null) {
+            results.add(zipResult);
+            continue;
+          }
+        }
         final text = decodePickedText(file.bytes!);
         final kind = classifyLocalImportFile(file.name, text);
         final base = _fileBase(file.name);
@@ -684,6 +728,48 @@ class LocalFileImportService {
     return batch;
   }
 
+  /// zip 整包源批量登记：包内认得出 HGhubX/hgsrc 源才导入
+  /// （逐条落海阔仓库、影视区出现条目），认不出回 null 交回
+  /// 文本判型。包内服务端件（server.js/package.json/
+  /// tvbox.local.json 等）由 codec 跳过，不登记假站。
+  Future<LocalImportFileResult?> _importHghubxZip(
+    String fileName,
+    List<int> bytes,
+  ) async {
+    final dropped = <String>[];
+    final List<dynamic> programs;
+    try {
+      programs = HaikuoCodec.parseBytes(
+        bytes,
+        origin: '文件：$fileName',
+        dropped: dropped,
+      );
+    } on HaikuoFormatException {
+      return null;
+    }
+    final hgCount = programs.where((p) => p.ruleType == 'hghubX').length;
+    if (hgCount == 0) return null;
+    final result = await HaikuoStore().importBytes(
+      bytes,
+      origin: '文件：$fileName',
+    );
+    final imported = [
+      ...result.added,
+      ...result.updated,
+    ].where((p) => p.ruleType == 'hghubX').toList();
+    if (imported.isEmpty) {
+      throw StateError('压缩包里没有识别到可用的 HGhubX 源');
+    }
+    return LocalImportFileResult(
+      fileName: fileName,
+      ok: true,
+      sites: [
+        for (final program in imported) (name: program.name, zone: '影视区'),
+      ],
+      siteIds: [for (final program in imported) 'hiker:${program.id}'],
+    );
+  }
+
   /// 海阔小程序规则文件（2026-12-06 加）：走海阔自己的导入链——与
   /// 站源管理里的「导入海阔规则」同一条（同名默认替换、规则落海阔
   /// 仓库、影视区插件区出现条目），这里只是把它接进统一的批量导入
@@ -781,4 +867,46 @@ class LocalFileImportService {
     final dot = base.lastIndexOf('.');
     return dot > 0 ? base.substring(0, dot) : base;
   }
+}
+
+/// 本地 .jar 文件导入：字节落盘到应用目录 imported_jars/
+/// md5 命名的 .jar（与市场 jar 包同一落盘口径），枚举包内可实例化
+/// Spider 类逐个登记成 jar 站。外部打开与批量导入共用。
+Future<List<SourceEntry>> importLocalJarBytes(
+  List<int> bytes,
+  String fileName,
+) async {
+  if (!JarBridge.supported) {
+    throw StateError('jar 桥仅支持 Android，当前平台无法导入 jar 站点');
+  }
+  final md5 = JarBridge.md5Hex(bytes);
+  final directory = await getApplicationSupportDirectory();
+  final dir = Directory('${directory.path}/imported_jars');
+  if (!await dir.exists()) await dir.create(recursive: true);
+  final target = File('${dir.path}/$md5.jar');
+  if (!await target.exists()) {
+    await target.writeAsBytes(bytes);
+  }
+  final classes = await JarBridge.enumerate(target.path);
+  final instantiable = [
+    for (final candidate in classes)
+      if (candidate.instantiable) candidate,
+  ];
+  if (instantiable.isEmpty) {
+    throw StateError('jar 里没有可实例化的 Spider 类，无法登记站点');
+  }
+  final entries = <SourceEntry>[];
+  for (final candidate in instantiable) {
+    entries.add(
+      await SourceRegistry.instance.addJarImportFromFile(
+        candidate.simpleName,
+        target.path,
+        candidate.className,
+        md5,
+        '',
+        configId: 'local_$md5',
+      ),
+    );
+  }
+  return entries;
 }
