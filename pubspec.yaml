@@ -143,6 +143,10 @@ flutter:
     # assets/jars/pan.jar + assets/modules/ktv.vpm 两资产。
     - assets/jars/pan.jar
     - assets/modules/ktv.vpm
+    # MusicK 内置墨澜聚合洛雪音源 v2.5.0（2026-12-26
+    # 用户上传令内置）：壳侧播种经 MusicK 后端导入接口
+    # 自动导入，热补丁 bundle 须同路径带这份资产。
+    - assets/music/
     # 女优库内置索引（魔蚁 v63 同款 gzip 索引，只读不写盘）：
     # who's 视频目录 + 番号→女优映射 + 三站番号元数据。
     # 随包 whos.json（49MB）已删：2026-11-22 用户令最终口径，
