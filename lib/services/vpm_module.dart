@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'music_mini_player.dart';
+import 'musick_lx_seed.dart';
 import 'source_registry.dart';
 import 'hot_asset_override.dart';
 import 'ktv_cleartext_proxy.dart';
@@ -1323,6 +1324,12 @@ class VpmModuleStore {
     }
     hasInstalledModules.value = true;
     _notifyInstalledChange(info.id, true);
+    // MusicK 装好即播种内置墨澜洛雪音源（2026-12-26
+    // 用户令内置）：后端随打开模块才起，播种轮询等它，
+    // 打开模块页时还会再触发一趟兜底。
+    if (info.id == kMusicKModuleId) {
+      unawaited(ensureMusicKLxSeed(poll: true));
+    }
     // 唱KTV 刚装好就后台预载曲库，不等第一次打开。
     if (info.id == kKtvModuleId) unawaited(preloadKtvMusicDb());
     return info;

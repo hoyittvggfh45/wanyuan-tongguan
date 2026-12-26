@@ -18,6 +18,7 @@ import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 
+import 'musick_lx_seed.dart';
 import 'native_player.dart';
 import 'vpm_module.dart';
 
@@ -83,6 +84,16 @@ class MusicMiniPlayerController extends ChangeNotifier {
 
   bool get hasModule => moduleId != null && moduleId!.isNotEmpty;
 
+  /// 打开 MusicK 即播种内置墨澜洛雪音源（2026-12-26
+  /// 用户上传 v2.5.0 令内置）：后端随模块打开才起，
+  /// 播种轮询等它起来后经导入接口自动导入一次；
+  /// 已播种/用户删过不复活（见 musick_lx_seed.dart）。
+  void _seedMusicKLx(String id) {
+    if (id == kMusicKModuleId) {
+      unawaited(ensureMusicKLxSeed(poll: true));
+    }
+  }
+
   /// 打开/回到模块：同模块保活视图直接展开（不重建页面、
   /// 播放不中断）；换模块则旧视图随 active 变更被宿主撤下
   /// 销毁、新模块新建。
@@ -94,6 +105,7 @@ class MusicMiniPlayerController extends ChangeNotifier {
     moduleTitle = title;
     expanded = true;
     inline = false;
+    _seedMusicKLx(id);
     inlineRect = null;
     notifyListeners();
   }
@@ -107,6 +119,7 @@ class MusicMiniPlayerController extends ChangeNotifier {
     }
     moduleTitle = title;
     expanded = false;
+    _seedMusicKLx(id);
     if (!inline) inlineRect = null;
     inline = true;
     notifyListeners();
