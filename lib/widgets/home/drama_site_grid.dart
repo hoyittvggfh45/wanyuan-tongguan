@@ -41,6 +41,8 @@ class DramaSiteGrid extends StatefulWidget {
     required this.gridWidth,
     this.client,
     this.showFilterBar = true,
+    this.showCategoryRow = true,
+    this.showSubCategoryRow = true,
     this.autoSaveToDb = false,
     this.browseCategory,
     this.dbSink,
@@ -78,6 +80,17 @@ class DramaSiteGrid extends StatefulWidget {
   /// 卡片上方筛选行开关：影视页午夜区按原始版不放这一排，
   /// 分类走右上角分类按钮；其余页默认开。
   final bool showFilterBar;
+
+  /// 筛选区一级分类行开关（2026-12-27 用户截图补丁90点播
+  /// 疯狂的鸡巴：一级分类重复了，顶部已有分类行筛选区又摆
+  /// 一行）：父页顶部已有一级分类行（首页点播影视分类条/
+  /// 短剧分类条）时传 false，筛选区只留二级/标签/排序/字母，
+  /// 不再重复摆一级；父页没顶行（影视页站网格）保持默认摆。
+  final bool showCategoryRow;
+
+  /// 筛选区二级分类行开关：浏览页顶部下钻条已摆每级子行时
+  /// 传 false，免得二级也重复；其余页默认摆。
+  final bool showSubCategoryRow;
 
   /// 浏览自动爬取开关：只在浏览页打开，首页/影视/午夜网格默认不开。
   /// 开启时每页取到的视频列表存进本地库（只插新条，见
@@ -591,7 +604,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   }
 
   Widget _filterBar() {
-    // 照截图四行：分类（一级）/二级分类/标签（站方筛选组）/
+    // 照截图四行：分类（一级，父页顶部已有分类行时不重复摆）/
+    // 二级分类/标签（站方筛选组）/
     // 排序/标题·番号。分类行只摆顶级分类，当前分类有子分类
     // 时多一行二级分类；站方没给筛选组的站没有标签行，不编
     // 假标签。排序/字母恒摆（壳侧统一维度）。
@@ -614,7 +628,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     return SecondaryFilterBar(
       padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 8),
       groups: [
-        if (tops.length > 1)
+        if (widget.showCategoryRow && tops.length > 1)
           SecondaryFilterGroup(
             label: '分类',
             options: [for (final c in tops) (value: c.id, name: c.name)],
@@ -623,7 +637,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                 : current,
             onPick: _pickCategory,
           ),
-        if (subs.isNotEmpty)
+        if (widget.showSubCategoryRow && subs.isNotEmpty)
           SecondaryFilterGroup(
             label: '二级分类',
             options: [

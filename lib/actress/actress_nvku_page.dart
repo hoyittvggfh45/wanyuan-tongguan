@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/film_strip/hourly_rotation.dart';
-import '../widgets/home/secondary_filter_bar.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_store.dart';
@@ -221,17 +220,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   Future<void>? _genreTagsLoading;
   var _genreTag = '';
 
-  /// 二级筛选统一条（2026-12-27 用户截图令照图更新、所有
-  /// 视频区统一）：标签行与一级分类 AND 组合（原先标签只在
-  /// 「类型」类别里与分类互斥）、排序行、标题/番号字母行。
-  /// 筛选激活时只出本地库命中结果，不混在线尾段/挂载段
-  /// （在线段没这套筛选，混进来就是筛了个寂寞）。
-  var _filterTag = '';
-  var _sort = '';
-  var _letter = '';
-  bool get _secondaryActive =>
-      _filterTag.isNotEmpty || _sort.isNotEmpty || _letter.isNotEmpty;
-
   /// 标签卡代表作品封面（2026-12-21 用户令标签改女优库
   /// 那种卡片列表带作品）：标签名 → 代表作品封面+标题，
   /// 标签读到后异步补齐，补到前卡片先摆占位不挡列表。
@@ -248,10 +236,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 张交错摆，不再本地整段排完才接在线。只认最近更新
   /// 本类，搜索/下钻/新作上市不混（口径不变）。
   bool get _isRecentMixed =>
-      _category == 'missav:new' &&
-      _query.isEmpty &&
-      _drillId == null &&
-      !_secondaryActive;
+      _category == 'missav:new' && _query.isEmpty && _drillId == null;
 
   var _works = <Drama>[];
   var _page = 1;
@@ -332,7 +317,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 里没标签才回落在线类型索引；下钻态（已点进某个索引
   /// 条目）不挂尾段、下钻流自成主流。
   _TailKind get _tailKind {
-    if (_secondaryActive) return _TailKind.none;
     if (_query.isNotEmpty) return _TailKind.none;
     if (_drillId != null) return _TailKind.none;
     final category = missavCategoryOf(_category);
@@ -437,7 +421,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 「类型」标签态不落首屏缓存：缓存 key 没有选中标签，
     // 落了会把某标签的卡串给没选标签/别的标签。
     if (_isGenresCategory) return;
-    if (_secondaryActive) return;
     if (_works.isEmpty) return;
     NvkuEntryCache.putWorksFirstPage(
       _category,
@@ -1477,7 +1460,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         // 不等的话落盘份迟到会把旧首屏塞回内存、串到后
         // 面的分类。
         await NvkuEntryCache.ensureDiskLoaded();
-        if (!_isGenresCategory && !_secondaryActive) {
+        if (!_isGenresCategory) {
           final scope = await _cacheScope();
           if (!mounted || generation != _generation) return;
           final cached = NvkuEntryCache.worksFirstPage(
@@ -1539,9 +1522,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _hasMore = _mergedHasMore(rows.length >= _pageSize);
         _loading = false;
       });
-      if (!_secondaryActive) await _appendMounted(generation);
+      await _appendMounted(generation);
       if (!mounted || generation != _generation) return;
-      if (!_secondaryActive) await _appendMagnetImports(generation);
+      await _appendMagnetImports(generation);
       if (!mounted || generation != _generation) return;
       await _appendTail(generation, firstBatch: true);
       if (!mounted || generation != _generation) return;
@@ -1662,11 +1645,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 兜底，回空就是回空），MissAV 框架不参与搜索。
     if (_query.isNotEmpty) {
       // 黄色仓库库分类搜索走本地库（分类+关键词同筛），
-      // 在线目录不认 main: 分类 id。二级筛选激活同理走本地
-      // （在线目录没有标签/字母筛选）。
-      if (_secondaryActive ||
-          _category.startsWith('main:') ||
-          _category.startsWith('dbcat:')) {
+      // 在线目录不认 main: 分类 id。
+      if (_category.startsWith('main:') || _category.startsWith('dbcat:')) {
         return _fetchLocalPage(page);
       }
       try {
@@ -1702,8 +1682,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       if (service == null) return const [];
       final entries = await service.listFilms(
         videoTag: _genreTag,
-        letter: _letter,
-        sort: _sort,
         offset: (page - 1) * _pageSize,
         limit: _pageSize,
       );
@@ -1800,9 +1778,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         // 行日期/合并时间，线路来源是唯一信号，见影视库
         // recentMergedFirst）；新作上市同走总流但不改序。
         recentMergedFirst: _isRecentMixed,
-        videoTag: _filterTag,
-        letter: _letter,
-        sort: _sort,
         page: page,
         pageSize: _pageSize,
       );
@@ -2605,10 +2580,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                   cats,
                   padding: const EdgeInsets.fromLTRB(0, 8, 0, 4),
                 ),
-              // 二级筛选统一条（照截图：标签/排序/标题·番号
-              // 三行在一级分类行下面）。「类型」类别自带标签
-              // 卡片名录，不重复摆标签行，只摆排序/字母。
-              if (_drillId == null) _secondaryBar(),
             ],
           ),
         ),
@@ -2782,46 +2753,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 选了标签就收起卡片列表、只留一行「全部标签 + 当前
   /// 标签」，视频列表紧跟其下直接出画；点「全部标签」
   /// 回卡片列表换标签。
-  Widget _secondaryBar() {
-    return SecondaryFilterBar(
-      padding: const EdgeInsets.fromLTRB(0, 2, 0, 2),
-      groups: [
-        if (!_isGenresCategory && _genreTags.isNotEmpty)
-          SecondaryFilterGroup(
-            label: '标签',
-            options: [
-              (value: '', name: '全部'),
-              for (final tag in _genreTags.take(60))
-                (value: tag.$1, name: tag.$1),
-            ],
-            selected: _filterTag,
-            onPick: (value) {
-              setState(() => _filterTag = value);
-              unawaited(_loadWorks(reset: true));
-            },
-          ),
-        SecondaryFilterGroup(
-          label: '排序',
-          options: secondarySortOptions,
-          selected: _sort,
-          onPick: (value) {
-            setState(() => _sort = value);
-            unawaited(_loadWorks(reset: true));
-          },
-        ),
-        SecondaryFilterGroup(
-          label: '标题/番号',
-          options: secondaryLetterOptions,
-          selected: _letter,
-          onPick: (value) {
-            setState(() => _letter = value);
-            unawaited(_loadWorks(reset: true));
-          },
-        ),
-      ],
-    );
-  }
-
   Widget _genreTagCards() {
     if (_genreTag.isNotEmpty) {
       final selected = _genreTags.where((tag) => tag.$1 == _genreTag);

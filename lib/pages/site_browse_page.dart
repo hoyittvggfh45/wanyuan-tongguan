@@ -233,6 +233,10 @@ class _SiteBrowsePageState extends State<SiteBrowsePage> {
                         siteId: widget.siteId,
                         categoryId: _selectedId,
                         gridWidth: constraints.maxWidth,
+                        // 顶部下钻条已摆一级与每级子行，筛选区
+                        // 不再重复摆分类/二级分类，只留标签/排序/字母。
+                        showCategoryRow: false,
+                        showSubCategoryRow: false,
                         // 规则自带版式（col_type 声明的列数）优先，
                         // 没声明就是原来的三列。
                         columns: _ruleSpec?.columns ?? 3,

@@ -7,7 +7,10 @@ import '../series_detail/moyi_detail_theme.dart';
 /// 行、标题/番号字母行，所有视频区统一）。
 ///
 /// 版式照截图：每行左边一个维度名（分类/标签/排序/标题·
-/// 番号），右边横滑胶囊，选中高亮。各区把自己真有的数据
+/// 番号），右边横滑胶囊，选中高亮。行序固定一级分类下紧跟
+/// 二级分类、标签，再排序、标题/番号（各区喂组时照此序）。
+/// 2026-12-27 用户追加：筛选区字体 8 号、间距收紧占高更小，
+/// 维度名与胶囊字都 8 号，行距/胶囊内边距全收紧。各区把自己真有的数据
 /// 喂进来：站点分类、站方筛选组（标签）、数据库标签都走
 /// 同一行组件，不各画各的。排序与字母是壳侧统一维度：
 /// 排序只有默认/最新/标题（库里没有下载量，不拿假数据冒
@@ -164,7 +167,7 @@ class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 8,
                         fontWeight: FontWeight.w600,
                         color: moyiMutedOnDark,
                       ),
@@ -175,17 +178,17 @@ class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
                     children: [
                       for (final group in visible)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.only(bottom: 2),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
                               SizedBox(
-                                width: 62,
+                                width: 42,
                                 child: Text(
                                   group.label,
                                   maxLines: 2,
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 8,
                                     fontWeight: FontWeight.w700,
                                     color: moyiBodyOnDark,
                                   ),
@@ -199,7 +202,7 @@ class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
                                       for (final option in group.options)
                                         Padding(
                                           padding: const EdgeInsets.only(
-                                            right: 6,
+                                            right: 4,
                                           ),
                                           child: ChoiceChip(
                                             key: ValueKey(
@@ -209,7 +212,22 @@ class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
                                               option.value,
                                               option.name,
                                             ),
-                                            label: Text(option.name),
+                                            label: Text(
+                                              option.name,
+                                              style: const TextStyle(
+                                                fontSize: 8,
+                                              ),
+                                            ),
+                                            labelPadding:
+                                                const EdgeInsets.symmetric(
+                                                  horizontal: 4,
+                                                ),
+                                            padding: EdgeInsets.zero,
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            materialTapTargetSize:
+                                                MaterialTapTargetSize
+                                                    .shrinkWrap,
                                             selected:
                                                 group.selected == option.value,
                                             onSelected: (_) =>
@@ -236,13 +254,21 @@ class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
                   _collapsed
                       ? Icons.keyboard_arrow_down
                       : Icons.keyboard_arrow_up,
-                  size: 18,
+                  size: 14,
                 ),
-                label: Text(_collapsed ? '展开筛选' : '收起筛选'),
+                label: Text(
+                  _collapsed ? '展开筛选' : '收起筛选',
+                  style: const TextStyle(fontSize: 8),
+                ),
                 style: TextButton.styleFrom(
                   foregroundColor: moyiBodyOnDark,
                   visualDensity: VisualDensity.compact,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  minimumSize: Size.zero,
                 ),
               ),
             ),
