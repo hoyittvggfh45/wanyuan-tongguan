@@ -64,6 +64,14 @@ class AppBackupService {
   static const format = 'hongmeng.app-backup';
   static const version = 1;
 
+  // 恢复侧内存护栏（2026-12-27 鸿蒙群反馈「备份恢复一点就闪退」）：
+  // 清单/prefs/Hive 都是整份解进内存的，超限直接明示拒绝，
+  // 不让进程被 OOM/系统杀掉装成闪退。正常备份远低于这些线。
+  static const _maxManifestBytes = 1024 * 1024;
+  static const _maxPrefsBytes = 32 * 1024 * 1024;
+  static const _maxHiveBytes = 64 * 1024 * 1024;
+  static const _maxZipEntries = 200000;
+
   /// support 目录下要备份的子目录（插件/站点落盘处，逐个摸过）：
   /// - site_library：站点库（plugin_site_library.sql(.gz) /
   ///   site_library.db；code/ 是按哈希抽出的代码缓存，可重抽不带）
@@ -428,6 +436,9 @@ class AppBackupService {
     final support = Directory(supportPath);
     final docs = Directory(docsPath);
     final archive = ZipDecoder().decodeStream(InputFileStream(zipPath));
+    if (archive.files.length > _maxZipEntries) {
+      throw const FormatException('备份文件条目过多，无法恢复，请重新导出');
+    }
     var restoredFiles = 0;
     String? prefsJson;
     final hiveJson = <String, String>{};
@@ -435,10 +446,16 @@ class AppBackupService {
       if (!entry.isFile) continue;
       final name = entry.name.replaceAll('\\', '/');
       if (name == 'prefs.json') {
+        if (entry.size > _maxPrefsBytes) {
+          throw const FormatException('备份设置数据过大，无法恢复，请重新导出');
+        }
         prefsJson = utf8.decode(entry.content);
         continue;
       }
       if (name.startsWith('hive/') && name.endsWith('.json')) {
+        if (entry.size > _maxHiveBytes) {
+          throw const FormatException('备份历史收藏数据过大，无法恢复，请重新导出');
+        }
         hiveJson[name.substring(5, name.length - 5)] = utf8.decode(
           entry.content,
         );
@@ -459,16 +476,30 @@ class AppBackupService {
       }
       final target = File(p.joinAll([root.path, ...segments]));
       target.parent.createSync(recursive: true);
-      if (_textExtensions.contains(p.extension(rel).toLowerCase()) &&
-          entry.size <= 8 * 1024 * 1024) {
-        try {
-          final text = utf8.decode(entry.content);
-          target.writeAsStringSync(_localize(text, support, docs), flush: true);
-        } catch (_) {
-          _writeEntrySync(entry, target);
+      // 原子顶替：先写同目录临时文件再改名。绝不原地截断目标——
+      // fxp_plugins 的 jar/dex、backend 可执行件可能正被
+      // DexClassLoader/进程 mmap 着，原地截断会 SIGBUS 直接闪退
+      // （2026-12-27 群反馈「一点恢复就闪退」定根之一）；改名
+      // 顶替时旧 inode 还在，正在用的旧件不受影响。
+      final staging = File('${target.path}.restore-tmp');
+      try {
+        if (_textExtensions.contains(p.extension(rel).toLowerCase()) &&
+            entry.size <= 8 * 1024 * 1024) {
+          try {
+            final text = utf8.decode(entry.content);
+            staging.writeAsStringSync(
+              _localize(text, support, docs),
+              flush: true,
+            );
+          } catch (_) {
+            _writeEntrySync(entry, staging);
+          }
+        } else {
+          _writeEntrySync(entry, staging);
         }
-      } else {
-        _writeEntrySync(entry, target);
+        staging.renameSync(target.path);
+      } finally {
+        if (staging.existsSync()) staging.deleteSync();
       }
       restoredFiles++;
     }
@@ -485,13 +516,33 @@ class AppBackupService {
   }
 
   /// 读备份清单（恢复前预览）。不是本格式直接抛 FormatException。
+  /// 解包目录解析放后台 isolate：备份包条目成千上万时在主线程
+  /// 同步解析会卡死界面被系统杀掉，看着就是「点恢复闪退」。
   Future<AppBackupManifest> readManifest(File file) async {
-    final archive = await _decode(file);
-    final entry = archive.findFile('manifest.json');
-    if (entry == null) {
-      throw const FormatException('不是万源同观备份文件（缺清单）');
-    }
-    final decoded = jsonDecode(utf8.decode(entry.content));
+    final path = file.path;
+    final decoded = await Isolate.run(() {
+      final Archive archive;
+      try {
+        archive = ZipDecoder().decodeStream(InputFileStream(path));
+      } catch (_) {
+        throw const FormatException('备份文件读不了，可能已损坏，请重新导出');
+      }
+      if (archive.files.length > _maxZipEntries) {
+        throw const FormatException('备份文件条目过多，无法恢复，请重新导出');
+      }
+      final entry = archive.findFile('manifest.json');
+      if (entry == null) {
+        throw const FormatException('不是鸿蒙视界备份文件（缺清单）');
+      }
+      if (entry.size > _maxManifestBytes) {
+        throw const FormatException('备份清单异常过大，文件可能已损坏，请重新导出');
+      }
+      try {
+        return jsonDecode(utf8.decode(entry.content));
+      } catch (_) {
+        throw const FormatException('备份清单读不了，文件可能已损坏，请重新导出');
+      }
+    });
     if (decoded is! Map ||
         decoded['format'] != format ||
         decoded['version'] != version) {
@@ -505,14 +556,6 @@ class AppBackupService {
       hiveRecords: (decoded['hiveRecords'] as num?)?.toInt() ?? 0,
       files: (decoded['files'] as num?)?.toInt() ?? 0,
     );
-  }
-
-  Future<Archive> _decode(File file) async {
-    try {
-      return ZipDecoder().decodeStream(InputFileStream(file.path));
-    } catch (_) {
-      throw const FormatException('备份文件读不了，可能已损坏，请重新导出');
-    }
   }
 
   /// 一键恢复：文件树 → prefs → Hive，鉴权/凭证键一律不写，
@@ -548,7 +591,7 @@ class AppBackupService {
     var restoredPrefs = 0;
     final prefsText = extracted.prefsJson;
     if (prefsText != null) {
-      final decoded = jsonDecode(prefsText);
+      final decoded = await Isolate.run(() => jsonDecode(prefsText));
       if (decoded is Map) {
         for (final e in decoded.entries) {
           final key = '${e.key}';
@@ -583,10 +626,18 @@ class AppBackupService {
     for (final entry in extracted.hiveJson.entries) {
       final box = boxes[entry.key];
       if (box == null || !hiveBoxNames.contains(entry.key)) continue;
-      final decoded = jsonDecode(entry.value);
+      final text = entry.value;
+      final decoded = await Isolate.run(() => jsonDecode(text));
       if (decoded is! Map) continue;
       await box.clear();
-      await box.putAll({for (final e in decoded.entries) '${e.key}': e.value});
+      // 分批写入并让出事件循环：历史收藏几万条一次性 putAll
+      // 会长时间占主线程/内存峰值，低内存机直接被杀闪退。
+      final rows = decoded.entries.toList();
+      for (var i = 0; i < rows.length; i += 500) {
+        await box.putAll({
+          for (final e in rows.skip(i).take(500)) '${e.key}': e.value,
+        });
+      }
       restoredRecords += decoded.length;
     }
 

@@ -245,6 +245,50 @@ void main() {
     );
   });
 
+  test('恢复原子顶替在用文件且不留临时件，清单异常大明示拒绝', () async {
+    await seedFile(support.path, 'fxp_plugins/plug/jars/x.jar', [7, 7, 7]);
+    final backup = await service().createBackup();
+    // 模拟恢复时目标 jar 还在（正被加载）：内容不同也要顶替成功。
+    await seedFile(support.path, 'fxp_plugins/plug/jars/x.jar', [1]);
+    final restored = await service().restoreBackup(backup.file);
+    expect(restored.files, 1);
+    expect(
+      await File(p.join(support.path, 'fxp_plugins/plug/jars/x.jar'))
+          .readAsBytes(),
+      [7, 7, 7],
+    );
+    final leftovers = await Directory(support.path)
+        .list(recursive: true)
+        .where((e) => e.path.endsWith('.restore-tmp'))
+        .length;
+    expect(leftovers, 0);
+
+    // 清单撑爆上限的包明示拒绝，不整份解进内存。
+    final big = Archive()
+      ..addFile(
+        ArchiveFile(
+          'manifest.json',
+          0,
+          utf8.encode(
+            jsonEncode({
+              'format': AppBackupService.format,
+              'version': AppBackupService.version,
+              'pad': 'x' * (2 * 1024 * 1024),
+            }),
+          ),
+        ),
+      );
+    for (final file in big.files) {
+      file.size = file.content.length;
+    }
+    final zipFile = File(p.join(root.path, 'big-manifest.zip'));
+    await zipFile.writeAsBytes(ZipEncoder().encode(big));
+    expect(
+      () => service().readManifest(zipFile),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
   test('不是本格式的 zip 直接拒绝', () async {
     final zipFile = File(p.join(root.path, 'other.zip'));
     final archive = Archive()
