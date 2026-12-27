@@ -602,6 +602,9 @@ class WhosLocalLibrary {
     List<String> titleKeywords = const [],
     List<String> tagKeywords = const [],
     bool recentMergedFirst = false,
+    String videoTag = '',
+    String letter = '',
+    String sort = '',
     int page = 1,
     int pageSize = 24,
   }) async {
@@ -654,6 +657,9 @@ class WhosLocalLibrary {
       // 最近合并优先只在数据库模式有信号（线路来源）；
       // JSON/资产模式文件序本就是爬取新旧序，不另排。
       recentMergedFirst: recentMergedFirst,
+      videoTag: videoTag,
+      letter: letter,
+      sort: sort,
       offset: (page - 1) * pageSize,
       limit: pageSize,
     );

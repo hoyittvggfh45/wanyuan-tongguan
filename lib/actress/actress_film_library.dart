@@ -1486,6 +1486,8 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     String typeName = '',
     String videoTag = '',
     String genericTagKey = '',
+    String letter = '',
+    String sort = '',
     required int offset,
     required int limit,
   }) async {
@@ -1538,6 +1540,21 @@ class FilmLibraryService implements FilmDbFallbackProvider {
           args.add(videoTag);
         }
       }
+      if (letter.isNotEmpty) {
+        if (letter == '0-9') {
+          where.add(
+            "(substr(v.vod_id, 1, 1) BETWEEN '0' AND '9' "
+            "OR substr(v.title, 1, 1) BETWEEN '0' AND '9')",
+          );
+        } else {
+          where.add('(v.vod_id LIKE ? OR v.vod_id LIKE ? OR v.title LIKE ?)');
+          args.addAll([
+            '${letter.toLowerCase()}%',
+            '${letter.toUpperCase()}%',
+            '$letter%',
+          ]);
+        }
+      }
       final q = query.trim();
       if (q.isNotEmpty) {
         // 多词 + 分隔符归一（2026-12-05 模糊搜索令：
@@ -1575,7 +1592,11 @@ class FilmLibraryService implements FilmDbFallbackProvider {
           "'' AS vod_content, v.category AS main_category, v.tags AS tags "
           'FROM videos v '
           '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
-          'ORDER BY v.vod_id LIMIT ? OFFSET ?',
+          '${sort == 'latest'
+              ? 'ORDER BY v.vod_id DESC'
+              : sort == 'title'
+              ? 'ORDER BY v.title ASC, v.vod_id ASC'
+              : 'ORDER BY v.vod_id'} LIMIT ? OFFSET ?',
           [...args, limit, offset],
         );
         return _strictRowsWithActresses(slimRows);
@@ -1587,7 +1608,11 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         'FROM videos v '
         'LEFT JOIN video_category vc ON vc.vod_id = v.vod_id '
         '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
-        'ORDER BY v.vod_id LIMIT ? OFFSET ?',
+        '${sort == 'latest'
+            ? 'ORDER BY v.vod_pubdate DESC, v.vod_id ASC'
+            : sort == 'title'
+            ? 'ORDER BY v.title ASC, v.vod_id ASC'
+            : 'ORDER BY v.vod_id'} LIMIT ? OFFSET ?',
         [...args, limit, offset],
       );
       return _strictRowsWithActresses(rows);
@@ -1762,6 +1787,9 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     List<String> tagKeywords = const [],
     bool rankedOnly = false,
     bool recentMergedFirst = false,
+    String videoTag = '',
+    String letter = '',
+    String sort = '',
     required int offset,
     required int limit,
   }) async {
@@ -1843,6 +1871,37 @@ class FilmLibraryService implements FilmDbFallbackProvider {
           args.addAll(clause.args);
         }
       }
+      // 二级筛选统一条（2026-12-27 用户截图令）：标签与分类
+      // AND 组合（原先标签只在「类型」类别里、与分类互斥）；
+      // 字母按番号/标题首字；排序见下方 ORDER BY。
+      if (videoTag.trim().isNotEmpty) {
+        if (_isSlim) {
+          where.add(slimTagMatchSql('v.tags'));
+          args.addAll(slimTagMatchArgs(videoTag.trim()));
+        } else {
+          if (!await _hasVideoTagTable(db)) return const [];
+          where.add(
+            'EXISTS (SELECT 1 FROM video_tag vt '
+            'WHERE vt.vod_id = v.vod_id AND vt.tag_name = ?)',
+          );
+          args.add(videoTag.trim());
+        }
+      }
+      if (letter.isNotEmpty) {
+        if (letter == '0-9') {
+          where.add(
+            "(substr(v.vod_id, 1, 1) BETWEEN '0' AND '9' "
+            "OR substr(v.title, 1, 1) BETWEEN '0' AND '9')",
+          );
+        } else {
+          where.add('(v.vod_id LIKE ? OR v.vod_id LIKE ? OR v.title LIKE ?)');
+          args.addAll([
+            '${letter.toLowerCase()}%',
+            '${letter.toUpperCase()}%',
+            '$letter%',
+          ]);
+        }
+      }
       // 排行榜走 JOIN：沿 video_ranking 的 rowid 顺序扫（就 50 行），
       // 每行主键查 videos，比 IN + 相关子查询排序快（热缓存 0.001 秒）。
       if (_isSlim) {
@@ -1856,10 +1915,15 @@ class FilmLibraryService implements FilmDbFallbackProvider {
             "'' AS vod_content, v.category AS main_category, v.tags AS tags "
             'FROM videos v ';
         final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
-        if (!recentMergedFirst) {
+        if (!recentMergedFirst || sort.isNotEmpty) {
+          final slimOrder = sort == 'latest'
+              ? 'ORDER BY v.vod_id DESC'
+              : sort == 'title'
+              ? 'ORDER BY v.title ASC, v.vod_id ASC'
+              : 'ORDER BY v.vod_id ASC';
           final slimRows = await db.rawQuery(
             '$slimSelect$whereSql '
-            'ORDER BY v.vod_id ASC LIMIT ? OFFSET ?',
+            '$slimOrder LIMIT ? OFFSET ?',
             [...args, limit, offset],
           );
           return await _strictRowsWithActresses(slimRows);
@@ -1959,8 +2023,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
                 'JOIN video_ranking vr ON vr.vod_id = v.vod_id '
                 'LEFT JOIN video_category vc ON vc.vod_id = v.vod_id '
           : 'FROM videos v LEFT JOIN video_category vc ON vc.vod_id = v.vod_id ';
-      final orderBy = rankedOnly
+      final orderBy = rankedOnly && sort.isEmpty
           ? 'ORDER BY vr.rowid ASC'
+          : sort == 'title'
+          ? 'ORDER BY v.title ASC, v.vod_id ASC'
           : 'ORDER BY v.vod_pubdate DESC, v.vod_id ASC';
       final rows = await db.rawQuery(
         'SELECT v.vod_id, v.title, v.pic_url, v.m3u8_url, v.vod_play_url, '

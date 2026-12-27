@@ -23,6 +23,7 @@ import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
 import '../source_picker_sheet.dart';
+import '../widgets/home/secondary_filter_bar.dart';
 import '../widgets/live_video_surface.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'live_player_page.dart';
@@ -146,6 +147,23 @@ class _LivePageState extends State<LivePage> {
   String _group = '';
   List<LiveChannel> _allChannels = const [];
   List<LiveChannel> _channels = const [];
+
+  /// 二级筛选统一条（2026-12-27 用户截图令所有视频区统一）：
+  /// 直播分组列就是分类/标签维度，另补排序行与标题字母行，
+  /// 对当前分组已加载频道筛排（点按仍按原下标选台）。
+  String _liveSort = '';
+  String _liveLetter = '';
+  List<LiveChannel> get _visibleChannels {
+    var rows = _channels;
+    if (_liveLetter.isNotEmpty) {
+      rows = [
+        for (final c in rows)
+          if (secondaryLetterMatches(title: c.title, letter: _liveLetter)) c,
+      ];
+    }
+    return secondarySorted(rows, _liveSort, titleOf: (c) => c.title);
+  }
+
   int _page = 1;
   bool _hasMore = false;
 
@@ -717,7 +735,8 @@ class _LivePageState extends State<LivePage> {
       }
       if (source.protocol == LiveProtocol.list) {
         var sub = _subscriptionFor(source.id);
-        final isLocalIptv = sub != null &&
+        final isLocalIptv =
+            sub != null &&
             (sub.id.contains('iptv') ||
                 sub.url.contains('127.0.0.1') && sub.url.contains('iptv') ||
                 sub.id == 'musetv_iptv_service');
@@ -2478,7 +2497,28 @@ class _LivePageState extends State<LivePage> {
             : () => unawaited(_loadPlatforms(keepGroup: _group)),
       );
     }
-    return _grid();
+    return Column(
+      children: [
+        SecondaryFilterBar(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+          groups: [
+            SecondaryFilterGroup(
+              label: '排序',
+              options: secondarySortOptions,
+              selected: _liveSort,
+              onPick: (value) => setState(() => _liveSort = value),
+            ),
+            SecondaryFilterGroup(
+              label: '标题/番号',
+              options: secondaryLetterOptions,
+              selected: _liveLetter,
+              onPick: (value) => setState(() => _liveLetter = value),
+            ),
+          ],
+        ),
+        Expanded(child: _grid()),
+      ],
+    );
   }
 
   /// 三列胶囊（魔蚁定版版式）：分组 / 频道 / 线路三列同排、同一
@@ -2492,7 +2532,7 @@ class _LivePageState extends State<LivePage> {
   /// list）可点，点按即切播当前频道该线路；api 型源只展示。
   Widget _grid() {
     final entries = _entries;
-    final visible = _channels;
+    final visible = _visibleChannels;
     final current = _channel;
     final lineCount = current?.urls.length ?? 0;
     final multiRoute =

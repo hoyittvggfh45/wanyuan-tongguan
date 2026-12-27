@@ -50,6 +50,7 @@ import '../widgets/film_strip/drama_film_strip.dart';
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/drama_site_grid.dart';
+import '../widgets/home/secondary_filter_bar.dart';
 import '../widgets/home/home_hero.dart';
 import '../widgets/site_grid_dialog.dart';
 import '../services/app_theme.dart';
@@ -736,6 +737,45 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 切进这一档时取，进档/下拉刷新重挑；取不到时为空，格里给空态。
   /// 格卡直接持有条目（不像 feed 混入要按 id 反查），点按走原站详情链。
   List<AdultDramaEntry> _adultDramaEntries = const [];
+
+  /// 二级筛选统一条（2026-12-27 用户截图令所有视频区统一）：
+  /// 短剧核心网格与成人档网格共用排序/标题字母两行，频道条
+  /// 是一级分类、站网格自带分类/标签行（DramaSiteGrid）。
+  String _dramaSort = '';
+  String _dramaLetter = '';
+  Widget _dramaSecondaryBar() => SecondaryFilterBar(
+    padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+    groups: [
+      SecondaryFilterGroup(
+        label: '排序',
+        options: secondarySortOptions,
+        selected: _dramaSort,
+        onPick: (value) => setState(() => _dramaSort = value),
+      ),
+      SecondaryFilterGroup(
+        label: '标题/番号',
+        options: secondaryLetterOptions,
+        selected: _dramaLetter,
+        onPick: (value) => setState(() => _dramaLetter = value),
+      ),
+    ],
+  );
+  List<MediaItem> _dramaFiltered(List<MediaItem> items) {
+    var rows = items;
+    if (_dramaLetter.isNotEmpty) {
+      rows = [
+        for (final item in rows)
+          if (secondaryLetterMatches(title: item.title, letter: _dramaLetter))
+            item,
+      ];
+    }
+    return secondarySorted(
+      rows,
+      _dramaSort,
+      titleOf: (item) => item.title,
+      remarkOf: (item) => item.ep,
+    );
+  }
 
   /// 成人档取数的代次与状态（与混入同款代次丢弃规则）。
   int _adultDramaGeneration = 0;
@@ -2464,10 +2504,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
             salt: channel.label,
             onTap: (item) => unawaited(_openPlayer(item)),
           ),
+          _dramaSecondaryBar(),
           Expanded(
             child: _browseGrid(
               state,
-              items,
+              _dramaFiltered(items),
               columns: grid.columns,
               gridKey: grid.gridKey,
               titleMaxLines: grid.titleMaxLines,
@@ -2524,6 +2565,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                   : FilmStripSource(source.url, keyHex: source.keyHex);
             },
           ),
+          _dramaSecondaryBar(),
           Expanded(child: _adultDramaGrid()),
         ],
       );
@@ -2732,6 +2774,23 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// `drama_adult_channel.dart`），不读番茄订阅流。加载中给刷新态、
   /// 全站取不到给中文空态；点卡走原站详情链（`openDramaSiteItem`），
   /// 与混入卡、分类页站卡同路。
+  List<AdultDramaEntry> get _adultVisibleEntries {
+    var rows = _adultDramaEntries;
+    if (_dramaLetter.isNotEmpty) {
+      rows = [
+        for (final e in rows)
+          if (secondaryLetterMatches(title: e.item.title, letter: _dramaLetter))
+            e,
+      ];
+    }
+    return secondarySorted(
+      rows,
+      _dramaSort,
+      titleOf: (e) => e.item.title,
+      remarkOf: (e) => e.item.ep,
+    );
+  }
+
   Widget _adultDramaGrid() {
     if (_adultDramaEntries.isEmpty) {
       if (_adultDramaLoading || !_adultDramaLoaded) {
@@ -2758,9 +2817,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
           // 与看剧格同款：海报约 5:7 + 片名两行 + 来源·备注副标题。
           childAspectRatio: wide ? .58 : 0.47,
         ),
-        itemCount: _adultDramaEntries.length,
+        itemCount: _adultVisibleEntries.length,
         itemBuilder: (context, index) {
-          final entry = _adultDramaEntries[index];
+          final entry = _adultVisibleEntries[index];
           return _BrowseCard(
             key: ValueKey('drama_adult_grid.${entry.item.id}'),
             item: entry.item,

@@ -1,0 +1,186 @@
+import 'package:flutter/material.dart';
+
+import '../series_detail/moyi_detail_theme.dart';
+
+/// 二级分类与标签筛选统一条（2026-12-27 用户截图令「没有的
+/// 就按照图中这样更新」：顶部一级分类行、标签筛选行、排序
+/// 行、标题/番号字母行，所有视频区统一）。
+///
+/// 版式照截图：每行左边一个维度名（分类/标签/排序/标题·
+/// 番号），右边横滑胶囊，选中高亮。各区把自己真有的数据
+/// 喂进来：站点分类、站方筛选组（标签）、数据库标签都走
+/// 同一行组件，不各画各的。排序与字母是壳侧统一维度：
+/// 排序只有默认/最新/标题（库里没有下载量，不拿假数据冒
+/// 充「最多下载」），字母按标题或番号首字筛。
+class SecondaryFilterGroup {
+  const SecondaryFilterGroup({
+    required this.label,
+    required this.options,
+    required this.selected,
+    required this.onPick,
+    this.avatarFor,
+  });
+
+  /// 行首维度名（分类/二级分类/标签/排序/标题·番号）。
+  final String label;
+
+  /// (value, 显示名) 选项；value 空串约定为「全部/默认」。
+  final List<({String value, String name})> options;
+  final String selected;
+  final ValueChanged<String> onPick;
+
+  /// 选项头像（女优筛选行用）：给了就摆在胶囊左侧。
+  final Widget? Function(String value, String name)? avatarFor;
+}
+
+/// 排序维度统一选项：默认（站方/库内原序）、最新、标题。
+const secondarySortOptions = <({String value, String name})>[
+  (value: '', name: '默认'),
+  (value: 'latest', name: '最新'),
+  (value: 'title', name: '标题'),
+];
+
+/// 标题/番号字母维度统一选项：全部、0-9、A-Z。
+final secondaryLetterOptions = <({String value, String name})>[
+  (value: '', name: '全部'),
+  (value: '0-9', name: '0-9'),
+  for (var i = 0; i < 26; i++)
+    (value: String.fromCharCode(65 + i), name: String.fromCharCode(65 + i)),
+];
+
+/// 标题/番号首字是否命中字母筛选：番号优先（截图口径标题/
+/// 番号同行），任一首字命中即算；0-9 认数字首字。中文标题
+/// 首字不是字母数字时只在「全部」里出现，不硬归类。
+bool secondaryLetterMatches({
+  required String title,
+  String code = '',
+  required String letter,
+}) {
+  if (letter.isEmpty) return true;
+  bool hit(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    final first = clean[0].toUpperCase();
+    if (letter == '0-9') {
+      final unit = first.codeUnitAt(0);
+      return unit >= 48 && unit <= 57;
+    }
+    return first == letter;
+  }
+
+  return hit(code) || hit(title);
+}
+
+/// 备注/标题里的日期信号（yyyy-MM-dd、yyyy/MM/dd、yyyyMMdd
+/// 前缀）：排序「最新」用，取不到回空串排最后，不编造日期。
+String secondaryDateSignal(String remark, String title) {
+  final match = RegExp(
+    r'(20\d{2})[-/.年]?(\d{1,2})[-/.月]?(\d{1,2})',
+  ).firstMatch('$remark $title');
+  if (match == null) return '';
+  final month = match.group(2)!.padLeft(2, '0');
+  final day = match.group(3)!.padLeft(2, '0');
+  return '${match.group(1)}$month$day';
+}
+
+/// 壳侧统一排序：latest 按日期信号倒序（无日期保持原序接
+/// 后）、title 按标题升序；默认原样。稳定排序（同键保原序）。
+List<T> secondarySorted<T>(
+  List<T> items,
+  String sort, {
+  required String Function(T) titleOf,
+  String Function(T)? remarkOf,
+}) {
+  if (sort.isEmpty || items.length < 2) return items;
+  final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
+  if (sort == 'title') {
+    indexed.sort((a, b) {
+      final byTitle = titleOf(a.$2).compareTo(titleOf(b.$2));
+      return byTitle != 0 ? byTitle : a.$1.compareTo(b.$1);
+    });
+  } else if (sort == 'latest') {
+    indexed.sort((a, b) {
+      final da = secondaryDateSignal(remarkOf?.call(a.$2) ?? '', titleOf(a.$2));
+      final db = secondaryDateSignal(remarkOf?.call(b.$2) ?? '', titleOf(b.$2));
+      final byDate = db.compareTo(da);
+      return byDate != 0 ? byDate : a.$1.compareTo(b.$1);
+    });
+  } else {
+    return items;
+  }
+  return [for (final entry in indexed) entry.$2];
+}
+
+class SecondaryFilterBar extends StatelessWidget {
+  const SecondaryFilterBar({
+    super.key,
+    required this.groups,
+    this.padding = const EdgeInsets.fromLTRB(16, 0, 16, 8),
+  });
+
+  final List<SecondaryFilterGroup> groups;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = [
+      for (final group in groups)
+        if (group.options.length > 1) group,
+    ];
+    if (visible.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: padding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final group in visible)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 62,
+                    child: Text(
+                      group.label,
+                      maxLines: 2,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: moyiBodyOnDark,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final option in group.options)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                key: ValueKey(
+                                  'secondary-${group.label}-${option.value}',
+                                ),
+                                avatar: group.avatarFor?.call(
+                                  option.value,
+                                  option.name,
+                                ),
+                                label: Text(option.name),
+                                selected: group.selected == option.value,
+                                onSelected: (_) => group.onPick(option.value),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

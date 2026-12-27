@@ -11,6 +11,7 @@ import 'drama_site_content.dart';
 import 'drama_sites.dart' show DramaSiteCategory;
 import 'idj_runtime.dart' show idjHostPrelude;
 import 'js_bridge.dart';
+import 'xbpq_content.dart' show XbpqFilterGroup, XbpqFilterOption;
 
 /// Hopeapp 插件运行时（2026-12-15 用户令逆向 Hopeapp 后直接运行
 /// 其插件）：Hope 插件包 = zip（manifest.json + main.js），合包 =
@@ -121,9 +122,7 @@ List<HopeBundle> parseHopeBundles(List<int> bytes) {
           utf8.decode(manifestFile.content as List<int>),
         );
         if (decoded is Map) {
-          final manifest = HopeManifest(
-            Map<String, dynamic>.from(decoded),
-          );
+          final manifest = HopeManifest(Map<String, dynamic>.from(decoded));
           final script = utf8.decode(
             scriptFile.content as List<int>,
             allowMalformed: true,
@@ -171,10 +170,7 @@ class HopePluginStore {
     final root =
         _rootOverride ??
         Directory(
-          p.join(
-            (await getApplicationSupportDirectory()).path,
-            'hope_plugins',
-          ),
+          p.join((await getApplicationSupportDirectory()).path, 'hope_plugins'),
         );
     if (!await root.exists()) await root.create(recursive: true);
     return root;
@@ -374,11 +370,7 @@ class HopeRuntime {
     }
   }
 
-  Future<dynamic> call(
-    HopeBundle bundle,
-    String op,
-    List<dynamic> args,
-  ) async {
+  Future<dynamic> call(HopeBundle bundle, String op, List<dynamic> args) async {
     if (_checkBridge) {
       final status = await JsBridge.status();
       if (!status.available) {
@@ -466,8 +458,7 @@ class HopeContentClient extends DramaSiteContentClient {
   static Map<String, dynamic> _map(dynamic value) =>
       value is Map ? Map<String, dynamic>.from(value) : const {};
 
-  static List<dynamic> _list(dynamic value) =>
-      value is List ? value : const [];
+  static List<dynamic> _list(dynamic value) => value is List ? value : const [];
 
   /// Hope 原生 ID 形状（133 插件实证，2026-12-17 定根）：插件
   /// 一律按冒号切 ID——dramaId=`源:sourceId`（sourceId 自带冒号
@@ -560,10 +551,7 @@ class HopeContentClient extends DramaSiteContentClient {
   DramaSiteItem _item(Map<String, dynamic> map) {
     // 壳内 id 只存裸 sourceId；插件只回 id（host.dramaId 的
     // `源:sourceId`）时剥前缀，detail 入参才是插件认的口径。
-    final sourceId = hopeSourceId(
-      pluginId,
-      _str(map['sourceId'] ?? map['id']),
-    );
+    final sourceId = hopeSourceId(pluginId, _str(map['sourceId'] ?? map['id']));
     // 封面别名键/协议相对/相对地址全认（旧口径只认 http 开头，
     // `//图床/…` 与相对路径整张丢弃，听书/小说插件大面积没封面）。
     final pic = dramaCoverOf(map, baseUrl: _bundle?.manifest.baseUrl ?? '');
@@ -575,7 +563,10 @@ class HopeContentClient extends DramaSiteContentClient {
       cover: pic.url,
       picHeaders: pic.headers,
       remark: episodeCount is num && episodeCount > 1
-          ? [if (remark.isNotEmpty) remark, '共${episodeCount.toInt()}集'].join(' · ')
+          ? [
+              if (remark.isNotEmpty) remark,
+              '共${episodeCount.toInt()}集',
+            ].join(' · ')
           : remark,
       category: _str(map['categoryName']),
     );
@@ -591,6 +582,43 @@ class HopeContentClient extends DramaSiteContentClient {
   }
 
   final Map<String, Map<String, dynamic>> _filterDefaults = {};
+  final Map<String, List<XbpqFilterGroup>> _filterGroupsCache = {};
+
+  /// 筛选组（2026-12-27 二级分类统一令）：插件 filters(category)
+  /// 原先只取默认值喂 catalogPage，选项本身被丢掉、筛选行
+  /// 摆不出来；现与 XBPQ/海阔同形态回组，网格标签行统一
+  /// 呈现，选中值经 [catalogFiltered] 回灌插件。
+  Future<List<XbpqFilterGroup>> filterGroupsAsync(String categoryId) async {
+    final cached = _filterGroupsCache[categoryId];
+    if (cached != null) return cached;
+    await _defaultFilters(categoryId);
+    return _filterGroupsCache[categoryId] ?? const [];
+  }
+
+  /// 带筛选取一页：选中值盖过默认值，没选的组保持默认。
+  Future<DramaSiteCatalogPage> catalogFiltered(
+    String categoryId,
+    int page,
+    Map<String, String> filters,
+  ) async {
+    var resolvedCategoryId = categoryId;
+    if (categoryId == 'all' || categoryId.isEmpty) {
+      try {
+        resolvedCategoryId = resolveHopeCatalogCategoryId(
+          categoryId,
+          await categories(),
+        );
+      } catch (_) {}
+    }
+    final merged = <String, dynamic>{
+      ...await _defaultFilters(resolvedCategoryId),
+      for (final entry in filters.entries)
+        if (entry.value.isNotEmpty) entry.key: entry.value,
+    };
+    final raw = await _call('catalogPage', [page, resolvedCategoryId, merged]);
+    final result = _page(raw);
+    return DramaSiteCatalogPage(items: result.items, hasMore: result.hasMore);
+  }
 
   /// 插件 filters(category) 的默认筛选值：每组取 default 或
   /// 首选项。catalogPage/search 的第三参在 Hope 里就是这张表，
@@ -599,6 +627,7 @@ class HopeContentClient extends DramaSiteContentClient {
     final cached = _filterDefaults[categoryId];
     if (cached != null) return cached;
     var defaults = <String, dynamic>{};
+    final groups = <XbpqFilterGroup>[];
     try {
       final raw = await _call('filters', [categoryId]);
       for (final row in _list(raw)) {
@@ -608,11 +637,23 @@ class HopeContentClient extends DramaSiteContentClient {
         final options = _list(group['options']);
         final fallback = options.isEmpty ? '' : _str(_map(options.first)['id']);
         defaults[id] = group['default'] ?? fallback;
+        final parsed = <XbpqFilterOption>[
+          const XbpqFilterOption('全部', ''),
+          for (final option in options)
+            if (_str(_map(option)['id']).isNotEmpty)
+              XbpqFilterOption(
+                _str(_map(option)['name'] ?? _map(option)['id']),
+                _str(_map(option)['id']),
+              ),
+        ];
+        // 筛选值回灌认组 id 不认显示名：组 key 存 id。
+        if (parsed.length > 2) groups.add(XbpqFilterGroup(id, parsed));
       }
     } catch (_) {
       defaults = {};
     }
     _filterDefaults[categoryId] = defaults;
+    _filterGroupsCache[categoryId] = groups;
     return defaults;
   }
 

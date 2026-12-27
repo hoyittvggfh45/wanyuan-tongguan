@@ -113,6 +113,8 @@ class _EmptyFilmService extends FilmLibraryService {
     String typeName = '',
     String videoTag = '',
     String genericTagKey = '',
+    String letter = '',
+    String sort = '',
     int offset = 0,
     int limit = 60,
   }) async => const [];

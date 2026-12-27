@@ -929,7 +929,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                       siteId: _videoZoneId!,
                       categoryId: _videoZoneCategoryId ?? 'all',
                       gridWidth: width,
-                      showFilterBar: false,
+                      showFilterBar:
+                          true, // 2026-12-27 二级分类统一令：点播主网格也摆分类/标签/排序/字母四行
                       columns: 3,
                       // 影视区按站 24 小时缓存（2026-12-14 用户令）。
                       sectionCacheScope: 'film',

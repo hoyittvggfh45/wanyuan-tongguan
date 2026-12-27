@@ -148,6 +148,8 @@ class _PreviewFilmService extends FilmLibraryService {
     String typeName = '',
     String videoTag = '',
     String genericTagKey = '',
+    String letter = '',
+    String sort = '',
     required int offset,
     required int limit,
   }) async {
