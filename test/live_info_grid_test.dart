@@ -11,7 +11,8 @@ import 'package:fqapp/services/platform_channel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 直播版式 + 节目单/DRM 接线（第 3 包）新行为验证：
-/// ① 80 高瘦信息行构成（左预览槽 / 正在-即将两行 / 56 宽切源钮）；
+/// ① 60 高瘦信息行构成（左预览槽 / 正在-即将两行 / 52 宽切源钮，
+///    2026-12-27 用户追加整行往上缩、频道格缩小、列表保底可见）；
 /// ② 假 EPG 喂入后信息行 now/next 显示真节目名；
 /// ③ 分组/频道/线路三列同排渲染，点线路格切播到该线路地址；
 /// ④ DRM 频道出明示卡且无「重新连接」入口（内嵌页与全屏页）；
@@ -98,12 +99,16 @@ void injectSqlLiveFixture() {
 void main() {
   late StreamController<dynamic> playerEvents;
   var nextPlayerId = 0;
+  var videoWidth = 1280;
+  var videoHeight = 720;
   final createdUrls = <String>[];
 
   setUp(() async {
     injectSqlLiveFixture();
     SharedPreferences.setMockInitialValues({});
     createdUrls.clear();
+    videoWidth = 1280;
+    videoHeight = 720;
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
       if (method == 'create') {
@@ -115,8 +120,8 @@ void main() {
           playerEvents.add({
             'playerId': id,
             'type': 'videoSize',
-            'width': 1280,
-            'height': 720,
+            'width': videoWidth,
+            'height': videoHeight,
           });
           playerEvents.add({'playerId': id, 'type': 'firstFrame'});
         });
@@ -152,9 +157,12 @@ void main() {
     return finder.evaluate().isNotEmpty;
   }
 
-  Future<void> pumpUnlocked(WidgetTester tester) async {
+  Future<void> pumpUnlocked(
+    WidgetTester tester, {
+    Size size = const Size(390, 844),
+  }) async {
     tester.view.devicePixelRatio = 1.0;
-    tester.view.physicalSize = const Size(390, 844);
+    tester.view.physicalSize = size;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
@@ -187,21 +195,21 @@ void main() {
     number: '002',
   );
 
-  testWidgets('信息行：80 高、左预览槽、两行小字、56 宽切源钮', (tester) async {
+  testWidgets('信息行：60 高、左预览槽、两行小字、52 宽切源钮', (tester) async {
     liveChannelsFetcherForTest = (_, _) async => [channelOne(), channelTwo()];
     await pumpUnlocked(tester);
     expect(
       await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
       true,
     );
-    // 整行钉死 80 高：量信息行三段共同的祖先 SizedBox 高度。
+    // 整行钉死 60 高：量信息行三段共同的祖先 SizedBox 高度。
     final sourceCard = find.byKey(const ValueKey('live-source-card'));
     expect(sourceCard, findsOneWidget);
-    expect(tester.getSize(sourceCard).width, 56);
-    expect(tester.getSize(sourceCard).height, 80);
+    expect(tester.getSize(sourceCard).width, 52);
+    expect(tester.getSize(sourceCard).height, 60);
     final preview = find.byKey(const ValueKey('live-info-preview'));
     expect(preview, findsOneWidget);
-    expect(tester.getSize(preview).height, 80);
+    expect(tester.getSize(preview).height, 60);
     // 预览槽里是与主播放区同一个 textureId 的第二个 Texture。
     expect(
       find.byKey(const ValueKey('live-info-preview-texture')),
@@ -224,6 +232,41 @@ void main() {
     expect(find.byKey(const ValueKey('live-video-resolution')), findsNothing);
     expect(find.byKey(const ValueKey('live-video-info')), findsNothing);
     expect(find.textContaining('帧/秒'), findsNothing);
+    await drainRetireTimer(tester);
+  });
+
+  testWidgets('矮视口：舞台封顶保底，频道列表可见可滚', (tester) async {
+    liveChannelsFetcherForTest = (_, _) async => [
+      for (var i = 0; i < 30; i++)
+        LiveChannel(
+          title: '频道$i',
+          url: 'https://example.test/$i.m3u8',
+          group: '测试分组',
+          sourceId: 'xiuguo',
+          number: '$i',
+        ),
+    ];
+    videoWidth = 720;
+    videoHeight = 1280;
+    // 竖屏流+壳内顶栏底栏夹着的矮视口：旧版式舞台加高+80 信息行把
+    // 频道列挤没（2026-12-27 用户报看不见下面频道列表）。
+    await pumpUnlocked(tester, size: const Size(390, 640));
+    expect(
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
+      true,
+    );
+    final list = find.byKey(const ValueKey('live-channel-list'));
+    // 面板保底 45% 视口高（288），扣 60 信息行+边距，
+    // 频道列至少约四行（42 行高）可见。
+    expect(tester.getSize(list).height, greaterThanOrEqualTo(170));
+    expect(
+      tester.getSize(find.byKey(const ValueKey('live-channel-0'))).height,
+      38,
+    );
+    // 列表真能滚：拖动后后面的频道进视口。
+    await tester.drag(list, const Offset(0, -300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('live-channel-10')), findsOneWidget);
     await drainRetireTimer(tester);
   });
 

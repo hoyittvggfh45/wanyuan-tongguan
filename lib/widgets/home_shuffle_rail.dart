@@ -426,9 +426,24 @@ Future<List<MediaItem>> loadShuffleFilmItems({
   // 每日轮换两次（2026-12-20 用户令）：上午/下午各一轮，半日内
   // 种子稳定、选站与混排顺序不变，跨午/跨日自动换一批。
   final rng = random ?? Random(homeRecommendRotationSeed(DateTime.now()));
-  await MidnightGate.ensureLoaded();
+  // 整批总预算从进门算：旧口径登记表装载 8 秒+站点批 10 秒+
+  // 刮削 3 秒串行叠加可达 21 秒，超过轨道自己的 12 秒上限，
+  // 数据还没回来轨道先判超时摆重试（2026-12-27 卡刷新同类扫）。
+  final watch = Stopwatch()..start();
+  Duration remaining() {
+    final left = overallTimeout - watch.elapsed;
+    return left > Duration.zero ? left : Duration.zero;
+  }
+
   try {
-    await SourceRegistry.instance.load().timeout(const Duration(seconds: 8));
+    await MidnightGate.ensureLoaded().timeout(const Duration(seconds: 3));
+  } catch (_) {}
+  try {
+    await SourceRegistry.instance.load().timeout(
+      remaining() < const Duration(seconds: 4)
+          ? remaining()
+          : const Duration(seconds: 4),
+    );
   } catch (_) {
     // 登记表装载慢就用已装载部分继续，不把整轨拖死。
   }
@@ -491,22 +506,31 @@ Future<List<MediaItem>> loadShuffleFilmItems({
     }
   }
 
-  // 每站 8 秒封顶、整批 10 秒封顶：慢站/挂站直接弃，先到的先用，
-  // 不再等最慢一站把整轨拖成无限转圈。
+  // 每站 8 秒封顶、整批剩余预算封顶：慢站/挂站直接弃，先到的
+  // 先用，不再等最慢一站把整轨拖成无限转圈。
   final batches = <List<MediaItem>>[];
   try {
     await Future.wait([
       for (final entry in picked)
         fetchOne(entry)
-            .timeout(stationTimeout, onTimeout: () => const <MediaItem>[])
+            .timeout(
+              remaining() < stationTimeout ? remaining() : stationTimeout,
+              onTimeout: () => const <MediaItem>[],
+            )
             .then(batches.add),
-    ]).timeout(overallTimeout);
+    ]).timeout(remaining());
   } on TimeoutException {
     // 用已到批次继续混排。
   }
   final items = [for (final batch in batches) ...batch];
   try {
-    items.addAll(await scrapedFuture.timeout(const Duration(seconds: 3)));
+    items.addAll(
+      await scrapedFuture.timeout(
+        remaining() < const Duration(seconds: 3)
+            ? remaining()
+            : const Duration(seconds: 3),
+      ),
+    );
   } catch (_) {
     // 刮削库读不到不拖累站点推荐。
   }

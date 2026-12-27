@@ -11,7 +11,9 @@ class SiteCookieStore {
   SiteCookieStore._();
 
   static const _key = 'site_verify_cookies_v1';
+  static const _uaKey = 'site_verify_ua_v1';
   static Map<String, String>? _cache;
+  static Map<String, String>? _uaCache;
 
   static Future<Map<String, String>> _load() async {
     if (_cache != null) return _cache!;
@@ -51,6 +53,34 @@ class SiteCookieStore {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_key, jsonEncode(map));
+    } catch (_) {}
+  }
+
+  /// 验证页 WebView 的 UA（cf_clearance 与 UA 绑定，cookie
+  /// 回流引擎时必须同 UA 用；91Porn 登录 cookie 同理）。
+  static Future<String> userAgentFor(String host) async {
+    if (_uaCache == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final decoded = jsonDecode(prefs.getString(_uaKey) ?? '{}');
+        _uaCache = decoded is Map
+            ? {for (final e in decoded.entries) '${e.key}': '${e.value}'}
+            : {};
+      } catch (_) {
+        _uaCache = {};
+      }
+    }
+    final bare = host.startsWith('www.') ? host.substring(4) : host;
+    return _uaCache![host] ?? _uaCache![bare] ?? _uaCache!['www.$bare'] ?? '';
+  }
+
+  static Future<void> saveUserAgent(String host, String userAgent) async {
+    if (host.isEmpty || userAgent.isEmpty) return;
+    await userAgentFor(host);
+    _uaCache![host] = userAgent;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_uaKey, jsonEncode(_uaCache));
     } catch (_) {}
   }
 

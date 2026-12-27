@@ -122,7 +122,11 @@ void main() {
       final source = hopeMediaToPlaySource({
         'url': 'https://cdn.example.com/a.m3u8',
         'referer': 'https://example.com/',
-        'credentials': {'userAgent': 'UA-X', 'cookie': 'a=1'},
+        'credentials': {
+          'userAgent': 'UA-X',
+          'cookie': 'a=1',
+          'origin': 'https://example.com',
+        },
         'variants': [
           {
             'url': 'https://cdn.example.com/b.m3u8',
@@ -136,11 +140,43 @@ void main() {
       expect(source.headers['User-Agent'], 'UA-X');
       expect(source.headers['Referer'], 'https://example.com/');
       expect(source.headers['Cookie'], 'a=1');
+      // 91Porn credentials.origin 此前被丢，与探流口径不一致。
+      expect(source.headers['Origin'], 'https://example.com');
       expect(source.variants, hasLength(1));
       expect(source.variants.single.name, '720p');
       expect(
         source.variants.single.headers['Referer'],
         'https://example.com/2',
+      );
+    });
+
+    test('manifest authUrl 与登录错判定（91Porn 近期片登录锁）', () {
+      final bundles = parseHopeBundles(
+        hopeZip(
+          manifestExtra: {
+            'authUrl': 'https://91porn.com/login.php',
+            'auth': {'type': 'browser', 'url': 'https://91porn.com/login.php'},
+          },
+        ),
+      );
+      expect(bundles.single.manifest.authUrl, 'https://91porn.com/login.php');
+      expect(
+        HopeContentClient.isLoginOrChallengeError(
+          HopePluginFailure('91Porn 近期影片需登入，請到「我的 › 模組」'),
+        ),
+        isTrue,
+      );
+      expect(
+        HopeContentClient.isLoginOrChallengeError(
+          HopePluginFailure('91Porn CF_CHALLENGE：站點要求行為驗證'),
+        ),
+        isTrue,
+      );
+      expect(
+        HopeContentClient.isLoginOrChallengeError(
+          HopePluginFailure('91Porn 請求失敗（HTTP 500）'),
+        ),
+        isFalse,
       );
     });
 

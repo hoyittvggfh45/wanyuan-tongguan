@@ -2647,8 +2647,6 @@ class _HomePageState extends ConsumerState<HomePage> {
           siteId: _dramaSiteId,
           categoryId: _dramaCategoryId,
           gridWidth: gridWidth,
-          // 顶部已有短剧分类条，筛选区不再重复摆一级分类行。
-          showCategoryRow: false,
           // 短剧区按站 24 小时缓存（2026-12-14 用户令）。
           sectionCacheScope: 'drama',
         ),
@@ -2686,8 +2684,6 @@ class _HomePageState extends ConsumerState<HomePage> {
           siteId: filmSiteId,
           categoryId: _filmCategoryId,
           gridWidth: gridWidth,
-          // 顶部已有影视分类条，筛选区不再重复摆一级分类行。
-          showCategoryRow: false,
           // 影视区按站 24 小时缓存（2026-12-14 用户令）。
           sectionCacheScope: 'film',
         ),

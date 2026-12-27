@@ -11,8 +11,6 @@ import '../../services/content_filter.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/drama_sites.dart';
-import '../../services/hope_plugin.dart' show HopeContentClient;
-import 'secondary_filter_bar.dart';
 import '../../services/local_media_proxy.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shell_proxy_url.dart';
@@ -41,8 +39,6 @@ class DramaSiteGrid extends StatefulWidget {
     required this.gridWidth,
     this.client,
     this.showFilterBar = true,
-    this.showCategoryRow = true,
-    this.showSubCategoryRow = true,
     this.autoSaveToDb = false,
     this.browseCategory,
     this.dbSink,
@@ -50,6 +46,7 @@ class DramaSiteGrid extends StatefulWidget {
     this.mixedLayout = false,
     this.ruleColType = '',
     this.sectionCacheScope,
+    this.loadTimeout = const Duration(seconds: 45),
   });
 
   final String siteId;
@@ -81,17 +78,6 @@ class DramaSiteGrid extends StatefulWidget {
   /// 分类走右上角分类按钮；其余页默认开。
   final bool showFilterBar;
 
-  /// 筛选区一级分类行开关（2026-12-27 用户截图补丁90点播
-  /// 疯狂的鸡巴：一级分类重复了，顶部已有分类行筛选区又摆
-  /// 一行）：父页顶部已有一级分类行（首页点播影视分类条/
-  /// 短剧分类条）时传 false，筛选区只留二级/标签/排序/字母，
-  /// 不再重复摆一级；父页没顶行（影视页站网格）保持默认摆。
-  final bool showCategoryRow;
-
-  /// 筛选区二级分类行开关：浏览页顶部下钻条已摆每级子行时
-  /// 传 false，免得二级也重复；其余页默认摆。
-  final bool showSubCategoryRow;
-
   /// 浏览自动爬取开关：只在浏览页打开，首页/影视/午夜网格默认不开。
   /// 开启时每页取到的视频列表存进本地库（只插新条，见
   /// saveBrowsedCatalogToDb）；dbSink 为空时不存。
@@ -103,6 +89,13 @@ class DramaSiteGrid extends StatefulWidget {
 
   /// 存库目标；为空时不存，避免测试与未传库的页面触到真实 Hive。
   final M3uExportDbSink? dbSink;
+
+  /// 单页取数总预算（首屏含阶梯兜底的多次尝试合计）：旧口径
+  /// 目录取数无超时、阶梯兜底最多串行试 5 个分类，每次引擎/
+  /// Hope 调用上限 60 秒，慢站能把「正在刷新内容」卡几分钟
+  /// （2026-12-27 用户截图同类扫）。到点抛超时走已有错误/
+  /// 保留旧内容兜底，不无限转圈。与阅读网格 45 秒同口径。
+  final Duration loadTimeout;
 
   @override
   State<DramaSiteGrid> createState() => _DramaSiteGridState();
@@ -143,18 +136,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   List<XbpqFilterGroup> _filterGroups = [];
   Map<String, String> _filters = {};
 
-  /// 二级分类与标签筛选统一条（2026-12-27 用户截图令照图
-  /// 更新、所有视频区统一）：站分类行（一级）+ 子分类行
-  /// （二级）+ 站方筛选组（标签）+ 排序 + 标题/番号字母。
-  /// [_pickedCategoryId] 是条上点选的分类，空 = 用调用方给
-  /// 的 categoryId；排序/字母是壳侧维度，对已加载条目筛排，
-  /// 字母命中太少时自动续拉下一页补齐（见 _maybeFillLetter）。
-  List<DramaSiteCategory> _siteCategories = [];
-  String? _pickedCategoryId;
-  String _sort = '';
-  String _letter = '';
-  int _letterFillPages = 0;
-
   /// folder 页内下钻（2026-12-20 用户令）：演员大全点头像不跳
   /// 新页面，本页内切换成她的作品列表，带返回上一级/面包屑。
   /// [_ancestors] 存每一级快照（条目/页码/筛选），返回直接还原
@@ -163,8 +144,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   String? _drillId;
   String _drillTitle = '';
 
-  String get _effectiveCategoryId =>
-      _drillId ?? _pickedCategoryId ?? widget.categoryId;
+  String get _effectiveCategoryId => _drillId ?? widget.categoryId;
   bool get _drilled => _drillId != null;
 
   Future<void> _onItemTap(DramaSiteItem item) async {
@@ -378,7 +358,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 旧实现每次对全部已加载条目（翻几页后几百条）逐条跑过滤
   /// 判定（正则/归一）。条目表/配置/已看集任一换新才重算。
   List<DramaSiteItem>? _visibleCache;
-  String _visibleCacheSortLetter = '';
   List<DramaSiteItem>? _visibleCacheItems;
   ContentFilterConfig? _visibleCacheConfig;
   Set<String>? _visibleCacheWatched;
@@ -389,31 +368,17 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final watched = prefs.watchedIds;
     final cached = _visibleCache;
     if (cached != null &&
-        _visibleCacheSortLetter == '$_sort|$_letter' &&
         identical(_visibleCacheItems, _items) &&
         identical(_visibleCacheConfig, config) &&
         identical(_visibleCacheWatched, watched)) {
       return cached;
     }
-    var visible = ContentFilter.visibleSiteItems(
+    final visible = ContentFilter.visibleSiteItems(
       config,
       _items,
       watchedIds: watched,
     );
-    if (_letter.isNotEmpty) {
-      visible = [
-        for (final item in visible)
-          if (secondaryLetterMatches(title: item.title, letter: _letter)) item,
-      ];
-    }
-    visible = secondarySorted(
-      visible,
-      _sort,
-      titleOf: (item) => item.title,
-      remarkOf: (item) => item.remark,
-    );
     _visibleCache = visible;
-    _visibleCacheSortLetter = '$_sort|$_letter';
     _visibleCacheItems = _items;
     _visibleCacheConfig = config;
     _visibleCacheWatched = watched;
@@ -466,17 +431,17 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   ) {
     final xbpq = _xbpqOf(client);
     if (xbpq != null && _filters.isNotEmpty) {
-      return xbpq.catalogFiltered(categoryId, page, _filters);
+      return xbpq
+          .catalogFiltered(categoryId, page, _filters)
+          .timeout(widget.loadTimeout);
     }
     // 海阔规则站（三期）：筛选与二级分类的选择同样回灌规则
     // 请求，与 XBPQ 站共用这套筛选行。
     final haikuo = _haikuoOf(client);
     if (haikuo != null && _filters.isNotEmpty) {
-      return haikuo.catalogFiltered(categoryId, page, _filters);
-    }
-    final hope = _hopeOf(client);
-    if (hope != null && _filters.isNotEmpty) {
-      return hope.catalogFiltered(categoryId, page, _filters);
+      return haikuo
+          .catalogFiltered(categoryId, page, _filters)
+          .timeout(widget.loadTimeout);
     }
     return _catalogWithAllFallback(client, categoryId, page);
   }
@@ -489,15 +454,29 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     String categoryId,
     int page,
   ) async {
-    if (page != 1) return client.catalog(categoryId, page);
+    if (page != 1) {
+      return client.catalog(categoryId, page).timeout(widget.loadTimeout);
+    }
+    // 阶梯各段共用一份总预算：首试吃光预算就不再串行试候选，
+    // 超时如实上抛走错误/保留旧内容兜底。
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = widget.loadTimeout - watch.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     _fallbackCategoryId = null;
     DramaSiteCatalogPage? first;
     Object? firstError;
     try {
-      first = await client.catalog(categoryId, page);
+      first = await client.catalog(categoryId, page).timeout(remaining());
       if (first.items.isNotEmpty) return first;
     } catch (e) {
       firstError = e;
+    }
+    if (remaining() <= Duration.zero) {
+      if (first != null) return first;
+      throw firstError ?? TimeoutException('目录取数超时', widget.loadTimeout);
     }
     // 阶梯候选：all 空换真实分类；真实分类（父分类）空先换
     // 子分类、再换 all 首页（2026-12-23 点播截图：黄色仓库
@@ -507,7 +486,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       if (categoryId != 'all' && categoryId.isNotEmpty) 'all',
     ];
     try {
-      final categories = await client.categories();
+      final categories = await client.categories().timeout(
+        remaining() < const Duration(seconds: 15)
+            ? remaining()
+            : const Duration(seconds: 15),
+      );
       if (categoryId == 'all' || categoryId.isEmpty) {
         candidates = [
           for (final c in categories)
@@ -525,8 +508,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     }
     for (final candidate in candidates.take(4)) {
       if (candidate == categoryId) continue;
+      if (remaining() <= Duration.zero) break;
       try {
-        final retry = await client.catalog(candidate, page);
+        final retry = await client
+            .catalog(candidate, page)
+            .timeout(remaining());
         if (retry.items.isNotEmpty) {
           _fallbackCategoryId = candidate;
           return retry;
@@ -551,166 +537,67 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     return raw is HaikuoSiteContentClient ? raw : null;
   }
 
-  HopeContentClient? _hopeOf(DramaSiteContentClient client) {
-    final raw = unwrapSiteClient(client);
-    return raw is HopeContentClient ? raw : null;
-  }
-
-  /// 站分类表（分类行/二级分类行数据源）：走进程内分类缓存，
-  /// 取不到不摆分类行、其余筛选行照常。
-  Future<void> _loadSiteCategories(DramaSiteContentClient client) async {
-    var categories = _categoryCache[widget.siteId];
-    if (categories == null) {
-      try {
-        categories = await client.categories().timeout(
-          const Duration(seconds: 20),
-        );
-        _categoryCache[widget.siteId] = categories;
-      } catch (_) {
-        return;
-      }
-    }
-    if (mounted && _siteCategories != categories) {
-      setState(() => _siteCategories = categories!);
-    }
-  }
-
-  void _pickCategory(String id) {
-    if (id == _effectiveCategoryId) return;
-    setState(() {
-      _pickedCategoryId = id;
-      _filters = {};
-      _filterGroups = [];
-      _items = [];
-      _seenIds.clear();
-      _page = 1;
-      _hasMore = false;
-      _error = null;
-      _letterFillPages = 0;
-      _resolvedCategoryName = null;
-    });
-    unawaited(_ensureCategoryName());
-    _loadFirst();
-  }
-
-  /// 字母筛选命中太少自动续拉：已加载里命中不足一屏且还有
-  /// 下一页时连拉至多 8 页补齐，拉完仍少就如实摆命中数。
-  void _maybeFillLetter() {
-    if (_letter.isEmpty || _loading || _loadingMore || !_hasMore) return;
-    if (_letterFillPages >= 8) return;
-    if (_visibleItems().length >= 12) return;
-    _letterFillPages++;
-    unawaited(_loadMore().then((_) => _maybeFillLetter()));
-  }
-
   Widget _filterBar() {
-    // 照截图四行：分类（一级，父页顶部已有分类行时不重复摆）/
-    // 二级分类/标签（站方筛选组）/
-    // 排序/标题·番号。分类行只摆顶级分类，当前分类有子分类
-    // 时多一行二级分类；站方没给筛选组的站没有标签行，不编
-    // 假标签。排序/字母恒摆（壳侧统一维度）。
-    final tops = [
-      for (final c in _siteCategories)
-        if (c.parentId.isEmpty && c.id.isNotEmpty) c,
-    ];
-    final current = _effectiveCategoryId;
-    final parentId = _siteCategories
-        .where((c) => c.id == current)
-        .map((c) => c.parentId)
-        .firstOrNull;
-    final subParent = (parentId != null && parentId.isNotEmpty)
-        ? parentId
-        : current;
-    final subs = [
-      for (final c in _siteCategories)
-        if (c.parentId == subParent && c.id.isNotEmpty) c,
-    ];
-    return SecondaryFilterBar(
+    return Padding(
       padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 8),
-      groups: [
-        if (widget.showCategoryRow && tops.length > 1)
-          SecondaryFilterGroup(
-            label: '分类',
-            options: [for (final c in tops) (value: c.id, name: c.name)],
-            selected: (parentId != null && parentId.isNotEmpty)
-                ? parentId
-                : current,
-            onPick: _pickCategory,
-          ),
-        if (widget.showSubCategoryRow && subs.isNotEmpty)
-          SecondaryFilterGroup(
-            label: '二级分类',
-            options: [
-              (value: subParent, name: '全部'),
-              for (final c in subs) (value: c.id, name: c.name),
-            ],
-            selected: current,
-            onPick: _pickCategory,
-          ),
-        for (final group in _filterGroups)
-          SecondaryFilterGroup(
-            label: group.key,
-            options: [
-              for (final o in group.options) (value: o.value, name: o.name),
-            ],
-            selected: _filters[group.key] ?? '',
-            onPick: (value) {
-              setState(() {
-                _filters = {..._filters, group.key: value};
-                _letterFillPages = 0;
-              });
-              _loadFirst(keepItems: true);
-            },
-            avatarFor: isActressCategoryName(group.key)
-                ? (value, name) => name == '全部'
-                      ? null
-                      : ClipOval(
-                          child: SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: ActressAvatarImage(
-                              name: name,
-                              candidates: [
-                                for (final o in group.options)
-                                  if (o.value == value && o.cover.isNotEmpty)
-                                    o.cover,
-                              ],
-                              placeholder: ColoredBox(
-                                color: const Color(0xFF1E2030),
-                                child: Center(
-                                  child: Text(
-                                    name.characters.first,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 11,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final group in _filterGroups)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final option in group.options)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        // 女优筛选行带头像：规则给了图用图，没给按名
+                        // 走头像候选链（与女优头像格同一口径），
+                        // 不再只有一排纯文字名字。
+                        avatar:
+                            isActressCategoryName(group.key) &&
+                                option.name != '全部'
+                            ? ClipOval(
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: ActressAvatarImage(
+                                    name: option.name,
+                                    candidates: option.cover.isEmpty
+                                        ? const []
+                                        : [option.cover],
+                                    placeholder: ColoredBox(
+                                      color: const Color(0xFF1E2030),
+                                      child: Center(
+                                        child: Text(
+                                          option.name.characters.first,
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
-                          ),
-                        )
-                : null,
-          ),
-        SecondaryFilterGroup(
-          label: '排序',
-          options: secondarySortOptions,
-          selected: _sort,
-          onPick: (value) => setState(() => _sort = value),
-        ),
-        SecondaryFilterGroup(
-          label: '标题/番号',
-          options: secondaryLetterOptions,
-          selected: _letter,
-          onPick: (value) {
-            setState(() {
-              _letter = value;
-              _letterFillPages = 0;
-            });
-            _maybeFillLetter();
-          },
-        ),
-      ],
+                              )
+                            : null,
+                        label: Text(option.name),
+                        selected: (_filters[group.key] ?? '') == option.value,
+                        onSelected: (_) {
+                          setState(() {
+                            _filters = {..._filters, group.key: option.value};
+                          });
+                          _loadFirst(keepItems: true);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -791,10 +678,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       _prefetchedForPage = 0;
       _filterGroups = [];
       _filters = {};
-      _siteCategories = [];
-      _pickedCategoryId = null;
-      _sort = '';
-      _letter = '';
       _items = [];
       _ancestors.clear();
       _drillId = null;
@@ -858,7 +741,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     return SectionRefreshGate.gridKey(
       scope: scope,
       siteId: widget.siteId,
-      categoryId: _effectiveCategoryId,
+      categoryId: widget.categoryId,
       extra: filters,
     );
   }
@@ -875,7 +758,13 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final cacheKey = _sectionCacheKey;
     SectionGridSnapshot? cached;
     if (cacheKey != null && _items.isEmpty) {
-      cached = await SectionRefreshGate.instance.staleGrid(cacheKey);
+      try {
+        cached = await SectionRefreshGate.instance
+            .staleGrid(cacheKey)
+            .timeout(const Duration(seconds: 10));
+      } catch (_) {
+        cached = null;
+      }
       if (!mounted || gen != _loadGen) return;
       if (cached != null && cached.items.isNotEmpty) {
         _memoryCache[cacheKey] = cached;
@@ -899,7 +788,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (_items.isEmpty && !keepItems) {
       setState(() => _loading = true);
     }
-    await MidnightGate.ensureLoaded();
+    try {
+      await MidnightGate.ensureLoaded().timeout(const Duration(seconds: 10));
+    } catch (_) {}
     if (!mounted || gen != _loadGen) return;
     // 站名查不到回空，不拿首站名冒充（2026-12-18 复查：首站
     // 是成人站时，未知站会被误判午夜区整页挡住）。
@@ -917,8 +808,19 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       return;
     }
-    final client =
-        widget.client ?? await SourceRegistry.instance.clientFor(widget.siteId);
+    // 取客户端封顶 30 秒：站点库冷启装载自愈能等 120 秒，
+    // 无缓存时整页陪等就是卡刷新；超时按取不到走错误/保留
+    // 旧内容兜底，点重试时装载多半已跑完。
+    DramaSiteContentClient? client = widget.client;
+    if (client == null) {
+      try {
+        client = await SourceRegistry.instance
+            .clientFor(widget.siteId)
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        client = null;
+      }
+    }
     if (!mounted || gen != _loadGen) return;
     _client = client;
     if (client == null) {
@@ -946,23 +848,16 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       return;
     }
-    final hope = _hopeOf(client);
-    final hopeGroups = hope == null
-        ? const <XbpqFilterGroup>[]
-        : await hope
-              .filterGroupsAsync(_effectiveCategoryId)
-              .catchError((_) => const <XbpqFilterGroup>[]);
-    if (!mounted || gen != _loadGen) return;
-    unawaited(_loadSiteCategories(client));
+    final resolvedClient = client;
     setState(() {
       _gateBlocked = false;
       _loadMoreFailed = false;
       _prefetchedPage = null;
       _prefetchedForPage = 0;
       _filterGroups =
-          _xbpqOf(client)?.filterGroups(_effectiveCategoryId) ??
-          _haikuoOf(client)?.filterGroups(_effectiveCategoryId) ??
-          hopeGroups;
+          _xbpqOf(resolvedClient)?.filterGroups(_effectiveCategoryId) ??
+          _haikuoOf(resolvedClient)?.filterGroups(_effectiveCategoryId) ??
+          <XbpqFilterGroup>[];
     });
     // 24 小时内新鲜缓存：不出网络请求（2026-12-14 用户令），
     // 客户端已备好供翻页/筛选；手动刷新不进这里。
@@ -985,7 +880,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       }
     });
     try {
-      final page = await _catalog(client, _effectiveCategoryId, 1);
+      final page = await _catalog(resolvedClient, _effectiveCategoryId, 1);
       if (!mounted || gen != _loadGen) return;
       // 后台刷新回空不许把旧内容冲掉（站方瞬时空回包）：
       // 有旧内容且新页空，保留旧内容明示。
@@ -1191,7 +1086,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       return SliverMainAxisGroup(
         slivers: [
           if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
-          if (widget.showFilterBar) SliverToBoxAdapter(child: _filterBar()),
+          if (widget.showFilterBar && _filterGroups.isNotEmpty)
+            SliverToBoxAdapter(child: _filterBar()),
           SliverToBoxAdapter(
             child: HomeFeedEmpty(
               title: '暂无内容',
@@ -1222,7 +1118,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       return SliverMainAxisGroup(
         slivers: [
           if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
-          if (widget.showFilterBar) SliverToBoxAdapter(child: _filterBar()),
+          if (widget.showFilterBar && _filterGroups.isNotEmpty)
+            SliverToBoxAdapter(child: _filterBar()),
           ..._refreshNoticeSlivers(),
           ..._mixedSlivers(
             buildMixedBlocks(
@@ -1246,7 +1143,8 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     return SliverMainAxisGroup(
       slivers: [
         if (_drilled) SliverToBoxAdapter(child: _breadcrumbBar()),
-        if (widget.showFilterBar) SliverToBoxAdapter(child: _filterBar()),
+        if (widget.showFilterBar && _filterGroups.isNotEmpty)
+          SliverToBoxAdapter(child: _filterBar()),
         ..._refreshNoticeSlivers(),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),

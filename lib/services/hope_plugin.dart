@@ -11,7 +11,6 @@ import 'drama_site_content.dart';
 import 'drama_sites.dart' show DramaSiteCategory;
 import 'idj_runtime.dart' show idjHostPrelude;
 import 'js_bridge.dart';
-import 'xbpq_content.dart' show XbpqFilterGroup, XbpqFilterOption;
 
 /// Hopeapp 插件运行时（2026-12-15 用户令逆向 Hopeapp 后直接运行
 /// 其插件）：Hope 插件包 = zip（manifest.json + main.js），合包 =
@@ -26,8 +25,13 @@ import 'xbpq_content.dart' show XbpqFilterGroup, XbpqFilterOption;
 /// host 形状，驱动按导出函数名调用、结果信封回 Dart 再映射到
 /// [DramaSiteContentClient]。插件一个字节不改。
 ///
-/// 诚实边界：browserFetch 的浏览器验证桥、account/library/
-/// rankings/danmaku/seasons/devices 等能力本批不接 UI；
+/// 诚实边界：browserFetch 的浏览器验证桥、library/rankings/
+/// danmaku/seasons/devices 等能力本批不接 UI；account 浏览器
+/// 登录已接（2026-12-27 用户报 91Porn 无法播放定根：站方近
+/// 14 天影片游客锁死、模块抛登录错让去「我的›模組」浏览器
+/// 验证，但壳里根本没有这条路，错误指向不存在的入口。现取流
+/// 撞登录/CF 错时由 drama_site_play 打开站方 authUrl 登录页，
+/// 收获 cookie 经 account setCookies 回流模块再重试）；
 /// prepareWebMedia/finishMedia 直通（不做宿主侧清单去广告）。
 
 class HopePluginFailure implements Exception {
@@ -51,6 +55,19 @@ class HopeManifest {
   String get version => (raw['version'] ?? '').toString();
   String get description => (raw['description'] ?? '').toString();
   String get baseUrl => (raw['baseUrl'] ?? '').toString();
+
+  /// 站方浏览器登录页（manifest authUrl 或 auth.url）：91Porn
+  /// 这类近 14 天影片游客锁死的站，登录 cookie 是取流前置。
+  String get authUrl {
+    final direct = (raw['authUrl'] ?? '').toString().trim();
+    if (direct.startsWith('http')) return direct;
+    final auth = raw['auth'];
+    if (auth is Map) {
+      final nested = (auth['url'] ?? '').toString().trim();
+      if (nested.startsWith('http')) return nested;
+    }
+    return '';
+  }
   bool get adult => raw['adult'] == true;
   bool get novel => raw['novel'] == true;
   bool get comic => raw['comic'] == true || raw['image'] == true;
@@ -122,7 +139,9 @@ List<HopeBundle> parseHopeBundles(List<int> bytes) {
           utf8.decode(manifestFile.content as List<int>),
         );
         if (decoded is Map) {
-          final manifest = HopeManifest(Map<String, dynamic>.from(decoded));
+          final manifest = HopeManifest(
+            Map<String, dynamic>.from(decoded),
+          );
           final script = utf8.decode(
             scriptFile.content as List<int>,
             allowMalformed: true,
@@ -170,7 +189,10 @@ class HopePluginStore {
     final root =
         _rootOverride ??
         Directory(
-          p.join((await getApplicationSupportDirectory()).path, 'hope_plugins'),
+          p.join(
+            (await getApplicationSupportDirectory()).path,
+            'hope_plugins',
+          ),
         );
     if (!await root.exists()) await root.create(recursive: true);
     return root;
@@ -370,7 +392,11 @@ class HopeRuntime {
     }
   }
 
-  Future<dynamic> call(HopeBundle bundle, String op, List<dynamic> args) async {
+  Future<dynamic> call(
+    HopeBundle bundle,
+    String op,
+    List<dynamic> args,
+  ) async {
     if (_checkBridge) {
       final status = await JsBridge.status();
       if (!status.available) {
@@ -453,12 +479,45 @@ class HopeContentClient extends DramaSiteContentClient {
   Future<dynamic> _call(String op, List<dynamic> args) async =>
       _runtime.call(await _load(), op, args);
 
+  /// 站方浏览器登录页地址（manifest authUrl）；没有回空串。
+  Future<String> authUrl() async => (await _load()).manifest.authUrl;
+
+  /// 浏览器登录收获的 cookie 回流模块（account setCookies）：
+  /// 91Porn 近 14 天影片游客锁死，没这一步取流恒抛登录错，
+  /// 而模块文案指的「我的›模組›浏览器验证」壳里此前不存在。
+  /// UA 一并交（cf_clearance 与 UA 绑定，模块存下后请求照用）。
+  Future<void> applyBrowserLogin(String cookie, String userAgent) async {
+    if (cookie.trim().isEmpty) {
+      throw HopePluginFailure('没有收获到登录 Cookie，请在登录页完成登录后再点完成');
+    }
+    await _call('account', [
+      'setCookies',
+      {'cookie': cookie.trim(), 'ua': userAgent.trim()},
+    ]);
+  }
+
+  /// 取流错误是不是「要先浏览器登录/验证」类（模块 loginError
+  /// 与 CF_CHALLENGE 自抛文案）：是才弹站方登录页重试，
+  /// 普通网络/解析错不弹，免得误导用户去登录。
+  static bool isLoginOrChallengeError(Object error) {
+    final text = error.toString();
+    final lower = text.toLowerCase();
+    return lower.contains('cf_challenge') ||
+        text.contains('需登入') ||
+        text.contains('需登录') ||
+        text.contains('浏览器验证') ||
+        text.contains('瀏覽器驗證') ||
+        text.contains('人机验证') ||
+        text.contains('人機驗證');
+  }
+
   static String _str(dynamic value) => (value ?? '').toString().trim();
 
   static Map<String, dynamic> _map(dynamic value) =>
       value is Map ? Map<String, dynamic>.from(value) : const {};
 
-  static List<dynamic> _list(dynamic value) => value is List ? value : const [];
+  static List<dynamic> _list(dynamic value) =>
+      value is List ? value : const [];
 
   /// Hope 原生 ID 形状（133 插件实证，2026-12-17 定根）：插件
   /// 一律按冒号切 ID——dramaId=`源:sourceId`（sourceId 自带冒号
@@ -551,7 +610,10 @@ class HopeContentClient extends DramaSiteContentClient {
   DramaSiteItem _item(Map<String, dynamic> map) {
     // 壳内 id 只存裸 sourceId；插件只回 id（host.dramaId 的
     // `源:sourceId`）时剥前缀，detail 入参才是插件认的口径。
-    final sourceId = hopeSourceId(pluginId, _str(map['sourceId'] ?? map['id']));
+    final sourceId = hopeSourceId(
+      pluginId,
+      _str(map['sourceId'] ?? map['id']),
+    );
     // 封面别名键/协议相对/相对地址全认（旧口径只认 http 开头，
     // `//图床/…` 与相对路径整张丢弃，听书/小说插件大面积没封面）。
     final pic = dramaCoverOf(map, baseUrl: _bundle?.manifest.baseUrl ?? '');
@@ -563,10 +625,7 @@ class HopeContentClient extends DramaSiteContentClient {
       cover: pic.url,
       picHeaders: pic.headers,
       remark: episodeCount is num && episodeCount > 1
-          ? [
-              if (remark.isNotEmpty) remark,
-              '共${episodeCount.toInt()}集',
-            ].join(' · ')
+          ? [if (remark.isNotEmpty) remark, '共${episodeCount.toInt()}集'].join(' · ')
           : remark,
       category: _str(map['categoryName']),
     );
@@ -582,43 +641,6 @@ class HopeContentClient extends DramaSiteContentClient {
   }
 
   final Map<String, Map<String, dynamic>> _filterDefaults = {};
-  final Map<String, List<XbpqFilterGroup>> _filterGroupsCache = {};
-
-  /// 筛选组（2026-12-27 二级分类统一令）：插件 filters(category)
-  /// 原先只取默认值喂 catalogPage，选项本身被丢掉、筛选行
-  /// 摆不出来；现与 XBPQ/海阔同形态回组，网格标签行统一
-  /// 呈现，选中值经 [catalogFiltered] 回灌插件。
-  Future<List<XbpqFilterGroup>> filterGroupsAsync(String categoryId) async {
-    final cached = _filterGroupsCache[categoryId];
-    if (cached != null) return cached;
-    await _defaultFilters(categoryId);
-    return _filterGroupsCache[categoryId] ?? const [];
-  }
-
-  /// 带筛选取一页：选中值盖过默认值，没选的组保持默认。
-  Future<DramaSiteCatalogPage> catalogFiltered(
-    String categoryId,
-    int page,
-    Map<String, String> filters,
-  ) async {
-    var resolvedCategoryId = categoryId;
-    if (categoryId == 'all' || categoryId.isEmpty) {
-      try {
-        resolvedCategoryId = resolveHopeCatalogCategoryId(
-          categoryId,
-          await categories(),
-        );
-      } catch (_) {}
-    }
-    final merged = <String, dynamic>{
-      ...await _defaultFilters(resolvedCategoryId),
-      for (final entry in filters.entries)
-        if (entry.value.isNotEmpty) entry.key: entry.value,
-    };
-    final raw = await _call('catalogPage', [page, resolvedCategoryId, merged]);
-    final result = _page(raw);
-    return DramaSiteCatalogPage(items: result.items, hasMore: result.hasMore);
-  }
 
   /// 插件 filters(category) 的默认筛选值：每组取 default 或
   /// 首选项。catalogPage/search 的第三参在 Hope 里就是这张表，
@@ -627,7 +649,6 @@ class HopeContentClient extends DramaSiteContentClient {
     final cached = _filterDefaults[categoryId];
     if (cached != null) return cached;
     var defaults = <String, dynamic>{};
-    final groups = <XbpqFilterGroup>[];
     try {
       final raw = await _call('filters', [categoryId]);
       for (final row in _list(raw)) {
@@ -637,23 +658,11 @@ class HopeContentClient extends DramaSiteContentClient {
         final options = _list(group['options']);
         final fallback = options.isEmpty ? '' : _str(_map(options.first)['id']);
         defaults[id] = group['default'] ?? fallback;
-        final parsed = <XbpqFilterOption>[
-          const XbpqFilterOption('全部', ''),
-          for (final option in options)
-            if (_str(_map(option)['id']).isNotEmpty)
-              XbpqFilterOption(
-                _str(_map(option)['name'] ?? _map(option)['id']),
-                _str(_map(option)['id']),
-              ),
-        ];
-        // 筛选值回灌认组 id 不认显示名：组 key 存 id。
-        if (parsed.length > 2) groups.add(XbpqFilterGroup(id, parsed));
       }
     } catch (_) {
       defaults = {};
     }
     _filterDefaults[categoryId] = defaults;
-    _filterGroupsCache[categoryId] = groups;
     return defaults;
   }
 
@@ -812,9 +821,13 @@ DramaPlaySource hopeMediaToPlaySource(Map<String, dynamic> media) {
       final ua = (credentials['userAgent'] ?? '').toString();
       final referer = (credentials['referer'] ?? '').toString();
       final cookie = (credentials['cookie'] ?? '').toString();
+      // origin 此前被丢：91Porn 模块 credentials 带页面 origin
+      // （CDN 认浏览器形请求），丢了与模块探流口径不一致。
+      final origin = (credentials['origin'] ?? '').toString();
       if (ua.isNotEmpty) headers['User-Agent'] = ua;
       if (referer.isNotEmpty) headers['Referer'] = referer;
       if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+      if (origin.isNotEmpty) headers['Origin'] = origin;
     }
     final referer = (row['referer'] ?? '').toString();
     if (referer.isNotEmpty) headers.putIfAbsent('Referer', () => referer);
@@ -1563,8 +1576,15 @@ function __hopeFetch(opts) {
   var envelope;
   try { envelope = JSON.parse(raw); } catch (e) { envelope = null; }
   if (!envelope || envelope.ok !== true) {
+    var rawError = (envelope && envelope.error) || '';
+    // 原生超限文案是「响应过大」，Hope 模块探流认的是
+    // 「数据过大/oversized」（91Porn verifyVideoUrl：Range 被
+    // CDN 无视回整包时靠这句判可播）。不映射探流恒假，
+    // 登录页 VLK 门下直接死在 CF_CHALLENGE 假错上。
     var fail = new Error(
-      (envelope && envelope.error) || '网络请求失败：' + url);
+      (rawError.indexOf('响应过大') >= 0 || rawError.indexOf('数据过大') >= 0)
+        ? '数据过大：' + url
+        : (rawError || '网络请求失败：' + url));
     fail.code = 'E_NETWORK';
     throw fail;
   }
@@ -1603,6 +1623,7 @@ function __hopeFetch(opts) {
     headers: responseHeaders,
     url: envelope.url || url,
     blocked: envelope.blocked === true,
+    oversized: envelope.oversized === true,
   };
 }
 var host = {
