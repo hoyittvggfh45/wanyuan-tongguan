@@ -1585,6 +1585,15 @@ class HotUpdateService {
   );
 
   Future<void>? _inFlight;
+  bool _inFlightManual = false;
+
+  /// 用户主动点检查/进软件更新页后欠一次重启弹窗：听书延后
+  /// 只挡自动查下弹，挡不住手动（2026-12-27 用户截图当前
+  /// 补丁86、仓库最新88、听书胶囊在播，页面却写已是最新
+  /// 不下载不弹窗——手动查走到下载前被听书闸整轮延后，
+  /// 延后态又伪装成 upToDate）。弹窗真正弹出后清掉。
+  bool _manualPromptRequested = false;
+  bool get manualPromptRequested => _manualPromptRequested;
   DateTime? _lastAutoCheck;
   Timer? _retryTimer;
   int _failStreak = 0;
@@ -1702,29 +1711,57 @@ class HotUpdateService {
     }
   }
 
-  /// 手动检查（设置/关于页「检查热更新」/进软件更新页自动查）：
-  /// 不受节流，且清掉已弹标记——查到待重启补丁必弹窗提示重启。
-  Future<HotUpdateState> checkManually() async {
+  /// 手动检查（点「检查更新」/进软件更新页）：不受节流、不受
+  /// 听书延后闸，且清掉已弹标记——查到新补丁真下载、下载完
+  /// 真弹窗提示重启，听书在播也不挡（用户主动要更新）。
+  /// 首页启动那次程序化调用传 userInitiated:false，仍走自动
+  /// 口径（听书中延后、不强弹），不冒充用户手动。
+  Future<HotUpdateState> checkManually({bool userInitiated = true}) async {
     _promptedPatch = null;
+    if (userInitiated) _manualPromptRequested = true;
     if (!_gateway.isAvailable) {
+      _manualPromptRequested = false;
       state.value = state.value.copyWith(
         phase: HotUpdatePhase.unavailable,
         message: '本平台不支持热更新',
       );
       return state.value;
     }
-    await _checkAndDownload(bypassReadySkip: true);
+    await _checkAndDownload(bypassReadySkip: true, manual: userInitiated);
+    if (state.value.phase != HotUpdatePhase.restartRequired) {
+      // 没查到待重启补丁就不欠弹窗（已最新/失败各自明示）。
+      _manualPromptRequested = false;
+    } else if (userInitiated) {
+      // 下载完真弹：呈现器状态监听多半已触发，这里再催一次
+      // 兜住已下载就绪、状态没再变的情形（听书中也弹）。
+      HotUpdatePresenter.instance.tryPrompt(force: true);
+    }
     return state.value;
   }
 
-  Future<void> _checkAndDownload({bool bypassReadySkip = false}) {
+  Future<void> _checkAndDownload({
+    bool bypassReadySkip = false,
+    bool manual = false,
+  }) async {
     // 单飞：启动与回前台撞上只跑一轮，同补丁防并发重复拉。
-    return _inFlight ??= _run(
-      bypassReadySkip: bypassReadySkip,
-    ).whenComplete(() => _inFlight = null);
+    final inFlight = _inFlight;
+    if (inFlight != null) {
+      // 手动撞上在途的自动轮次不能搭便车：那轮可能正被听书
+      // 闸延后，搭上就等于手动也被延后。等它结束再真跑一轮
+      // 手动（已下载就绪时 _run 内部判重不重下）。
+      if (!manual || _inFlightManual) return inFlight;
+      await inFlight;
+      return _checkAndDownload(bypassReadySkip: true, manual: true);
+    }
+    _inFlightManual = manual;
+    return _inFlight = _run(bypassReadySkip: bypassReadySkip, manual: manual)
+        .whenComplete(() {
+          _inFlight = null;
+          _inFlightManual = false;
+        });
   }
 
-  Future<void> _run({bool bypassReadySkip = false}) async {
+  Future<void> _run({bool bypassReadySkip = false, bool manual = false}) async {
     // 已下载就绪且仓库没有更新的：切换界面/回前台/定时查
     // 直接保持待重启状态，绝不重新进入下载（同补丁防重下）。
     // 跨基线按（目标版号,补丁号）比。
@@ -1833,10 +1870,11 @@ class HotUpdateService {
         );
         return;
       }
-      // 已启动的检查在听书开始后才走到下载：入口那道 active
-      // 闸拦不住在途轮次，下载 19MB 前再核一次，会话在场就
-      // 整轮延后（不记失败、不吃节流，停下后呈现器补查）。
-      if (ListeningSession.instance.active) {
+      // 已启动的自动检查在听书开始后才走到下载：入口那道
+      // active 闸拦不住在途轮次，下载 19MB 前再核一次，会话
+      // 在场就整轮延后（不记失败、不吃节流，停下后呈现器
+      // 补查）。手动检查不延后：用户点了就真下载。
+      if (!manual && ListeningSession.instance.active) {
         _lastAutoCheck = null;
         state.value = state.value.copyWith(
           phase: HotUpdatePhase.upToDate,
@@ -1922,10 +1960,16 @@ class HotUpdateService {
   /// 补丁本进程弹一次，用户选稍后就下次打开自动生效；新补丁
   /// 再弹。导航没就绪/上下文已卸载时不记已弹，呈现器会重试，
   /// 不许把提示悄悄丢掉。返回是否已发起重启。
-  Future<bool> promptRestartIfNeeded(BuildContext context) async {
+  Future<bool> promptRestartIfNeeded(
+    BuildContext context, {
+    bool force = false,
+  }) async {
     if (!needsRestartPrompt || !context.mounted) return false;
-    // 听书会话在场绝不弹重启框打断（更不许误触立即重启）。
-    if (ListeningSession.instance.active) return false;
+    // 自动弹窗听书会话在场绝不弹重启框打断（更不许误触立即
+    // 重启）；用户手动检查欠的弹窗 force 放行，真弹。
+    if (!force && !_manualPromptRequested && ListeningSession.instance.active) {
+      return false;
+    }
     final patch = state.value.nextPatch;
     _promptShowing = true;
     bool? choice;
@@ -1964,6 +2008,7 @@ class HotUpdateService {
     }
     // 弹窗真正显示并拿到选择才记已弹；异常/被系统收走下轮再弹。
     if (choice == null) return false;
+    _manualPromptRequested = false;
     _promptedPatch = hotPatchBlacklistKey(
       state.value.nextTargetVersionCode,
       patch ?? -1,
@@ -2050,7 +2095,9 @@ class HotUpdatePresenter with WidgetsBindingObserver {
   }
 
   void _onState() {
-    if (HotUpdateService.instance.needsRestartPrompt) _tryPrompt();
+    if (HotUpdateService.instance.needsRestartPrompt) {
+      _tryPrompt(force: HotUpdateService.instance.manualPromptRequested);
+    }
   }
 
   /// 听书会话结束后补上被延后的补丁检查与重启弹窗。
@@ -2061,8 +2108,16 @@ class HotUpdatePresenter with WidgetsBindingObserver {
     _tryPrompt();
   }
 
-  void _tryPrompt() {
-    if (ListeningSession.instance.active) return;
+  /// 手动检查下载完催弹入口（听书中也弹）；自动路径 force
+  /// 为 false，听书在场照旧延后、停下后补弹。
+  void tryPrompt({bool force = false}) => _tryPrompt(force: force);
+
+  void _tryPrompt({bool force = false}) {
+    if (!force &&
+        !HotUpdateService.instance.manualPromptRequested &&
+        ListeningSession.instance.active) {
+      return;
+    }
     if (!HotUpdateService.instance.needsRestartPrompt) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     // 在后台不弹窗（弹了用户也看不见还记成已弹），回前台再弹。
@@ -2084,7 +2139,9 @@ class HotUpdatePresenter with WidgetsBindingObserver {
         _tryPrompt();
         return;
       }
-      unawaited(HotUpdateService.instance.promptRestartIfNeeded(ctx));
+      unawaited(
+        HotUpdateService.instance.promptRestartIfNeeded(ctx, force: force),
+      );
     });
   }
 }

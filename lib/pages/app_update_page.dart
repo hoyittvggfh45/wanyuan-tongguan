@@ -112,8 +112,13 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
       HotUpdatePhase.failed =>
         hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
+      // 延后态不许伪装已是最新（2026-12-27 截图当前86、
+      // 仓库88却写已是最新）：有延后/待下载说明就照实摆，
+      // 点检查更新手动真下载。
       HotUpdatePhase.upToDate =>
-        hot.currentPatch == null
+        hot.message.isNotEmpty && hot.message != '已是最新'
+            ? '${hot.message}（当前补丁${hot.currentPatch ?? '基线'}$latestText），点检查更新立即下载'
+            : hot.currentPatch == null
             ? '已是最新（基线原码$latestText）'
             : '已是最新（当前补丁${hot.currentPatch}$latestText）',
     };

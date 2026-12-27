@@ -1336,7 +1336,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       // 整包不用安装走热更新（2026-12-21 用户令）：先查热更新，
       // 补丁目标版覆盖最新整包即内容已热更下发，不弹下载安装
       // 弹窗，重启提示走热更新自己的弹窗；未覆盖才弹整包安装。
-      final hotState = await HotUpdateService.instance.checkManually();
+      final hotState = await HotUpdateService.instance.checkManually(
+        userInitiated: false,
+      );
       if (!mounted) return;
       if (wholePackageUpdateRoute(
             current: pending.current,
