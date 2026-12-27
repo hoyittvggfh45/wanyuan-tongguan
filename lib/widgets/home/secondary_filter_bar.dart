@@ -111,7 +111,7 @@ List<T> secondarySorted<T>(
   return [for (final entry in indexed) entry.$2];
 }
 
-class SecondaryFilterBar extends StatelessWidget {
+class SecondaryFilterBar extends StatefulWidget {
   const SecondaryFilterBar({
     super.key,
     required this.groups,
@@ -122,61 +122,128 @@ class SecondaryFilterBar extends StatelessWidget {
   final EdgeInsets padding;
 
   @override
+  State<SecondaryFilterBar> createState() => _SecondaryFilterBarState();
+}
+
+class _SecondaryFilterBarState extends State<SecondaryFilterBar> {
+  /// 筛选区收起态（2026-12-27 鸿蒙群反馈 154 补丁88 女优库
+  /// 筛选行占高、下边内容区很小，问中间能否加收起按钮）：
+  /// 只藏行不碰已选——选中值在各区父状态里，收起/展开来回
+  /// 切已选不丢；收起时一行摘要摆已选，下边内容区让出来。
+  /// 本组件是各区共用条（演员库/点播短剧成人站网格/短剧
+  /// 核心/成人档/直播），一处加钮各区同吃，不逐区各画。
+  bool _collapsed = false;
+
+  @override
   Widget build(BuildContext context) {
     final visible = [
-      for (final group in groups)
+      for (final group in widget.groups)
         if (group.options.length > 1) group,
     ];
     if (visible.isEmpty) return const SizedBox.shrink();
+    // 单行不占高，不摆收起钮；两行起才有收起的意义。
+    final collapsible = visible.length >= 2;
+    final pickedSummary = [
+      for (final group in visible)
+        if (group.selected.isNotEmpty)
+          '${group.label} ${group.options.where((o) => o.value == group.selected).map((o) => o.name).firstOrNull ?? group.selected}',
+    ].join(' · ');
     return Padding(
-      padding: padding,
+      padding: widget.padding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final group in visible)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 62,
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topCenter,
+            child: _collapsed && collapsible
+                ? Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
                     child: Text(
-                      group.label,
-                      maxLines: 2,
+                      pickedSummary.isEmpty ? '筛选已收起' : '已选：$pickedSummary',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: moyiBodyOnDark,
+                        fontWeight: FontWeight.w600,
+                        color: moyiMutedOnDark,
                       ),
                     ),
-                  ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final option in group.options)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: ChoiceChip(
-                                key: ValueKey(
-                                  'secondary-${group.label}-${option.value}',
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final group in visible)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 62,
+                                child: Text(
+                                  group.label,
+                                  maxLines: 2,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: moyiBodyOnDark,
+                                  ),
                                 ),
-                                avatar: group.avatarFor?.call(
-                                  option.value,
-                                  option.name,
-                                ),
-                                label: Text(option.name),
-                                selected: group.selected == option.value,
-                                onSelected: (_) => group.onPick(option.value),
                               ),
-                            ),
-                        ],
-                      ),
-                    ),
+                              Expanded(
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: [
+                                      for (final option in group.options)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 6,
+                                          ),
+                                          child: ChoiceChip(
+                                            key: ValueKey(
+                                              'secondary-${group.label}-${option.value}',
+                                            ),
+                                            avatar: group.avatarFor?.call(
+                                              option.value,
+                                              option.name,
+                                            ),
+                                            label: Text(option.name),
+                                            selected:
+                                                group.selected == option.value,
+                                            onSelected: (_) =>
+                                                group.onPick(option.value),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
-                ],
+          ),
+          if (collapsible)
+            Align(
+              alignment: Alignment.center,
+              child: TextButton.icon(
+                key: const ValueKey('secondary-filter-collapse-toggle'),
+                onPressed: () => setState(() => _collapsed = !_collapsed),
+                icon: Icon(
+                  _collapsed
+                      ? Icons.keyboard_arrow_down
+                      : Icons.keyboard_arrow_up,
+                  size: 18,
+                ),
+                label: Text(_collapsed ? '展开筛选' : '收起筛选'),
+                style: TextButton.styleFrom(
+                  foregroundColor: moyiBodyOnDark,
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
               ),
             ),
         ],

@@ -86,5 +86,60 @@ void main() {
       await tester.tap(find.text('站立后入'));
       expect(picked, 'x');
     });
+
+    testWidgets('中间收起/展开：收起藏行摆已选摘要，展开已选不丢', (tester) async {
+      var tag = 'x';
+      var sort = 'latest';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SecondaryFilterBar(
+                groups: [
+                  SecondaryFilterGroup(
+                    label: '标签',
+                    options: const [
+                      (value: '', name: '全部'),
+                      (value: 'x', name: '站立后入'),
+                    ],
+                    selected: tag,
+                    onPick: (v) => setState(() => tag = v),
+                  ),
+                  SecondaryFilterGroup(
+                    label: '排序',
+                    options: secondarySortOptions,
+                    selected: sort,
+                    onPick: (v) => setState(() => sort = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      // 收起钮在筛选区中间（水平居中）。
+      final toggle = find.byKey(
+        const ValueKey('secondary-filter-collapse-toggle'),
+      );
+      expect(toggle, findsOneWidget);
+      expect(find.text('收起筛选'), findsOneWidget);
+      final center = tester.getCenter(toggle);
+      expect(center.dx, closeTo(400, 1));
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      // 行藏起来、已选摘要摆出来、已选值本身没被清。
+      expect(find.text('站立后入'), findsNothing);
+      expect(find.textContaining('已选：标签 站立后入 · 排序 最新'), findsOneWidget);
+      expect(find.text('展开筛选'), findsOneWidget);
+      expect(tag, 'x');
+      expect(sort, 'latest');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('收起筛选'), findsOneWidget);
+      final chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('secondary-标签-x')),
+      );
+      expect(chip.selected, isTrue);
+    });
   });
 }
