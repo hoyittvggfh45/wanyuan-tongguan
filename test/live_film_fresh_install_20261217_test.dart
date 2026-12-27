@@ -13,7 +13,7 @@ import 'package:fqapp/services/source_registry.dart';
 // 里慢/失败，直播表与影视表都押在装载完成上，页面超时弃选
 // 且无人重试；装完市场插件时插件行先登记、内置副槽未对账，
 // 名单兜底又被「已有 sql 行」判据挡住。本测锁新口径：直播
-// 同步目录恒 29 源、影视名单兜底不被市场行挡住。
+// 同步目录恒 31 源、影视名单兜底不被市场行挡住。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -38,25 +38,25 @@ void main() {
     expect(builtinLiveSourceIds, bundledLiveCatalog.map((s) => s.id).toSet());
   });
 
-  test('全新装抽取未跑：直播表同步恒 29 源', () {
+  test('全新装抽取未跑：直播表同步恒 31 源', () {
     LiveSources.assetBuiltin = [];
     LiveSources.assetBuiltinExpected = 0;
     LiveSources.sqlSources = [];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
-    expect(ids, hasLength(30));
+    expect(ids, hasLength(31));
     expect(ids.first, 'whos_lib');
     expect(ids.last, 'bilibili');
     // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
-    // 仍恒 29 源）；开 18 默认源仍是秀果。
+    // 仍恒 31 源）；开 18 默认源仍是秀果。
     expect(LiveSources.defaultSource.id, 'bilibili');
     expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
     // 目录 m3u 行是占位端点，点开走资产内存解析/抽取落盘。
     expect(LiveSources.byId('m3u_zhubo')?.endpoint, 'bundledlive://m3u_zhubo');
   });
 
-  test('装完市场插件站点表被覆盖：直播 29 源常在不混市场行', () {
+  test('装完市场插件站点表被覆盖：直播 31 源常在不混市场行', () {
     // 市场装完：sqlSources 被清零或换成插件库行，抽取内存态
-    // 也可能被重置——直播内置表必须原样 29 源。
+    // 也可能被重置——直播内置表必须原样 31 源。
     LiveSources.assetBuiltin = [];
     LiveSources.assetBuiltinExpected = 27;
     LiveSources.sqlSources = const [
@@ -70,10 +70,10 @@ void main() {
       ),
     ];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
-    expect(ids, hasLength(30));
+    expect(ids, hasLength(31));
     expect(ids, isNot(contains('plugin:market_film')));
     // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
-    // 仍恒 29 源）；开 18 默认源仍是秀果。
+    // 仍恒 31 源）；开 18 默认源仍是秀果。
     expect(LiveSources.defaultSource.id, 'bilibili');
     expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
   });
@@ -90,7 +90,7 @@ void main() {
       ),
     ];
     LiveSources.assetBuiltinExpected = 27;
-    expect(LiveSources.builtin, hasLength(30));
+    expect(LiveSources.builtin, hasLength(31));
     expect(LiveSources.byId('m3u_zhubo')?.endpoint, '/data/live_builtin/m3u_zhubo.m3u');
     expect(LiveSources.byId('xiuguo')?.protocol, LiveProtocol.pingtai);
   });

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'live_bantang.dart';
+import 'live_qingcheng.dart';
 import 'live_platform.dart';
 import 'live_sources.dart';
 
@@ -131,7 +132,10 @@ const _userAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
 
-Future<String> _apiGet(String url, {Map<String, String> headers = const {}}) async {
+Future<String> _apiGet(
+  String url, {
+  Map<String, String> headers = const {},
+}) async {
   final response = await http
       .get(Uri.parse(url), headers: {'User-Agent': _userAgent, ...headers})
       .timeout(const Duration(seconds: 20));
@@ -146,15 +150,14 @@ Future<String> _apiGet(String url, {Map<String, String> headers = const {}}) asy
 Future<List<LivePlatform>> fetchApiPlatforms(LiveSource source) async {
   // 半糖直播：分类静态两档（公开房/收费房），不联网。
   if (isBantangLiveSource(source)) return bantangLivePlatforms;
+  // 青橙直播：分类动态拉后端，彩票广告类整类过滤。
+  if (isQingchengLiveSource(source)) return fetchQingchengPlatforms();
   final spec = liveApiSpecById(source.id);
   if (spec == null) throw StateError('该直播源暂未接入');
   if (spec.platformsUrl.isEmpty) {
     if (!spec.derivePlatformName) {
       return [
-        LivePlatform(
-          id: spec.singlePlatformId,
-          name: spec.singlePlatformName,
-        ),
+        LivePlatform(id: spec.singlePlatformId, name: spec.singlePlatformName),
       ];
     }
     final text = await _apiGet(
@@ -187,6 +190,9 @@ Future<List<LiveChannel>> fetchApiChannels(
 }) async {
   if (isBantangLiveSource(source)) {
     return fetchBantangChannels(platform, page: page);
+  }
+  if (isQingchengLiveSource(source)) {
+    return fetchQingchengChannels(platform, page: page);
   }
   final spec = liveApiSpecById(source.id);
   if (spec == null) throw StateError('该直播源暂未接入');

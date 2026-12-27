@@ -112,9 +112,9 @@ void main() {
       reason: '直读装成后必须落直读戳',
     );
 
-    // ── 直播：26 源组装、内置共 29 源 ─────────────────
+    // ── 直播：26 源组装、内置共 31 源 ─────────────────
     expect(LiveSources.sqlSources, hasLength(27));
-    expect(LiveSources.builtin, hasLength(30));
+    expect(LiveSources.builtin, hasLength(31));
 
     // ── 直读态不被顺手 load() 冲掉（syncSqlSites 会调）──
     await service.load();
