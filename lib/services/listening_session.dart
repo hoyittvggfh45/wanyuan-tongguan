@@ -24,6 +24,29 @@ class ListeningSession extends ChangeNotifier {
   /// clear 后才算结束。
   bool get active => bookId != null;
 
+  /// 最近一次确认真正在播的时刻；begin 登记时记会话起始，
+  /// 首章取流/缓冲那几秒也算在忙。暂停后不再刷新。
+  DateTime? _lastPlayingAt;
+
+  /// 热更新是否该为听书让路（2026-12-29 鸿蒙群反馈从补丁92
+  /// 起不自动热更新、93 了还是 91 定根之一）：旧口径认
+  /// [active]，暂停的会话 bookId 不清、active 恒真，自动
+  /// 检查/信号轮询/重启弹窗被无限期挡住，只有手动检查能下，
+  /// 暂停着听书的用户永远吃不到新补丁。改认「真正在播，
+  /// 或刚停下不久」：换章/缓冲间隙 playing 短暂 false 仍在
+  /// 宽限内让路（防听书重启漏口），暂停超过宽限就放行
+  /// 自动查下弹窗，会话本身不关、胶囊照常续播。
+  bool blocksHotUpdateAt(
+    DateTime now, {
+    Duration grace = const Duration(minutes: 2),
+  }) {
+    if (!active) return false;
+    if (playing) return true;
+    final last = _lastPlayingAt;
+    if (last == null) return true;
+    return now.difference(last) < grace;
+  }
+
   /// 会话一建立就登记（不等首章加载完第一次 update）：首章
   /// 取流/缓冲那几秒旧口径 active 还是 false，补丁/站点库
   /// 检查与预览全放开，正好叠在起播峰值上（三报仍重启）。
@@ -31,6 +54,7 @@ class ListeningSession extends ChangeNotifier {
     if (id.isEmpty || bookId == id) return;
     bookId = id;
     playing = false;
+    _lastPlayingAt = DateTime.now();
     notifyListeners();
   }
 
@@ -258,7 +282,13 @@ class ListeningSession extends ChangeNotifier {
     if (playing && ((!wasPlaying && !wasCompleted) || switchedBook)) {
       followArmed = true;
     }
-    if (playing) completed = false;
+    if (playing) {
+      completed = false;
+      _lastPlayingAt = DateTime.now();
+    }
+    // 会话首次发布（可能直接是暂停态恢复）：宽限从此刻算，
+    // 不让 _lastPlayingAt 为空把热更新无限期挡住。
+    _lastPlayingAt ??= DateTime.now();
     this.textProgress = textProgress;
     this.textReplacementRevision = textReplacementRevision;
     this.sentenceRange = sentenceRange;
@@ -296,6 +326,7 @@ class ListeningSession extends ChangeNotifier {
     audioParaRange = null;
     completed = false;
     followArmed = false;
+    _lastPlayingAt = null;
     notifyListeners();
   }
 }

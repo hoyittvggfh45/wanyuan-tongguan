@@ -1670,11 +1670,15 @@ class HotUpdateService {
   /// 启动/回前台自动检查：不可用或未到节流点直接返回。
   Future<void> checkAutomatically({bool force = false}) {
     if (!_gateway.isAvailable) return Future.value();
-    // 听书会话在场时不查不下补丁（2026-12-24 自动重启）：19MB
-    // bundle 后台下载+解包的内存/IO 峰值叠加预览解码会把
-    // 进程推过查杀线，杀后前台服务拉起像自动重启；听书
-    // 停下后呈现器立刻补查。手动检查不受此限。
-    if (ListeningSession.instance.active) return Future.value();
+    // 听书真正在播（或刚停 2 分钟内）不查不下补丁
+    // （2026-12-24 自动重启）：19MB bundle 后台下载+解包的
+    // 内存/IO 峰值叠加预览解码会把进程推过查杀线，杀后
+    // 前台服务拉起像自动重启。暂停久了的会话不再挡
+    // （2026-12-29 群反馈 92 起不自动更新定根：暂停会话
+    // active 恒真把自动查下弹窗无限期挡住）。手动不受此限。
+    if (ListeningSession.instance.blocksHotUpdateAt(_now())) {
+      return Future.value();
+    }
     final last = _lastAutoCheck;
     final minGap = force ? lifecycleCheckInterval : autoCheckInterval;
     if (last != null && _now().difference(last) < minGap) {
@@ -1688,7 +1692,7 @@ class HotUpdateService {
   /// 触发完整检查+后台下载（不等 3 分钟定时、不等回前台）。
   Future<void> pollPushSignal() async {
     if (!_gateway.isAvailable || _inFlight != null) return;
-    if (ListeningSession.instance.active) return;
+    if (ListeningSession.instance.blocksHotUpdateAt(_now())) return;
     final signal = await _gateway.pollPushSignal();
     if (signal == null) return;
     final knownPatch = state.value.nextPatch ?? state.value.currentPatch ?? 0;
@@ -1764,9 +1768,20 @@ class HotUpdateService {
   Future<void> _run({bool bypassReadySkip = false, bool manual = false}) async {
     // 已下载就绪且仓库没有更新的：切换界面/回前台/定时查
     // 直接保持待重启状态，绝不重新进入下载（同补丁防重下）。
-    // 跨基线按（目标版号,补丁号）比。
+    // 跨基线按（目标版号,补丁号）比。但就绪跳过不能无限期：
+    // 旧口径 latestPatch 是上次查到的旧号，待重启期间仓库
+    // 又上了更新补丁、信号轮询又被听书闸/网络挡住时，定时
+    // 查恒跳过、永远发现不了新号（2026-12-29 群反馈 92
+    // 已下载等重启、93 上了还是停在旧号同链）。距上次真查
+    // 超过 30 分钟就重查清单，已下载同号由下方落盘比对
+    // 挡住不重下。
     final cur = state.value;
+    final lastChecked = cur.lastCheckedAt;
+    final readySkipFresh =
+        lastChecked != null &&
+        _now().difference(lastChecked) < const Duration(minutes: 30);
     if (!bypassReadySkip &&
+        readySkipFresh &&
         cur.phase == HotUpdatePhase.restartRequired &&
         cur.nextPatch != null &&
         (cur.latestPatch == null ||
@@ -1874,7 +1889,8 @@ class HotUpdateService {
       // active 闸拦不住在途轮次，下载 19MB 前再核一次，会话
       // 在场就整轮延后（不记失败、不吃节流，停下后呈现器
       // 补查）。手动检查不延后：用户点了就真下载。
-      if (!manual && ListeningSession.instance.active) {
+      if (!manual &&
+          ListeningSession.instance.blocksHotUpdateAt(_now())) {
         _lastAutoCheck = null;
         state.value = state.value.copyWith(
           phase: HotUpdatePhase.upToDate,
@@ -1967,7 +1983,9 @@ class HotUpdateService {
     if (!needsRestartPrompt || !context.mounted) return false;
     // 自动弹窗听书会话在场绝不弹重启框打断（更不许误触立即
     // 重启）；用户手动检查欠的弹窗 force 放行，真弹。
-    if (!force && !_manualPromptRequested && ListeningSession.instance.active) {
+    if (!force &&
+        !_manualPromptRequested &&
+        ListeningSession.instance.blocksHotUpdateAt(_now())) {
       return false;
     }
     final patch = state.value.nextPatch;
@@ -2102,7 +2120,9 @@ class HotUpdatePresenter with WidgetsBindingObserver {
 
   /// 听书会话结束后补上被延后的补丁检查与重启弹窗。
   void _onListeningChanged() {
-    if (ListeningSession.instance.active) return;
+    if (ListeningSession.instance.blocksHotUpdateAt(DateTime.now())) {
+      return;
+    }
     unawaited(HotUpdateService.instance.pollPushSignal());
     unawaited(HotUpdateService.instance.checkAutomatically(force: true));
     _tryPrompt();
@@ -2115,7 +2135,7 @@ class HotUpdatePresenter with WidgetsBindingObserver {
   void _tryPrompt({bool force = false}) {
     if (!force &&
         !HotUpdateService.instance.manualPromptRequested &&
-        ListeningSession.instance.active) {
+        ListeningSession.instance.blocksHotUpdateAt(DateTime.now())) {
       return;
     }
     if (!HotUpdateService.instance.needsRestartPrompt) return;

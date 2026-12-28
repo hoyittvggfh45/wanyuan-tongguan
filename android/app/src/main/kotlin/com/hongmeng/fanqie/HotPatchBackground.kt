@@ -249,10 +249,65 @@ object HotPatchBackground {
                 if (withNotes) lines.add(e.optString("notes"))
                 return lines.joinToString("\n")
             }
-            listOf(true, false).any { withNotes ->
+            // 带范围/目标版/bundle 文件清单的条目签的是 v3
+            // 原文（与 Dart hotPatchEntryCanonicalV3 同口径）。
+            // 旧口径原生只认 v1，151-154 范围 bundle 条目
+            // 验签恒失败、后台闹钟永远下不到补丁（2026-12-29
+            // 群反馈 92 起不自动热更新定根之一，Dart 前台链
+            // 被听书暂停会话挡住时后台链也救不回来）。
+            fun canonicalV3(): String {
+                val lines = mutableListOf(
+                    "hotpatch-v3", e.optString("flavor"),
+                    e.optLong("baseVersionCode").toString(),
+                    e.optInt("patch").toString(), e.optString("flutter"),
+                    e.optString("sha256").lowercase(),
+                    e.optLong("size").toString(),
+                )
+                lines.addAll(urls)
+                lines.add(e.optString("notes"))
+                lines.add(e.optString("enc"))
+                lines.add(e.optString("plainSha256").lowercase())
+                lines.add(e.optLong("plainSize").toString())
+                lines.add(e.optLong("minBaseVersionCode").toString())
+                lines.add(e.optLong("maxBaseVersionCode").toString())
+                lines.add(e.optString("targetVersion"))
+                lines.add(e.optLong("targetVersionCode").toString())
+                lines.add(e.optString("kind"))
+                val files = e.optJSONArray("files")
+                if (files != null) {
+                    for (i in 0 until files.length()) {
+                        val f = files.optJSONObject(i) ?: continue
+                        lines.add(
+                            "${f.optString("path")}:" +
+                                "${f.optString("sha256").lowercase()}:" +
+                                f.optLong("size"),
+                        )
+                    }
+                }
+                val perms = e.optJSONArray("permissions")
+                if (perms != null) {
+                    for (i in 0 until perms.length()) {
+                        lines.add("perm:${perms.optString(i)}")
+                    }
+                }
+                return lines.joinToString("\n")
+            }
+            val hasV3 = e.optLong("minBaseVersionCode") > 0 ||
+                e.optLong("maxBaseVersionCode") > 0 ||
+                e.optLong("targetVersionCode") > 0 ||
+                e.optString("targetVersion").isNotEmpty() ||
+                e.optString("kind").isNotEmpty() ||
+                (e.optJSONArray("files")?.length() ?: 0) > 0 ||
+                (e.optJSONArray("permissions")?.length() ?: 0) > 0
+            val candidates = if (hasV3) {
+                listOf(canonicalV3())
+            } else {
+                listOf(canonical(true), canonical(false))
+            }
+            candidates.any { text ->
                 val verifier = Signature.getInstance("SHA256withECDSA")
                 verifier.initVerify(key)
-                verifier.update(canonical(withNotes).toByteArray(Charsets.UTF_8))
+                verifier.update(text.toByteArray(Charsets.UTF_8))
                 verifier.verify(der)
             }
         } catch (ex: Exception) {

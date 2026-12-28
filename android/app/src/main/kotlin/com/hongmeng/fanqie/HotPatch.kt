@@ -189,7 +189,12 @@ object HotPatchStore {
             val patch = active.optInt("patch", 0)
             val target = targetOf(active, versionCodeOf(context))
             val attempts = readAttempts(context) + 1
-            if (attempts >= MAX_BOOT_ATTEMPTS) {
+            // 真试满 MAX 次、再下一次启动才回滚：旧口径
+            // attempts>=2 在第二次启动开头就回滚拉黑，等于
+            // 只给一次机会——首启 20 秒确认窗内被系统/容器
+            // 杀掉（没崩）就永久拉黑该补丁号，自动更新再也
+            // 吃不到它（2026-12-29 群反馈同链）。
+            if (attempts > MAX_BOOT_ATTEMPTS) {
                 Log.e(TAG, "补丁$patch(目标$target) 连续 $attempts 次启动未确认，回滚包内")
                 addBlacklist(context, target, patch)
                 discardActive(context, active)

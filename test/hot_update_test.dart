@@ -124,6 +124,57 @@ void main() {
     }
   });
 
+  test('听书暂停久了自动检查放行，刚停仍让路', () async {
+    // 2026-12-29 鸿蒙群反馈从补丁92起不自动热更新、93了
+    // 还是91：暂停的听书会话 active 恒真，自动查/信号/
+    // 弹窗被无限期挡住。真在播或刚停 2 分钟内让路，暂停
+    // 超过宽限自动下载照常。
+    ListeningSession.instance.update(
+      bookId: 'book',
+      chapterId: '1',
+      chapterTitle: '第一章',
+      position: const Duration(seconds: 10),
+      duration: const Duration(minutes: 5),
+      playing: false,
+    );
+    try {
+      final gateway = _FakeGateway(update: true)..signal = 3;
+      var now = DateTime.now();
+      final service = HotUpdateService(gateway: gateway, now: () => now);
+      await service.checkAutomatically();
+      expect(gateway.downloads, 0, reason: '刚暂停仍在宽限内让路');
+      now = now.add(const Duration(minutes: 10));
+      await service.checkAutomatically();
+      expect(gateway.downloads, 1, reason: '暂停久了自动下载放行');
+      expect(service.state.value.phase, HotUpdatePhase.restartRequired);
+      expect(service.state.value.nextPatch, 3);
+    } finally {
+      ListeningSession.instance.clear();
+    }
+  });
+
+  test('待重启就绪跳过不过期挡新补丁，超30分钟重查清单', () async {
+    final gateway = _FakeGateway(update: true)..signal = 3;
+    var now = DateTime(2026, 12, 29, 1);
+    final service = HotUpdateService(gateway: gateway, now: () => now);
+    await service.checkAutomatically();
+    expect(service.state.value.nextPatch, 3);
+    expect(gateway.downloads, 1);
+    // 仓库又上补丁4，信号轮询没送到：30 分钟内定时查跳过
+    // 不重下，超 30 分钟必须重查清单发现新号并下载。
+    gateway
+      ..next = 4
+      ..signal = 4
+      ..downloaded = false;
+    now = now.add(const Duration(minutes: 10));
+    await service.checkAutomatically();
+    expect(gateway.downloads, 1);
+    now = now.add(const Duration(minutes: 25));
+    await service.checkAutomatically();
+    expect(gateway.downloads, 2);
+    expect(service.state.value.nextPatch, 4);
+  });
+
   testWidgets('听书中手动欠的重启弹窗真弹，自动不弹', (tester) async {
     ListeningSession.instance.update(
       bookId: 'book',
