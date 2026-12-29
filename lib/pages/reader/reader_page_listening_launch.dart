@@ -90,6 +90,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       }
       final content = _chapterContent;
       final chapter = _chapter;
+      if (SystemTtsBook.plainText(content, chapter.title).trim().isEmpty) {
+        _showMessage('本章没有取到可朗读的正文，换一章或换个书源再试');
+        return;
+      }
       var offset = 0;
       if (textId != null) {
         final body = replacement.bodyBlocks(chapter.title);

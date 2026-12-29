@@ -114,7 +114,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     }
   }
 
-  Future<void> _openChapter(int index) async {
+  Future<void> _openChapter(int index, {bool autoListen = false}) async {
     final book = _book;
     final toc = _toc;
     if (book == null || toc == null || toc.chapters.isEmpty) return;
@@ -129,6 +129,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
           chapters: toc.toReaderChapters(),
           startIndex: start,
           localOnly: true,
+          autoListen: autoListen,
           // `localOnly` 只关掉目录同步与磁盘缓存；`_persistProgress` 仍会写
           // 历史（kind=book, id=shuqi:<id>），污染本机历史与阅读统计。
           readerStore: const _ReadOnlyReaderStore(),
@@ -290,11 +291,24 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
                       ),
                     ],
                     const SizedBox(height: 10),
-                    FilledButton(
-                      onPressed: chapters.isEmpty
-                          ? null
-                          : () => _openChapter(0),
-                      child: const Text('开始阅读'),
+                    Row(
+                      children: [
+                        FilledButton(
+                          onPressed: chapters.isEmpty
+                              ? null
+                              : () => _openChapter(0),
+                          child: const Text('开始阅读'),
+                        ),
+                        const SizedBox(width: 10),
+                        OutlinedButton.icon(
+                          key: const ValueKey('shuqi-detail-listen-button'),
+                          onPressed: chapters.isEmpty
+                              ? null
+                              : () => _openChapter(0, autoListen: true),
+                          icon: const Icon(Icons.headphones_rounded, size: 18),
+                          label: const Text('听书'),
+                        ),
+                      ],
                     ),
                   ],
                 ),

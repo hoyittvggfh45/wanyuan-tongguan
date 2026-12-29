@@ -282,6 +282,16 @@ class EdgeTtsSynthesizer {
     } catch (_) {
       // 本机服务没起/超时：回落内置 Edge 在线合成。
     }
+    try {
+      return await _edgeOnce(text);
+    } catch (_) {
+      // 握手被拒/连接抖动重试一次（新连接、新 Sec-MS-GEC 时间窗），
+      // 不让一次抖动就判整场朗读失败换音色空等。
+      return _edgeOnce(text);
+    }
+  }
+
+  Future<Uint8List> _edgeOnce(String text) async {
     final uri = Uri.parse(
       'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
       '?TrustedClientToken=$_trustedToken'

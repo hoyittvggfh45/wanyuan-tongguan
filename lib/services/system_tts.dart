@@ -110,9 +110,11 @@ class SystemTts {
   static Future<int> initialize(SystemTtsPreferences prefs) async {
     _activePrefs = prefs;
     _builtinSynthesizer.rate = prefs.rate;
-    // 回退链排序：首选 → 离线系统引擎（默认引擎优先）→ 自带在线
-    // 其他音色。在线合成断网时先落离线系统 TTS，不逐个音色空等
-    // 网络超时；没有系统引擎时再换音色重试。
+    // 回退链排序：用户没选过系统引擎时自带在线朗读打头——鸿蒙
+    // 卓易通容器里系统引擎常初始化与 speak 都报成功却静默不出声，
+    // 番茄自带小说走服务端音频能听、换其他书源只能走朗读就没声
+    // （2026-12-30 用户报）。自带合成失败（断网）再落离线系统
+    // 引擎；用户明确选了系统引擎才系统打头。
     final native = <String?>[
       if (prefs.engine != null && prefs.engine != builtinTtsEnginePackage)
         prefs.engine,
@@ -120,18 +122,18 @@ class SystemTts {
     // 真人/说书是自带在线音色的演绎，系统引擎换不了音色：选了这两种
     // 风格首选恒走自带引擎，不受引擎下拉选择影响（失败仍可回退）。
     final preferBuiltin =
-        prefs.style.usesBuiltinVoice || prefs.engine == builtinTtsEnginePackage;
+        prefs.style.usesBuiltinVoice ||
+        prefs.engine == null ||
+        prefs.engine == builtinTtsEnginePackage;
     String? defaultEngine;
-    if (!preferBuiltin) {
-      try {
-        final listed = await engines();
-        defaultEngine = listed.defaultEngine;
-        if (defaultEngine != null) native.add(defaultEngine);
-        for (final e in listed.engines) {
-          if (e.package != builtinTtsEnginePackage) native.add(e.package);
-        }
-      } catch (_) {}
-    }
+    try {
+      final listed = await engines();
+      defaultEngine = listed.defaultEngine;
+      if (defaultEngine != null) native.add(defaultEngine);
+      for (final e in listed.engines) {
+        if (e.package != builtinTtsEnginePackage) native.add(e.package);
+      }
+    } catch (_) {}
     // 默认引擎未知时 null（系统默认）仍是一条独立回退；已知时 null 与
     // 默认引擎包名是同一个引擎，不重复试刚失败的那个。
     if (defaultEngine == null) native.add(null);
@@ -692,7 +694,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     // 直接换自带在线朗读，自带引擎则换下一个音色重试。
     final limit = SystemTts.usingBuiltin
         ? const Duration(seconds: 35)
-        : const Duration(seconds: 6);
+        : const Duration(seconds: 3);
     _startWatchdog = Timer(limit, () {
       if (closed || !wantPlay || _startedIds.contains(id)) return;
       if (_speakingId != id) return;

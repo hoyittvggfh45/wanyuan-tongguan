@@ -36,6 +36,7 @@ import 'hope_plugin.dart';
 import 'site_cookie_store.dart';
 import 'hongguo_seasons.dart';
 import 'library_store.dart';
+import 'listening_session.dart';
 import 'midnight_gate.dart';
 import 'play_route_save.dart';
 import 'player_history.dart';
@@ -450,6 +451,17 @@ List<SourceEntry> engineSwitchCandidates(
   ];
 }
 
+/// 换源目标形态：换源面已按品类筛候选（小说/漫画/听书），打开时把
+/// 形态信号一并传下去。旧口径不传，混合源首章是 http 章节页时判成
+/// video 进视频内核，阅读器与听书入口一起消失（2026-12-30 用户报
+/// 换了其他书源就不能听书朗读）。
+PlayUrlKind? engineSwitchPreferKind(Set<ContentType> types) {
+  if (types.contains(ContentType.novel)) return PlayUrlKind.novel;
+  if (types.contains(ContentType.comic)) return PlayUrlKind.pics;
+  if (types.contains(ContentType.audio)) return PlayUrlKind.audio;
+  return null;
+}
+
 class _SwitchHit {
   const _SwitchHit({
     required this.siteId,
@@ -468,6 +480,7 @@ Future<void> showEngineSourceSwitch(
   required int currentIndex,
   required String currentSiteId,
   Set<ContentType> types = const {ContentType.mixed},
+  bool autoListen = false,
 }) async {
   await MidnightGate.ensureLoaded();
   if (!context.mounted) return;
@@ -569,6 +582,8 @@ Future<void> showEngineSourceSwitch(
     title: picked.item.title,
     cover: picked.item.cover,
     startIndex: currentIndex,
+    preferKind: engineSwitchPreferKind(types),
+    autoListen: autoListen,
   );
 }
 
@@ -1114,7 +1129,11 @@ Future<void> _openDramaSitePlayback(
         switch (registeredType) {
           RegisteredPlayType.novel => PlayUrlKind.novel,
           RegisteredPlayType.comic => PlayUrlKind.pics,
-          _ => null,
+          _ => switch (engineReadingKindOf(siteId)) {
+            'novel' => PlayUrlKind.novel,
+            'comic' => PlayUrlKind.pics,
+            _ => null,
+          },
         };
     Future<({PlayUrlKind kind, DramaPlaySource source})?> fromPage(
       String pageUrl,
@@ -1236,7 +1255,12 @@ Future<void> _openDramaSitePlayback(
         RegisteredPlayType.audio => PlayUrlKind.audio,
         null => null,
       } ??
-      (engineReadingKindOf(siteId) == 'audio' ? PlayUrlKind.audio : null);
+      switch (engineReadingKindOf(siteId)) {
+        'novel' => PlayUrlKind.novel,
+        'comic' => PlayUrlKind.pics,
+        'audio' => PlayUrlKind.audio,
+        _ => null,
+      };
 
   // 书架入口的续播点（2026-12-08 用户报「书架保存的视频打开不能马上定位播放」）。
   //
@@ -1376,6 +1400,8 @@ Future<void> _openDramaSitePlayback(
               currentIndex: index,
               currentSiteId: siteId,
               types: {ContentType.novel, ContentType.mixed},
+              // 正在听这本书时换源，换过去继续朗读，不让听书断在换源上。
+              autoListen: ListeningSession.instance.matchesBook(engineBookId),
             ),
           ),
         ),
