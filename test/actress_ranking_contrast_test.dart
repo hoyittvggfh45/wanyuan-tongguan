@@ -15,13 +15,14 @@ import 'actress_fixtures.dart';
 /// 2026-12-25 群反馈「女优榜单里面栏是白底白字的，看不清」：
 /// 浅色外观下主题 cardTheme 是白卡、深紫页正文是白字，
 /// MoyiPageBackground 的 copyWith 没盖 cardTheme/chipTheme，
-/// 画像卡实测白底白字。榜单搜索栏/页签栏/画像卡/名次徽标
+/// 画像卡实测白底白字。榜单页签栏/画像卡/名次徽标
 /// 全部改前景背景成对，本测在浅色外观与樱花粉下钉对比度。
 double _contrast(Color fg, Color bg) {
   final flat = Color.alphaBlend(fg, bg);
   double lum(Color c) {
-    double f(double v) =>
-        v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+    double f(double v) => v <= 0.03928
+        ? v / 12.92
+        : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
     return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
   }
 
@@ -81,17 +82,8 @@ void main() {
       final bg = chip.selected ? chip.selectedColor! : chip.backgroundColor!;
       _readable(label.style!.color!, bg, '$scene tab$i');
     }
-    // 搜索栏：填充与正文/提示成对（填充半透明时按压在
-    // 页面渐变最亮一档上合成后算）。
-    final field = tester.widget<TextField>(
-      find.byKey(const ValueKey('jav-ranking-search')),
-    );
-    expect(field.decoration!.filled, isTrue, reason: '$scene search filled');
-    final fill = Color.alphaBlend(
-      field.decoration!.fillColor!,
-      moyiPageGradient.colors.first,
-    );
-    _readable(field.style!.color!, fill, '$scene search text');
+    // 中间搜索栏已删（2026-12-29 用户令），不再查其对比。
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsNothing);
     // 名次徽标：前三金底深字。
     final badge = tester.widget<Text>(find.text('1').first);
     _readable(

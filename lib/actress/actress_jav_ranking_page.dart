@@ -14,12 +14,10 @@ import 'actress_json_fallback.dart';
 import 'daily_ranking.dart';
 import 'actress_film_ranking_page.dart';
 import 'actress_models.dart';
-import 'actress_work_detail_page.dart';
-import 'actress_library_db.dart';
 import 'watch_rank.dart';
 
 /// 日本女优榜单（2026-12-20 用户录屏令「我也要建一个这样的」）：
-/// 搜索女优/番号/标题 + 八页签（女优榜/作品榜/我的收藏/我的关注/
+/// 八页签（2026-12-29 用户截图令删榜单中间搜索栏，只留演员库顶部全局搜索）（女优榜/作品榜/我的收藏/我的关注/
 /// 我的爱看/我的播放列表/推荐/数据画像）。数据全接现行在线女优库
 /// 与壳内收藏/关注/历史/书架，点卡站内详情、播放走库内真实线路，
 /// 不跳外站、不编造热度。点女优卡页内下钻（2026-12-20 用户令
@@ -196,22 +194,15 @@ class _JavRankingPageState extends State<JavRankingPage> {
   var _loading = true;
   var _persons = <ActressPerson>[];
   var _watchRank = WatchRankData();
-  final _search = TextEditingController();
 
   /// 页内下钻栈（点女优卡不跳页）：栈顶作品占下方内容区，
-  /// 顶部搜索与页签常驻不变，面包屑/系统返回逐级退回榜单。
+  /// 页签常驻不变，面包屑/系统返回逐级退回榜单。
   final _drill = <ActressPerson>[];
 
   @override
   void initState() {
     super.initState();
     _load();
-  }
-
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -262,17 +253,9 @@ class _JavRankingPageState extends State<JavRankingPage> {
     _watchRank,
   );
 
-  List<ActressPerson> get _filtered {
-    final query = _search.text.trim().toLowerCase();
-    if (query.isEmpty) return _dailyPool;
-    return _dailyPool
-        .where(
-          (p) =>
-              p.displayName.toLowerCase().contains(query) ||
-              p.aliases.any((a) => a.toLowerCase().contains(query)),
-        )
-        .toList();
-  }
+  // 中间搜索栏已删（2026-12-29 用户令）：榜单不再自带过滤，
+  // 搜索走演员库顶部全局栏。
+  List<ActressPerson> get _filtered => _dailyPool;
 
   void _openPerson(ActressPerson person) {
     if (person.localId == 0) return;
@@ -296,61 +279,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
     }
   }
 
-  void _submitSearch(String value) {
-    final query = value.trim();
-    if (query.isEmpty) return;
-    // 番号形态直接进作品详情（站内按番号匹配库内播放线路）。
-    if (RegExp(r'^[A-Za-z]{2,10}[-_ ]?\d{2,6}$').hasMatch(query)) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          settings: const RouteSettings(name: 'detail'),
-          builder: (_) => ActressWorkDetailPage.byCode(
-            code: query.toUpperCase(),
-            title: query.toUpperCase(),
-            poster: '',
-            fallback: ActressLibraryDbFallback.shared,
-            repository: widget.repository,
-          ),
-        ),
-      );
-      return;
-    }
-    setState(() {});
-  }
-
   @override
   Widget build(BuildContext context) {
     final content = Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: TextField(
-            key: const ValueKey('jav-ranking-search'),
-            controller: _search,
-            style: TextStyle(color: AvStyle.text),
-            onChanged: (_) => setState(() {}),
-            onSubmitted: _submitSearch,
-            decoration: InputDecoration(
-              hintText: '搜索女优 / 番号 / 标题',
-              hintStyle: TextStyle(color: AvStyle.dim),
-              prefixIcon: Icon(Icons.search, color: AvStyle.dim),
-              isDense: true,
-              // 搜索栏底与字成对（2026-12-25 群反馈女优榜单
-              // 里面栏白底白字）：不靠主题默认填充，浅色外观
-              // 下主题卡面/填充是白的、正文却是深紫页的白字。
-              filled: true,
-              fillColor: AvStyle.fieldFill,
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide(color: AvStyle.border),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide(color: AvStyle.accent),
-              ),
-            ),
-          ),
-        ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -408,7 +340,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   /// 面包屑：榜单页签 > 当前女优，点返回退一级回榜单，
-  /// 顶部搜索与页签全程不变（照 folder 页内下钻口径）。
+  /// 页签全程不变（照 folder 页内下钻口径）。
   Widget _breadcrumb() {
     final person = _drill.last;
     return Padding(
@@ -441,7 +373,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   Widget _body() {
     // 页内下钻不跳页（2026-12-21 用户再令）：原榜单网格
     // Offstage 保活（状态与滚动位置不丢），上方只覆盖该
-    // 女优作品网格；顶部搜索、八页签与面包屑全程不变。
+    // 女优作品网格；八页签与面包屑全程不变。
     // 不再把整页女优详情塞进下方，避免看起来像跳新页面。
     return Stack(
       fit: StackFit.expand,

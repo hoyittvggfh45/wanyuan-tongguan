@@ -185,7 +185,7 @@ void main() {
     expect(find.textContaining('女优榜 > 波多野結衣'), findsOneWidget);
     expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('jav-ranking-tab-1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsNothing);
     expect(find.textContaining('MIDA-817'), findsWidgets);
     expect(find.byType(BackButton), findsNothing);
     // 点击榜单在原页面显示女优头像与作品，不跳页面；
@@ -211,7 +211,7 @@ void main() {
       find.byKey(const ValueKey('actress-ranking-inline-avatar')),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsNothing);
     expect(
       find.byKey(const ValueKey('actress-ranking-inline-avatar')),
       findsOneWidget,
@@ -224,11 +224,11 @@ void main() {
     );
 
     // 作品也不跳转：点作品在当前榜单页下方显示作品详情，
-    // 顶部搜索与页签不变；作品返回只回女优头像与作品。
+    // 页签不变、中间搜索栏已删；作品返回只回女优头像与作品。
     await tester.tap(find.textContaining('MIDA-817').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 800));
-    expect(find.byKey(const ValueKey('jav-ranking-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('jav-ranking-search')), findsNothing);
     expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('work-detail-back')), findsOneWidget);
     expect(find.byType(BackButton), findsNothing);
