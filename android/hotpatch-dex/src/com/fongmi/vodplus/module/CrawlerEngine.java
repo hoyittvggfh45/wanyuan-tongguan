@@ -19,4 +19,27 @@ public interface CrawlerEngine {
     default String normalizeConfig(String config, String url) {
         return null;
     }
+
+    default PlaybackSession playback(String instanceId, String itemId,
+            String reference) {
+        return null;
+    }
+
+    default void release(String key) {
+    }
+
+    default void clear() {
+    }
+
+    default void recent(String key) {
+    }
+
+    default Object[] proxy(String protocol,
+            java.util.Map<String, String> parameters) throws Exception {
+        return null;
+    }
+
+    default boolean isReadingSource(String api) {
+        return false;
+    }
 }

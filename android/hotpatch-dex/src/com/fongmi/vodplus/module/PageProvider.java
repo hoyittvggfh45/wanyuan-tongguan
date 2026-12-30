@@ -9,4 +9,28 @@ public interface PageProvider {
      * 应回默认页而不是抛异常，宿主对抛异常的页面只显示错误页。
      */
     ModulePage create(String route, String instanceId);
+
+    default String settingsRoute() {
+        return "settings";
+    }
+
+    default String homeRoute(String instanceId) {
+        return "";
+    }
+
+    default boolean supportsVodPlacement() {
+        return false;
+    }
+
+    default boolean settingsAsSheet() {
+        return false;
+    }
+
+    default boolean opensAsSheet(String route) {
+        return false;
+    }
+
+    default boolean supportsSourceDetail() {
+        return false;
+    }
 }

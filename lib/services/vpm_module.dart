@@ -31,7 +31,7 @@ import 'listening_session.dart';
 
 /// 本壳支持的 vpm 模块 sdk 上限：清单 sdk 高于它拒装，
 /// 不装完打不开假活。
-const int kVpmHostSdk = 11;
+const int kVpmHostSdk = 12;
 
 /// 原生宿主通道：ping / back{viewId} / close{moduleId}，
 /// native->Dart play{url,title}（MV 进壳播放器）。
@@ -196,6 +196,9 @@ class VpmModuleInfo {
     required this.minSdk,
     required this.abi,
     this.kind = '',
+    this.lifecycle = false,
+    this.categories = const [],
+    this.inheritHostTheme = false,
   });
 
   /// 模块 id（清单 id，如 com.blanktimeline.musicbox），落盘目录名。
@@ -236,6 +239,16 @@ class VpmModuleInfo {
   /// 清单 kind（ui / engine,ui,native / ui,vpn,native,proxy）。
   final String kind;
 
+  /// 清单 lifecycle（sdk11+）：true 时宿主随主功能启动加载、
+  /// 派发 onInstall/onEnable/onHostReady 与 sdk12 前后台/内存事件。
+  final bool lifecycle;
+
+  /// 清单 categories（sdk11+，如 source/handler/skin）。
+  final List<String> categories;
+
+  /// 清单 inheritHostTheme（sdk11+）：沉浸页继承宿主色板。
+  final bool inheritHostTheme;
+
   bool get isEngine => kind.split(',').map((e) => e.trim()).contains('engine');
   bool get isVpn => kind.split(',').map((e) => e.trim()).contains('vpn');
 
@@ -255,6 +268,9 @@ class VpmModuleInfo {
     'minSdk': minSdk,
     'abi': abi,
     'kind': kind,
+    'lifecycle': lifecycle,
+    'categories': categories,
+    'inheritHostTheme': inheritHostTheme,
   };
 
   static VpmModuleInfo? fromJson(Map<String, dynamic> raw) {
@@ -282,6 +298,14 @@ class VpmModuleInfo {
       minSdk: asInt(raw['minSdk']),
       abi: '${raw['abi'] ?? ''}'.trim(),
       kind: '${raw['kind'] ?? ''}'.trim(),
+      lifecycle: raw['lifecycle'] == true,
+      categories: raw['categories'] is List
+          ? [
+              for (final e in raw['categories'] as List)
+                if ('$e'.trim().isNotEmpty) '$e'.trim(),
+            ]
+          : const [],
+      inheritHostTheme: raw['inheritHostTheme'] == true,
     );
   }
 }
@@ -399,7 +423,7 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
     throw const FormatException('音乐模块清单没声明 sdk，已拒装');
   }
   if (sdk > kVpmHostSdk) {
-    throw FormatException('音乐模块需要更新的壳（模块 sdk $sdk，本壳支持到 $kVpmHostSdk），升级后再装');
+    throw FormatException('模块需要更新的壳（模块 sdk $sdk，本壳支持到 $kVpmHostSdk），升级后再装');
   }
   final dex = files['classes.dex'];
   if (dex == null) {
@@ -671,7 +695,11 @@ void ensureVpmHostHandler() {
 /// 通知宿主加载模块（attach + engine() + registerSource）：
 /// 引擎模块装完/启动即登记站源，不等打开页面。宿主未到
 /// 静默，下次启动再试。
-Future<bool> vpmLoadModule(VpmModuleInfo info) async {
+Future<bool> vpmLoadModule(
+  VpmModuleInfo info, {
+  String event = '',
+  int previousVersionCode = 0,
+}) async {
   ensureVpmHostHandler();
   if (!Platform.isAndroid) return false;
   try {
@@ -682,6 +710,11 @@ Future<bool> vpmLoadModule(VpmModuleInfo info) async {
           'dexPath': await store.dexPathOf(info.id),
           'entry': info.entry,
           'dataDir': await store.dataDirOf(info.id),
+          'lifecycle': info.lifecycle,
+          'sdk': info.sdk,
+          'versionCode': info.versionCode,
+          'event': event,
+          'previousVersionCode': previousVersionCode,
         })
         .timeout(const Duration(seconds: 15));
     return ok ?? false;
@@ -1212,15 +1245,16 @@ class VpmModuleStore {
 
   /// 通知原生宿主关掉模块（卸载/覆盖更新前）：宿主未到或
   /// 模块没在跑都静默，不挡装卸。
-  Future<void> closeModule(String id) async {
+  Future<void> closeModule(String id, {bool uninstall = false}) async {
     try {
       final hook = _closeModule;
       if (hook != null) {
         await hook(id);
       } else {
-        await const MethodChannel(
-          kVpmModuleChannel,
-        ).invokeMethod<void>('close', {'moduleId': id});
+        await const MethodChannel(kVpmModuleChannel).invokeMethod<void>(
+          'close',
+          {'moduleId': id, 'uninstall': uninstall},
+        );
       }
     } catch (_) {}
   }
@@ -1240,6 +1274,7 @@ class VpmModuleStore {
     if (isRemovedMusicModule(info.id, info.name)) {
       throw const FormatException('MusicBox 已被唱KTV 替换删除，不再安装');
     }
+    final previous = (await installed())[info.id];
     await closeModule(info.id);
     final dir = await moduleDir(info.id);
     // staging 原子装：整包先备齐到同级 staging 目录再
@@ -1332,13 +1367,24 @@ class VpmModuleStore {
     }
     // 唱KTV 刚装好就后台预载曲库，不等第一次打开。
     if (info.id == kKtvModuleId) unawaited(preloadKtvMusicDb());
+    // sdk11/12 lifecycle：装完即加载并派发 install/update
+    // -> enable -> hostReady，不等打开页面。
+    if (info.lifecycle) {
+      unawaited(
+        vpmLoadModule(
+          info,
+          event: previous == null ? 'install' : 'update',
+          previousVersionCode: previous?.versionCode ?? 0,
+        ),
+      );
+    }
     return info;
   }
 
   Future<void> uninstall(String id) => _serialized(() => _uninstall(id));
 
   Future<void> _uninstall(String id) async {
-    await closeModule(id);
+    await closeModule(id, uninstall: true);
     if (id == kKtvModuleId) {
       // 先记墓碑再删目录：卸载触发的导航重扫会调
       // ensureBuiltinKtvModule，墓碑在就不自动装回，

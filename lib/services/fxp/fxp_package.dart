@@ -82,7 +82,29 @@ const Set<String> fxpInstallableZones = {
   'novel',
   'audio',
   'comic',
+  'music',
 };
+
+/// 分区别名归一（2026-12-30 用户截图：蓝果短剧 zone=short
+/// 被拒装）：市场索引各包分区写法不一，short/shortDrama
+/// 等别名映射到规范分区，未知值归点播 video 不报错拒装；
+/// live 原样保留（蜘蛛直播拒装口径在解析处另判）。
+String normalizeFxpZone(String raw) {
+  final zone = raw.trim().toLowerCase();
+  return switch (zone) {
+    'video' || 'vod' || 'movie' || 'film' || 'tv' || '影视' ||
+    '点播' || '电影' || '电视剧' => 'video',
+    'drama' || 'short' || 'shortdrama' || 'short_drama' ||
+    'duanju' || '短剧' => 'drama',
+    'novel' || 'book' || 'xiaoshuo' || '小说' || '阅读' => 'novel',
+    'audio' || 'audiobook' || 'listen' || 'tingshu' ||
+    '听书' || '有声' => 'audio',
+    'comic' || 'manga' || 'manhua' || '漫画' => 'comic',
+    'music' || 'song' || '音乐' => 'music',
+    'live' || '直播' => 'live',
+    _ => 'video',
+  };
+}
 
 /// 站行 10 键模板（打包方钉死，缺一拒装；py/直播行用）。
 const List<String> fxpStationRequiredKeys = [
@@ -264,7 +286,7 @@ FxpManifest parseFxpManifest(Map<String, dynamic> decoded) {
       if (id.isEmpty) {
         throw const FormatException('站点包站行缺字段：站行 id 为空');
       }
-      final zone = '${row['zone'] ?? ''}'.trim();
+      final zone = normalizeFxpZone('${row['zone'] ?? ''}');
       final file = '${row['file'] ?? ''}'.trim();
       final jarFile = '${row['jarFile'] ?? ''}'.trim();
       final className = '${row['className'] ?? ''}'.trim();

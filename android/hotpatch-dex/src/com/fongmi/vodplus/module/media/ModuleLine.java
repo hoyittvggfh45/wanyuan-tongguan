@@ -27,6 +27,10 @@ public final class ModuleLine {
             this.name = name;
         }
 
+        public Builder addEpisode(String id, String label, String url) {
+            return addEpisode(ModuleEpisode.direct(id, label, url));
+        }
+
         public Builder addEpisode(ModuleEpisode episode) {
             if (episode != null) episodes.add(episode);
             return this;

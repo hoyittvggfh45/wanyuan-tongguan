@@ -12,16 +12,19 @@ import 'audio_subtitle_synth.dart';
 import 'builtin_tts.dart';
 import 'chapter_text_formatter.dart';
 import 'narration_sentence.dart';
+import 'offline_tts.dart';
 import 'system_tts.dart';
 
 /// 其他书源小说听书的音频供给：正文分段用自带在线朗读（Edge 音色）
-/// 合成、拼成整章 mp3 文件，喂给原生听书播放器（AudioPage）队列。
+/// 合成，喂给原生听书播放器（AudioPage）队列。
 ///
-/// 以前其他书源只能进「系统朗读」简陋页逐句念，容器系统引擎静默
-/// 不出声、自带合成也只在那页里（2026-12-30 用户截图：其他书源
-/// 系统朗读页没声音，要求与原生听书一样界面能播放）。整章合成后
-/// 播放、进度、倍速、定时、目录、上下章、后台锁屏全走原生听书
-/// 那一套，不再维护第二套朗读界面。
+/// 渐进播放（2026-12-30 用户截图补丁97「加载超时」不能播定根）：
+/// 一是 Edge 握手 v1 token 被服务端 403 整路断掉（见
+/// edge_tts_token.dart），每段合成重试把整章拖过取流超时；
+/// 二是整章合成完才给播放器地址，长章必然等一分钟级。
+/// 现改首段小切（约 140 字）合成好立刻回本机流地址出声，后续段
+/// 三路并发后台续合成、按序流式喂播放器，整章拼完落缓存文件
+/// 供重听/下载。首段音色失败自动换其他音色重试，全失败明说哪路。
 typedef NovelTtsSynthesize =
     Future<Uint8List> Function(String text, NovelNarrationStyle style);
 
@@ -31,21 +34,58 @@ Future<Uint8List> _edgeSynthesize(String text, NovelNarrationStyle style) {
   return synthesizer(text);
 }
 
+class _ChapterJob {
+  _ChapterJob(this.key, this.chunks, this.cacheFile, this.estimatedDuration);
+
+  final String key;
+  final List<String> chunks;
+  final File cacheFile;
+  final Duration estimatedDuration;
+
+  /// 已按序拼好的音频字节（流式供出与落缓存共用一份）。
+  final BytesBuilder buffer = BytesBuilder(copy: false);
+  int bufferedBytes = 0;
+  bool done = false;
+  Object? error;
+  NovelNarrationStyle? usedStyle;
+  final List<Completer<void>> _waiters = [];
+
+  void notify() {
+    final waiters = [..._waiters];
+    _waiters.clear();
+    for (final waiter in waiters) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  Future<void> waitChange() {
+    final completer = Completer<void>();
+    _waiters.add(completer);
+    return completer.future;
+  }
+}
+
 class NovelTtsAudio {
   NovelTtsAudio(
     this.book, {
     NovelTtsSynthesize? synthesizer,
     Future<Directory> Function()? directoryProvider,
+    OfflineTts? offlineTts,
   }) : _synthesizer = synthesizer ?? _edgeSynthesize,
-       _directoryProvider = directoryProvider ?? _cacheDirectory;
+       _directoryProvider = directoryProvider ?? _cacheDirectory,
+       _offlineTts = offlineTts ?? OfflineTts();
 
   final SystemTtsBook book;
   final NovelTtsSynthesize _synthesizer;
   final Future<Directory> Function() _directoryProvider;
+  final OfflineTts _offlineTts;
 
-  final Map<String, Future<AudioSource>> _inflight = {};
+  final Map<String, _ChapterJob> _jobs = {};
   final Map<String, Duration> _durations = {};
   final Map<int, Future<String>> _texts = {};
+
+  static HttpServer? _server;
+  static final Map<String, _ChapterJob> _servedJobs = {};
 
   static Future<Directory> _cacheDirectory() async {
     final temp = await getTemporaryDirectory();
@@ -96,8 +136,6 @@ class NovelTtsAudio {
     }
   }
 
-  /// 边听边读字幕轨：正文切句按时长均摊（合成时长已知时用真值，
-  /// 未合成时按字数估，播放器位置仍以真实音频为准）。
   Future<SubtitleTrack> subtitleFor(String itemId, String toneId) async {
     final index = indexOf(itemId);
     if (index < 0) return SubtitleTrack.empty;
@@ -118,42 +156,16 @@ class NovelTtsAudio {
   String _key(int index, NovelNarrationStyle style) =>
       '${book.bookId}|${book.chapters[index].itemId}|${style.id}';
 
-  Future<AudioSource> sourceFor(String itemId, {String? toneId}) {
+  Future<AudioSource> sourceFor(String itemId, {String? toneId}) async {
     final index = indexOf(itemId);
-    if (index < 0) {
-      return Future.error(StateError('目录里没有这一章'));
+    if (index < 0) throw StateError('目录里没有这一章');
+    if (toneId == offlineTtsToneId) {
+      // 离线音色：引擎/模型缺哪样明说哪样（见 offline_tts.dart），
+      // 不回落在线假装离线。
+      await _offlineTts.synthesizeUnavailable();
     }
     final style = styleForTone(toneId);
     final key = _key(index, style);
-    final pending = _inflight[key];
-    if (pending != null) return pending;
-    final future = _synthesizeChapter(index, style, key);
-    _inflight[key] = future;
-    future.then<void>(
-      (_) {
-        if (identical(_inflight[key], future)) _inflight.remove(key);
-        // 预合成下一章：连播跨章不现场等合成（后台锁屏同理）。
-        if (index + 1 < book.chapters.length) {
-          unawaited(
-            sourceFor(
-              book.chapters[index + 1].itemId,
-              toneId: style.id,
-            ).catchError((Object _) => AudioSource(itemId: itemId, url: '')),
-          );
-        }
-      },
-      onError: (Object _) {
-        if (identical(_inflight[key], future)) _inflight.remove(key);
-      },
-    );
-    return future;
-  }
-
-  Future<AudioSource> _synthesizeChapter(
-    int index,
-    NovelNarrationStyle style,
-    String key,
-  ) async {
     final chapter = book.chapters[index];
     final text = await textFor(index);
     final dir = await _directoryProvider();
@@ -172,45 +184,203 @@ class NovelTtsAudio {
         duration: duration,
       );
     }
-    final chunks = packChunks(text);
-    final parts = List<Uint8List?>.filled(chunks.length, null);
-    var next = 0;
-    Future<void> worker() async {
-      while (next < chunks.length) {
-        final at = next++;
-        final audio = await _synthesizer(chunks[at], style);
-        if (audio.isEmpty) {
-          throw StateError('自带朗读合成失败，请检查网络后重试');
-        }
-        parts[at] = audio;
-      }
+    var job = _jobs[key];
+    if (job == null || job.error != null) {
+      job = _ChapterJob(
+        key,
+        packProgressiveChunks(text),
+        file,
+        estimateDuration(text.length),
+      );
+      _jobs[key] = job;
+      unawaited(_runJob(job, style, index));
     }
-
-    // 三路并发合成：整章十几段串行要等几十秒，并发压到听书页
-    // 取流超时内；段序靠下标拼回，不串句。
-    await Future.wait([
-      for (var i = 0; i < 3 && i < chunks.length; i++) worker(),
-    ]);
-    final builder = BytesBuilder(copy: false);
-    for (final part in parts) {
-      builder.add(part!);
+    // 只等首段：首段合成好立刻给流地址出声，不等整章。
+    while (job.bufferedBytes == 0 && !job.done && job.error == null) {
+      await job.waitChange();
     }
-    final bytes = builder.takeBytes();
-    // 先写临时名再改名：合成中途被杀不留半截文件冒充整章缓存。
-    final staging = File('${file.path}.part');
-    await staging.writeAsBytes(bytes, flush: true);
-    await staging.rename(file.path);
-    final duration = durationForBytes(bytes.length);
-    _durations[key] = duration;
+    if (job.bufferedBytes == 0) {
+      throw StateError('在线朗读合成失败：${job.error ?? '首段没有合成出音频'}，请检查网络后重试');
+    }
+    final port = await _ensureServer();
+    _servedJobs[digest] = job;
     return AudioSource(
       itemId: chapter.itemId,
-      url: 'file://${file.path}',
+      url: 'http://127.0.0.1:$port/tts/$digest.mp3',
       toneId: style.id,
-      duration: duration,
+      duration: job.estimatedDuration,
     );
   }
 
-  /// 正文打包成合成段：逐句拼到约 500 字一段，单句超长按上限切。
+  Future<void> _runJob(
+    _ChapterJob job,
+    NovelNarrationStyle style,
+    int index,
+  ) async {
+    try {
+      final parts = List<Uint8List?>.filled(job.chunks.length, null);
+      var next = 0;
+      var appendAt = 0;
+      void appendReady() {
+        while (appendAt < parts.length && parts[appendAt] != null) {
+          job.buffer.add(parts[appendAt]!);
+          job.bufferedBytes += parts[appendAt]!.length;
+          appendAt++;
+        }
+        job.notify();
+      }
+
+      Future<void> worker() async {
+        while (next < job.chunks.length) {
+          final at = next++;
+          parts[at] = at == 0
+              ? await _synthesizeFirst(job, style)
+              : await _synthesizer(job.chunks[at], job.usedStyle ?? style);
+          if (parts[at]!.isEmpty) {
+            throw StateError('自带朗读合成失败，请检查网络后重试');
+          }
+          appendReady();
+        }
+      }
+
+      // 三路并发：首段小切先出声，后续段在播放中续合成。
+      await Future.wait([
+        for (var i = 0; i < 3 && i < job.chunks.length; i++) worker(),
+      ]);
+      final bytes = job.buffer.takeBytes();
+      job.buffer.add(bytes);
+      final staging = File('${job.cacheFile.path}.part');
+      await staging.writeAsBytes(bytes, flush: true);
+      await staging.rename(job.cacheFile.path);
+      _durations[job.key] = durationForBytes(bytes.length);
+      job.done = true;
+      job.notify();
+      // 预合成下一章：连播跨章不现场等合成（后台锁屏同理）。
+      if (index + 1 < book.chapters.length) {
+        unawaited(
+          sourceFor(
+            book.chapters[index + 1].itemId,
+            toneId: style.id,
+          ).catchError((Object _) => AudioSource(itemId: '', url: '')),
+        );
+      }
+    } catch (e) {
+      job.error = e;
+      job.done = true;
+      job.notify();
+    }
+  }
+
+  /// 首段合成：所选音色失败自动换其他音色重试，全失败把每路
+  /// 失败原因拼出来明说，不让用户对着「加载超时」猜。
+  Future<Uint8List> _synthesizeFirst(
+    _ChapterJob job,
+    NovelNarrationStyle style,
+  ) async {
+    final order = [
+      style,
+      ...NovelNarrationStyle.values.where((s) => s != style),
+    ];
+    final failures = <String>[];
+    for (final candidate in order) {
+      try {
+        final audio = await _synthesizer(job.chunks.first, candidate);
+        if (audio.isNotEmpty) {
+          job.usedStyle = candidate;
+          return audio;
+        }
+        failures.add('${candidate.label}回空音频');
+      } catch (e) {
+        failures.add('${candidate.label}失败（$e）');
+      }
+    }
+    throw StateError('在线朗读三路音色都合成失败：${failures.join('；')}');
+  }
+
+  static Future<int> _ensureServer() async {
+    final existing = _server;
+    if (existing != null) return existing.port;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server = server;
+    server.listen((request) async {
+      try {
+        await _serve(request);
+      } catch (_) {
+        try {
+          request.response.statusCode = HttpStatus.internalServerError;
+          await request.response.close();
+        } catch (_) {}
+      }
+    });
+    return server.port;
+  }
+
+  /// 流式供出已合成字节：播放器先播首段，后续段合成到哪喂到哪；
+  /// Range 起点还没合成到就等合成推进，不回 416 把播放器打死。
+  static Future<void> _serve(HttpRequest request) async {
+    final match = RegExp(
+      r'^/tts/([0-9a-f]+)\.mp3$',
+    ).firstMatch(request.uri.path);
+    final job = match == null ? null : _servedJobs[match.group(1)];
+    final response = request.response;
+    if (job == null) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+    var start = 0;
+    final range = request.headers.value(HttpHeaders.rangeHeader);
+    if (range != null) {
+      final parsed = RegExp(r'bytes=(\d+)-').firstMatch(range);
+      if (parsed != null) start = int.parse(parsed.group(1)!);
+    }
+    while (job.bufferedBytes <= start && !job.done) {
+      await job.waitChange();
+    }
+    if (start > 0 && start >= job.bufferedBytes) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes */${job.bufferedBytes}',
+      );
+      await response.close();
+      return;
+    }
+    response.bufferOutput = false;
+    response.headers.contentType = ContentType('audio', 'mpeg');
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (start > 0) {
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-${job.done ? job.bufferedBytes - 1 : ''}/'
+        '${job.done ? job.bufferedBytes : '*'}',
+      );
+    }
+    var sent = start;
+    while (true) {
+      if (sent < job.bufferedBytes) {
+        final bytes = job.buffer.toBytes();
+        response.add(bytes.sublist(sent, job.bufferedBytes));
+        sent = job.bufferedBytes;
+        await response.flush();
+        continue;
+      }
+      if (job.done) break;
+      await job.waitChange();
+    }
+    await response.close();
+  }
+
+  /// 渐进分段：首段约 140 字先出声，其余约 420 字一段续合成。
+  static List<String> packProgressiveChunks(String text) {
+    final first = packChunks(text, maxChars: 140);
+    if (first.length <= 1) return first;
+    final restText = first.skip(1).join();
+    return [first.first, ...packChunks(restText, maxChars: 420)];
+  }
+
+  /// 正文打包成合成段：逐句拼到约 [maxChars] 字一段，单句超长按上限切。
   static List<String> packChunks(String text, {int maxChars = 500}) {
     final chunks = <String>[];
     var current = StringBuffer();

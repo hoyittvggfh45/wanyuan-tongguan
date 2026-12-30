@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -27,7 +28,11 @@ SystemTtsBook _book({String text = '第一句在这里。第二句也在这里�
   );
 }
 
+class _RealHttpOverrides extends HttpOverrides {}
+
 void main() {
+  // flutter_test 默认 mock HttpClient 回 400，本机流式供出要真连接。
+  HttpOverrides.global = _RealHttpOverrides();
   test('packChunks packs sentences under the cap and keeps order', () {
     final text = List.generate(40, (i) => '第$i句话说得很清楚。').join();
     final chunks = NovelTtsAudio.packChunks(text, maxChars: 60);
@@ -36,32 +41,100 @@ void main() {
     expect(chunks.join(), text);
   });
 
-  test('chapter synthesizes segments into one cached file source', () async {
-    final dir = await Directory.systemTemp.createTemp('novel_tts_test');
-    addTearDown(() => dir.delete(recursive: true));
-    var calls = 0;
-    final styles = <NovelNarrationStyle>[];
-    final audio = NovelTtsAudio(
-      _book(text: List.generate(30, (i) => '这是第$i句正文内容。').join()),
-      synthesizer: (text, style) async {
-        calls++;
-        styles.add(style);
-        return Uint8List.fromList([calls, 1, 2, 3]);
-      },
-      directoryProvider: () async => dir,
-    );
-    final source = await audio.sourceFor('c1', toneId: 'lifelike');
-    expect(source.url, startsWith('file://'));
-    expect(source.toneId, 'lifelike');
-    expect(styles.every((s) => s == NovelNarrationStyle.lifelike), isTrue);
-    final file = File(Uri.parse(source.url).toFilePath());
-    expect(await file.length(), calls * 4);
-    final again = await audio.sourceFor('c1', toneId: 'lifelike');
-    expect(again.url, source.url);
-    expect(calls, lessThan(30), reason: 'second open hits the file cache');
-    final track = await audio.subtitleFor('c1', 'lifelike');
-    expect(track.cues, isNotEmpty);
-  });
+  test(
+    'first segment returns stream source before chapter completes',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('novel_tts_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final gate = Completer<void>();
+      var calls = 0;
+      final audio = NovelTtsAudio(
+        _book(text: List.generate(60, (i) => '这是第$i句正文内容，继续讲下去。').join()),
+        synthesizer: (text, style) async {
+          calls++;
+          if (calls > 1) await gate.future;
+          return Uint8List.fromList([calls, 1, 2, 3]);
+        },
+        directoryProvider: () async => dir,
+      );
+      // 首段合成好立刻回流地址，不等整章（补丁97整章等合成超时定根）。
+      final source = await audio
+          .sourceFor('c1', toneId: 'lifelike')
+          .timeout(const Duration(seconds: 5));
+      expect(source.url, startsWith('http://127.0.0.1:'));
+      expect(source.toneId, 'lifelike');
+      // 流里先拿到首段字节，后续段放行后整章拼完落缓存。
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(Uri.parse(source.url));
+      final response = await request.close();
+      expect(response.statusCode, 200);
+      final received = <int>[];
+      final done = Completer<void>();
+      response.listen(received.addAll, onDone: done.complete);
+      for (var i = 0; i < 50 && received.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(received.length, 4, reason: '首段先供出');
+      gate.complete();
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(received.length, greaterThan(4));
+      final again = await audio.sourceFor('c1', toneId: 'lifelike');
+      expect(again.url, startsWith('file://'), reason: '整章落缓存后走文件');
+      final track = await audio.subtitleFor('c1', 'lifelike');
+      expect(track.cues, isNotEmpty);
+    },
+  );
+
+  test(
+    'first segment falls back to another voice and names failures',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('novel_tts_fb');
+      addTearDown(() => dir.delete(recursive: true));
+      final audio = NovelTtsAudio(
+        _book(),
+        synthesizer: (text, style) async {
+          if (style == NovelNarrationStyle.lifelike) {
+            throw StateError('403');
+          }
+          return Uint8List.fromList([1, 2, 3]);
+        },
+        directoryProvider: () async => dir,
+      );
+      final source = await audio.sourceFor('c1', toneId: 'lifelike');
+      expect(source.url, startsWith('http://127.0.0.1:'));
+
+      final failing = NovelTtsAudio(
+        _book(),
+        synthesizer: (text, style) async => throw StateError('403'),
+        directoryProvider: () async => dir,
+      );
+      await expectLater(
+        failing.sourceFor('c1'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('三路音色都合成失败'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'offline tone reports missing engine instead of faking playback',
+    () async {
+      final audio = NovelTtsAudio(
+        _book(),
+        synthesizer: (_, _) async => Uint8List.fromList([1]),
+      );
+      await expectLater(
+        audio.sourceFor('c1', toneId: 'offline'),
+        throwsA(isA<StateError>()),
+      );
+    },
+  );
 
   test('empty chapter body is reported, not synthesized as silence', () async {
     final audio = NovelTtsAudio(
@@ -112,6 +185,11 @@ void main() {
         directoryProvider: () async => dir,
       );
       await audio.sourceFor('c1', toneId: 'standard');
+      for (var i = 0; i < 50; i++) {
+        final again = await audio.sourceFor('c1', toneId: 'standard');
+        if (again.url.startsWith('file://')) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
     });
     await tester.pumpWidget(
       MaterialApp(

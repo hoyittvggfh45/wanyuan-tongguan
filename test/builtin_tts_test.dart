@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/builtin_tts.dart';
+import 'package:fqapp/services/edge_tts_token.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,17 +31,26 @@ class _FakePlayer implements BuiltinTtsPlayer {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('Sec-MS-GEC 按 FILETIME 取整 5 分钟拼 token 做 SHA-256', () {
-    final now = DateTime.utc(2026, 12, 15, 9, 43, 12);
-    var ticks = (now.millisecondsSinceEpoch ~/ 1000 + 11644473600) * 10000000;
-    ticks -= ticks % (5 * 60 * 10000000);
-    final expected = sha256
-        .convert(utf8.encode('${ticks}6A5AA1D4EAFF4E9FB37E23D68491D6F4'))
-        .toString()
-        .toUpperCase();
-    expect(secMsGec(now), expected);
+  test('Sec-MS-GEC v2 token 与现行客户端向量一致', () {
+    // 2026-10 起服务端拒收 v1 token（握手 403），向量照现行客户端
+    // 固定时间戳核对，防变形摘要/CS64 实现漂移。
+    expect(
+      edgeSecMsGecV2(DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)),
+      '52BC7A17B50DFEC9-28C4394775C8751CD2F6859C030C06DB1489ACAB3B3A7651831FC26895177ED6',
+    );
+    expect(
+      edgeSecMsGecV2(
+        DateTime.fromMillisecondsSinceEpoch(1798500000000, isUtc: true),
+      ),
+      '609262D3192B2348-37A8752873904CC33B8293F8CCFD99D0FF7DB2FF7CD58557EC91CBA245C28671',
+    );
+    final now = DateTime.utc(2026, 12, 30, 11, 21);
     // 同一 5 分钟窗口内 token 不变。
-    expect(secMsGec(now.add(const Duration(minutes: 1))), expected);
+    expect(
+      edgeSecMsGecV2(now.add(const Duration(minutes: 1))),
+      edgeSecMsGecV2(now),
+    );
+    expect(edgeSecMsGecVersion, startsWith('2-'));
   });
 
   test('SSML 转义正文并带中文音色与语速', () {

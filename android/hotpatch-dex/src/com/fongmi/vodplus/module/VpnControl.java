@@ -16,4 +16,9 @@ public interface VpnControl {
     void start(Bundle options, Consumer<Boolean> callback);
 
     void stop();
+
+    /** sdk12 允许/禁止自动恢复，须整包 VpnService 才真生效。 */
+    default boolean allowRestore(boolean allow) {
+        return false;
+    }
 }

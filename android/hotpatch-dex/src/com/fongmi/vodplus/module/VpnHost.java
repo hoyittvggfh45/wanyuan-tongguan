@@ -16,4 +16,20 @@ public interface VpnHost {
     void status(String text);
 
     void stop();
+
+    default boolean protect(int socket) {
+        return false;
+    }
+
+    default boolean protect(java.net.Socket socket) {
+        return false;
+    }
+
+    default boolean protect(java.net.DatagramSocket socket) {
+        return false;
+    }
+
+    default boolean setUnderlyingNetworks(android.net.Network[] networks) {
+        return false;
+    }
 }

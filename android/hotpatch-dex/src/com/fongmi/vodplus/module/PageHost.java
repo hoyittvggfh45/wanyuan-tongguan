@@ -140,4 +140,98 @@ public interface PageHost {
             int navigationBarColor, boolean lightBars) {
         return false;
     }
+
+    // ---- sdk11/12 新增面（缺省降级，宿主实现真接线） ----
+
+    default Context moduleViewContext() {
+        return context();
+    }
+
+    default java.util.Map<String, Integer> themeColors() {
+        return java.util.Collections.emptyMap();
+    }
+
+    /** sdk12 安全区像素（状态栏/导航栏/挖孔/键盘取大）。 */
+    default android.graphics.Rect safeInsets() {
+        return new android.graphics.Rect();
+    }
+
+    /** sdk12 安全区监听：主线程立即回当前值，变化再通知。 */
+    default AutoCloseable onSafeInsetsChanged(
+            Consumer<android.graphics.Rect> listener) {
+        listener.accept(safeInsets());
+        return () -> {
+        };
+    }
+
+    default boolean isInlineSlot() {
+        return false;
+    }
+
+    /** sdk12 跨模块插槽会话，无提供方时 list 回空表。 */
+    default com.fongmi.vodplus.module.slot.SlotHost slots(
+            org.json.JSONObject media) {
+        throw new UnsupportedOperationException("宿主未提供插槽会话");
+    }
+
+    default com.fongmi.vodplus.module.content.ContentHost content() {
+        return null;
+    }
+
+    default void openContent(org.json.JSONObject item) {
+        openDetail(item.optString("site"), item.optString("id"),
+                item.optString("title"), item.optString("poster"));
+    }
+
+    default boolean playTrailer(String url, String title) {
+        return false;
+    }
+
+    default org.json.JSONObject selection() {
+        return new org.json.JSONObject();
+    }
+
+    default com.fongmi.vodplus.module.navigation.NavigationHost navigation() {
+        throw new UnsupportedOperationException("当前宿主不支持导航服务");
+    }
+
+    default boolean isCatalogLoading() {
+        return false;
+    }
+
+    default AutoCloseable listen(String event, Runnable callback) {
+        throw new UnsupportedOperationException("当前宿主不支持事件订阅");
+    }
+
+    default com.fongmi.vodplus.module.player.PlayerSurface musicPlayer() {
+        return com.fongmi.vodplus.module.player.PlayerSurface.NONE;
+    }
+
+    default void artwork(String url, ImageView target) {
+        image(url, target);
+    }
+
+    default boolean showDialog(String name) {
+        return false;
+    }
+
+    default boolean showCategories(org.json.JSONArray types, int current,
+            IntConsumer selected) {
+        return false;
+    }
+
+    default boolean showFilters(org.json.JSONArray filters,
+            java.util.Map<String, String> active,
+            java.util.function.BiConsumer<String, String> selected) {
+        return false;
+    }
+
+    default void choose(String title, String[] items,
+            IntConsumer selected) {
+        actions(title, items, null, selected);
+    }
+
+    default void requestDesktopShortcut() {
+        throw new UnsupportedOperationException("宿主不支持模块桌面入口");
+    }
 }

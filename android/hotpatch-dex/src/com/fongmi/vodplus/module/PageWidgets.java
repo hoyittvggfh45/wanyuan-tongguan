@@ -38,4 +38,23 @@ public interface PageWidgets {
     TextView text(String content, Text style);
 
     Drawable vector(String name, int color);
+
+    default TextView chip(String value, Runnable click) {
+        return text(value, Text.BODY);
+    }
+
+    default void surface(View view) {
+        mediaSurface(view);
+    }
+
+    // vector(String,int) 已有抽象签名（name/color），与
+    // sdk12 vector(path,sizeDp) 同签名共用，不重复声明。
+
+    default View recommendations(org.json.JSONArray cards) {
+        return null;
+    }
+
+    default MediaCard mediaCard(int widthDp, int imageHeightDp) {
+        return null;
+    }
 }

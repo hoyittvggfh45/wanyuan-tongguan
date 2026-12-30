@@ -66,6 +66,9 @@ List<int> _vpm({
   bool traversal = false,
   bool nativeLib = false,
   int versionCode = 235,
+  bool lifecycle = false,
+  List<String>? categories,
+  String? navigation,
 }) {
   final dex = _dex();
   final icon = utf8.encode('fake-png');
@@ -89,6 +92,9 @@ List<int> _vpm({
     'entry': 'org.local.ktv.KtvModule',
     'desktopRoute': 'home',
     'icon': 'assets/module-icon.png',
+    if (lifecycle) 'lifecycle': true,
+    if (categories != null) 'categories': categories,
+    if (navigation != null) 'navigation': navigation,
     'files': files,
   };
   final archive = Archive()
@@ -270,11 +276,31 @@ void main() {
       () => parseVpmPackage(_vpm(tamperHash: true)),
       throwsFormatException,
     );
-    expect(() => parseVpmPackage(_vpm(sdk: 12)), throwsFormatException);
+    expect(() => parseVpmPackage(_vpm(sdk: 13)), throwsFormatException);
     expect(() => parseVpmPackage(_vpm(traversal: true)), throwsFormatException);
     expect(() => parseVpmPackage(_vpm(kind: 'service')), throwsFormatException);
     // 形态对但包坏：looksLike 仍认，导入链报中文原因不落文本判型。
-    expect(looksLikeVpm(_vpm(sdk: 12)), isTrue);
+    expect(looksLikeVpm(_vpm(sdk: 13)), isTrue);
+  });
+
+  test('sdk12 lifecycle/immersive/categories 解析放行并往返', () {
+    final pkg = parseVpmPackage(
+      _vpm(
+        sdk: 12,
+        kind: 'engine,ui',
+        lifecycle: true,
+        categories: ['source'],
+        navigation: 'immersive',
+      ),
+    );
+    expect(pkg!.info.sdk, 12);
+    expect(pkg.info.lifecycle, isTrue);
+    expect(pkg.info.categories, ['source']);
+    expect(pkg.info.navigation, 'immersive');
+    final roundTrip = VpmModuleInfo.fromJson(pkg.info.toJson())!;
+    expect(roundTrip.lifecycle, isTrue);
+    expect(roundTrip.categories, ['source']);
+    expect(kVpmHostSdk, 12);
   });
 
   test('store 装卸落盘：dex 只读、data 保留、卸载先关模块', () async {

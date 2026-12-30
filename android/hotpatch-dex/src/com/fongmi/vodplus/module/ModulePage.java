@@ -37,4 +37,22 @@ public interface ModulePage {
     default boolean onBack() {
         return false;
     }
+
+    /** 页标题（sdk12 工具栏用），空回模块名。 */
+    default String title() {
+        return "";
+    }
+
+    /** sdk12 独立页是否显示宿主工具栏（返回+标题+操作区），缺省不显。 */
+    default boolean showHostToolbar() {
+        return false;
+    }
+
+    /** sdk12 沉浸式：内容延伸到系统栏下方，控件自避安全区。 */
+    default boolean edgeToEdge() {
+        return false;
+    }
+
+    default void saveState(Bundle state) {
+    }
 }

@@ -352,54 +352,67 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   /// 模块钮图标：落盘真图标优先；已装存量没落盘图标的
   /// （多聚包清单没写 icon 字段）用内嵌真图标；再没有回落
-  /// 同套彩色立体通用图标。三档同 26 圆角裁切加投影。
+  /// 同套彩色立体通用图标。用户 2026-12-30 令「模块安装
+  /// 后图标要与原生导航栏里面的图标大小一样」：原生图标
+  /// 26 框内底形只占 40/48（视觉约 21.7），模块图此前
+  /// 铺满 26 看着大一圈；现容器仍 26 占位、图按同一
+  /// 40/48 占比内缩居中，视觉宽高与原生一致不大不小。
   Widget _moduleIcon(BottomNavGroup group, BottomNavModuleTab module) {
     final builtin = kBuiltinModuleIcons[module.id];
     if (module.iconPath.isEmpty && builtin == null) {
       return ColorfulNavIcon(id: _moduleIconId(group, module), size: 26);
     }
-    return Container(
+    const visual = 26 * 40 / 48;
+    return SizedBox(
       key: Key('grouped_nav_module_icon_${module.id}'),
       width: 26,
       height: 26,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(7),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(7),
-        child: module.iconPath.isNotEmpty
-            ? Image.file(
-                File(module.iconPath),
-                width: 26,
-                height: 26,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => builtin != null
-                    ? Image.memory(
-                        builtin,
-                        width: 26,
-                        height: 26,
-                        fit: BoxFit.cover,
-                      )
-                    : ColorfulNavIcon(
-                        id: _moduleIconId(group, module),
-                        size: 26,
-                      ),
-              )
-            : Image.memory(
-                builtin!,
-                width: 26,
-                height: 26,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) =>
-                    ColorfulNavIcon(id: _moduleIconId(group, module), size: 26),
+      child: Center(
+        child: Container(
+          width: visual,
+          height: visual,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(7 * 40 / 48),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
               ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(7 * 40 / 48),
+            child: module.iconPath.isNotEmpty
+                ? Image.file(
+                    File(module.iconPath),
+                    width: visual,
+                    height: visual,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => builtin != null
+                        ? Image.memory(
+                            builtin,
+                            width: visual,
+                            height: visual,
+                            fit: BoxFit.cover,
+                          )
+                        : ColorfulNavIcon(
+                            id: _moduleIconId(group, module),
+                            size: 26,
+                          ),
+                  )
+                : Image.memory(
+                    builtin!,
+                    width: visual,
+                    height: visual,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => ColorfulNavIcon(
+                      id: _moduleIconId(group, module),
+                      size: 26,
+                    ),
+                  ),
+          ),
+        ),
       ),
     );
   }

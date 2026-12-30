@@ -1,6 +1,13 @@
 package com.hongmeng.hotpatch;
 
 import android.app.Activity;
+import android.app.Application;
+import android.content.ComponentCallbacks2;
+import android.content.res.Configuration;
+import android.graphics.Rect;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -43,6 +50,9 @@ import com.fongmi.vodplus.module.media.ModuleLine;
 import com.fongmi.vodplus.module.media.ModuleMedia;
 import com.fongmi.vodplus.module.ModuleEnvironment;
 import com.fongmi.vodplus.module.ModulePage;
+import com.fongmi.vodplus.module.ModuleTasks;
+import com.fongmi.vodplus.module.slot.SlotHost;
+import com.fongmi.vodplus.module.slot.SlotInfo;
 import com.fongmi.vodplus.module.ModuleTab;
 import com.fongmi.vodplus.module.CrawlerEngine;
 import com.fongmi.vodplus.module.ModuleUi;
@@ -88,6 +98,10 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -177,6 +191,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     @Override
     public void onAttachedToEngine(FlutterPluginBinding binding) {
         appContext = binding.getApplicationContext();
+        registerHostLifecycleCallbacks();
         channel = new MethodChannel(binding.getBinaryMessenger(), CHANNEL);
         channel.setMethodCallHandler(this);
         try {
@@ -249,7 +264,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                         "play", "native_backend", "host_services",
                         "system_bars", "open_media", "mini_player",
                         "media_key", "ktv_db_preload", "engine_call",
-                        "native_libraries", "module_ui", "vpn_stub"));
+                        "native_libraries", "module_ui", "vpn_stub",
+                        "sdk12", "lifecycle", "lifecycle.visibility",
+                        "tasks", "network.events", "page.toolbar",
+                        "page.edgeToEdge", "slots"));
                 result.success(info);
                 break;
             }
@@ -277,7 +295,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             }
             case "close": {
                 String moduleId = stringArg(call, "moduleId");
-                result.success(moduleId != null && closeModule(moduleId));
+                Object uninstallArg = call.argument("uninstall");
+                boolean uninstall = Boolean.TRUE.equals(uninstallArg);
+                result.success(moduleId != null
+                        && closeModule(moduleId, uninstall));
                 break;
             }
             case "ktvDbPreload": {
@@ -311,6 +332,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 final String dexPath = stringArg(call, "dexPath");
                 final String entry = stringArg(call, "entry");
                 final String dataDir = stringArg(call, "dataDir");
+                final boolean lifecycle = Boolean.TRUE.equals(
+                        call.argument("lifecycle"));
+                final Integer versionCode = intArg(call, "versionCode");
+                final String event = stringArg(call, "event");
+                final Integer previousVersionCode =
+                        intArg(call, "previousVersionCode");
                 if (moduleId == null || dexPath == null || entry == null) {
                     result.success(false);
                     break;
@@ -319,7 +346,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                     boolean ok = true;
                     try {
                         loadModule(moduleId, dexPath, entry,
-                                dataDir == null ? null : new File(dataDir));
+                                dataDir == null ? null : new File(dataDir),
+                                lifecycle,
+                                versionCode == null ? 0 : versionCode,
+                                event,
+                                previousVersionCode == null
+                                        ? 0 : previousVersionCode);
                     } catch (Throwable t) {
                         ok = false;
                         Log.w(TAG, "loadModule 失败 " + moduleId, t);
@@ -430,6 +462,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         ModuleEntry entry;
         EnvImpl env;
         CrawlerEngine engine;
+        boolean lifecycle;
+        int versionCode;
+        volatile boolean ready;
+        TasksImpl tasks;
         final Map<String, Spider> spiders = new HashMap<>();
 
         LoadedModule(String moduleId, String dexPath, String entryClass) {
@@ -554,9 +590,346 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
 
         @Override
         public boolean supports(String capability) {
-            return capability != null && (capability.contains("native")
-                    || capability.contains("media")
-                    || capability.contains("source"));
+            if (capability == null) return false;
+            switch (capability) {
+                case "lifecycle":
+                case "lifecycle.visibility":
+                case "tasks":
+                case "network.events":
+                case "page.toolbar":
+                case "page.edgeToEdge":
+                case "slots":
+                    return true;
+                default:
+                    return capability.contains("native")
+                            || capability.contains("media")
+                            || capability.contains("source");
+            }
+        }
+
+        @Override
+        public ModuleTasks tasks() {
+            LoadedModule module = MODULES.get(moduleId);
+            if (module == null) {
+                throw new IllegalStateException("模块未加载: " + moduleId);
+            }
+            if (module.tasks == null) module.tasks = new TasksImpl(module);
+            return module.tasks;
+        }
+    }
+
+    /** sdk12 任务实现：单线程调度、周期不重叠、停用全取消。 */
+    private static final class TasksImpl implements ModuleTasks {
+        private final LoadedModule module;
+        private final ScheduledExecutorService executor;
+        private final Set<Handle> handles = new HashSet<>();
+        private final AtomicBoolean active = new AtomicBoolean(true);
+        private ConnectivityManager.NetworkCallback networkCallback;
+
+        TasksImpl(LoadedModule module) {
+            this.module = module;
+            this.executor = Executors.newSingleThreadScheduledExecutor(
+                    runnable -> {
+                        Thread thread = new Thread(runnable,
+                                "vpm-tasks-" + module.moduleId);
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+        }
+
+        @Override
+        public boolean isActive() {
+            return active.get();
+        }
+
+        private Handle track(ScheduledFuture<?> future) {
+            Handle handle = new Handle() {
+                @Override
+                public void cancel() {
+                    future.cancel(false);
+                    synchronized (handles) {
+                        handles.remove(this);
+                    }
+                }
+            };
+            synchronized (handles) {
+                handles.add(handle);
+            }
+            return handle;
+        }
+
+        private Runnable guarded(Runnable action) {
+            return () -> {
+                if (!active.get()) return;
+                try {
+                    action.run();
+                } catch (Throwable t) {
+                    Log.w(TAG, "模块任务异常 " + module.moduleId, t);
+                }
+            };
+        }
+
+        @Override
+        public Handle schedule(Runnable action, long delay,
+                TimeUnit unit) {
+            return track(executor.schedule(guarded(action),
+                    Math.max(0, delay), unit));
+        }
+
+        @Override
+        public Handle scheduleAtFixedRate(Runnable action, long delay,
+                long period, TimeUnit unit) {
+            // scheduleWithFixedDelay 保证同一任务不重叠、
+            // 错过周期不补跑。
+            return track(executor.scheduleWithFixedDelay(
+                    guarded(action), Math.max(0, delay),
+                    Math.max(1, period), unit));
+        }
+
+        @Override
+        public Handle onNetworkChanged(Consumer<Boolean> listener) {
+            ConnectivityManager cm = connectivityManager();
+            AtomicBoolean cancelled = new AtomicBoolean(false);
+            Handle handle = new Handle() {
+                @Override
+                public void cancel() {
+                    cancelled.set(true);
+                    synchronized (handles) {
+                        handles.remove(this);
+                    }
+                }
+            };
+            synchronized (handles) {
+                handles.add(handle);
+            }
+            if (cm == null) {
+                executor.execute(() -> {
+                    if (!cancelled.get() && active.get()) {
+                        listener.accept(false);
+                    }
+                });
+                return handle;
+            }
+            executor.execute(() -> {
+                if (!cancelled.get() && active.get()) {
+                    listener.accept(hasNetwork(cm));
+                }
+            });
+            if (Build.VERSION.SDK_INT >= 24) {
+                ConnectivityManager.NetworkCallback callback =
+                        new ConnectivityManager.NetworkCallback() {
+                            @Override
+                            public void onAvailable(Network network) {
+                                notifyNetwork(listener, cancelled, true);
+                            }
+
+                            @Override
+                            public void onLost(Network network) {
+                                notifyNetwork(listener, cancelled,
+                                        hasNetwork(cm));
+                            }
+                        };
+                networkCallback = callback;
+                boolean registered = false;
+                try {
+                    cm.registerDefaultNetworkCallback(callback);
+                    registered = true;
+                } catch (Throwable t) {
+                    Log.w(TAG, "网络监听注册失败，轮询兜底", t);
+                }
+                if (!registered) {
+                    final boolean[] last = {hasNetwork(cm)};
+                    scheduleAtFixedRate(() -> {
+                        boolean now = hasNetwork(cm);
+                        if (now != last[0]) {
+                            last[0] = now;
+                            notifyNetwork(listener, cancelled, now);
+                        }
+                    }, 5, 5, TimeUnit.SECONDS);
+                }
+            }
+            return handle;
+        }
+
+        private void notifyNetwork(Consumer<Boolean> listener,
+                AtomicBoolean cancelled, boolean online) {
+            if (cancelled.get() || !active.get()) return;
+            executor.execute(() -> {
+                if (!cancelled.get() && active.get()) {
+                    try {
+                        listener.accept(online);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "网络回调异常", t);
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void cancelAll() {
+            active.set(false);
+            synchronized (handles) {
+                for (Handle handle : new ArrayList<>(handles)) {
+                    try {
+                        handle.cancel();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                handles.clear();
+            }
+            ConnectivityManager cm = connectivityManager();
+            if (cm != null && networkCallback != null
+                    && Build.VERSION.SDK_INT >= 24) {
+                try {
+                    cm.unregisterNetworkCallback(networkCallback);
+                } catch (Throwable ignored) {
+                }
+            }
+            executor.shutdownNow();
+        }
+    }
+
+    private static ConnectivityManager connectivityManager() {
+        Context ctx = liveContext();
+        if (ctx == null) return null;
+        Object svc = ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+        return svc instanceof ConnectivityManager
+                ? (ConnectivityManager) svc : null;
+    }
+
+    private static boolean hasNetwork(ConnectivityManager cm) {
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network network = cm.getActiveNetwork();
+                if (network == null) return false;
+                NetworkCapabilities caps =
+                        cm.getNetworkCapabilities(network);
+                return caps != null && caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            return cm.getActiveNetworkInfo() != null
+                    && cm.getActiveNetworkInfo().isConnected();
+        } catch (Throwable t) {
+            // 无 ACCESS_NETWORK_STATE（补丁版存量包）：
+            // 网卡枚举兜底，不假报离线。
+            return hasNetworkInterface();
+        }
+    }
+
+    private static boolean hasNetworkInterface() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> all =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (all != null && all.hasMoreElements()) {
+                java.net.NetworkInterface nic = all.nextElement();
+                if (nic.isUp() && !nic.isLoopback()
+                        && nic.getInetAddresses().hasMoreElements()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    // ---- sdk12 前后台/内存派发 ----
+    private static boolean hostCallbacksRegistered;
+    private static int startedActivities;
+
+    private static synchronized void registerHostLifecycleCallbacks() {
+        if (hostCallbacksRegistered || appContext == null) return;
+        hostCallbacksRegistered = true;
+        Context ctx = appContext;
+        if (ctx instanceof Application) {
+            ((Application) ctx).registerActivityLifecycleCallbacks(
+                    new Application.ActivityLifecycleCallbacks() {
+                        @Override
+                        public void onActivityCreated(Activity a,
+                                Bundle state) {
+                        }
+
+                        @Override
+                        public void onActivityStarted(Activity a) {
+                            synchronized (VpmModuleHost.class) {
+                                startedActivities++;
+                                if (startedActivities == 1) {
+                                    dispatchVisibility(true);
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onActivityResumed(Activity a) {
+                        }
+
+                        @Override
+                        public void onActivityPaused(Activity a) {
+                        }
+
+                        @Override
+                        public void onActivityStopped(Activity a) {
+                            synchronized (VpmModuleHost.class) {
+                                startedActivities = Math.max(0,
+                                        startedActivities - 1);
+                                if (startedActivities == 0) {
+                                    dispatchVisibility(false);
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onActivitySaveInstanceState(
+                                Activity a, Bundle state) {
+                        }
+
+                        @Override
+                        public void onActivityDestroyed(Activity a) {
+                        }
+                    });
+        }
+        ctx.registerComponentCallbacks(new ComponentCallbacks2() {
+            @Override
+            public void onTrimMemory(int level) {
+                for (LoadedModule module
+                        : new ArrayList<>(MODULES.values())) {
+                    if (module.lifecycle && module.ready
+                            && module.entry != null) {
+                        try {
+                            module.entry.onTrimMemory(level);
+                        } catch (Throwable t) {
+                            Log.w(TAG, "onTrimMemory 异常 "
+                                    + module.moduleId, t);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void onConfigurationChanged(Configuration config) {
+            }
+
+            @Override
+            public void onLowMemory() {
+                onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
+            }
+        });
+    }
+
+    private static void dispatchVisibility(boolean foreground) {
+        for (LoadedModule module : new ArrayList<>(MODULES.values())) {
+            if (!module.lifecycle || !module.ready
+                    || module.entry == null) {
+                continue;
+            }
+            try {
+                if (foreground) {
+                    module.entry.onHostForeground();
+                } else {
+                    module.entry.onHostBackground();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "前后台回调异常 " + module.moduleId, t);
+            }
         }
     }
 
@@ -624,6 +997,15 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     private static synchronized LoadedModule loadModule(String moduleId,
             String dexPath, String entryClass, File dataDir)
             throws Exception {
+        return loadModule(moduleId, dexPath, entryClass, dataDir,
+                false, 0, null, 0);
+    }
+
+    private static synchronized LoadedModule loadModule(String moduleId,
+            String dexPath, String entryClass, File dataDir,
+            boolean lifecycle, int versionCode, String event,
+            int previousVersionCode)
+            throws Exception {
         sanitizeKtvDbConfig(moduleId);
         File dexFileEarly = new File(dexPath);
         LoadedModule cached = MODULES.get(moduleId);
@@ -633,6 +1015,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 && cached.dexModified == dexFileEarly.lastModified()) {
             if (dataDir != null) cached.env.dataDir = dataDir;
             cached.env.moduleDir = new File(dexPath).getParentFile();
+            if (lifecycle && !cached.lifecycle) {
+                cached.lifecycle = true;
+                cached.versionCode = versionCode;
+                dispatchLifecycleReady(cached, event,
+                        previousVersionCode);
+            }
             return cached;
         }
         // dex 文件被删但缓存实例还活着：不驱逐活实例，
@@ -743,6 +1131,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         module.loader = loader;
         module.entry = (ModuleEntry) instance;
         module.env = new EnvImpl(baseDir, dexFile.getParentFile(), moduleId);
+        module.lifecycle = lifecycle;
+        module.versionCode = versionCode;
         NativeLibraries.bind(dexFile.getParentFile());
         try {
             module.entry.attach(module.env);
@@ -772,7 +1162,29 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
         MODULES.put(moduleId, module);
         Log.i(TAG, "VPM 模块已加载: " + moduleId + " entry=" + entryClass);
+        if (module.lifecycle) {
+            dispatchLifecycleReady(module, event, previousVersionCode);
+        }
         return module;
+    }
+
+    /** lifecycle 串行派发：install/update -> enable -> hostReady。 */
+    private static void dispatchLifecycleReady(LoadedModule module,
+            String event, int previousVersionCode) {
+        IO.execute(() -> {
+            try {
+                if ("install".equals(event)) {
+                    module.entry.onInstall();
+                } else if ("update".equals(event)) {
+                    module.entry.onUpdate(previousVersionCode);
+                }
+                module.entry.onEnable();
+                module.entry.onHostReady();
+                module.ready = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "lifecycle 派发异常 " + module.moduleId, t);
+            }
+        });
     }
 
     private static void deleteRecursively(File file) {
@@ -1112,10 +1524,20 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
     }
 
     private static synchronized boolean closeModule(String moduleId) {
-        return closeModuleLocked(moduleId);
+        return closeModuleLocked(moduleId, false);
+    }
+
+    private static synchronized boolean closeModule(String moduleId,
+            boolean uninstall) {
+        return closeModuleLocked(moduleId, uninstall);
     }
 
     private static boolean closeModuleLocked(String moduleId) {
+        return closeModuleLocked(moduleId, false);
+    }
+
+    private static boolean closeModuleLocked(String moduleId,
+            boolean uninstall) {
         LoadedModule module = MODULES.remove(moduleId);
         if (module == null) return false;
         // 还开着的视图先销毁其页面，避免调进已 close 的入口。
@@ -1123,6 +1545,19 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 : new ArrayList<>(VIEWS.values())) {
             if (moduleId.equals(view.moduleId)) view.destroyAllPages();
         }
+        if (module.lifecycle && module.entry != null) {
+            try {
+                module.entry.onDisable();
+                if (uninstall) module.entry.onUninstall();
+            } catch (Throwable t) {
+                Log.w(TAG, "模块 " + moduleId + " onDisable 异常", t);
+            }
+        }
+        if (module.tasks != null) {
+            module.tasks.cancelAll();
+            module.tasks = null;
+        }
+        module.ready = false;
         try {
             module.entry.close();
         } catch (Throwable t) {
@@ -1176,6 +1611,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         final View view;
         final String route;
         final String instanceId;
+        FrameLayout toolbarActions;
 
         PageRecord(ModulePage page, View view, String route,
                 String instanceId) {
@@ -1197,6 +1633,9 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         private final String entryParam;
         private final String routeParam;
         private final String dataDirParam;
+        private final boolean lifecycleParam;
+        private final int sdkParam;
+        private final String moduleNameParam;
         private final Handler loopGuardHandler =
                 new Handler(Looper.getMainLooper());
         private boolean loopGuardRunning;
@@ -1216,6 +1655,12 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             entryParam = strParam(params, "entry");
             routeParam = strParam(params, "route");
             dataDirParam = strParam(params, "dataDir");
+            lifecycleParam = Boolean.TRUE.equals(params.get("lifecycle"));
+            Object sdkObj = params.get("sdk");
+            sdkParam = sdkObj instanceof Number
+                    ? ((Number) sdkObj).intValue() : 0;
+            String name = strParam(params, "moduleName");
+            moduleNameParam = name != null ? name : moduleId;
             openModule(ctx);
             startSingleLoopGuard();
         }
@@ -1236,7 +1681,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 }
                 File dataDir = dataDirPath != null
                         ? new File(dataDirPath) : null;
-                module = loadModule(moduleId, dexPath, entry, dataDir);
+                module = loadModule(moduleId, dexPath, entry, dataDir,
+                        lifecycleParam, 0, null, 0);
                 // 首页路由走入口 homeRoute() 契约：MusicK 在
                 // 这里拉起原生后端（2591）再回 "home"，宿主
                 // 此前从不调它、只按清单 route 直开页面，后端
@@ -1524,10 +1970,49 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             if (view.getParent() instanceof ViewGroup) {
                 ((ViewGroup) view.getParent()).removeView(view);
             }
-            container.addView(view, new FrameLayout.LayoutParams(
+            // sdk12 工具栏 opt-in：showHostToolbar 为真才摆
+            // 返回+标题+操作区；缺省整条不摆，模块自绘。
+            View root = view;
+            FrameLayout actions = null;
+            boolean showToolbar = false;
+            try {
+                showToolbar = page.showHostToolbar();
+            } catch (Throwable ignored) {
+            }
+            if (showToolbar) {
+                Context ctx = context();
+                LinearLayout column = new LinearLayout(ctx);
+                column.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout bar = new LinearLayout(ctx);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                Button backButton = ModuleUi.textButton(ctx, "返回",
+                        this::back);
+                bar.addView(backButton);
+                TextView titleView = new TextView(ctx);
+                String title = null;
+                try {
+                    title = page.title();
+                } catch (Throwable ignored) {
+                }
+                titleView.setText(title != null && !title.isEmpty()
+                        ? title : moduleNameParam);
+                titleView.setTextSize(16);
+                titleView.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                bar.addView(titleView);
+                actions = new FrameLayout(ctx);
+                bar.addView(actions);
+                column.addView(bar);
+                column.addView(view, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                root = column;
+            }
+            container.addView(root, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            PageRecord record = new PageRecord(page, view, route, instanceId);
+            PageRecord record =
+                    new PageRecord(page, root, route, instanceId);
+            record.toolbarActions = actions;
             stack.addLast(record);
             visibleQuietly(record);
         }
@@ -1666,6 +2151,20 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         @Override
         public boolean setToolbarActions(View view) {
             if (view == null) return false;
+            PageRecord top = stack.peekLast();
+            if (top != null && top.toolbarActions != null) {
+                FrameLayout slot = top.toolbarActions;
+                MAIN.post(() -> {
+                    if (view.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) view.getParent()).removeView(view);
+                    }
+                    slot.removeAllViews();
+                    slot.addView(view);
+                });
+                return true;
+            }
+            // sdk12 未 opt-in 工具栏：回 false，模块自己摆。
+            if (sdkParam >= 12) return false;
             MAIN.post(() -> {
                 if (view.getParent() instanceof ViewGroup) {
                     ((ViewGroup) view.getParent()).removeView(view);
@@ -1877,6 +2376,94 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                     message("播放解析失败");
                 }
             });
+        }
+
+        @Override
+        public Rect safeInsets() {
+            PageRecord top = stack.peekLast();
+            boolean edge = false;
+            try {
+                edge = top != null && top.page.edgeToEdge();
+            } catch (Throwable ignored) {
+            }
+            if (!edge) return new Rect();
+            Activity a = activity;
+            if (a == null) return new Rect();
+            try {
+                View decor = a.getWindow().getDecorView();
+                android.view.WindowInsets insets =
+                        decor.getRootWindowInsets();
+                if (insets == null) return new Rect();
+                int left = insets.getSystemWindowInsetLeft();
+                int topInset = insets.getSystemWindowInsetTop();
+                int right = insets.getSystemWindowInsetRight();
+                int bottom = Math.max(
+                        insets.getSystemWindowInsetBottom(),
+                        Build.VERSION.SDK_INT >= 30
+                                ? insets.getInsets(
+                                        android.view.WindowInsets.Type.ime())
+                                        .bottom
+                                : 0);
+                return new Rect(left, topInset, right, bottom);
+            } catch (Throwable t) {
+                return new Rect();
+            }
+        }
+
+        @Override
+        public AutoCloseable onSafeInsetsChanged(
+                Consumer<Rect> listener) {
+            MAIN.post(() -> {
+                try {
+                    listener.accept(safeInsets());
+                } catch (Throwable ignored) {
+                }
+            });
+            View.OnApplyWindowInsetsListener windowListener =
+                    (view, insets) -> {
+                        try {
+                            listener.accept(safeInsets());
+                        } catch (Throwable ignored) {
+                        }
+                        return insets;
+                    };
+            container.setOnApplyWindowInsetsListener(windowListener);
+            return () -> MAIN.post(
+                    () -> container.setOnApplyWindowInsetsListener(null));
+        }
+
+        @Override
+        public SlotHost slots(JSONObject media) {
+            // 本壳尚无跨模块插槽提供方：list 回空表，模块按
+            // 规范折叠该区，不假报有内容。
+            return new SlotHost() {
+                @Override
+                public java.util.List<SlotInfo> list(String position) {
+                    return java.util.Collections.emptyList();
+                }
+
+                @Override
+                public boolean open(SlotInfo info, String mode) {
+                    return false;
+                }
+
+                @Override
+                public Binding mount(SlotInfo info,
+                        ViewGroup parent) {
+                    return () -> {
+                    };
+                }
+
+                @Override
+                public Binding onChanged(Runnable listener) {
+                    return () -> {
+                    };
+                }
+
+                @Override
+                public void close() {
+                }
+            };
         }
 
         @Override

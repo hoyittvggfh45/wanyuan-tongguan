@@ -18,6 +18,10 @@ import java.util.List;
  */
 public interface ModuleEntry {
 
+    /** sdk12 接口等级（2026-12-30 学 vodplus-module-dev 补齐）。 */
+    int API_VERSION = 12;
+    int MIN_SUPPORTED_VERSION = 3;
+
     /** 宿主注入环境（context / 数据目录）；只调一次。 */
     default void attach(ModuleEnvironment environment) {
     }
@@ -62,5 +66,58 @@ public interface ModuleEntry {
 
     /** 宿主卸载模块时调：停播放、放资源。此后实例不再复用。 */
     default void close() {
+    }
+
+    // ---- sdk11/12 生命周期（清单 lifecycle=true 才派发，
+    // 工作线程串行；旧模块不实现走缺省空实现） ----
+    default void onInstall() throws Exception {
+    }
+
+    default void onUpdate(int previousVersionCode) throws Exception {
+    }
+
+    default void onEnable() throws Exception {
+    }
+
+    /** 主功能就绪后调：后台业务在此调度，不等网络完成。 */
+    default void onHostReady() throws Exception {
+    }
+
+    /** sdk12 前后台与内存事件，只派已就绪模块。 */
+    default void onHostForeground() {
+    }
+
+    default void onHostBackground() {
+    }
+
+    default void onTrimMemory(int level) {
+    }
+
+    default void onDisable() throws Exception {
+    }
+
+    default void onUninstall() throws Exception {
+    }
+
+    /** sdk11 内容处理打开：缺省按 route 建页。 */
+    default ModulePage onContentOpen(
+            com.fongmi.vodplus.module.content.ContentHost content) {
+        PageProvider provider = pages();
+        return provider == null ? null
+                : provider.create(content.route(), content.id());
+    }
+
+    default void onContentClose(
+            com.fongmi.vodplus.module.content.ContentHost content) {
+    }
+
+    /** 浏览器能力（sdk6+），无回 null。 */
+    default BrowserProvider browser() {
+        return null;
+    }
+
+    /** 详情扩展（sdk10+），无回 null。 */
+    default com.fongmi.vodplus.module.detail.DetailProvider detail() {
+        return null;
     }
 }

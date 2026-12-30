@@ -1213,7 +1213,9 @@ class _RootShellState extends State<RootShell>
       // 真进站源列表，不等打开模块页）。
       ensureVpmHostHandler();
       for (final info in vpmInstalled.values) {
-        if (info.isEngine) unawaited(vpmLoadModule(info));
+        if (info.isEngine || info.lifecycle) {
+          unawaited(vpmLoadModule(info));
+        }
       }
       // 音乐数据库内置自动加载：唱KTV 已装则启动即后台预载
       // 曲库（装/卸变更走同一路），打开模块直接出歌。

@@ -10,6 +10,8 @@ public final class ModuleTab {
     public final String title;
     public final String route;
     public final String iconPathData;
+    /** sdk12 字段名 iconPath，与 iconPathData 同值。 */
+    public final String iconPath;
 
     public ModuleTab(String id, String title, String route,
             String iconPathData) {
@@ -17,6 +19,7 @@ public final class ModuleTab {
         this.title = title;
         this.route = route;
         this.iconPathData = iconPathData;
+        this.iconPath = iconPathData;
     }
 
     public String id() {

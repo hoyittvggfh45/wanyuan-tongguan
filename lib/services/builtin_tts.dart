@@ -4,12 +4,12 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ds_server_plugin.dart';
+import 'edge_tts_token.dart';
 
 import 'native_player.dart';
 
@@ -250,8 +250,6 @@ class BuiltinTtsEngine {
 /// Edge 在线合成：逐句一条 WebSocket，收 mp3。音色随朗读风格走
 /// （标准晓晓 / 真人云希 / 说书云扬）。
 class EdgeTtsSynthesizer {
-  static const _trustedToken = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
-
   /// 语速倍率（0.5–3），合成时换算成 SSML rate 百分比。
   double rate = 1;
 
@@ -282,31 +280,89 @@ class EdgeTtsSynthesizer {
     } catch (_) {
       // 本机服务没起/超时：回落内置 Edge 在线合成。
     }
+    Object? edgeError;
+    if (_edgeBrokenUntil == null || DateTime.now().isAfter(_edgeBrokenUntil!)) {
+      try {
+        return await _edgeOnce(text);
+      } catch (e) {
+        edgeError = e;
+        // 握手 403 是整路被拒（区域节点/token 世代），不是抖动：
+        // 记住 10 分钟内不再每段空等握手，直接走备用路线。
+        if ('$e'.contains('403')) {
+          _edgeBrokenUntil = DateTime.now().add(const Duration(minutes: 10));
+        } else {
+          try {
+            return await _edgeOnce(text);
+          } catch (e2) {
+            edgeError = e2;
+          }
+        }
+      }
+    }
+    // 备用在线路线：百度翻译朗读（真网实测 140/500 字均回 mp3）。
+    // Edge 在部分网络出口握手恒 403 时靠这条出声，音色是百度女声，
+    // 不冒充所选 Edge 音色；两路都失败把两路原因一起明说。
     try {
-      return await _edgeOnce(text);
-    } catch (_) {
-      // 握手被拒/连接抖动重试一次（新连接、新 Sec-MS-GEC 时间窗），
-      // 不让一次抖动就判整场朗读失败换音色空等。
-      return _edgeOnce(text);
+      return await _baiduOnce(text);
+    } catch (baiduError) {
+      throw StateError(
+        '在线朗读合成失败：Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}；'
+        '百度备用路线 $baiduError',
+      );
     }
   }
 
+  static DateTime? _edgeBrokenUntil;
+
+  Future<Uint8List> _baiduOnce(String text) async {
+    final spd = (5 * rate * style.rateFactor).round().clamp(3, 7);
+    final uri = Uri.parse(
+      'https://fanyi.baidu.com/gettts?lan=zh&spd=$spd&source=web'
+      '&text=${Uri.encodeQueryComponent(text)}',
+    );
+    final response = await http
+        .get(
+          uri,
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36',
+            'Referer': 'https://fanyi.baidu.com/',
+          },
+        )
+        .timeout(const Duration(seconds: 25));
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      throw StateError('HTTP ${response.statusCode} 回空音频');
+    }
+    return response.bodyBytes;
+  }
+
   Future<Uint8List> _edgeOnce(String text) async {
+    // v2 token：2026-10 起服务端拒收 v1 握手（403），旧串整路断掉
+    // 表现为听书加载超时；ConnectionId 与 muid cookie 照现行客户端带齐。
+    String hex(int n) => List.generate(
+      n,
+      (_) => '0123456789ABCDEF'[Random.secure().nextInt(16)],
+    ).join();
     final uri = Uri.parse(
       'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
-      '?TrustedClientToken=$_trustedToken'
-      '&Sec-MS-GEC=${secMsGec(DateTime.now().toUtc())}'
-      '&Sec-MS-GEC-Version=1-143.0.3650.75',
+      '?TrustedClientToken=$edgeTrustedClientToken'
+      '&ConnectionId=${hex(32).toLowerCase()}'
+      '&Sec-MS-GEC=${edgeSecMsGecV2(DateTime.now().toUtc())}'
+      '&Sec-MS-GEC-Version=$edgeSecMsGecVersion',
     );
     final socket = await WebSocket.connect(
       uri.toString(),
-      headers: const {
+      headers: {
         'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
         'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
         'Pragma': 'no-cache',
         'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'gzip, deflate, br, zstd',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cookie': 'muid=${hex(32)};',
       },
     ).timeout(const Duration(seconds: 8));
     final audio = BytesBuilder(copy: false);
@@ -348,18 +404,6 @@ class EdgeTtsSynthesizer {
     if (bytes.isEmpty) throw StateError('自带朗读合成失败，请检查网络后重试');
     return bytes;
   }
-}
-
-/// Sec-MS-GEC：Windows FILETIME（1601 起 100ns）向下取整到 5 分钟，
-/// 拼 TrustedClientToken 做 SHA-256 大写 hex。服务端按此验客户端身份，
-/// 缺了或算错直接 403。
-String secMsGec(DateTime utcNow) {
-  var ticks = (utcNow.millisecondsSinceEpoch ~/ 1000 + 11644473600) * 10000000;
-  ticks -= ticks % (5 * 60 * 10000000);
-  return sha256
-      .convert(utf8.encode('$ticks${EdgeTtsSynthesizer._trustedToken}'))
-      .toString()
-      .toUpperCase();
 }
 
 String _edgeTimestamp(DateTime utc) {

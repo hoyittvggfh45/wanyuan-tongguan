@@ -247,6 +247,22 @@ void main() {
       find.byKey(const Key('grouped_nav_module_icon_duojudrama')),
       findsOneWidget,
     );
+    // 2026-12-30 用户令：模块图标与原生导航图标同尺寸。
+    // 原生 ColorfulNavIcon size=26、底形视觉占比 40/48；
+    // 模块图容器同为 26x26 占位，内图按 26*40/48 内缩，
+    // 视觉大小与原生一致不大不小。
+    final iconBox = tester.getSize(
+      find.byKey(const Key('grouped_nav_module_icon_duojudrama')),
+    );
+    expect(iconBox, const Size(26, 26));
+    final innerImage = tester.widget<Image>(
+      find.descendant(
+        of: find.byKey(const Key('grouped_nav_module_icon_duojudrama')),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(innerImage.width, closeTo(26 * 40 / 48, 0.01));
+    expect(innerImage.height, closeTo(26 * 40 / 48, 0.01));
     // 底栏不再有聚多星/旧音乐模块钮。
     expect(find.byKey(const Key('grouped_nav_module_juduoxing')), findsNothing);
     expect(

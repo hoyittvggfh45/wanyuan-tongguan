@@ -7,6 +7,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.view.View;
+import android.widget.HorizontalScrollView;
+import android.widget.RadioButton;
 
 /**
  * 模块 UI 小件工厂（Mihomo 引用，2026-12-24 审计缺类）：
@@ -92,5 +95,70 @@ public final class ModuleUi {
         editor.setLayoutParams(params);
         column.addView(editor);
         return new Input(column, editor);
+    }
+
+    // ---- sdk12 小件（自写简单实现） ----
+    public static Button button(Context context, String title,
+            Runnable action) {
+        return textButton(context, title, action);
+    }
+
+    public static Button primary(Context context, String title,
+            Runnable action) {
+        Button button = textButton(context, title, action);
+        button.setTextSize(16);
+        return button;
+    }
+
+    public static RadioButton radio(Context context, String title) {
+        RadioButton view = new RadioButton(context);
+        view.setText(title);
+        return view;
+    }
+
+    public static View tabs(Context context, String[] titles, int current,
+            java.util.function.IntConsumer selected) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        if (titles != null) {
+            for (int i = 0; i < titles.length; i++) {
+                final int index = i;
+                Button button = textButton(context, titles[i],
+                        () -> {
+                            if (selected != null) selected.accept(index);
+                        });
+                button.setEnabled(i != current);
+                row.addView(button);
+            }
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(context);
+        scroll.addView(row);
+        return scroll;
+    }
+
+    public static View card(Context context, View content,
+            Runnable click) {
+        LinearLayout box = column(context);
+        int pad = dp(context, 12);
+        box.setPadding(pad, pad, pad, pad);
+        if (content != null) box.addView(content);
+        if (click != null) box.setOnClickListener(v -> click.run());
+        return box;
+    }
+
+    public static TextView label(Context context, CharSequence text,
+            PageWidgets.Text role) {
+        TextView view = new TextView(context);
+        view.setText(text);
+        float size = 14;
+        if (role == PageWidgets.Text.TITLE) size = 20;
+        else if (role == PageWidgets.Text.HEADING) size = 16;
+        else if (role == PageWidgets.Text.CAPTION) size = 11;
+        view.setTextSize(size);
+        return view;
+    }
+
+    public static View assistChip(Context context, String title) {
+        return textButton(context, title, null);
     }
 }

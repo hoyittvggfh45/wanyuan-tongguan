@@ -11,6 +11,7 @@ public final class ModuleMedia {
     public final String title;
     public final String poster;
     public final String description;
+    public final String year;
     public final List<ModuleLine> lines;
     public final String startLine;
     public final String startEpisode;
@@ -20,6 +21,7 @@ public final class ModuleMedia {
         this.title = b.title;
         this.poster = b.poster;
         this.description = b.description;
+        this.year = b.year;
         this.lines = Collections.unmodifiableList(
                 new ArrayList<>(b.lines));
         this.startLine = b.startLine;
@@ -35,6 +37,7 @@ public final class ModuleMedia {
         private String title = "";
         private String poster = "";
         private String description = "";
+        private String year = "";
         private final List<ModuleLine> lines = new ArrayList<>();
         private String startLine = "";
         private String startEpisode = "";
@@ -56,6 +59,11 @@ public final class ModuleMedia {
 
         public Builder description(String description) {
             this.description = description != null ? description : "";
+            return this;
+        }
+
+        public Builder year(String year) {
+            this.year = year != null ? year : "";
             return this;
         }
 

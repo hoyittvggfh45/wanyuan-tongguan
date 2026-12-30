@@ -1,6 +1,7 @@
 package com.fongmi.vodplus.module;
 
 import android.content.Context;
+import android.os.Bundle;
 
 import java.io.File;
 
@@ -67,5 +68,60 @@ public interface ModuleEnvironment {
     /** 宿主能力探测（sdk 11）：未知能力回 false。 */
     default boolean supports(String capability) {
         return false;
+    }
+
+    /** 设备架构（sdk12 清单 abi 口径），本机 arm64-v8a。 */
+    default String abi() {
+        return "arm64-v8a";
+    }
+
+    /** sdk12 后台/定时任务与网络变化，宿主真实现。 */
+    default ModuleTasks tasks() {
+        throw new UnsupportedOperationException("宿主未提供后台任务");
+    }
+
+    /** sdk12 VPN 恢复：无整包 VpnService 时回不可用桩。 */
+    default VpnRestore vpn() {
+        return new VpnRestore() {
+            @Override
+            public boolean isAuthorized() {
+                return false;
+            }
+
+            @Override
+            public boolean isRunning() {
+                return false;
+            }
+
+            @Override
+            public boolean isAllowed() {
+                return false;
+            }
+
+            @Override
+            public Result restore(Bundle options) {
+                return Result.UNAVAILABLE;
+            }
+
+            @Override
+            public void stop() {
+            }
+        };
+    }
+
+    default com.fongmi.vodplus.module.catalog.CatalogHost catalog() {
+        throw new UnsupportedOperationException("当前宿主不支持内容服务");
+    }
+
+    default com.fongmi.vodplus.module.settings.SettingsHost settings() {
+        throw new UnsupportedOperationException("当前宿主不支持设置服务");
+    }
+
+    default com.fongmi.vodplus.module.settings.ConfigHost config() {
+        throw new UnsupportedOperationException("当前宿主不支持配置服务");
+    }
+
+    default com.fongmi.vodplus.module.font.FontHost fonts() {
+        throw new UnsupportedOperationException("当前宿主不支持字体服务");
     }
 }

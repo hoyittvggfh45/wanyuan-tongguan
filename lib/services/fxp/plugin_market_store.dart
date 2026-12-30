@@ -1795,7 +1795,7 @@ class PluginMarketStore {
         }
         // 引擎模块装完即加载登记站源（attach+engine+
         // registerSource），不等打开页面。
-        if (info.isEngine) {
+        if (info.isEngine || info.lifecycle) {
           unawaited(vpmLoadModule(info));
         }
         return MarketInstallOutcome(
@@ -2453,6 +2453,7 @@ class PluginMarketStore {
     'comic' => ContentType.comic,
     'audio' => ContentType.audio,
     'drama' => ContentType.video,
+    'music' => ContentType.music,
     _ => ContentType.video,
   };
 

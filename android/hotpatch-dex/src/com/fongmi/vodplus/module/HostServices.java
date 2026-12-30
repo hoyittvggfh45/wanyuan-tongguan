@@ -18,4 +18,43 @@ public interface HostServices {
     default void showModulePage(String moduleId, String route,
             String title) {
     }
+
+    default void log(String moduleId, String message) {
+        android.util.Log.i("VpmModule", moduleId + " " + message);
+    }
+
+    /** 宿主代发 HTTP 请求（工作线程调用），回响应正文。 */
+    default String request(String method, String url,
+            java.util.Map<String, String> headers, String body)
+            throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                new java.net.URL(url).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setRequestMethod(method == null ? "GET" : method);
+        if (headers != null) {
+            for (java.util.Map.Entry<String, String> e
+                    : headers.entrySet()) {
+                conn.setRequestProperty(e.getKey(), e.getValue());
+            }
+        }
+        if (body != null && !body.isEmpty()) {
+            conn.setDoOutput(true);
+            try (java.io.OutputStream out = conn.getOutputStream()) {
+                out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+        try (java.io.InputStream in = conn.getResponseCode() >= 400
+                ? conn.getErrorStream() : conn.getInputStream()) {
+            if (in == null) return "";
+            java.io.ByteArrayOutputStream buf =
+                    new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) >= 0) buf.write(chunk, 0, n);
+            return buf.toString("UTF-8");
+        } finally {
+            conn.disconnect();
+        }
+    }
 }

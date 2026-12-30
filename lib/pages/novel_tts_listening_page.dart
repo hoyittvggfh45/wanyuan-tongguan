@@ -8,6 +8,7 @@ import '../models/chapter_media.dart';
 import '../services/builtin_tts.dart';
 import '../services/native_player.dart';
 import '../services/novel_tts_audio.dart';
+import '../services/offline_tts.dart';
 import '../services/system_tts.dart';
 import 'audio_page.dart';
 
@@ -39,14 +40,15 @@ AudioPage buildNovelTtsAudioPage({
     startFraction: startFraction,
     initialToneId: initialStyle.id,
     resumeSession: false,
-    // 整章合成比取地址慢得多：长章十几段并发合成也要一分钟级，
-    // 超时放宽到合成够用，失败由合成层明说不假装。
-    sourceLoadTimeout: const Duration(minutes: 3),
+    // 渐进合成只等首段小切出声，60 秒足够三路音色各重试一轮；
+    // 整章不再现场等合成完（补丁97整章等合成报加载超时定根）。
+    sourceLoadTimeout: const Duration(seconds: 60),
     playerFactory: playerFactory,
     sourceLoader: (itemId, {toneId}) => audio.sourceFor(itemId, toneId: toneId),
     voicesLoader: () async => [
       for (final style in NovelNarrationStyle.values)
         AudioVoice(id: style.id, label: style.label),
+      const AudioVoice(id: offlineTtsToneId, label: '离线朗读'),
     ],
     extrasLoader: (_) async => AudioExtras(
       tones: AudioToneSet(
@@ -59,6 +61,16 @@ AudioPage buildNovelTtsAudioPage({
               badge: style == NovelNarrationStyle.lifelike ? '多角色' : '',
               gender: style == NovelNarrationStyle.standard ? 2 : 1,
             ),
+          // 离线音色入口：引擎随下一整包带 sherpa-onnx 原生库，
+          // 模型首次下载约14MB到应用存储；引擎没到之前点选明说
+          // 缺什么，不假装离线能播（见 offline_tts.dart）。
+          const AudioTone(
+            id: offlineTtsToneId,
+            title: '离线朗读',
+            description: '本地合成不耗流量，引擎随下一整包带上',
+            badge: '离线',
+            gender: 2,
+          ),
         ],
         // 边听边读打开的就是这本书本身：原著 id 与听书 id 同一个，
         // 目录/正文都由下面注入的 loader 给，不碰番茄接口。
