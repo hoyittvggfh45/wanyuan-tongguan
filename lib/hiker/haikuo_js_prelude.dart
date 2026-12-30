@@ -347,7 +347,10 @@ function __hkRequest(url, options) {
     url: target,
     method: String(options.method || 'GET').toUpperCase(),
     headers: __hkHeaders,
-    body: __hkBodyOf(options, __hkHeaders)
+    body: __hkBodyOf(options, __hkHeaders),
+    // 规则给的 timeout（毫秒）原样转发，原生认了就按它限时，
+    // 不认也无害——以前直接丢掉，慢请求一律吃原生默认上限。
+    timeoutMs: Number(options.timeout || options.timeoutMs || 0) || 0
   });
   if (options.withHeaders) {
     // 原生请求层不回响应头：如实给空头表，只带正文（与 idj 运行时
@@ -728,6 +731,84 @@ function getItem(key, fallback) {
   return fallback === undefined ? '' : fallback;
 }
 function getIP() { return ''; }
+// setPageTitle/getPageTitle：原生面没有独立标题栏（壳页标题由站点名
+// 决定），记下不抛错——规则多半 try 包着，但没包的也不能整页挂掉。
+var __HK_PAGE_TITLE = '';
+setPageTitle = function (title) { __HK_PAGE_TITLE = String(title || ''); };
+getPageTitle = function () { return __HK_PAGE_TITLE; };
+// 本地文件族（writeFile/saveFile/readFile/deleteFile/fileExist/getPath）：
+// 官方语义是写进 hiker://files/ 再拿 getPath 的绝对路径当 x5 网页/
+// 封面/本地 m3u8 地址。原生面没有真文件系统给规则，内容记进 vars 仓
+// （'__hk_file__' 前缀，随信封落盘、跨求值可读回），getPath 对已写
+// 内容回 data: 地址（html/m3u8 可直接被消费方打开），没写过的原样
+// 回路径（规则的 java.io.File 存在性检查走它自己的 try 回落）。
+// 2026-12-30 定根：V1百色/多啪视频首页轮播卡 localCard 无 try 调
+// writeFile，垫片缺这个函数整页抛错只剩「加载失败」。
+var __HK_FILES = {};
+function __hkFileKey(name) {
+  return String(name || '').split('/').pop() || '';
+}
+function __hkFileContent(key) {
+  if (Object.prototype.hasOwnProperty.call(__HK_FILES, key)) {
+    return __HK_FILES[key];
+  }
+  var stored = __HK_VARS['__hk_file__' + key];
+  return stored === undefined ? undefined : String(stored);
+}
+writeFile = function (name, content) {
+  try {
+    var key = __hkFileKey(name);
+    if (!key) return false;
+    var text = content == null ? '' : String(content);
+    __HK_FILES[key] = text;
+    // 超大内容只留本次求值内存，不进 vars 落盘（封面 base64 这类
+    // 写进来会把变量文件撑爆，每次求值都全量回传）。
+    if (text.length <= 512 * 1024) {
+      __HK_VARS['__hk_file__' + key] = text;
+    } else {
+      delete __HK_VARS['__hk_file__' + key];
+    }
+    return true;
+  } catch (e) { return false; }
+};
+saveFile = writeFile;
+readFile = function (name) {
+  try {
+    var content = __hkFileContent(__hkFileKey(name));
+    return content === undefined ? '' : content;
+  } catch (e) { return ''; }
+};
+deleteFile = function (name) {
+  try {
+    var key = __hkFileKey(name);
+    var had = __hkFileContent(key) !== undefined;
+    delete __HK_FILES[key];
+    delete __HK_VARS['__hk_file__' + key];
+    return had;
+  } catch (e) { return false; }
+};
+fileExist = function (path) {
+  try { return __hkFileContent(__hkFileKey(path)) !== undefined; }
+  catch (e) { return false; }
+};
+getPath = function (path) {
+  try {
+    var p = String(path || '');
+    var key = __hkFileKey(p);
+    if (!key) return '';
+    var content = __hkFileContent(key);
+    if (content === undefined) return p;
+    if (/\.html?$/i.test(key)) {
+      return 'data:text/html;charset=utf-8,' + encodeURIComponent(content);
+    }
+    if (/\.m3u8$/i.test(key)) {
+      return 'data:application/vnd.apple.mpegurl;charset=utf-8,' +
+        encodeURIComponent(content);
+    }
+    if (content.indexOf('data:') === 0) return content;
+    return p;
+  } catch (e) { return String(path || ''); }
+};
 
 // ---------- 选择器链声明式求值（三期） ----------
 // 语义对位一期运行时的 evalDeclarative：`list;name&&chain...` 分段、

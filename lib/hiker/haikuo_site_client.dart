@@ -1151,7 +1151,9 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     String area = '',
     String year = '',
     String sort = '',
-    int timeoutMs = 30000,
+    // 60 秒：慢站规则首页要连取数页+封面批（多啪 cover-batch 单次
+    // 就给 45 秒超时），30 秒整页被杀只剩加载失败（2026-12-30）。
+    int timeoutMs = 60000,
   }) async {
     final vars = await _varsStore.read();
     final assembled = buildHaikuoEvalScript(
