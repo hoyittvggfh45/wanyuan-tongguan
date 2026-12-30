@@ -15,6 +15,8 @@ import 'narration_sentence.dart';
 import 'novel_multi_voice.dart';
 import 'novel_tts_preferences.dart';
 import 'offline_tts.dart';
+import 'offline_voice_pack.dart';
+import 'scene_ambience.dart';
 import 'system_tts.dart';
 
 /// 其他书源小说听书的音频供给：正文分段用自带在线朗读（Edge 音色）
@@ -168,16 +170,25 @@ class NovelTtsAudio {
   Future<AudioSource> sourceFor(String itemId, {String? toneId}) async {
     final index = indexOf(itemId);
     if (index < 0) throw StateError('目录里没有这一章');
-    if (toneId == offlineTtsToneId) {
-      // 离线音色：引擎/模型缺哪样明说哪样（见 offline_tts.dart），
-      // 不回落在线假装离线。
+    // 离线音色：声音包已下载走本机合成（旁白说书男声），
+    // 没下载明说去下载，不回落在线假装离线。
+    final style = toneId == offlineTtsToneId
+        ? NovelNarrationStyle.storytelling
+        : styleForTone(toneId);
+    if (toneId == offlineTtsToneId && !await OfflineVoicePack().ready()) {
       await _offlineTts.synthesizeUnavailable();
     }
-    final style = styleForTone(toneId);
     final prefs = await NovelTtsPreferences.load();
     final key = '${_key(index, style)}|${prefs.cacheSignature}';
     final chapter = book.chapters[index];
     final text = await textFor(index);
+    // 场景音效按本章正文+书名判定（抗战文判战场枪炮），
+    // 混音器跟随播放/暂停，开关强度在声音设置。
+    unawaited(
+      SceneAmbienceMixer.instance.setScene(
+        detectSceneAmbience('${book.title} ${chapter.title} $text'),
+      ),
+    );
     final dir = await _directoryProvider();
     final digest = sha256
         .convert(utf8.encode('$key|${text.length}|${text.hashCode}'))
@@ -407,7 +418,7 @@ class NovelTtsAudio {
         NovelVoiceRole.male => male,
         NovelVoiceRole.female => female,
       };
-      final cap = chunks.isEmpty ? 140 : 420;
+      final cap = chunks.isEmpty ? 70 : 300;
       for (final piece in packChunks(segment.text, maxChars: cap)) {
         chunks.add((text: piece, style: style));
       }
@@ -421,12 +432,13 @@ class NovelTtsAudio {
     return chunks;
   }
 
-  /// 渐进分段：首段约 140 字先出声，其余约 420 字一段续合成。
+  /// 渐进分段：首段约 70 字先出声（离线合成慢也等得起），
+  /// 其余约 300 字一段续合成。
   static List<String> packProgressiveChunks(String text) {
-    final first = packChunks(text, maxChars: 140);
+    final first = packChunks(text, maxChars: 70);
     if (first.length <= 1) return first;
     final restText = first.skip(1).join();
-    return [first.first, ...packChunks(restText, maxChars: 420)];
+    return [first.first, ...packChunks(restText, maxChars: 300)];
   }
 
   /// 正文打包成合成段：逐句拼到约 [maxChars] 字一段，单句超长按上限切。

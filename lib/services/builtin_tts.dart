@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ds_server_plugin.dart';
 import 'edge_tts_token.dart';
+import 'edge_ws.dart';
+import 'offline_voice_pack.dart';
 
 import 'native_player.dart';
 
@@ -200,18 +202,26 @@ enum NovelNarrationStyle {
   /// 非标准档靠在线音色演绎，系统引擎换不了，选了恒走自带引擎。
   bool get usesBuiltinVoice => this != NovelNarrationStyle.standard;
 
-  /// 首选音色合成失败时的回退顺序：同性别自然音色优先、再默认
-  /// 真人/温暖，最多四路，不把 14 个音色逐个空等一遍。
+  /// 首选音色合成失败时的回退顺序：只在同性别内换（2026-12-30
+  /// 用户报换男声还是女声——跨性别回退正是元凶之一），同性别
+  /// 自然音色优先，最多三路，不把 14 个音色逐个空等一遍。
   List<NovelNarrationStyle> get fallbackOrder {
     final order = <NovelNarrationStyle>[this];
     void add(NovelNarrationStyle style) {
-      if (!order.contains(style)) order.add(style);
+      if (!order.contains(style) && style.isMale == isMale) {
+        order.add(style);
+      }
     }
 
-    add(isMale ? NovelNarrationStyle.yunjian : NovelNarrationStyle.xiaoyi);
-    add(NovelNarrationStyle.lifelike);
-    add(NovelNarrationStyle.standard);
-    return order.take(4).toList();
+    if (isMale) {
+      add(NovelNarrationStyle.lifelike);
+      add(NovelNarrationStyle.yunjian);
+      add(NovelNarrationStyle.storytelling);
+    } else {
+      add(NovelNarrationStyle.standard);
+      add(NovelNarrationStyle.xiaoyi);
+    }
+    return order.take(3).toList();
   }
 
   static NovelNarrationStyle fromId(String? id) => values.firstWhere(
@@ -422,6 +432,20 @@ class EdgeTtsSynthesizer {
     } catch (_) {
       // 本机服务没起/超时：回落内置 Edge 在线合成。
     }
+    // 离线声音包已下载：本机合成真男女多声，断网可用且性别
+    // 不丢，优先于在线路。没下载跳过，不挡在线。
+    try {
+      final pack = OfflineVoicePack();
+      if (await pack.ready()) {
+        return await pack.synthesize(
+          text,
+          style,
+          speed: (rate * style.rateFactor * userRateFactor).clamp(0.6, 1.8),
+        );
+      }
+    } catch (_) {
+      // 离线合成失败回落在线路，不把整章打死。
+    }
     Object? edgeError;
     if (_edgeBrokenUntil == null || DateTime.now().isAfter(_edgeBrokenUntil!)) {
       try {
@@ -441,17 +465,23 @@ class EdgeTtsSynthesizer {
         }
       }
     }
-    // 备用在线路线：百度翻译朗读（真网实测 140/500 字均回 mp3）。
-    // Edge 在部分网络出口握手恒 403 时靠这条出声，音色是百度女声，
-    // 不冒充所选 Edge 音色；两路都失败把两路原因一起明说。
-    try {
-      return await _baiduOnce(text);
-    } catch (baiduError) {
-      throw StateError(
-        '在线朗读合成失败：Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}；'
-        '百度备用路线 $baiduError',
-      );
+    // 备用在线路线：百度翻译朗读只有一个女声，只给女声音色用；
+    // 男声绝不落百度女声冒充（用户报换男声还是女声定根），
+    // 男声全路失败明说并指离线声音包。
+    if (!style.isMale) {
+      try {
+        return await _baiduOnce(text);
+      } catch (baiduError) {
+        throw StateError(
+          '在线朗读合成失败：Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}；'
+          '百度备用路线 $baiduError',
+        );
+      }
     }
+    throw StateError(
+      '男声音色在线合成失败（Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}），'
+      '不拿女声冒充；在声音设置下载离线声音包后断网也能男声朗读',
+    );
   }
 
   static DateTime? _edgeBrokenUntil;
@@ -481,38 +511,27 @@ class EdgeTtsSynthesizer {
   }
 
   Future<Uint8List> _edgeOnce(String text) async {
-    // v2 token：2026-10 起服务端拒收 v1 握手（403），旧串整路断掉
-    // 表现为听书加载超时；ConnectionId 与 muid cookie 照现行客户端带齐。
+    // v2 token + 手写 WebSocket 握手：Dart 内置 WS 头形态被
+    // 服务端指纹拒收 403（手机同型），手写按现行客户端头序
+    // 发出即 101（见 edge_ws.dart 定根）。
     String hex(int n) => List.generate(
       n,
       (_) => '0123456789ABCDEF'[Random.secure().nextInt(16)],
     ).join();
-    final uri = Uri.parse(
-      'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
-      '?TrustedClientToken=$edgeTrustedClientToken'
-      '&ConnectionId=${hex(32).toLowerCase()}'
-      '&Sec-MS-GEC=${edgeSecMsGecV2(DateTime.now().toUtc())}'
-      '&Sec-MS-GEC-Version=$edgeSecMsGecVersion',
-    );
-    final socket = await WebSocket.connect(
-      uri.toString(),
-      headers: {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
-        'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-        'Pragma': 'no-cache',
-        'Cache-Control': 'no-cache',
-        'Accept-Encoding': 'gzip, deflate, br, zstd',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Cookie': 'muid=${hex(32)};',
-      },
-    ).timeout(const Duration(seconds: 8));
+    final path =
+        '/consumer/speech/synthesize/readaloud/edge/v1'
+        '?TrustedClientToken=$edgeTrustedClientToken'
+        '&ConnectionId=${hex(32).toLowerCase()}'
+        '&Sec-MS-GEC=${edgeSecMsGecV2(DateTime.now().toUtc())}'
+        '&Sec-MS-GEC-Version=$edgeSecMsGecVersion';
+    final socket = await EdgeWebSocket.connect(
+      path,
+    ).timeout(const Duration(seconds: 12));
     final audio = BytesBuilder(copy: false);
     final done = Completer<void>();
-    final sub = socket.listen(
+    final sub = socket.messages.listen(
       (data) {
-        if (data is List<int>) {
+        if (data is Uint8List) {
           final chunk = edgeAudioChunk(data);
           if (chunk != null) audio.add(chunk);
         } else if (data is String && data.contains('Path:turn.end')) {
@@ -527,8 +546,8 @@ class EdgeTtsSynthesizer {
       },
     );
     try {
-      socket.add(edgeConfigMessage(DateTime.now().toUtc()));
-      socket.add(
+      socket.sendText(edgeConfigMessage(DateTime.now().toUtc()));
+      socket.sendText(
         edgeSsmlMessage(
           text,
           rate: rate,
@@ -538,7 +557,7 @@ class EdgeTtsSynthesizer {
           now: DateTime.now().toUtc(),
         ),
       );
-      await done.future.timeout(const Duration(seconds: 18));
+      await done.future.timeout(const Duration(seconds: 25));
     } finally {
       unawaited(sub.cancel());
       try {

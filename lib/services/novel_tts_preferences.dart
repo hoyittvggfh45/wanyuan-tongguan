@@ -11,6 +11,9 @@ class NovelTtsPreferences {
     this.femaleStyle = NovelNarrationStyle.standard,
     this.rateFactor = 1,
     this.pitchPercent = 0,
+    this.sceneEnabled = true,
+    this.sceneIntensity = 0.35,
+    this.sceneManualId,
   });
 
   /// 多人朗读：旁白/男声/女声分角色。默认开（用户令「至少多人
@@ -25,6 +28,16 @@ class NovelTtsPreferences {
   /// 合成音调偏移 -30..30（百分比）。
   final int pitchPercent;
 
+  /// 场景音效开关（战场枪炮/雨夜等混在旁白下）。默认开，
+  /// 强度低不盖人声；用户关了记持久化。
+  final bool sceneEnabled;
+
+  /// 场景声强度 0..1。
+  final double sceneIntensity;
+
+  /// 手动选定场景 id；null 表示按正文自动判定。
+  final String? sceneManualId;
+
   /// 缓存键签名：任一音色参数变了，整章缓存不能复用旧合成。
   String get cacheSignature =>
       '${multiVoice ? 'multi' : 'single'}|${maleStyle.id}|'
@@ -36,12 +49,21 @@ class NovelTtsPreferences {
     NovelNarrationStyle? femaleStyle,
     double? rateFactor,
     int? pitchPercent,
+    bool? sceneEnabled,
+    double? sceneIntensity,
+    String? sceneManualId,
+    bool clearSceneManual = false,
   }) => NovelTtsPreferences(
     multiVoice: multiVoice ?? this.multiVoice,
     maleStyle: maleStyle ?? this.maleStyle,
     femaleStyle: femaleStyle ?? this.femaleStyle,
     rateFactor: (rateFactor ?? this.rateFactor).clamp(0.7, 1.4),
     pitchPercent: (pitchPercent ?? this.pitchPercent).clamp(-30, 30),
+    sceneEnabled: sceneEnabled ?? this.sceneEnabled,
+    sceneIntensity: (sceneIntensity ?? this.sceneIntensity).clamp(0.0, 1.0),
+    sceneManualId: clearSceneManual
+        ? null
+        : (sceneManualId ?? this.sceneManualId),
   );
 
   static NovelTtsPreferences _current = const NovelTtsPreferences();
@@ -65,6 +87,10 @@ class NovelTtsPreferences {
               ),
         rateFactor: rate.isFinite ? rate.clamp(0.7, 1.4) : 1,
         pitchPercent: (sp.getInt('novel_tts_pitch') ?? 0).clamp(-30, 30),
+        sceneEnabled: sp.getBool('novel_tts_scene_enabled') ?? true,
+        sceneIntensity: (sp.getDouble('novel_tts_scene_intensity') ?? 0.35)
+            .clamp(0.0, 1.0),
+        sceneManualId: sp.getString('novel_tts_scene_manual'),
       );
     } catch (_) {
       _current = const NovelTtsPreferences();
@@ -80,5 +106,12 @@ class NovelTtsPreferences {
     await sp.setString('novel_tts_female_voice', femaleStyle.id);
     await sp.setDouble('novel_tts_rate_factor', rateFactor);
     await sp.setInt('novel_tts_pitch', pitchPercent);
+    await sp.setBool('novel_tts_scene_enabled', sceneEnabled);
+    await sp.setDouble('novel_tts_scene_intensity', sceneIntensity);
+    if (sceneManualId == null) {
+      await sp.remove('novel_tts_scene_manual');
+    } else {
+      await sp.setString('novel_tts_scene_manual', sceneManualId!);
+    }
   }
 }

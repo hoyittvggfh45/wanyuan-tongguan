@@ -143,9 +143,9 @@ class OfflineTts {
     final current = await status();
     throw StateError(switch (current) {
       OfflineTtsStatus.engineMissing =>
-        '离线朗读引擎还没随整包带上（sherpa-onnx 原生库），'
-            '先用在线朗读；离线中文模型可先下载，整包更新后即可离线听',
-      OfflineTtsStatus.modelMissing => '离线音色模型还没下载，下载后可离线朗读',
+        '离线声音包还没下载，在声音设置里下载男女多声语音包后'
+            '断网也能朗读',
+      OfflineTtsStatus.modelMissing => '离线声音包还没下载完，在声音设置里继续下载',
       OfflineTtsStatus.ready => '离线朗读引擎已就绪',
     });
   }

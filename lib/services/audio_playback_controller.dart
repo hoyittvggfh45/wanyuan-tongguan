@@ -1597,6 +1597,8 @@ class _AudioPlaybackController extends ChangeNotifier
     await player.play();
     if (!_current(generation, player)) return;
     if (!_wantPlay) await player.pause();
+    // 场景音效跟随听书起播（开关/场景判定在混音器内）。
+    unawaited(SceneAmbienceMixer.instance.syncPlaying(_wantPlay));
     if (!_current(generation, player)) return;
     _syncListenClock();
     _syncForeground();
@@ -1604,6 +1606,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _pause(NativePlayer player, int generation) async {
+    unawaited(SceneAmbienceMixer.instance.syncPlaying(false));
     unawaited(ListeningRestoreStore.instance.clear());
     _cancelAdvanceCountdown(this);
     _publishListeningSession(playing: false);
@@ -1946,6 +1949,7 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    unawaited(SceneAmbienceMixer.instance.stop());
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
     ++_generation;

@@ -11,6 +11,8 @@ import '../services/native_player.dart';
 import '../services/novel_tts_audio.dart';
 import '../services/novel_tts_preferences.dart';
 import '../services/offline_tts.dart';
+import '../services/offline_voice_pack.dart';
+import '../services/scene_ambience.dart';
 import '../widgets/audio/voice_settings_sheet.dart';
 import '../services/system_tts.dart';
 import 'audio_page.dart';
@@ -70,9 +72,9 @@ AudioPage buildNovelTtsAudioPage({
           const AudioTone(
             id: offlineTtsToneId,
             title: '离线朗读',
-            description: '本地合成不耗流量，引擎随下一整包带上',
+            description: '下载离线声音包后断网合成男女多声',
             badge: '离线',
-            gender: 2,
+            gender: 1,
           ),
         ],
         // 边听边读打开的就是这本书本身：原著 id 与听书 id 同一个，
@@ -88,6 +90,9 @@ AudioPage buildNovelTtsAudioPage({
     ),
     voiceCustomizationLoader: () async {
       final prefs = await NovelTtsPreferences.load();
+      final voicePack = OfflineVoicePack();
+      final voicePackReady = await voicePack.ready();
+      final scenePackReady = await SceneAmbienceMixer.packReady();
       return VoiceCustomization(
         multiVoice: prefs.multiVoice,
         maleId: prefs.maleStyle.id,
@@ -125,6 +130,57 @@ AudioPage buildNovelTtsAudioPage({
             userRateFactor: current.rateFactor,
           );
         },
+        sceneEnabled: prefs.sceneEnabled,
+        sceneIntensity: prefs.sceneIntensity,
+        sceneManualId: prefs.sceneManualId,
+        onSceneChanged:
+            ({
+              bool? enabled,
+              double? intensity,
+              String? manualId,
+              bool clearManual = false,
+            }) async {
+              final current = await NovelTtsPreferences.load();
+              await current
+                  .copyWith(
+                    sceneEnabled: enabled,
+                    sceneIntensity: intensity,
+                    sceneManualId: manualId,
+                    clearSceneManual: clearManual,
+                  )
+                  .save();
+              await SceneAmbienceMixer.instance.refresh();
+            },
+        offlinePacks: [
+          OfflinePackOption(
+            id: 'voice',
+            title: '男女多声语音包',
+            description: 'Kokoro 多说话人 103 声（中文女 55/男 45），下载后断网朗读',
+            sizeLabel: '约 200MB',
+            downloaded: voicePackReady,
+          ),
+          OfflinePackOption(
+            id: 'scene',
+            title: '场景音效包',
+            description: '战场枪炮/雨夜/风雪/山林/城市/海边/室内 7 类',
+            sizeLabel: '约 9MB',
+            downloaded: scenePackReady,
+          ),
+        ],
+        onDownloadPack: (packId, onProgress) async {
+          if (packId == 'voice') {
+            await OfflineVoicePack().download(onProgress: onProgress);
+          } else {
+            await SceneAmbienceMixer.ensurePack(onProgress: onProgress);
+          }
+        },
+        onDeletePack: (packId) async {
+          if (packId == 'voice') {
+            await OfflineVoicePack().delete();
+          } else {
+            await SceneAmbienceMixer.deletePack();
+          }
+        },
       );
     },
     subtitleLoader: audio.subtitleFor,
@@ -151,10 +207,10 @@ Future<void> openNovelTtsListening(
   double? startFraction,
 }) async {
   final prefs = await SystemTtsPreferences.load();
-  // 没选过音色默认云希真人，不再默认死板标准档；选过照用户选择。
+  // 没选过音色默认云扬说书（现场说书感），选过照用户选择。
   final sp = await SharedPreferences.getInstance();
   final initialStyle = sp.getString('system_tts_style') == null
-      ? NovelNarrationStyle.lifelike
+      ? NovelNarrationStyle.storytelling
       : prefs.style;
   if (!context.mounted) return;
   await Navigator.of(context).push(

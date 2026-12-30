@@ -21,8 +21,26 @@ class VoiceOption {
   final bool isMultiTone;
 }
 
-/// 小说听书的音色定制（多人朗读/男声女声/语速/音调/试听）。
-/// 只有其他书源小说听书页传，番茄智能朗读不传、面板保持原样。
+/// 离线声音包一行（多说话人模型包/场景音效包）的下载状态。
+class OfflinePackOption {
+  const OfflinePackOption({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.sizeLabel,
+    required this.downloaded,
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  final String sizeLabel;
+  final bool downloaded;
+}
+
+/// 小说听书的音色定制（多人朗读/男声女声/语速/音调/试听/
+/// 场景音效/离线声音包）。只有其他书源小说听书页传，番茄
+/// 智能朗读不传、面板保持原样。
 class VoiceCustomization {
   const VoiceCustomization({
     required this.multiVoice,
@@ -32,6 +50,13 @@ class VoiceCustomization {
     required this.pitchPercent,
     required this.onChanged,
     required this.onPreview,
+    this.sceneEnabled = true,
+    this.sceneIntensity = 0.35,
+    this.sceneManualId,
+    this.onSceneChanged,
+    this.offlinePacks = const [],
+    this.onDownloadPack,
+    this.onDeletePack,
   });
 
   final bool multiVoice;
@@ -48,6 +73,28 @@ class VoiceCustomization {
   })
   onChanged;
   final Future<void> Function(String voiceId) onPreview;
+
+  /// 场景音效（战场枪炮/雨夜等）：开关、强度、手动场景
+  /// （null=按正文自动判定）。改动即时生效不重载章节。
+  final bool sceneEnabled;
+  final double sceneIntensity;
+  final String? sceneManualId;
+  final Future<void> Function({
+    bool? enabled,
+    double? intensity,
+    String? manualId,
+    bool clearManual,
+  })?
+  onSceneChanged;
+
+  /// 离线声音包下载管理：大小/进度/已下载/删除。
+  final List<OfflinePackOption> offlinePacks;
+  final Future<void> Function(
+    String packId,
+    void Function(double progress) onProgress,
+  )?
+  onDownloadPack;
+  final Future<void> Function(String packId)? onDeletePack;
 }
 
 /// 声音设置 panel mirroring the official client: 真人讲书 rows, then a
@@ -90,6 +137,13 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
   late String _femaleId = widget.customization?.femaleId ?? '';
   late double _rateFactor = widget.customization?.rateFactor ?? 1;
   late int _pitchPercent = widget.customization?.pitchPercent ?? 0;
+  late bool _sceneEnabled = widget.customization?.sceneEnabled ?? true;
+  late double _sceneIntensity = widget.customization?.sceneIntensity ?? 0.35;
+  late String? _sceneManualId = widget.customization?.sceneManualId;
+  late List<OfflinePackOption> _packs = [
+    ...?widget.customization?.offlinePacks,
+  ];
+  final Map<String, double> _packProgress = {};
   String? _previewingId;
 
   String get _selectedForRole => switch (_role) {
@@ -248,6 +302,228 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
     ];
   }
 
+  static const _sceneChoices = <(String?, String)>[
+    (null, '自动'),
+    ('battlefield', '战场枪炮'),
+    ('rain', '雨夜'),
+    ('wind', '风雪'),
+    ('forest', '山林'),
+    ('city', '城市'),
+    ('sea', '海边'),
+    ('indoor', '室内'),
+  ];
+
+  List<Widget> _sceneSection(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final customization = widget.customization!;
+    if (customization.onSceneChanged == null) return const [];
+    return [
+      Row(
+        children: [
+          const Expanded(child: _SectionTitle('场景音效')),
+          Switch(
+            key: const Key('voice_scene_switch'),
+            value: _sceneEnabled,
+            onChanged: (value) {
+              setState(() => _sceneEnabled = value);
+              customization.onSceneChanged!(enabled: value);
+            },
+          ),
+        ],
+      ),
+      Text(
+        '按正文自动配现场声：抗战战场枪炮、雨夜、风雪、山林等，混在旁白下不盖人声',
+        style: TextStyle(color: palette.muted, fontSize: 12),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final (id, label) in _sceneChoices)
+            ChoiceChip(
+              key: ValueKey('voice_scene_${id ?? 'auto'}'),
+              label: Text(label),
+              selected: _sceneManualId == id,
+              onSelected: (_) {
+                setState(() => _sceneManualId = id);
+                customization.onSceneChanged!(
+                  manualId: id,
+                  clearManual: id == null,
+                );
+              },
+            ),
+        ],
+      ),
+      Row(
+        children: [
+          Text('强度', style: TextStyle(color: palette.ink, fontSize: 13)),
+          Expanded(
+            child: Slider(
+              key: const Key('voice_scene_intensity'),
+              value: _sceneIntensity,
+              min: 0,
+              max: 1,
+              divisions: 10,
+              onChanged: (value) => setState(() => _sceneIntensity = value),
+              onChangeEnd: (value) =>
+                  customization.onSceneChanged!(intensity: value),
+            ),
+          ),
+          Text(
+            '${(_sceneIntensity * 100).round()}%',
+            style: TextStyle(color: palette.muted, fontSize: 12),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+    ];
+  }
+
+  List<Widget> _offlinePackSection(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final customization = widget.customization!;
+    if (_packs.isEmpty || customization.onDownloadPack == null) {
+      return const [];
+    }
+    return [
+      const _SectionTitle('离线声音包'),
+      const SizedBox(height: 4),
+      Text(
+        '下载到手机后断网也能听，男女多声与场景声都在本机合成',
+        style: TextStyle(color: palette.muted, fontSize: 12),
+      ),
+      const SizedBox(height: 12),
+      for (final pack in _packs) ...[
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            color: palette.soft,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      pack.title,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    pack.downloaded ? '已下载' : pack.sizeLabel,
+                    style: TextStyle(
+                      color: pack.downloaded
+                          ? palette.accentText
+                          : palette.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                pack.description,
+                style: TextStyle(color: palette.muted, fontSize: 12),
+              ),
+              if (_packProgress[pack.id] != null) ...[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(value: _packProgress[pack.id]),
+                const SizedBox(height: 4),
+                Text(
+                  '下载中 ${(_packProgress[pack.id]! * 100).round()}%',
+                  style: TextStyle(color: palette.muted, fontSize: 12),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (!pack.downloaded)
+                      FilledButton.tonal(
+                        key: ValueKey('voice_pack_download_${pack.id}'),
+                        onPressed: () => _downloadPack(pack),
+                        child: const Text('下载'),
+                      )
+                    else if (customization.onDeletePack != null)
+                      OutlinedButton(
+                        key: ValueKey('voice_pack_delete_${pack.id}'),
+                        onPressed: () => _deletePack(pack),
+                        child: const Text('删除'),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+      const SizedBox(height: 12),
+    ];
+  }
+
+  Future<void> _downloadPack(OfflinePackOption pack) async {
+    final customization = widget.customization!;
+    setState(() => _packProgress[pack.id] = 0);
+    try {
+      await customization.onDownloadPack!(pack.id, (progress) {
+        if (mounted) {
+          setState(() => _packProgress[pack.id] = progress.clamp(0, 1));
+        }
+      });
+      if (!mounted) return;
+      setState(() {
+        _packProgress.remove(pack.id);
+        _packs = [
+          for (final p in _packs)
+            if (p.id == pack.id)
+              OfflinePackOption(
+                id: p.id,
+                title: p.title,
+                description: p.description,
+                sizeLabel: p.sizeLabel,
+                downloaded: true,
+              )
+            else
+              p,
+        ];
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _packProgress.remove(pack.id));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('下载失败：$e')));
+    }
+  }
+
+  Future<void> _deletePack(OfflinePackOption pack) async {
+    final customization = widget.customization!;
+    await customization.onDeletePack!(pack.id);
+    if (!mounted) return;
+    setState(() {
+      _packs = [
+        for (final p in _packs)
+          if (p.id == pack.id)
+            OfflinePackOption(
+              id: p.id,
+              title: p.title,
+              description: p.description,
+              sizeLabel: p.sizeLabel,
+              downloaded: false,
+            )
+          else
+            p,
+      ];
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -288,6 +564,8 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
           const SizedBox(height: 10),
         ],
         if (widget.customization != null) ..._customizationSection(context),
+        if (widget.customization != null) ..._sceneSection(context),
+        if (widget.customization != null) ..._offlinePackSection(context),
         if (widget.online.isNotEmpty) ...[
           _SectionTitle(widget.customization != null ? '音色' : '智能朗读'),
           const SizedBox(height: 12),

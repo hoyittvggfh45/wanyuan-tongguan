@@ -34,6 +34,7 @@ import '../services/listening_restore.dart';
 import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';
+import '../services/scene_ambience.dart';
 import '../services/playback_format.dart';
 import '../services/reader_preferences.dart';
 import '../services/shelf_store.dart';
@@ -622,6 +623,13 @@ class _AudioPageState extends State<AudioPage> {
             if (c._wantPlay) await c._togglePlayback();
             await loaded.onPreview(voiceId);
           },
+          sceneEnabled: loaded.sceneEnabled,
+          sceneIntensity: loaded.sceneIntensity,
+          sceneManualId: loaded.sceneManualId,
+          onSceneChanged: loaded.onSceneChanged,
+          offlinePacks: loaded.offlinePacks,
+          onDownloadPack: loaded.onDownloadPack,
+          onDeletePack: loaded.onDeletePack,
         );
       } catch (_) {
         customization = null;

@@ -143,6 +143,7 @@ class NativePlayer {
     this.preview = false,
     this.systemTts = false,
     this.listening = false,
+    this.ambience = false,
   });
 
   /// 听书/朗读会话的出声口：建成起就压制预览、直到销毁才
@@ -164,6 +165,12 @@ class NativePlayer {
   /// 媒体叠声；别的媒体起播时门禁照旧暂停朗读会话并连带停本播放器。
   final bool systemTts;
 
+  /// 场景音效混音播放器：低音量循环混在听书旁白下（战场枪炮
+  /// 等）。豁免播放互斥门禁与 pauseOthers——它起播不能顶停
+  /// 旁白，旁白起播也不能顶停它；跟随听书播放/暂停由
+  /// SceneAmbienceMixer 同步。
+  final bool ambience;
+
   static const _channel = AppMethodChannel('fqapp/native_player');
   static const _events = AppEventChannel('fqapp/native_player/events');
   static const _methodTimeout = Duration(seconds: 10);
@@ -175,7 +182,9 @@ class NativePlayer {
 
   static Future<void> pauseOthers([NativePlayer? active]) async {
     for (final player in _instances.values.toList(growable: false)) {
-      if (!identical(player, active) && player._playWhenReady) {
+      if (!identical(player, active) &&
+          !player.ambience &&
+          player._playWhenReady) {
         await player.pause();
       }
     }
@@ -581,7 +590,7 @@ class NativePlayer {
     // TG 鉴权运行时触发点：每次正式播放重新验凭证（预览不触发）。
     // 凭证失效 → 锁内置源 + 2 分钟倒计时；不挡本次播放起播，
     // 已验证用户零感知。
-    if (!preview && !systemTts) {
+    if (!preview && !systemTts && !ambience) {
       unawaited(TgGroupAuth.instance.guardRuntime('playback'));
     }
     return _setPlayWhenReady(true);
@@ -606,7 +615,7 @@ class NativePlayer {
     final previous = _playWhenReady;
     _updatePlayWhenReady(value);
     try {
-      if (value && !preview && !systemTts) {
+      if (value && !preview && !systemTts && !ambience) {
         await beforePlay?.call(this);
         if (_disposed || generation != _playWhenReadyGeneration) return;
       }
