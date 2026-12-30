@@ -2523,19 +2523,15 @@ class PluginMarketStore {
       );
       final title = base.replaceAll(RegExp(r'\.(js|py)$'), '');
       if (isJs) {
-        // 形态判读：dr2/ds/cat/unknown/网页包无引擎不登记
-        // 坏站，明示跳过（dr3/经典/XPTV/路由型照登记）。
+        // 形态判读：cat/unknown/网页包无引擎不登记坏站，
+        // 明示跳过（dr2/ds 规则引擎已适配，与 dr3/经典/
+        // XPTV/路由型照登记）。
         final form = analyzeJsSpider(source).form;
-        if (form == JsSpiderForm.drRule ||
-            form == JsSpiderForm.catRule ||
+        if (form == JsSpiderForm.catRule ||
             form == JsSpiderForm.unknown ||
             form == JsSpiderForm.websiteBundle) {
           skippedNames.add(
-            '$title（${form == JsSpiderForm.drRule
-                ? 'dr2/ds规则无引擎'
-                : form == JsSpiderForm.catRule
-                ? 'cat形态无消费端'
-                : '形态认不出'}）',
+            '$title（${form == JsSpiderForm.catRule ? 'cat形态无消费端' : '形态认不出'}）',
           );
           continue;
         }

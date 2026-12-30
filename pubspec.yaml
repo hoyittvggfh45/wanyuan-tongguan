@@ -143,6 +143,10 @@ flutter:
     # assets/jars/pan.jar + assets/modules/ktv.vpm 两资产。
     - assets/jars/pan.jar
     - assets/modules/ktv.vpm
+    # dr引擎 v1.7.15（2026-12-30 用户上传令引擎更新）：
+    # 已装旧版启动自动更新到此版，未装不强装；热补丁
+    # bundle 须带 assets/modules/drengine.vpm。
+    - assets/modules/drengine.vpm
     # MusicK 内置墨澜聚合洛雪音源 v2.5.0（2026-12-26
     # 用户上传令内置）：壳侧播种经 MusicK 后端导入接口
     # 自动导入，热补丁 bundle 须同路径带这份资产。

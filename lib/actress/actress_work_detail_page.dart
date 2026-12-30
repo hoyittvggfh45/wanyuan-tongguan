@@ -82,7 +82,8 @@ import 'actress_neon.dart';
 import 'actress_online_parse.dart' show OnlineDetailInfo, OnlineVideoCard;
 import 'actress_online_sources.dart';
 import 'actress_py_lines.dart';
-import 'code_meta_section.dart' show loadCodeMetaForDrama;
+import 'code_meta_section.dart'
+    show assembleDualLines, dualLineSummary, loadCodeMetaForDrama;
 import 'whos_fallback.dart' show whosSourceId;
 import '../widgets/watch_together_entry.dart' show openWatchTogether;
 
@@ -1165,8 +1166,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       for (final row in (item['magnetUrls'] as List? ?? const []))
         if (row.toString().isNotEmpty) row.toString(),
     ];
-    if (magnets.isNotEmpty && _dbMagnets.isEmpty && mounted) {
-      setState(() => _dbMagnets = magnets);
+    if (magnets.isNotEmpty && mounted) {
+      // 双线路都要有：库内磁力与已有磁力并集，不因已有
+      // 一条就丢其余（2026-12-30 用户令）。
+      setState(() => _dbMagnets = {..._dbMagnets, ...magnets}.toList());
       unawaited(_resolveDbMagnetState());
     }
     if (_mayLike.isEmpty) {
@@ -1177,11 +1180,30 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ];
       });
     }
-    final urls = [
-      for (final row in (item['playUrls'] as List? ?? const []))
+    final rawSources = item['playSources'] as List? ?? const [];
+    final rawUrls = item['playUrls'] as List? ?? const [];
+    final dual = assembleDualLines([
+      for (final row in rawUrls)
         if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
-    ];
+    ], magnets);
+    final urls = dual.playUrls;
     if (urls.isEmpty) return null;
+    // 库内多条播放链接全挂（首条经本线 target，其余各成
+    // 一线带来源名），不只取第一条丢掉 8k 等其余线路。
+    for (var i = 1; i < urls.length; i++) {
+      final id = 'local-code-$i';
+      if (_lines.any((line) => line.id == id)) continue;
+      final source = dbPlaySourceDisplayName(
+        i < rawSources.length ? rawSources[i].toString() : '',
+      );
+      _lines.add(
+        _Line(
+          id: id,
+          label: source.isNotEmpty ? source : '本地 · 线路${i + 1}',
+          target: ActressPlayTarget(urls[i]),
+        ),
+      );
+    }
     return ActressPlayTarget(urls.first);
   }
 
@@ -3673,6 +3695,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _sourceCard(),
         const SizedBox(height: 12),
         _infoCard(),
+        const SizedBox(height: 12),
+        Text(
+          dualLineSummary(
+            playCount: _lines.length,
+            magnetCount: {
+              ..._dbMagnets,
+              for (final m in _magnets) m.url,
+            }.length,
+            settled: _fillSettled,
+          ),
+          key: const ValueKey('work-detail-dual-lines'),
+          style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+        ),
         if (_magnets.isNotEmpty || _dbMagnets.isNotEmpty) ...[
           const SizedBox(height: 18),
           _sectionTitle('磁力链接'),

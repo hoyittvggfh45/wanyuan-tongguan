@@ -1200,6 +1200,10 @@ class _RootShellState extends State<RootShell>
       // 装，装好触发在线曲库预载），底栏钮同场出现，不用
       // 去市场装。资产未到静默，不挡界面。
       await VpmModuleStore.instance.ensureBuiltinKtvModule();
+      // dr引擎已装旧版自动更新到 v1.7.15（2026-12-30
+      // 用户上传令引擎更新），未装不强装；更新完下面
+      // installed() 读到的即新版，autoLoad 加载新引擎。
+      await VpmModuleStore.instance.ensureDrEngineUpdate();
       final vpmInstalled = await VpmModuleStore.instance.installed();
       // autoStart 服务启动拉起（danmu/epg/iptv/pan 等后台
       // 服务重启 app 即停的定根）：不阻塞界面，运行时缺失

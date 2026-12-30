@@ -1519,12 +1519,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       _episodes.isNotEmpty &&
       _episodes.any((episode) => !episode.disabled);
 
-  /// 进刷剧：内嵌会话先挂起（存档 + 销毁播放器，免得两台 ExoPlayer
-  /// 并存抢解码器；与全屏钮同一条交接，见 [_openInlineFullscreen]），
-  /// 再推刷剧页；退出带回最后集号，按落盘历史续播内嵌播放器。
+  /// 进刷剧：内嵌播放会话整台交刷剧页共用（2026-12-30 用户令
+  /// 正常播放与刷剧来回切换接着播不重新加载）——不销毁、不重新
+  /// 取流，只换界面外壳；退出同一台播放器回详情接着播，刷剧里
+  /// 切过集也以会话实际集号为准。切集/换线才重载。
   Future<void> _openShuaju() async {
     if (!_shuajuAvailable) return;
-    await _inlinePlayerKey.currentState?.suspendForExternalPlayback();
+    final inline = _inlinePlayerKey.currentState;
+    await inline?.prepareSharedExternalPlayback();
     if (!mounted) return;
     final lines = _filmLines();
     final lastIndex = await Navigator.of(context).push<int>(
@@ -1541,14 +1543,23 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           lineName: lines.isEmpty ? '' : lines.first,
           lineCount: lines.length,
           remarks: _filmExtra('remarks'),
+          sharedSession: inline?.session,
+          seriesKind: 'film',
         ),
       ),
     );
     if (!mounted) return;
-    final target = (lastIndex ?? _currentIndex).clamp(0, _episodes.length - 1);
+    inline?.endSharedExternalPlayback();
+    final sessionIndex = inline?.session.activeEpisodeIndex;
+    final target = (sessionIndex ?? lastIndex ?? _currentIndex).clamp(
+      0,
+      _episodes.length - 1,
+    );
     if (_episodes.isEmpty || _episodes[target].disabled) return;
     setState(() => _currentIndex = target);
-    await _inlinePlayerKey.currentState?.playEpisode(target);
+    // 同集同会话原地接着播；会话没播放器（刷剧里报错/未起播）
+    // 才经 playEpisode 起播。
+    await inline?.playEpisode(target, reuseIfSame: true);
   }
 
   /// 内联播放器的全屏钮：内联会话已先存档 + 销毁播放器，这里只推整页

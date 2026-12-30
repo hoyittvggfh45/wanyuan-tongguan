@@ -132,7 +132,9 @@ for cls in (b'com/fongmi/vodplus/module/HostServices',
             b'com/fongmi/vodplus/module/media/ModuleMedia',
             b'com/fongmi/vodplus/module/media/ModuleLine',
             b'com/fongmi/vodplus/module/media/ModuleEpisode',
-            b'com/github/catvod/crawler/Spider'):
+            b'com/github/catvod/crawler/Spider',
+            # dr引擎 v1.7.15 proxyUrl 兜底调 Proxy.getPort。
+            b'com/github/catvod/Proxy'):
     assert cls in data, 'dex 里没有 ' + cls.decode()
 # MuseTV 市场适配批（2026-12-24）：新契约类与 apk/引擎通道
 # 缺一对应模块装完打开黑屏或假记账。

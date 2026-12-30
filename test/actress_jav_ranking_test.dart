@@ -50,7 +50,7 @@ void main() {
     expect(stats.history, 3);
     expect(stats.topAuthor, '波多野結衣');
     expect(stats.topAuthorCount, 2);
-    expect(javRankingTabs.length, 8);
+    expect(javRankingTabs.length, 9);
   });
 
   test('每日随机同日稳定次日换序换人', () {
