@@ -182,12 +182,12 @@ class NovelTtsAudio {
     final key = '${_key(index, style)}|${prefs.cacheSignature}';
     final chapter = book.chapters[index];
     final text = await textFor(index);
-    // 场景音效按本章正文+书名判定（抗战文判战场枪炮），
-    // 混音器跟随播放/暂停，开关强度在声音设置。
-    unawaited(
-      SceneAmbienceMixer.instance.setScene(
-        detectSceneAmbience('${book.title} ${chapter.title} $text'),
-      ),
+    // 场景音效逐句跟随正文（2026-12-30 用户真机视频令）：
+    // 本章正文逐句判场景+拟声触发建时间线登记混音器，
+    // 播到哪句切哪类环境声；预合成下一章只登记不激活。
+    SceneAmbienceMixer.instance.registerTimeline(
+      chapter.itemId,
+      buildSceneTimeline(text),
     );
     final dir = await _directoryProvider();
     final digest = sha256
@@ -207,13 +207,22 @@ class NovelTtsAudio {
     }
     var job = _jobs[key];
     if (job == null || job.error != null) {
+      final characters = await NovelCharacterVoices.load(book.bookId);
+      final learned = <String, NovelVoiceRole>{};
       job = _ChapterJob(
         key,
-        buildChunks(text, narration: style, prefs: prefs),
+        buildChunks(
+          text,
+          narration: style,
+          prefs: prefs,
+          knownSpeakers: characters.roles,
+          onSpeakerLearned: (name, role) => learned[name] = role,
+        ),
         file,
         estimateDuration(text.length),
       );
       _jobs[key] = job;
+      if (learned.isNotEmpty) unawaited(characters.learn(learned));
       unawaited(_runJob(job, style, index));
     }
     // 只等首段：首段合成好立刻给流地址出声，不等整章。
@@ -398,6 +407,8 @@ class NovelTtsAudio {
     String text, {
     required NovelNarrationStyle narration,
     required NovelTtsPreferences prefs,
+    Map<String, NovelVoiceRole> knownSpeakers = const {},
+    void Function(String name, NovelVoiceRole role)? onSpeakerLearned,
   }) {
     if (!prefs.multiVoice) {
       return [
@@ -412,7 +423,15 @@ class NovelTtsAudio {
     final male = distinct(prefs.maleStyle, NovelNarrationStyle.yunjian);
     final female = distinct(prefs.femaleStyle, NovelNarrationStyle.xiaoyi);
     final chunks = <NovelTtsChunk>[];
-    for (final segment in splitMultiVoiceSegments(text)) {
+    for (final segment in splitMultiVoiceSegments(
+      text,
+      knownSpeakers: knownSpeakers,
+      // 无线索对话归旁白同性别延续，不一句男一句女。
+      fallbackRole: narration.isMale
+          ? NovelVoiceRole.male
+          : NovelVoiceRole.female,
+      onSpeakerLearned: onSpeakerLearned,
+    )) {
       final style = switch (segment.role) {
         NovelVoiceRole.narration => narration,
         NovelVoiceRole.male => male,

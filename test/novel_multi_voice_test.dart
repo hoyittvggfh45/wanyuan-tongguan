@@ -32,14 +32,64 @@ void main() {
     ]);
   });
 
-  test('未知对话男女交替不全同声', () {
+  test('连续无标签对话不交替，延续当前说话人性别', () {
+    // 2026-12-30 用户令：不能一句男一句女。
     final segments = splitMultiVoiceSegments('“在吗？”“在的。”“出来一下。”“好。”');
-    expect(segments.map((s) => s.role), [
-      NovelVoiceRole.male,
-      NovelVoiceRole.female,
-      NovelVoiceRole.male,
-      NovelVoiceRole.female,
-    ]);
+    expect(segments.map((s) => s.role).toSet().length, 1);
+    // 女声开场后无线索对话全延续女声。
+    final femaleLed = splitMultiVoiceSegments('她轻声说道：“你回来了。”“嗯。”“饭还热着。”“好。”');
+    final dialogue = femaleLed
+        .where((s) => s.role != NovelVoiceRole.narration)
+        .map((s) => s.role)
+        .toList();
+    expect(dialogue, everyElement(NovelVoiceRole.female));
+    // 同声连续句合并成段，四句对话全在女声段里一句不漏。
+    final femaleText = femaleLed
+        .where((s) => s.role == NovelVoiceRole.female)
+        .map((s) => s.text)
+        .join();
+    for (final line in ['你回来了', '嗯', '饭还热着', '好']) {
+      expect(femaleText, contains(line));
+    }
+  });
+
+  test('女角色多句全女声，角色表跨章定死不翻', () async {
+    final learned = <String, NovelVoiceRole>{};
+    final chapter1 = splitMultiVoiceSegments(
+      '林晚说道：“我先走了。”过了一会儿，林晚又说道：“明天见。”'
+      '林晚笑道：“别送了。”',
+      onSpeakerLearned: (name, role) => learned[name] = role,
+    );
+    // 林晚无线索先归旁白同性别延续定死，后续同名不换。
+    final roles1 = chapter1
+        .where((s) => s.speaker == '林晚')
+        .map((s) => s.role)
+        .toSet();
+    expect(roles1.length, 1);
+    expect(learned['林晚'], roles1.single);
+    // 角色表已知女角色：下一章即使旁白出现他也不翻成男声。
+    final chapter2 = splitMultiVoiceSegments(
+      '他看着苏晴。苏晴说道：“走吧。”苏晴又说道：“快点。”“好。”',
+      knownSpeakers: const {'苏晴': NovelVoiceRole.female},
+    );
+    final suqing = chapter2
+        .where((s) => s.speaker == '苏晴')
+        .map((s) => s.role)
+        .toList();
+    expect(suqing, everyElement(NovelVoiceRole.female));
+    final suqingText = chapter2
+        .where((s) => s.speaker == '苏晴')
+        .map((s) => s.text)
+        .join();
+    expect(suqingText, contains('走吧'));
+    expect(suqingText, contains('快点'));
+    // 持久化往返：学到的角色落盘，重新加载还在且不被覆盖。
+    SharedPreferences.setMockInitialValues({});
+    final registry = await NovelCharacterVoices.load('book1');
+    await registry.learn({'苏晴': NovelVoiceRole.female});
+    await registry.learn({'苏晴': NovelVoiceRole.male});
+    final reloaded = await NovelCharacterVoices.load('book1');
+    expect(reloaded.roles['苏晴'], NovelVoiceRole.female);
   });
 
   test('同一说话人全章同声，名字带性别字直接判', () {

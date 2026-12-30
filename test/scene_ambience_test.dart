@@ -68,4 +68,101 @@ void main() {
       offlineSpeakerIds['standard'],
     );
   });
+
+  test('抗战章首段逐句时间线：拟声枪炮飞机、无线索渐弱、室内切换', () {
+    final timeline = buildSceneTimeline(
+      '“哒哒哒……轰轰轰……”'
+      '不远处的战场上，枪声，炮弹爆炸声陆陆续续传过来。'
+      '飞机轰鸣着俯冲下来投弹。'
+      '他打开系统面板查看属性。'
+      '他又看了一眼经验值。'
+      '他关掉面板站起身。'
+      '他走到窗前望向远方。'
+      '屋里很安静，她坐在桌边喝茶。'
+      '门外传来脚步声，接着有人敲门。'
+      '雨夜里雨声敲打屋檐，雷声滚滚。',
+    );
+    expect(timeline.cues.length, greaterThanOrEqualTo(9));
+    SceneTimelineCue cueWith(String mark) =>
+        timeline.cues.firstWhere((c) => c.text.contains(mark));
+    // 首段拟声：哒哒哒枪声、轰轰轰炮声（切句拆开也各带一记）。
+    expect(cueWith('哒哒哒').kind, SceneAmbienceKind.battlefield);
+    expect(cueWith('哒哒哒').oneShots, contains(SceneOneShot.gunfire));
+    expect(cueWith('哒哒哒').intensity, 1);
+    expect(cueWith('轰轰轰').oneShots, contains(SceneOneShot.cannon));
+    expect(cueWith('战场上').kind, SceneAmbienceKind.battlefield);
+    expect(cueWith('战场上').oneShots, contains(SceneOneShot.gunfire));
+    expect(cueWith('飞机').oneShots, contains(SceneOneShot.aircraft));
+    expect(cueWith('飞机').kind, SceneAmbienceKind.battlefield);
+    // 无线索句余韵渐弱，连着无线索散到安静不硬凑。
+    expect(cueWith('系统面板').carried, isTrue);
+    expect(cueWith('系统面板').intensity, lessThan(1));
+    expect(cueWith('望向远方').kind, isNull);
+    expect(cueWith('望向远方').intensity, 0);
+    // 场景随文字切换：室内、脚步敲门、雨夜雷声。
+    expect(cueWith('桌边').kind, SceneAmbienceKind.indoor);
+    expect(cueWith('脚步声').oneShots, contains(SceneOneShot.footsteps));
+    expect(cueWith('脚步声').oneShots, contains(SceneOneShot.knock));
+    expect(cueWith('雨夜').kind, SceneAmbienceKind.rainNight);
+    expect(cueWith('雨夜').oneShots, contains(SceneOneShot.thunder));
+    // 比例折算与句号对齐。
+    expect(timeline.cueAtFraction(0)?.index, 0);
+  });
+
+  test('一次性拟声 wav 合法且有声', () {
+    for (final shot in SceneOneShot.values) {
+      final wav = synthesizeOneShotWav(shot);
+      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF', reason: shot.id);
+      var peak = 0;
+      final data = ByteData.sublistView(wav);
+      for (var i = 44; i + 1 < wav.length; i += 2) {
+        final v = data.getInt16(i, Endian.little).abs();
+        if (v > peak) peak = v;
+      }
+      expect(peak, greaterThan(500), reason: shot.id);
+    }
+  });
+
+  test('离线包断点续传判定', () {
+    expect(
+      OfflineVoicePack.resumeDecision(
+        statusCode: 206,
+        existingBytes: 100,
+        expectedBytes: 1000,
+      ),
+      ResumeDecision.append,
+    );
+    expect(
+      OfflineVoicePack.resumeDecision(
+        statusCode: 200,
+        existingBytes: 100,
+        expectedBytes: 1000,
+      ),
+      ResumeDecision.restart,
+    );
+    expect(
+      OfflineVoicePack.resumeDecision(
+        statusCode: 416,
+        existingBytes: 1000,
+        expectedBytes: 1000,
+      ),
+      ResumeDecision.done,
+    );
+    expect(
+      OfflineVoicePack.resumeDecision(
+        statusCode: 416,
+        existingBytes: 100,
+        expectedBytes: 1000,
+      ),
+      ResumeDecision.clearAndRetry,
+    );
+    expect(
+      OfflineVoicePack.resumeDecision(
+        statusCode: 500,
+        existingBytes: 0,
+        expectedBytes: 1000,
+      ),
+      ResumeDecision.fail,
+    );
+  });
 }

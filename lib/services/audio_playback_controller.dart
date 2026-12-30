@@ -1333,6 +1333,18 @@ class _AudioPlaybackController extends ChangeNotifier
         // Notifier-only: the 5Hz tick rebuilds the progress row, not the page.
         _position.value = _boundedPosition(position, _duration);
         _publishReadAlong();
+        // 场景音效逐句跟随：当前字幕句号+播放比例报混音器，
+        // 播到哪句切哪类环境声、拟声句叠一次性音效。无时间线
+        // 登记的书（番茄原生等）混音器内直接跳过。
+        if (_index >= 0 && _index < _chapters.length) {
+          SceneAmbienceMixer.instance.syncScenePosition(
+            _chapters[_index].itemId,
+            cueIndex: _subtitles.indexAt(_position.value),
+            fraction: _duration.inMilliseconds > 0
+                ? _position.value.inMilliseconds / _duration.inMilliseconds
+                : 0,
+          );
+        }
         // 片尾跳过：进入尾部区间就按「本章播完」处理，复用同一条完成路径，
         // 用 _skipOutroFired 挡住重复触发。
         if (!_completed &&
@@ -1525,7 +1537,11 @@ class _AudioPlaybackController extends ChangeNotifier
         _index < _chapters.length) {
       _autoNextAttempts++;
       final retryIndex = _index;
-      for (var i = retryIndex; i < _chapters.length && i <= retryIndex + 2; i++) {
+      for (
+        var i = retryIndex;
+        i < _chapters.length && i <= retryIndex + 2;
+        i++
+      ) {
         _audioSourceCache.remove('${_chapters[i].itemId}|$_toneId');
       }
       _update(() {

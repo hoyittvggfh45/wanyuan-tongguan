@@ -1,15 +1,77 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
 /// 多人朗读切分：旁白一个音色，引号对话按说话人分配男声/女声。
 ///
-/// 判男女的线索（按可靠度）：对话前后旁白里的称谓（她/小姐/姐姐…
-/// 对他/先生/哥哥…）、说话人标签（「林晚说道」「陈默沉声道」里
-/// 名字带性别字或已知称谓）、同一说话人全章同声（标签稳定映射，
-/// 首次出现男女交替定性别）。全无线索的对话男女交替，不全同声。
+/// 一致性铁律（2026-12-30 用户令「多人语音该是女的就是女声
+/// 不能一句男一句女」）：同一说话人全书同性别同音色——角色表
+/// 按名字持久化性别，跨章不换；性别由说话人标签与前后文称谓
+/// 代词一次定死，后面线索矛盾也不翻。无线索对话绝不男女交替，
+/// 归当前场景说话人延续、还没有说话人时归旁白同性别，宁可
+/// 同声不许一句男一句女。
 enum NovelVoiceRole { narration, male, female }
 
 class NovelVoiceSegment {
-  const NovelVoiceSegment(this.text, this.role);
+  const NovelVoiceSegment(this.text, this.role, {this.speaker});
   final String text;
   final NovelVoiceRole role;
+
+  /// 说话人名字标签（判得出时），角色表按它定死性别。
+  final String? speaker;
+}
+
+/// 全书角色表：名字 → 性别，持久化跨章。首次判出即定死，
+/// 后续章节同名直接沿用，不再看线索翻性别。
+class NovelCharacterVoices {
+  NovelCharacterVoices(this.bookId, this.roles);
+
+  final String bookId;
+  final Map<String, NovelVoiceRole> roles;
+
+  static String _key(String bookId) => 'novel_character_voices_$bookId';
+
+  static Future<NovelCharacterVoices> load(String bookId) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_key(bookId));
+      if (raw == null || raw.isEmpty) {
+        return NovelCharacterVoices(bookId, {});
+      }
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return NovelCharacterVoices(bookId, {
+        for (final entry in decoded.entries)
+          if (entry.value == 'male' || entry.value == 'female')
+            entry.key: entry.value == 'male'
+                ? NovelVoiceRole.male
+                : NovelVoiceRole.female,
+      });
+    } catch (_) {
+      return NovelCharacterVoices(bookId, {});
+    }
+  }
+
+  /// 新判出的角色并入并落盘；已有名字不覆盖（一次定死）。
+  Future<void> learn(Map<String, NovelVoiceRole> learned) async {
+    var changed = false;
+    for (final entry in learned.entries) {
+      if (!roles.containsKey(entry.key)) {
+        roles[entry.key] = entry.value;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(
+        _key(bookId),
+        jsonEncode({
+          for (final entry in roles.entries)
+            entry.key: entry.value == NovelVoiceRole.male ? 'male' : 'female',
+        }),
+      );
+    } catch (_) {}
+  }
 }
 
 const _femaleClues = [
@@ -71,7 +133,7 @@ const _maleClues = [
 /// 说话人标签：名字/称谓 + 说话动词。名字限 1-4 个汉字，
 /// 动词表覆盖小说常见写法。
 final _speakerPattern = RegExp(
-  r'([一-鿿]{1,4}?)(?:低声|沉声|冷冷|淡淡|轻声|笑着|哭着|怒声|厉声|缓缓|'
+  r'([一-鿿]{1,4}?)(?:又|也|再|忙|急忙|连忙|低声|沉声|冷冷|淡淡|轻声|笑着|哭着|怒声|厉声|缓缓|'
   r'喃喃|幽幽|咬牙|皱眉|挑眉|点头|摇头|摆手|叹了口气|叹气)?'
   r'(?:说道|说|道|喊道|叫道|笑道|问道|答道|回道|应道|吼道|骂道|'
   r'嘀咕道|嘟囔道|开口道|开口|出声道|出声)',
@@ -103,6 +165,13 @@ String? _cleanLabel(String? label) {
 /// 名字本身带性别字（李四娘/王大哥）直接判。
 NovelVoiceRole? _labelNameRole(String? label) {
   if (label == null) return null;
+  // 标签本身是称谓（姐姐说道/大哥喊道）直接判。
+  for (final clue in _femaleClues) {
+    if (label.contains(clue)) return NovelVoiceRole.female;
+  }
+  for (final clue in _maleClues) {
+    if (label.contains(clue)) return NovelVoiceRole.male;
+  }
   const femaleChars = '娘姐妹姑嫂婆妃后雪梅兰莲玲娜婷艳萍芳秀英玉琴凤花霞';
   const maleChars = '哥弟叔伯爷父龙虎强刚勇磊军杰涛超平峰山海天';
   var female = 0, male = 0;
@@ -129,7 +198,7 @@ String? _beforeLabel(String before) {
 String? _afterLabel(String after) {
   final head = after.length > 14 ? after.substring(0, 14) : after;
   final match = RegExp(
-    r'^[，。、；：\s]*([一-鿿]{1,4}?)(?:低声|沉声|冷冷|淡淡|轻声|笑着|'
+    r'^[，。、；：\s]*([一-鿿]{1,4}?)(?:又|也|再|忙|急忙|连忙|低声|沉声|冷冷|淡淡|轻声|笑着|'
     r'哭着|怒声|厉声|缓缓|喃喃|幽幽)?(?:说道|说|道|喊道|叫道|笑道|'
     r'问道|答道|回道|应道|吼道|骂道|开口道|开口|出声)',
   ).firstMatch(head);
@@ -161,7 +230,12 @@ NovelVoiceRole? _afterClue(String after) {
 
 /// 把整章正文切成旁白/男声/女声段。引号认 “…”「…」『…』"…"，
 /// 引号内是对话（含引号本身不念），引号外是旁白。
-List<NovelVoiceSegment> splitMultiVoiceSegments(String text) {
+List<NovelVoiceSegment> splitMultiVoiceSegments(
+  String text, {
+  Map<String, NovelVoiceRole> knownSpeakers = const {},
+  NovelVoiceRole fallbackRole = NovelVoiceRole.male,
+  void Function(String name, NovelVoiceRole role)? onSpeakerLearned,
+}) {
   final raw = <({String text, bool dialogue, String before, String after})>[];
   const pairs = {'“': '”', '「': '」', '『': '』', '"': '"'};
   var cursor = 0;
@@ -203,17 +277,23 @@ List<NovelVoiceSegment> splitMultiVoiceSegments(String text) {
     after: '',
   ));
 
-  final speakerRoles = <String, NovelVoiceRole>{};
-  var unknownTurns = 0;
+  // 角色表定死的性别优先且不翻；本章新判出的回填角色表。
+  final speakerRoles = <String, NovelVoiceRole>{...knownSpeakers};
+  // 当前场景说话人：无线索对话延续他的性别，绝不交替。
+  NovelVoiceRole? lastDialogueRole;
   final segments = <NovelVoiceSegment>[];
-  void add(String text, NovelVoiceRole role) {
+  void add(String text, NovelVoiceRole role, {String? speaker}) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
-    if (segments.isNotEmpty && segments.last.role == role) {
+    if (segments.isNotEmpty &&
+        segments.last.role == role &&
+        segments.last.speaker == speaker) {
       final last = segments.removeLast();
-      segments.add(NovelVoiceSegment('${last.text}$trimmed', role));
+      segments.add(
+        NovelVoiceSegment('${last.text}$trimmed', role, speaker: speaker),
+      );
     } else {
-      segments.add(NovelVoiceSegment(trimmed, role));
+      segments.add(NovelVoiceSegment(trimmed, role, speaker: speaker));
     }
   }
 
@@ -228,24 +308,23 @@ List<NovelVoiceSegment> splitMultiVoiceSegments(String text) {
     final label = afterLabel ?? beforeLabel;
     NovelVoiceRole? role;
     if (label != null && speakerRoles.containsKey(label)) {
+      // 角色表/同章已定死：线索矛盾也不翻性别。
       role = speakerRoles[label];
     } else {
       role =
           _afterClue(part.after) ??
           _beforeClue(part.before) ??
           _labelNameRole(label);
-      if (role == null && label != null) {
-        // 有名字无线索：按首次出现顺序男女交替定性别，全章稳定。
-        role = speakerRoles.length.isEven
-            ? NovelVoiceRole.male
-            : NovelVoiceRole.female;
+      // 无线索（含只有名字）：延续当前说话人性别，还没有
+      // 说话人归旁白同性别。绝不男女交替，宁可同声。
+      role ??= lastDialogueRole ?? fallbackRole;
+      if (label != null) {
+        speakerRoles[label] = role;
+        onSpeakerLearned?.call(label, role);
       }
-      if (label != null && role != null) speakerRoles[label] = role;
     }
-    role ??= (unknownTurns++).isEven
-        ? NovelVoiceRole.male
-        : NovelVoiceRole.female;
-    add(part.text, role);
+    lastDialogueRole = role;
+    add(part.text, role!, speaker: label);
   }
   return segments;
 }

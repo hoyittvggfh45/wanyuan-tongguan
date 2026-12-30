@@ -1,15 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:ffi/ffi.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'builtin_tts.dart';
+import 'native_player.dart';
 
 /// 离线声音包（2026-12-30 用户令「各种声音能不能离线下载好
 /// 内置进去」）：sherpa-onnx 引擎 arm64 .so + Kokoro 多说话人
@@ -48,11 +51,20 @@ int offlineSpeakerIdFor(NovelNarrationStyle style) =>
         ? offlineSpeakerIds['lifelike']!
         : offlineSpeakerIds['standard']!);
 
+/// 断点续传对服务端回应的处置。
+enum ResumeDecision { append, restart, done, clearAndRetry, fail }
+
 class OfflineVoicePack {
   OfflineVoicePack({Future<Directory> Function()? directoryProvider})
     : _directoryProvider = directoryProvider ?? _defaultDirectory;
 
   final Future<Directory> Function() _directoryProvider;
+
+  /// 下载任务静态单例：切界面/关声音设置/回桌面都不取消，
+  /// 重开设置凭 [progressNotifier] 重新挂上进度显示。
+  static Future<void>? _activeDownload;
+  static final ValueNotifier<double?> progressNotifier = ValueNotifier(null);
+  static bool get isDownloading => _activeDownload != null;
 
   static Future<Directory> _defaultDirectory() async {
     final support = await getApplicationSupportDirectory();
@@ -106,36 +118,171 @@ class OfflineVoicePack {
     return total;
   }
 
+  /// 断点续传判定（纯函数单测覆盖）：206 续传追加、200 服务端
+  /// 不认 Range 从头下、416 且已下满算完成、416 未满清掉重下。
+  static ResumeDecision resumeDecision({
+    required int statusCode,
+    required int existingBytes,
+    required int expectedBytes,
+  }) {
+    if (existingBytes >= expectedBytes && expectedBytes > 0) {
+      return ResumeDecision.done;
+    }
+    return switch (statusCode) {
+      206 => existingBytes > 0 ? ResumeDecision.append : ResumeDecision.restart,
+      200 => ResumeDecision.restart,
+      416 => ResumeDecision.clearAndRetry,
+      _ => ResumeDecision.fail,
+    };
+  }
+
+  Future<File> _stateFile() async =>
+      File('${(await _directoryProvider()).path}/download_state.json');
+
+  /// 进度持久化：切界面/回桌面/进程被杀后重开，凭 .part 文件
+  /// 实际字节 + 状态文件恢复进度，不归零重下。
+  Future<void> _persistProgress(double progress, String stage) async {
+    try {
+      final file = await _stateFile();
+      await file.writeAsString(
+        jsonEncode({
+          'progress': progress,
+          'stage': stage,
+          'at': DateTime.now().millisecondsSinceEpoch,
+        }),
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
+  /// 已下载比例（引擎+模型按字节加权，含 .part 断点与已解包）：
+  /// 声音设置重开时明示「已下 x% 可继续」。
+  Future<double> partialProgress() async {
+    final base = await _directoryProvider();
+    Future<int> partBytes(String name, int expected) async {
+      final archive = File('${base.path}/$name');
+      if (await archive.exists()) {
+        final length = await archive.length();
+        if (length >= expected) return expected;
+      }
+      final part = File('${base.path}/$name.part');
+      if (await part.exists()) {
+        final length = await part.length();
+        return length > expected ? expected : length;
+      }
+      return 0;
+    }
+
+    var done = 0;
+    done += await engineReady()
+        ? offlineEngineBytes
+        : await partBytes('engine.tar.bz2', offlineEngineBytes);
+    done += await modelReady()
+        ? offlineModelBytes
+        : await partBytes('model.tar.bz2', offlineModelBytes);
+    final total = offlineEngineBytes + offlineModelBytes;
+    return (done / total).clamp(0.0, 1.0);
+  }
+
+  /// 断点续传下载一个包：.part 落盘、Range 续传、断线退避
+  /// 重试续传（最多 8 轮），下满才改名成正式包。切出 app
+  /// 下载任务在静态单例里继续（见 [download]），进程被杀
+  /// 重开凭 .part 接着下，不归零。
   Future<void> _download(
     String url,
     int expectedBytes,
     File archiveFile,
     void Function(double progress)? onProgress,
   ) async {
-    final client = http.Client();
-    try {
-      final response = await client.send(http.Request('GET', Uri.parse(url)));
-      if (response.statusCode != 200) {
-        throw StateError('下载失败（HTTP ${response.statusCode}）');
-      }
-      final total = response.contentLength ?? expectedBytes;
-      var received = 0;
-      final sink = archiveFile.openWrite();
-      try {
-        await for (final chunk in response.stream) {
-          sink.add(chunk);
-          received += chunk.length;
-          if (total > 0) onProgress?.call(received / total * 0.9);
-        }
-      } finally {
-        await sink.close();
-      }
-      if (received != expectedBytes) {
-        throw StateError('下载不完整（$received/$expectedBytes 字节），重试');
-      }
-    } finally {
-      client.close();
+    if (await archiveFile.exists() &&
+        await archiveFile.length() == expectedBytes) {
+      onProgress?.call(0.9);
+      return;
     }
+    final partFile = File('${archiveFile.path}.part');
+    Object? lastError;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(
+          Duration(seconds: attempt < 3 ? 2 : (attempt < 6 ? 5 : 10)),
+        );
+      }
+      final client = http.Client();
+      try {
+        var existing = await partFile.exists() ? await partFile.length() : 0;
+        if (existing > expectedBytes) {
+          await partFile.delete();
+          existing = 0;
+        }
+        if (existing == expectedBytes) break;
+        final request = http.Request('GET', Uri.parse(url));
+        if (existing > 0) {
+          request.headers[HttpHeaders.rangeHeader] = 'bytes=$existing-';
+        }
+        final response = await client
+            .send(request)
+            .timeout(const Duration(seconds: 30));
+        final decision = resumeDecision(
+          statusCode: response.statusCode,
+          existingBytes: existing,
+          expectedBytes: expectedBytes,
+        );
+        switch (decision) {
+          case ResumeDecision.done:
+            break;
+          case ResumeDecision.clearAndRetry:
+            await response.stream.drain<void>().catchError((_) {});
+            if (await partFile.exists()) await partFile.delete();
+            continue;
+          case ResumeDecision.fail:
+            await response.stream.drain<void>().catchError((_) {});
+            throw StateError('下载失败（HTTP ${response.statusCode}）');
+          case ResumeDecision.append:
+          case ResumeDecision.restart:
+            final append = decision == ResumeDecision.append;
+            var received = append ? existing : 0;
+            final sink = partFile.openWrite(
+              mode: append ? FileMode.append : FileMode.write,
+            );
+            var lastPersist = DateTime.now();
+            try {
+              await for (final chunk in response.stream.timeout(
+                const Duration(seconds: 60),
+              )) {
+                sink.add(chunk);
+                received += chunk.length;
+                if (expectedBytes > 0) {
+                  onProgress?.call(received / expectedBytes * 0.9);
+                }
+                if (DateTime.now().difference(lastPersist).inSeconds >= 2) {
+                  lastPersist = DateTime.now();
+                  await sink.flush();
+                }
+              }
+            } finally {
+              await sink.close();
+            }
+            if (received < expectedBytes) {
+              throw StateError('下载中断（$received/$expectedBytes 字节），续传中');
+            }
+            if (received > expectedBytes) {
+              if (await partFile.exists()) await partFile.delete();
+              throw StateError('下载字节超预期，已清断点重试');
+            }
+        }
+        break;
+      } catch (e) {
+        lastError = e;
+        if (attempt == 7) rethrow;
+      } finally {
+        client.close();
+      }
+    }
+    if (!await partFile.exists() || await partFile.length() != expectedBytes) {
+      throw StateError('下载不完整：$lastError');
+    }
+    if (await archiveFile.exists()) await archiveFile.delete();
+    await partFile.rename(archiveFile.path);
   }
 
   Future<void> _extract(
@@ -156,46 +303,104 @@ class OfflineVoicePack {
   }
 
   /// 下载引擎+模型（约 200MB）并解包。引擎包只留 arm64-v8a
-  /// 的 .so，其余 ABI 不落盘占空间。
-  Future<void> download({void Function(double progress)? onProgress}) async {
-    final base = await _directoryProvider();
-    await base.create(recursive: true);
-    if (!await engineReady()) {
-      final archiveFile = File('${base.path}/engine.tar.bz2');
-      await _download(
-        offlineEngineUrl,
-        offlineEngineBytes,
-        archiveFile,
-        (p) => onProgress?.call(p * 0.27),
+  /// 的 .so，其余 ABI 不落盘占空间。断点续传+后台保活：
+  /// 任务挂静态单例，切界面/回桌面继续下；前台保活服务钉住
+  /// 进程不被容器冻结，进度持久化+ .part 断点，进程被杀
+  /// 重开接着下不归零（2026-12-30 用户视频报切出 app 进度
+  /// 归零重下）。
+  Future<void> download({void Function(double progress)? onProgress}) {
+    final active = _activeDownload;
+    if (active != null) {
+      // 已在下：挂上进度回调等同一任务，不另起一份重复下。
+      void listener() {
+        final value = progressNotifier.value;
+        if (value != null) onProgress?.call(value);
+      }
+
+      progressNotifier.addListener(listener);
+      return active.whenComplete(
+        () => progressNotifier.removeListener(listener),
       );
-      await _extract(
-        archiveFile,
-        await engineDir(),
-        keep: (path) => path.contains('arm64-v8a') && path.endsWith('.so'),
-      );
-      await archiveFile.delete();
+    }
+    final task = _downloadAll(onProgress);
+    _activeDownload = task;
+    return task.whenComplete(() {
+      if (identical(_activeDownload, task)) _activeDownload = null;
+    });
+  }
+
+  Future<void> _downloadAll(void Function(double progress)? onProgress) async {
+    void report(double progress, String stage) {
+      final value = progress.clamp(0.0, 1.0);
+      progressNotifier.value = value;
+      onProgress?.call(value);
+      unawaited(_persistProgress(value, stage));
+    }
+
+    // 后台保活：复用听书前台服务钉住进程，下载中切桌面不冻结。
+    unawaited(
+      NativePlayer.startListenForeground(
+        title: '离线声音包下载中',
+        episode: '男女多声语音包约200MB，断点续传',
+        playing: true,
+        hasPrev: false,
+        hasNext: false,
+      ),
+    );
+    try {
+      final base = await _directoryProvider();
+      await base.create(recursive: true);
+      report(await partialProgress(), 'start');
       if (!await engineReady()) {
-        throw StateError('引擎包解包后没找到 arm64 .so');
+        final archiveFile = File('${base.path}/engine.tar.bz2');
+        await _download(
+          offlineEngineUrl,
+          offlineEngineBytes,
+          archiveFile,
+          (p) => report(p / 0.9 * 0.24, 'engine'),
+        );
+        report(0.25, 'extract-engine');
+        await _extract(
+          archiveFile,
+          await engineDir(),
+          keep: (path) => path.contains('arm64-v8a') && path.endsWith('.so'),
+        );
+        await archiveFile.delete();
+        if (!await engineReady()) {
+          throw StateError('引擎包解包后没找到 arm64 .so');
+        }
       }
-    }
-    if (!await modelReady()) {
-      final archiveFile = File('${base.path}/model.tar.bz2');
-      await _download(
-        offlineModelUrl,
-        offlineModelBytes,
-        archiveFile,
-        (p) => onProgress?.call(0.27 + p * 0.73),
-      );
-      await _extract(archiveFile, base);
-      await archiveFile.delete();
       if (!await modelReady()) {
-        throw StateError('模型包解包后文件不齐');
+        final archiveFile = File('${base.path}/model.tar.bz2');
+        await _download(
+          offlineModelUrl,
+          offlineModelBytes,
+          archiveFile,
+          (p) => report(0.27 + p / 0.9 * 0.66, 'model'),
+        );
+        report(0.95, 'extract-model');
+        await _extract(archiveFile, base);
+        await archiveFile.delete();
+        if (!await modelReady()) {
+          throw StateError('模型包解包后文件不齐');
+        }
       }
+      report(1, 'done');
+      try {
+        final state = await _stateFile();
+        if (await state.exists()) await state.delete();
+      } catch (_) {}
+    } finally {
+      // 下载结束撤保活；若听书在播，控制器下一拍心跳会重新钉。
+      unawaited(NativePlayer.stopListenForeground());
     }
-    onProgress?.call(1);
   }
 
   Future<void> delete() async {
+    if (isDownloading) {
+      throw StateError('离线声音包正在下载，先等下载完成再删除');
+    }
+    progressNotifier.value = null;
     final base = await _directoryProvider();
     if (await base.exists()) await base.delete(recursive: true);
     _OfflineSynthesizer.reset();

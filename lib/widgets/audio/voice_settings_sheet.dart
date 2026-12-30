@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -29,6 +30,7 @@ class OfflinePackOption {
     required this.description,
     required this.sizeLabel,
     required this.downloaded,
+    this.resumeLabel = '',
   });
 
   final String id;
@@ -36,6 +38,9 @@ class OfflinePackOption {
   final String description;
   final String sizeLabel;
   final bool downloaded;
+
+  /// 断点已下比例明示（如「已下 37%」），非空时按钮是继续下载。
+  final String resumeLabel;
 }
 
 /// 小说听书的音色定制（多人朗读/男声女声/语速/音调/试听/
@@ -54,9 +59,11 @@ class VoiceCustomization {
     this.sceneIntensity = 0.35,
     this.sceneManualId,
     this.onSceneChanged,
+    this.sceneCurrentLabel,
     this.offlinePacks = const [],
     this.onDownloadPack,
     this.onDeletePack,
+    this.voicePackProgress,
   });
 
   final bool multiVoice;
@@ -95,6 +102,13 @@ class VoiceCustomization {
   )?
   onDownloadPack;
   final Future<void> Function(String packId)? onDeletePack;
+
+  /// 当前场景明示（逐句跟随实时变）：战场枪炮·枪声/安静/手动锁定。
+  final ValueListenable<String>? sceneCurrentLabel;
+
+  /// 离线语音包下载进度静态通知：关设置切界面下载继续，
+  /// 重开设置凭它重新挂上进度，不归零。
+  final ValueListenable<double?>? voicePackProgress;
 }
 
 /// 声音设置 panel mirroring the official client: 真人讲书 rows, then a
@@ -145,6 +159,61 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
   ];
   final Map<String, double> _packProgress = {};
   String? _previewingId;
+  String _sceneCurrent = '';
+
+  @override
+  void initState() {
+    super.initState();
+    final customization = widget.customization;
+    _sceneCurrent = customization?.sceneCurrentLabel?.value ?? '';
+    customization?.sceneCurrentLabel?.addListener(_onSceneCurrent);
+    customization?.voicePackProgress?.addListener(_onPackProgress);
+    final progress = customization?.voicePackProgress?.value;
+    if (progress != null && progress < 1) {
+      _packProgress['voice'] = progress;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.customization?.sceneCurrentLabel?.removeListener(_onSceneCurrent);
+    widget.customization?.voicePackProgress?.removeListener(_onPackProgress);
+    super.dispose();
+  }
+
+  void _onSceneCurrent() {
+    if (!mounted) return;
+    setState(
+      () =>
+          _sceneCurrent = widget.customization?.sceneCurrentLabel?.value ?? '',
+    );
+  }
+
+  void _onPackProgress() {
+    if (!mounted) return;
+    final progress = widget.customization?.voicePackProgress?.value;
+    if (progress == null) return;
+    setState(() {
+      if (progress >= 1) {
+        _packProgress.remove('voice');
+        _packs = [
+          for (final p in _packs)
+            if (p.id == 'voice')
+              OfflinePackOption(
+                id: p.id,
+                title: p.title,
+                description: p.description,
+                sizeLabel: p.sizeLabel,
+                downloaded: true,
+              )
+            else
+              p,
+        ];
+      } else {
+        _packProgress['voice'] = progress;
+      }
+    });
+  }
 
   String get _selectedForRole => switch (_role) {
     'male' => _maleId,
@@ -332,9 +401,17 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
         ],
       ),
       Text(
-        '按正文自动配现场声：抗战战场枪炮、雨夜、风雪、山林等，混在旁白下不盖人声',
+        '逐句跟随小说文字配环境声：播到枪炮句响枪炮、雨夜句下雨、无线索渐弱到安静；手动选一类则锁定',
         style: TextStyle(color: palette.muted, fontSize: 12),
       ),
+      if (_sceneCurrent.isNotEmpty) ...[
+        const SizedBox(height: 4),
+        Text(
+          '当前场景：$_sceneCurrent',
+          key: const Key('voice_scene_current'),
+          style: TextStyle(color: palette.accentText, fontSize: 12),
+        ),
+      ],
       const SizedBox(height: 8),
       Wrap(
         spacing: 8,
@@ -417,7 +494,11 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
                     ),
                   ),
                   Text(
-                    pack.downloaded ? '已下载' : pack.sizeLabel,
+                    pack.downloaded
+                        ? '已下载'
+                        : (pack.resumeLabel.isEmpty
+                              ? pack.sizeLabel
+                              : '${pack.resumeLabel} · ${pack.sizeLabel}'),
                     style: TextStyle(
                       color: pack.downloaded
                           ? palette.accentText
@@ -448,7 +529,7 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
                       FilledButton.tonal(
                         key: ValueKey('voice_pack_download_${pack.id}'),
                         onPressed: () => _downloadPack(pack),
-                        child: const Text('下载'),
+                        child: Text(pack.resumeLabel.isEmpty ? '下载' : '继续下载'),
                       )
                     else if (customization.onDeletePack != null)
                       OutlinedButton(

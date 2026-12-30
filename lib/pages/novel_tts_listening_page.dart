@@ -93,6 +93,9 @@ AudioPage buildNovelTtsAudioPage({
       final voicePack = OfflineVoicePack();
       final voicePackReady = await voicePack.ready();
       final scenePackReady = await SceneAmbienceMixer.packReady();
+      final voicePartial = voicePackReady
+          ? 1.0
+          : await voicePack.partialProgress();
       return VoiceCustomization(
         multiVoice: prefs.multiVoice,
         maleId: prefs.maleStyle.id,
@@ -158,6 +161,9 @@ AudioPage buildNovelTtsAudioPage({
             description: 'Kokoro 多说话人 103 声（中文女 55/男 45），下载后断网朗读',
             sizeLabel: '约 200MB',
             downloaded: voicePackReady,
+            resumeLabel: voicePartial > 0.005 && voicePartial < 1
+                ? '已下 ${(voicePartial * 100).round()}%'
+                : '',
           ),
           OfflinePackOption(
             id: 'scene',
@@ -174,6 +180,8 @@ AudioPage buildNovelTtsAudioPage({
             await SceneAmbienceMixer.ensurePack(onProgress: onProgress);
           }
         },
+        sceneCurrentLabel: SceneAmbienceMixer.instance.currentLabel,
+        voicePackProgress: OfflineVoicePack.progressNotifier,
         onDeletePack: (packId) async {
           if (packId == 'voice') {
             await OfflineVoicePack().delete();
