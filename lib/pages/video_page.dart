@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../actress/actress_adapter_repository.dart';
 import '../hiker/hiker_sites.dart';
+import '../services/rss_subscription.dart';
 import '../actress/actress_adapter_store.dart';
 import '../actress/actress_list_page.dart';
 import '../services/api_client.dart';
@@ -904,6 +905,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                                           .firstOrNull
                                           ?.name ??
                                       hikerSiteNameSync(_videoZoneId) ??
+                                      rssSiteNameSync(_videoZoneId) ??
                                       '',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,

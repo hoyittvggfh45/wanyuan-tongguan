@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cloud_drive/cloud_multimedia_body.dart';
 import '../cloud_drive/cloud_offline_panel.dart';
 import '../hiker/hiker_sites.dart';
+import '../services/rss_subscription.dart';
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
@@ -582,6 +583,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (id == null) return null;
     return SourceRegistry.instance.customById(id)?.name ??
         hikerSiteNameSync(id) ??
+        rssSiteNameSync(id) ??
         dramaSiteById(id).name;
   }
 
@@ -1222,7 +1224,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.active) return;
       if (widget.tabId == 'home' &&
-          MusicMiniPlayerController.instance.inline) {
+        MusicMiniPlayerController.instance.inline) {
         return;
       }
       ref.read(homeProvider.notifier).selectTab(index);

@@ -42,6 +42,7 @@ import 'source_detect.dart';
 import 'legado_content.dart';
 import 'plugin_content_client.dart';
 import 'plugin_manager.dart';
+import 'rss_subscription.dart';
 import 'tvbox_config.dart';
 import 'xbpq_content.dart';
 
@@ -4159,6 +4160,11 @@ class SourceRegistry {
   }
 
   Future<DramaSiteContentClient?> _clientForRaw(String siteId) async {
+    if (isRssSiteId(siteId)) {
+      // RSS 订阅站（内置预置 + 用户自加）：扩展区站点列表同路。
+      final sub = await RssSubscriptionStore.instance.bySiteId(siteId);
+      return sub == null ? null : RssSiteContentClient(sub);
+    }
     if (siteId.startsWith(hikerSiteIdPrefix)) {
       // 海阔规则站（三期零回落）：任何形态的规则都适配成壳站点
       // 客户端，与普通站走同一条浏览/详情/搜索路；只有规则

@@ -15,8 +15,10 @@ import '../services/midnight_gate.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
 import '../services/site_library.dart';
+import '../services/rss_subscription.dart';
 import '../services/source_registry.dart';
 import 'plugin_zone_view.dart';
+import 'rss_manage_sheet.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import '../pages/source_detect_page.dart';
 import 'site_thumb_image.dart';
@@ -1149,6 +1151,20 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           ]);
         }
       }
+      // RSS 订阅站并入扩展区（2026-12-30 用户令）：内置预置 +
+      // 用户自加订阅都是扩展区站点，点开同普通站浏览播放。
+      try {
+        final rssSubs = await RssSubscriptionStore.instance.list();
+        fresh.addAll([
+          for (final sub in rssSubs)
+            (
+              id: sub.siteId,
+              name: sub.name,
+              zone: SiteGridZone.plugin,
+              group: SiteGridGroup.midnight,
+            ),
+        ]);
+      } catch (_) {}
       // 插件区不止 idj/海阔两路：市场 py/jar 与插件站点库行也
       // 在插件区（siteZone=plugin），对账只重算现算两路、其余
       // 原样保留——整批换掉会把市场装的站全抹掉（已安装找不到）。
@@ -1159,9 +1175,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         current: baseEntries,
         fresh: fresh,
         // 海阔路没启用的调用点，调用方带进来的海阔行也原样保留。
-        isHikerId: widget.enableHikerInPluginZone
-            ? isHikerSiteId
-            : (_) => false,
+        isHikerId: (id) =>
+            isRssSiteId(id) ||
+            (widget.enableHikerInPluginZone && isHikerSiteId(id)),
       );
       setState(() {
         _entries = merged;
@@ -1822,6 +1838,24 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
               if (MidnightGate.activated.value) _adultZoneTabs(),
               const SizedBox(height: 8),
               _zoneTabs(),
+              if (_currentZone == SiteGridZone.plugin) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('site-grid-rss-subscribe'),
+                    onPressed: () => showRssManageSheet(
+                      context,
+                      onChanged: () => unawaited(_reloadPluginEntries()),
+                    ),
+                    icon: Icon(Icons.rss_feed, color: moyiCyan),
+                    label: Text(
+                      'RSS 订阅（添加订阅 / 导入文件 / 管理）',
+                      style: TextStyle(color: moyiCyan),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               Flexible(
                 child: GestureDetector(
