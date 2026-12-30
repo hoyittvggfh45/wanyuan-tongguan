@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/audio_extra.dart';
 import '../models/audio_time_track.dart';
@@ -8,7 +9,9 @@ import '../models/chapter_media.dart';
 import '../services/builtin_tts.dart';
 import '../services/native_player.dart';
 import '../services/novel_tts_audio.dart';
+import '../services/novel_tts_preferences.dart';
 import '../services/offline_tts.dart';
+import '../widgets/audio/voice_settings_sheet.dart';
 import '../services/system_tts.dart';
 import 'audio_page.dart';
 
@@ -58,8 +61,8 @@ AudioPage buildNovelTtsAudioPage({
               id: style.id,
               title: style.label,
               description: style.description,
-              badge: style == NovelNarrationStyle.lifelike ? '多角色' : '',
-              gender: style == NovelNarrationStyle.standard ? 2 : 1,
+              badge: style == NovelNarrationStyle.lifelike ? '真人' : '',
+              gender: style.gender,
             ),
           // 离线音色入口：引擎随下一整包带 sherpa-onnx 原生库，
           // 模型首次下载约14MB到应用存储；引擎没到之前点选明说
@@ -83,6 +86,47 @@ AudioPage buildNovelTtsAudioPage({
         ),
       ),
     ),
+    voiceCustomizationLoader: () async {
+      final prefs = await NovelTtsPreferences.load();
+      return VoiceCustomization(
+        multiVoice: prefs.multiVoice,
+        maleId: prefs.maleStyle.id,
+        femaleId: prefs.femaleStyle.id,
+        rateFactor: prefs.rateFactor,
+        pitchPercent: prefs.pitchPercent,
+        onChanged:
+            ({
+              bool? multiVoice,
+              String? maleId,
+              String? femaleId,
+              double? rateFactor,
+              int? pitchPercent,
+            }) async {
+              final current = await NovelTtsPreferences.load();
+              await current
+                  .copyWith(
+                    multiVoice: multiVoice,
+                    maleStyle: maleId == null
+                        ? null
+                        : NovelNarrationStyle.fromId(maleId),
+                    femaleStyle: femaleId == null
+                        ? null
+                        : NovelNarrationStyle.fromId(femaleId),
+                    rateFactor: rateFactor,
+                    pitchPercent: pitchPercent,
+                  )
+                  .save();
+            },
+        onPreview: (voiceId) async {
+          final current = await NovelTtsPreferences.load();
+          await previewNovelVoice(
+            NovelNarrationStyle.fromId(voiceId),
+            userPitchPercent: current.pitchPercent,
+            userRateFactor: current.rateFactor,
+          );
+        },
+      );
+    },
     subtitleLoader: audio.subtitleFor,
     timePointLoader: (itemId, toneId) async {
       final index = audio.indexOf(itemId);
@@ -107,13 +151,18 @@ Future<void> openNovelTtsListening(
   double? startFraction,
 }) async {
   final prefs = await SystemTtsPreferences.load();
+  // 没选过音色默认云希真人，不再默认死板标准档；选过照用户选择。
+  final sp = await SharedPreferences.getInstance();
+  final initialStyle = sp.getString('system_tts_style') == null
+      ? NovelNarrationStyle.lifelike
+      : prefs.style;
   if (!context.mounted) return;
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => buildNovelTtsAudioPage(
         book: book,
         startFraction: startFraction,
-        initialStyle: prefs.style,
+        initialStyle: initialStyle,
       ),
     ),
   );

@@ -408,7 +408,9 @@ class ExternalFileIntakeService {
       return ExternalIntakeResult(
         fileName: name,
         ok: true,
-        message: '已安装模块「${info.name}」并打开',
+        message: info.isEngineOnly
+            ? '已安装引擎模块「${info.name}」，已加载登记站源'
+            : '已安装模块「${info.name}」并打开',
         siteIds: ['vpm_module:${info.id}'],
         openVpmModuleId: info.id,
         openVpmModuleName: info.name,

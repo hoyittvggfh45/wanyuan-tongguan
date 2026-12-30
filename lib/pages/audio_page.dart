@@ -143,6 +143,10 @@ class AudioPage extends StatefulWidget {
   /// 不让长章合成被 30 秒掐死报取流失败。
   final Duration sourceLoadTimeout;
 
+  /// 小说听书音色定制（多人/男声女声/语速/音调/试听），打开声音
+  /// 设置时现读偏好组装。番茄智能朗读不传，面板保持原样。
+  final Future<VoiceCustomization> Function()? voiceCustomizationLoader;
+
   const AudioPage({
     super.key,
     required this.bookId,
@@ -170,6 +174,7 @@ class AudioPage extends StatefulWidget {
     this.directoryLoader,
     this.downloadStore,
     this.sourceLoadTimeout = const Duration(seconds: 30),
+    this.voiceCustomizationLoader,
   });
 
   @override
@@ -574,11 +579,61 @@ class _AudioPageState extends State<AudioPage> {
 
   Future<void> _showVoices() async {
     if (c._switchingVersion) return;
+    VoiceCustomization? customization;
+    final loader = c.request.voiceCustomizationLoader;
+    if (loader != null) {
+      try {
+        final loaded = await loader();
+        customization = VoiceCustomization(
+          multiVoice: loaded.multiVoice,
+          maleId: loaded.maleId,
+          femaleId: loaded.femaleId,
+          rateFactor: loaded.rateFactor,
+          pitchPercent: loaded.pitchPercent,
+          onChanged:
+              ({
+                bool? multiVoice,
+                String? maleId,
+                String? femaleId,
+                double? rateFactor,
+                int? pitchPercent,
+              }) async {
+                await loaded.onChanged(
+                  multiVoice: multiVoice,
+                  maleId: maleId,
+                  femaleId: femaleId,
+                  rateFactor: rateFactor,
+                  pitchPercent: pitchPercent,
+                );
+                // 参数变了整章合成就变了：原地重载本章听新音色，
+                // 不等下一章才生效。
+                if (!mounted || c._closed) return;
+                await c._openChapter(
+                  c._index,
+                  position: c._player?.position ?? c._position.value,
+                  toneId: c._toneId,
+                  autoplay: c._wantPlay,
+                  completed: c._completed,
+                );
+              },
+          onPreview: (voiceId) async {
+            // 试听前先暂停正文，免得双声；试听完不自动续播，
+            // 用户点播放继续。
+            if (c._wantPlay) await c._togglePlayback();
+            await loaded.onPreview(voiceId);
+          },
+        );
+      } catch (_) {
+        customization = null;
+      }
+    }
+    if (!mounted) return;
     await _showHomeStyleSheet<void>(
       (sheetContext) => VoiceSettingsSheet(
         selectedId: c._extras.tones.hasFixedTone ? c._bookId : c._toneId,
         narrators: _narratorOptions(),
         online: _onlineOptions(),
+        customization: customization,
         onSelect: (option) {
           unawaited(_applyVoiceOption(option, fromSheet: sheetContext));
         },

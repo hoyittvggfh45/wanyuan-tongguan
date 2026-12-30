@@ -533,9 +533,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       // 露脸，其打开/卸载走底栏与模块区。
       _entries.where(
         (entry) =>
-            _isInstalled(entry) &&
-            !entry.isMusicEntry &&
-            !entry.isMarketPurged,
+            _isInstalled(entry) && !entry.isMusicEntry && !entry.isMarketPurged,
       ),
       installed: _installed,
     );
@@ -1918,7 +1916,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         }
         if (!looksLikeVpm(file.bytes!)) {
           throw const FormatException(
-            '不是 .vpm 模块包（清单 kind 不含 ui 或缺 classes.dex）',
+            '不是 .vpm 模块包（缺 manifest.json 或 classes.dex）',
           );
         }
         final info = await VpmModuleStore.instance.installBytes(file.bytes!);

@@ -26,35 +26,151 @@ const builtinTtsEngineLabel = '自带在线朗读（无需系统引擎）';
 
 typedef BuiltinTtsSynthesizer = Future<Uint8List> Function(String text);
 
-/// 小说朗读风格。标准沿用原晓晓女声；真人/说书是新增的两种男声演绎，
-/// 选了就走自带在线音色（系统引擎换不了音色性格），需要联网。
+/// 小说朗读音色目录。2026-12-30 用户报「tts没有其他声音太死板」
+/// 「至少多人语音真人那种」：由原三档扩成 Edge 中文音色全量。
+/// 清单照 Edge 朗读音色表真网核过（voices/list 200，中文 GA 共
+/// 14 个）；晓辰/晓涵/云枫等 Azure 目录音色不在 Edge 朗读表里、
+/// 合成必死，不列。默认云希真人男声，不再默认死板标准档。
 enum NovelNarrationStyle {
-  standard(
-    id: 'standard',
-    label: '标准朗读',
-    description: '晓晓女声，照原样朗读',
-    voice: 'zh-CN-XiaoxiaoNeural',
-    pitchPercent: 0,
-    rateFactor: 1,
-    volumePercent: 0,
-  ),
   lifelike(
     id: 'lifelike',
-    label: '真人朗读',
-    description: '云希男声，自然口语感，像真人念书',
+    label: '云希·真人',
+    description: '男声·阳光自然，像真人念书（默认）',
     voice: 'zh-CN-YunxiNeural',
+    gender: 1,
     pitchPercent: -2,
     rateFactor: 0.98,
     volumePercent: 0,
   ),
+  standard(
+    id: 'standard',
+    label: '晓晓·温暖',
+    description: '女声·温暖自然，适合小说旁白',
+    voice: 'zh-CN-XiaoxiaoNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoyi(
+    id: 'xiaoyi',
+    label: '晓伊·活泼',
+    description: '女声·活泼灵动',
+    voice: 'zh-CN-XiaoyiNeural',
+    gender: 2,
+    pitchPercent: 2,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunjian(
+    id: 'yunjian',
+    label: '云健·激情',
+    description: '男声·有力量，适合热血段落',
+    voice: 'zh-CN-YunjianNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunxia(
+    id: 'yunxia',
+    label: '云夏·少年',
+    description: '男声·少年感，清亮',
+    voice: 'zh-CN-YunxiaNeural',
+    gender: 1,
+    pitchPercent: 4,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
   storytelling(
     id: 'storytelling',
-    label: '说书朗读',
-    description: '云扬男声，降调放慢、句间停顿，说书腔',
+    label: '云扬·说书',
+    description: '男声·降调放慢、句间停顿，说书腔',
     voice: 'zh-CN-YunyangNeural',
+    gender: 1,
     pitchPercent: -10,
     rateFactor: 0.9,
     volumePercent: 5,
+  ),
+  xiaobei(
+    id: 'xiaobei',
+    label: '晓北·辽宁',
+    description: '女声·东北口音，幽默',
+    voice: 'zh-CN-liaoning-XiaobeiNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoni(
+    id: 'xiaoni',
+    label: '晓妮·陕西',
+    description: '女声·陕西口音，明亮',
+    voice: 'zh-CN-shaanxi-XiaoniNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaochenTw(
+    id: 'xiaochen_tw',
+    label: '晓臻·台湾',
+    description: '女声·台湾腔，亲切',
+    voice: 'zh-TW-HsiaoChenNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoyuTw(
+    id: 'xiaoyu_tw',
+    label: '晓雨·台湾',
+    description: '女声·台湾腔，柔和',
+    voice: 'zh-TW-HsiaoYuNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunjheTw(
+    id: 'yunjhe_tw',
+    label: '云哲·台湾',
+    description: '男声·台湾腔，温和',
+    voice: 'zh-TW-YunJheNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  hiugaaiHk(
+    id: 'hiugaai_hk',
+    label: '晓佳·粤语',
+    description: '女声·粤语',
+    voice: 'zh-HK-HiuGaaiNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  hiumaanHk(
+    id: 'hiumaan_hk',
+    label: '晓曼·粤语',
+    description: '女声·粤语',
+    voice: 'zh-HK-HiuMaanNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  wanlungHk(
+    id: 'wanlung_hk',
+    label: '云龙·粤语',
+    description: '男声·粤语',
+    voice: 'zh-HK-WanLungNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
   );
 
   const NovelNarrationStyle({
@@ -62,6 +178,7 @@ enum NovelNarrationStyle {
     required this.label,
     required this.description,
     required this.voice,
+    required this.gender,
     required this.pitchPercent,
     required this.rateFactor,
     required this.volumePercent,
@@ -71,12 +188,31 @@ enum NovelNarrationStyle {
   final String label;
   final String description;
   final String voice;
+
+  /// 1 男声、2 女声（与 AudioTone.gender 口径一致）。
+  final int gender;
   final int pitchPercent;
   final double rateFactor;
   final int volumePercent;
 
-  /// 真人/说书靠在线音色演绎，系统引擎给不了，选了恒走自带引擎。
+  bool get isMale => gender == 1;
+
+  /// 非标准档靠在线音色演绎，系统引擎换不了，选了恒走自带引擎。
   bool get usesBuiltinVoice => this != NovelNarrationStyle.standard;
+
+  /// 首选音色合成失败时的回退顺序：同性别自然音色优先、再默认
+  /// 真人/温暖，最多四路，不把 14 个音色逐个空等一遍。
+  List<NovelNarrationStyle> get fallbackOrder {
+    final order = <NovelNarrationStyle>[this];
+    void add(NovelNarrationStyle style) {
+      if (!order.contains(style)) order.add(style);
+    }
+
+    add(isMale ? NovelNarrationStyle.yunjian : NovelNarrationStyle.xiaoyi);
+    add(NovelNarrationStyle.lifelike);
+    add(NovelNarrationStyle.standard);
+    return order.take(4).toList();
+  }
 
   static NovelNarrationStyle fromId(String? id) => values.firstWhere(
     (style) => style.id == id,
@@ -254,7 +390,13 @@ class EdgeTtsSynthesizer {
   double rate = 1;
 
   /// 当前朗读风格，initialize 时按用户偏好写入。
-  NovelNarrationStyle style = NovelNarrationStyle.standard;
+  NovelNarrationStyle style = NovelNarrationStyle.lifelike;
+
+  /// 用户在听书页调的音调偏移（百分比，-30..30），叠加音色自带音调。
+  int userPitchPercent = 0;
+
+  /// 用户在听书页调的语速倍率（0.7..1.4），叠加播放倍速与音色语速。
+  double userRateFactor = 1;
 
   Future<Uint8List> call(String text) async {
     // ra-tts 服务消费端：市场装完写 prefs ra_tts_url 模板
@@ -315,10 +457,11 @@ class EdgeTtsSynthesizer {
   static DateTime? _edgeBrokenUntil;
 
   Future<Uint8List> _baiduOnce(String text) async {
-    final spd = (5 * rate * style.rateFactor).round().clamp(3, 7);
-    final uri = Uri.parse(
-      'https://fanyi.baidu.com/gettts?lan=zh&spd=$spd&source=web'
-      '&text=${Uri.encodeQueryComponent(text)}',
+    final uri = baiduTtsUri(
+      text,
+      style: style,
+      rate: rate,
+      userRateFactor: userRateFactor,
     );
     final response = await http
         .get(
@@ -390,6 +533,8 @@ class EdgeTtsSynthesizer {
           text,
           rate: rate,
           style: style,
+          userPitchPercent: userPitchPercent,
+          userRateFactor: userRateFactor,
           now: DateTime.now().toUtc(),
         ),
       );
@@ -440,6 +585,8 @@ String edgeSsmlMessage(
   String text, {
   required double rate,
   NovelNarrationStyle style = NovelNarrationStyle.standard,
+  int userPitchPercent = 0,
+  double userRateFactor = 1,
   required DateTime now,
 }) {
   final random = Random.secure();
@@ -447,7 +594,9 @@ String edgeSsmlMessage(
     32,
     (_) => '0123456789abcdef'[random.nextInt(16)],
   ).join();
-  final percent = ((rate * style.rateFactor - 1) * 100).round().clamp(-50, 100);
+  final percent = ((rate * style.rateFactor * userRateFactor - 1) * 100)
+      .round()
+      .clamp(-50, 100);
   final rateText = percent >= 0 ? '+$percent%' : '$percent%';
   String signed(int v) => v >= 0 ? '+$v%' : '$v%';
   final escaped = text
@@ -476,7 +625,7 @@ String edgeSsmlMessage(
       'Path:ssml\r\n\r\n'
       "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
       "xml:lang='zh-CN'><voice name='${style.voice}'>"
-      "<prosody pitch='${signed(style.pitchPercent)}' rate='$rateText' "
+      "<prosody pitch='${signed((style.pitchPercent + userPitchPercent).clamp(-50, 50))}' rate='$rateText' "
       "volume='${signed(style.volumePercent)}'>$body</prosody>"
       '</voice></speak>';
 }
@@ -492,4 +641,41 @@ Uint8List? edgeAudioChunk(List<int> frame) {
   );
   if (!header.contains('Path:audio')) return null;
   return Uint8List.fromList(frame.sublist(2 + headerLength));
+}
+
+/// 百度备用路线的请求地址。百度翻译朗读只有一个女声音色、per/pit
+/// 参数真网实测被服务端忽略（同文回同哈希），男女近似只能靠
+/// per 传参（服务端哪天认了即生效）加语速差区分角色：男声慢一档，
+/// 多人模式落百度时男女对话不至于全同声同速。
+Uri baiduTtsUri(
+  String text, {
+  required NovelNarrationStyle style,
+  double rate = 1,
+  double userRateFactor = 1,
+}) {
+  final roleOffset = style.isMale ? -1 : 0;
+  final spd = (5 * rate * style.rateFactor * userRateFactor + roleOffset)
+      .round()
+      .clamp(3, 7);
+  final per = style.isMale ? 3 : 0;
+  return Uri.parse(
+    'https://fanyi.baidu.com/gettts?lan=zh&spd=$spd&per=$per&source=web'
+    '&text=${Uri.encodeQueryComponent(text)}',
+  );
+}
+
+/// 音色试听：合成一句示例并用壳自己的播放器播。调用方先暂停正文
+/// 播放，免得试听与朗读双声。
+Future<void> previewNovelVoice(
+  NovelNarrationStyle style, {
+  int userPitchPercent = 0,
+  double userRateFactor = 1,
+}) async {
+  final synthesizer = EdgeTtsSynthesizer()
+    ..style = style
+    ..userPitchPercent = userPitchPercent
+    ..userRateFactor = userRateFactor;
+  final audio = await synthesizer('夜色渐深，他推开门，轻声说道：我们回家吧。');
+  if (audio.isEmpty) throw StateError('试听合成失败，请检查网络后重试');
+  await _NativeBuiltinTtsPlayer().play(audio);
 }

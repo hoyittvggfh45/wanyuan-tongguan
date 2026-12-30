@@ -115,7 +115,7 @@ void main() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            contains('三路音色都合成失败'),
+            contains('音色都合成失败'),
           ),
         ),
       );

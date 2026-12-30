@@ -21,6 +21,35 @@ class VoiceOption {
   final bool isMultiTone;
 }
 
+/// 小说听书的音色定制（多人朗读/男声女声/语速/音调/试听）。
+/// 只有其他书源小说听书页传，番茄智能朗读不传、面板保持原样。
+class VoiceCustomization {
+  const VoiceCustomization({
+    required this.multiVoice,
+    required this.maleId,
+    required this.femaleId,
+    required this.rateFactor,
+    required this.pitchPercent,
+    required this.onChanged,
+    required this.onPreview,
+  });
+
+  final bool multiVoice;
+  final String maleId;
+  final String femaleId;
+  final double rateFactor;
+  final int pitchPercent;
+  final Future<void> Function({
+    bool? multiVoice,
+    String? maleId,
+    String? femaleId,
+    double? rateFactor,
+    int? pitchPercent,
+  })
+  onChanged;
+  final Future<void> Function(String voiceId) onPreview;
+}
+
 /// 声音设置 panel mirroring the official client: 真人讲书 rows, then a
 /// two-column 智能朗读 grid.
 ///
@@ -29,7 +58,7 @@ class VoiceOption {
 /// user to download in the official client), so the unreachable offline
 /// parameter chain was removed rather than half-kept; playinfo rejects
 /// offline tone ids outright and the selection filter still excludes them.
-class VoiceSettingsSheet extends StatelessWidget {
+class VoiceSettingsSheet extends StatefulWidget {
   final String selectedId;
   final List<VoiceOption> narrators;
   final List<VoiceOption> online;
@@ -37,6 +66,7 @@ class VoiceSettingsSheet extends StatelessWidget {
 
   /// 顶部的灰色说明，只在特定入口（阅读页胶囊）传；听书页不传。
   final String? notice;
+  final VoiceCustomization? customization;
 
   const VoiceSettingsSheet({
     super.key,
@@ -45,12 +75,183 @@ class VoiceSettingsSheet extends StatelessWidget {
     this.online = const [],
     required this.onSelect,
     this.notice,
+    this.customization,
   });
+
+  @override
+  State<VoiceSettingsSheet> createState() => _VoiceSettingsSheetState();
+}
+
+class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
+  /// 当前在给哪个角色选音色：narration 旁白 / male 男声 / female 女声。
+  String _role = 'narration';
+  late bool _multiVoice = widget.customization?.multiVoice ?? false;
+  late String _maleId = widget.customization?.maleId ?? '';
+  late String _femaleId = widget.customization?.femaleId ?? '';
+  late double _rateFactor = widget.customization?.rateFactor ?? 1;
+  late int _pitchPercent = widget.customization?.pitchPercent ?? 0;
+  String? _previewingId;
+
+  String get _selectedForRole => switch (_role) {
+    'male' => _maleId,
+    'female' => _femaleId,
+    _ => widget.selectedId,
+  };
+
+  void _selectVoice(VoiceOption voice) {
+    final customization = widget.customization;
+    if (customization == null || _role == 'narration') {
+      widget.onSelect(voice);
+      return;
+    }
+    setState(() {
+      if (_role == 'male') {
+        _maleId = voice.id;
+      } else {
+        _femaleId = voice.id;
+      }
+    });
+    customization.onChanged(
+      maleId: _role == 'male' ? voice.id : null,
+      femaleId: _role == 'female' ? voice.id : null,
+    );
+  }
+
+  Future<void> _preview(VoiceOption voice) async {
+    final customization = widget.customization;
+    if (customization == null || _previewingId != null) return;
+    setState(() => _previewingId = voice.id);
+    try {
+      await customization.onPreview(voice.id);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('试听失败，请检查网络后重试')));
+      }
+    } finally {
+      if (mounted) setState(() => _previewingId = null);
+    }
+  }
+
+  List<Widget> _customizationSection(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final customization = widget.customization!;
+    Widget roleChip(String role, String label) {
+      final selected = _role == role;
+      return Expanded(
+        child: HomePressable(
+          key: ValueKey('voice_role_$role'),
+          semanticLabel: label,
+          onTap: () => setState(() => _role = role),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected
+                  ? HomePalette.accent.withValues(alpha: 0.16)
+                  : palette.soft,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected
+                    ? HomePalette.accent.withValues(alpha: 0.55)
+                    : Colors.transparent,
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? palette.accentText : palette.ink,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return [
+      Row(
+        children: [
+          const Expanded(child: _SectionTitle('多人朗读')),
+          Switch(
+            key: const Key('voice_multi_switch'),
+            value: _multiVoice,
+            onChanged: (value) {
+              setState(() => _multiVoice = value);
+              customization.onChanged(multiVoice: value);
+            },
+          ),
+        ],
+      ),
+      Text(
+        '旁白、男声、女声分角色朗读，对话自动分男女声',
+        style: TextStyle(color: palette.muted, fontSize: 12),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          roleChip('narration', '旁白'),
+          const SizedBox(width: 8),
+          roleChip('male', '男声'),
+          const SizedBox(width: 8),
+          roleChip('female', '女声'),
+        ],
+      ),
+      const SizedBox(height: 16),
+      Row(
+        children: [
+          Text('语速', style: TextStyle(color: palette.ink, fontSize: 13)),
+          Expanded(
+            child: Slider(
+              key: const Key('voice_rate_slider'),
+              value: _rateFactor,
+              min: 0.7,
+              max: 1.4,
+              divisions: 14,
+              onChanged: (value) => setState(() => _rateFactor = value),
+              onChangeEnd: (value) =>
+                  customization.onChanged(rateFactor: value),
+            ),
+          ),
+          Text(
+            '${_rateFactor.toStringAsFixed(2)}×',
+            style: TextStyle(color: palette.muted, fontSize: 12),
+          ),
+        ],
+      ),
+      Row(
+        children: [
+          Text('音调', style: TextStyle(color: palette.ink, fontSize: 13)),
+          Expanded(
+            child: Slider(
+              key: const Key('voice_pitch_slider'),
+              value: _pitchPercent.toDouble(),
+              min: -30,
+              max: 30,
+              divisions: 12,
+              onChanged: (value) =>
+                  setState(() => _pitchPercent = value.round()),
+              onChangeEnd: (value) =>
+                  customization.onChanged(pitchPercent: value.round()),
+            ),
+          ),
+          Text(
+            _pitchPercent > 0 ? '+$_pitchPercent' : '$_pitchPercent',
+            style: TextStyle(color: palette.muted, fontSize: 12),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final noticeText = notice;
+    final noticeText = widget.notice;
     return HomeSheetFrame(
       key: const Key('voice_settings_surface'),
       closeKey: const Key('voice_settings_close'),
@@ -73,26 +274,29 @@ class VoiceSettingsSheet extends StatelessWidget {
               ),
             ),
           ),
-        if (narrators.isNotEmpty) ...[
+        if (widget.narrators.isNotEmpty) ...[
           const _SectionTitle('真人讲书'),
           const SizedBox(height: 12),
-          for (final voice in narrators) ...[
+          for (final voice in widget.narrators) ...[
             _NarratorRow(
               voice: voice,
-              selected: voice.id == selectedId,
-              onTap: () => onSelect(voice),
+              selected: voice.id == widget.selectedId,
+              onTap: () => widget.onSelect(voice),
             ),
             const SizedBox(height: 10),
           ],
           const SizedBox(height: 10),
         ],
-        if (online.isNotEmpty) ...[
-          const _SectionTitle('智能朗读'),
+        if (widget.customization != null) ..._customizationSection(context),
+        if (widget.online.isNotEmpty) ...[
+          _SectionTitle(widget.customization != null ? '音色' : '智能朗读'),
           const SizedBox(height: 12),
           _VoiceGrid(
-            voices: online,
-            selectedId: selectedId,
-            onSelect: onSelect,
+            voices: widget.online,
+            selectedId: _selectedForRole,
+            onSelect: _selectVoice,
+            onPreview: widget.customization == null ? null : _preview,
+            previewingId: _previewingId,
           ),
           const SizedBox(height: 22),
         ],
@@ -173,11 +377,15 @@ class _VoiceGrid extends StatelessWidget {
   final List<VoiceOption> voices;
   final String selectedId;
   final ValueChanged<VoiceOption> onSelect;
+  final ValueChanged<VoiceOption>? onPreview;
+  final String? previewingId;
 
   const _VoiceGrid({
     required this.voices,
     required this.selectedId,
     required this.onSelect,
+    this.onPreview,
+    this.previewingId,
   });
 
   @override
@@ -193,6 +401,8 @@ class _VoiceGrid extends StatelessWidget {
                 voice: voices[index],
                 selected: voices[index].id == selectedId,
                 onSelect: onSelect,
+                onPreview: onPreview,
+                previewing: previewingId == voices[index].id,
               ),
             ),
             const SizedBox(width: 12),
@@ -202,6 +412,8 @@ class _VoiceGrid extends StatelessWidget {
                       voice: voices[index + 1],
                       selected: voices[index + 1].id == selectedId,
                       onSelect: onSelect,
+                      onPreview: onPreview,
+                      previewing: previewingId == voices[index + 1].id,
                     )
                   : const SizedBox(),
             ),
@@ -218,11 +430,15 @@ class _VoiceCard extends StatelessWidget {
   final VoiceOption voice;
   final bool selected;
   final ValueChanged<VoiceOption> onSelect;
+  final ValueChanged<VoiceOption>? onPreview;
+  final bool previewing;
 
   const _VoiceCard({
     required this.voice,
     required this.selected,
     required this.onSelect,
+    this.onPreview,
+    this.previewing = false,
   });
 
   @override
@@ -301,7 +517,26 @@ class _VoiceCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (selected) _selectedCheck(palette),
+                  if (onPreview != null)
+                    IconButton(
+                      key: ValueKey('voice_preview_${voice.id}'),
+                      tooltip: '试听',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: previewing ? null : () => onPreview!(voice),
+                      icon: previewing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              LucideIcons.play,
+                              size: 16,
+                              color: palette.muted,
+                            ),
+                    )
+                  else if (selected)
+                    _selectedCheck(palette),
                 ],
               ),
             ),

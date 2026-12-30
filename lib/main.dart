@@ -1213,7 +1213,7 @@ class _RootShellState extends State<RootShell>
       // 真进站源列表，不等打开模块页）。
       ensureVpmHostHandler();
       for (final info in vpmInstalled.values) {
-        if (info.isEngine || info.lifecycle) {
+        if (info.autoLoad) {
           unawaited(vpmLoadModule(info));
         }
       }

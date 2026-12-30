@@ -12,6 +12,8 @@ import 'audio_subtitle_synth.dart';
 import 'builtin_tts.dart';
 import 'chapter_text_formatter.dart';
 import 'narration_sentence.dart';
+import 'novel_multi_voice.dart';
+import 'novel_tts_preferences.dart';
 import 'offline_tts.dart';
 import 'system_tts.dart';
 
@@ -30,15 +32,22 @@ typedef NovelTtsSynthesize =
 
 Future<Uint8List> _edgeSynthesize(String text, NovelNarrationStyle style) {
   // 每段一个合成器实例：style/rate 是实例字段，并发共用会串音色。
-  final synthesizer = EdgeTtsSynthesizer()..style = style;
+  final prefs = NovelTtsPreferences.current;
+  final synthesizer = EdgeTtsSynthesizer()
+    ..style = style
+    ..userPitchPercent = prefs.pitchPercent
+    ..userRateFactor = prefs.rateFactor;
   return synthesizer(text);
 }
+
+/// 一段待合成文本与其音色（多人模式旁白/男声/女声各用各的）。
+typedef NovelTtsChunk = ({String text, NovelNarrationStyle style});
 
 class _ChapterJob {
   _ChapterJob(this.key, this.chunks, this.cacheFile, this.estimatedDuration);
 
   final String key;
-  final List<String> chunks;
+  final List<NovelTtsChunk> chunks;
   final File cacheFile;
   final Duration estimatedDuration;
 
@@ -165,7 +174,8 @@ class NovelTtsAudio {
       await _offlineTts.synthesizeUnavailable();
     }
     final style = styleForTone(toneId);
-    final key = _key(index, style);
+    final prefs = await NovelTtsPreferences.load();
+    final key = '${_key(index, style)}|${prefs.cacheSignature}';
     final chapter = book.chapters[index];
     final text = await textFor(index);
     final dir = await _directoryProvider();
@@ -188,7 +198,7 @@ class NovelTtsAudio {
     if (job == null || job.error != null) {
       job = _ChapterJob(
         key,
-        packProgressiveChunks(text),
+        buildChunks(text, narration: style, prefs: prefs),
         file,
         estimateDuration(text.length),
       );
@@ -234,8 +244,8 @@ class NovelTtsAudio {
         while (next < job.chunks.length) {
           final at = next++;
           parts[at] = at == 0
-              ? await _synthesizeFirst(job, style)
-              : await _synthesizer(job.chunks[at], job.usedStyle ?? style);
+              ? await _synthesizeFirst(job, job.chunks[at].style)
+              : await _synthesizer(job.chunks[at].text, job.chunks[at].style);
           if (parts[at]!.isEmpty) {
             throw StateError('自带朗读合成失败，请检查网络后重试');
           }
@@ -277,14 +287,11 @@ class NovelTtsAudio {
     _ChapterJob job,
     NovelNarrationStyle style,
   ) async {
-    final order = [
-      style,
-      ...NovelNarrationStyle.values.where((s) => s != style),
-    ];
+    final order = style.fallbackOrder;
     final failures = <String>[];
     for (final candidate in order) {
       try {
-        final audio = await _synthesizer(job.chunks.first, candidate);
+        final audio = await _synthesizer(job.chunks.first.text, candidate);
         if (audio.isNotEmpty) {
           job.usedStyle = candidate;
           return audio;
@@ -294,7 +301,7 @@ class NovelTtsAudio {
         failures.add('${candidate.label}失败（$e）');
       }
     }
-    throw StateError('在线朗读三路音色都合成失败：${failures.join('；')}');
+    throw StateError('在线朗读音色都合成失败：${failures.join('；')}');
   }
 
   static Future<int> _ensureServer() async {
@@ -370,6 +377,48 @@ class NovelTtsAudio {
       await job.waitChange();
     }
     await response.close();
+  }
+
+  /// 整章切段：多人模式按旁白/男声/女声分角色切，单音色模式
+  /// 整章一个音色。首段都压到约 140 字先出声，后续约 420 字一段。
+  /// 旁白与对话音色撞了（旁白选了男声音色）时对话换同性别另一
+  /// 自然音色，保证听得出是两个人。
+  static List<NovelTtsChunk> buildChunks(
+    String text, {
+    required NovelNarrationStyle narration,
+    required NovelTtsPreferences prefs,
+  }) {
+    if (!prefs.multiVoice) {
+      return [
+        for (final chunk in packProgressiveChunks(text))
+          (text: chunk, style: narration),
+      ];
+    }
+    NovelNarrationStyle distinct(
+      NovelNarrationStyle want,
+      NovelNarrationStyle alternate,
+    ) => want == narration ? alternate : want;
+    final male = distinct(prefs.maleStyle, NovelNarrationStyle.yunjian);
+    final female = distinct(prefs.femaleStyle, NovelNarrationStyle.xiaoyi);
+    final chunks = <NovelTtsChunk>[];
+    for (final segment in splitMultiVoiceSegments(text)) {
+      final style = switch (segment.role) {
+        NovelVoiceRole.narration => narration,
+        NovelVoiceRole.male => male,
+        NovelVoiceRole.female => female,
+      };
+      final cap = chunks.isEmpty ? 140 : 420;
+      for (final piece in packChunks(segment.text, maxChars: cap)) {
+        chunks.add((text: piece, style: style));
+      }
+    }
+    if (chunks.isEmpty) {
+      return [
+        for (final chunk in packProgressiveChunks(text))
+          (text: chunk, style: narration),
+      ];
+    }
+    return chunks;
   }
 
   /// 渐进分段：首段约 140 字先出声，其余约 420 字一段续合成。

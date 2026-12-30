@@ -107,9 +107,7 @@ List<int> _vpm({
     )
     ..addFile(ArchiveFile('classes.dex', dex.length, dex))
     ..addFile(ArchiveFile('assets/module-icon.png', icon.length, icon))
-    ..addFile(
-      ArchiveFile('lib/arm64-v8a/libmusick.so', so.length, so),
-    )
+    ..addFile(ArchiveFile('lib/arm64-v8a/libmusick.so', so.length, so))
     ..addFile(ArchiveFile('signer.pub', 3, [1, 2, 3]))
     ..addFile(ArchiveFile('signature.sig', 3, [4, 5, 6]));
   if (traversal) {
@@ -155,10 +153,7 @@ void main() {
     expect(pkg.files.keys, contains('lib/arm64-v8a/libmusick.so'));
     final root = await Directory.systemTemp.createTemp('vpm_musick_test');
     addTearDown(() => root.delete(recursive: true));
-    final store = VpmModuleStore(
-      rootOverride: root,
-      closeModule: (_) async {},
-    );
+    final store = VpmModuleStore(rootOverride: root, closeModule: (_) async {});
     final info = await store.installBytes(bytes);
     final dir = Directory('${root.path}/${info.id}');
     expect(
@@ -166,8 +161,9 @@ void main() {
       isTrue,
     );
     expect(await File('${dir.path}/package.vpm').exists(), isTrue);
-    final mode =
-        (await File('${dir.path}/lib/arm64-v8a/libmusick.so').stat()).mode;
+    final mode = (await File(
+      '${dir.path}/lib/arm64-v8a/libmusick.so',
+    ).stat()).mode;
     expect(mode & 0x49, isNonZero, reason: '原生后端应有可执行位');
   });
 
@@ -278,7 +274,16 @@ void main() {
     );
     expect(() => parseVpmPackage(_vpm(sdk: 13)), throwsFormatException);
     expect(() => parseVpmPackage(_vpm(traversal: true)), throwsFormatException);
-    expect(() => parseVpmPackage(_vpm(kind: 'service')), throwsFormatException);
+    expect(
+      () => parseVpmPackage(_vpm(kind: 'frobnicate')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('frobnicate'),
+        ),
+      ),
+    );
     // 形态对但包坏：looksLike 仍认，导入链报中文原因不落文本判型。
     expect(looksLikeVpm(_vpm(sdk: 13)), isTrue);
   });
@@ -301,6 +306,34 @@ void main() {
     expect(roundTrip.lifecycle, isTrue);
     expect(roundTrip.categories, ['source']);
     expect(kVpmHostSdk, 12);
+  });
+
+  test('海阔引擎形态 kind=engine 无 ui 放行按引擎模块装载', () async {
+    // 用户 2026-12-30 上传海阔引擎-v1.4.59-any.vpm：
+    // kind=engine、sdk10、categories[source,engine]，
+    // 此前被「音乐模块清单 kind 不含 ui」拒装。
+    final bytes = _vpm(
+      sdk: 10,
+      kind: 'engine',
+      categories: ['source', 'engine'],
+    );
+    expect(looksLikeVpm(bytes), isTrue);
+    final pkg = parseVpmPackage(bytes)!;
+    expect(pkg.info.hasUi, isFalse);
+    expect(pkg.info.isEngine, isTrue);
+    expect(pkg.info.isEngineOnly, isTrue);
+    expect(pkg.info.autoLoad, isTrue);
+    expect(pkg.info.categories, ['source', 'engine']);
+    // service 类同样放行，ui 类照旧。
+    expect(parseVpmPackage(_vpm(kind: 'service'))!.info.isEngineOnly, isTrue);
+    expect(parseVpmPackage(_vpm(kind: 'ui'))!.info.hasUi, isTrue);
+    // 落盘装载与 ui 模块同路，installed 表里在。
+    final root = await Directory.systemTemp.createTemp('vpm_engine_test');
+    addTearDown(() => root.delete(recursive: true));
+    final store = VpmModuleStore(rootOverride: root);
+    final info = await store.installBytes(bytes);
+    expect(info.isEngineOnly, isTrue);
+    expect((await store.installed()).keys, contains(info.id));
   });
 
   test('store 装卸落盘：dex 只读、data 保留、卸载先关模块', () async {
@@ -387,10 +420,7 @@ void main() {
       (id: 'duojudrama', title: '多聚短剧'),
       (id: 'duojuyuetting', title: '多聚阅听'),
     ]);
-    expect(tabs['media']!.map((t) => t.id), [
-      'duojudrama',
-      'org.local.ktv',
-    ]);
+    expect(tabs['media']!.map((t) => t.id), ['duojudrama', 'org.local.ktv']);
     expect(tabs['reading']!.map((t) => t.id), ['duojuyuetting']);
   });
 
@@ -714,13 +744,9 @@ void main() {
     expect(loads, 3);
     expect(isValidModuleDexBytes(await dexFile.readAsBytes()), isTrue);
     // 装机哈希标记已写、dex-opt 旧缓存已清。
-    final marker = File(
-      '${dir.path}/$kKtvModuleId/dex.sha256',
-    );
+    final marker = File('${dir.path}/$kKtvModuleId/dex.sha256');
     expect(await marker.exists(), isTrue);
-    final optDir = Directory(
-      '${dir.path}/$kKtvModuleId/data/dex-opt',
-    );
+    final optDir = Directory('${dir.path}/$kKtvModuleId/data/dex-opt');
     await optDir.create(recursive: true);
     await File('${optDir.path}/stale.oat').writeAsString('stale');
     // 无标记旧装同版：与内置比对一致补标记清缓存不重装。
@@ -758,5 +784,4 @@ void main() {
     expect(kept, contains('_onInstalledRevision'));
     expect(kept, contains('_viewGeneration'));
   });
-
 }

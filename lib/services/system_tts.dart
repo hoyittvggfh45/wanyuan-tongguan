@@ -160,7 +160,7 @@ class SystemTts {
     for (final engine in native) {
       add(false, engine, prefs.style);
     }
-    for (final style in NovelNarrationStyle.values) {
+    for (final style in prefs.style.fallbackOrder) {
       add(true, null, style);
     }
     _fallbackChain = chain;

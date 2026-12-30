@@ -249,8 +249,25 @@ class VpmModuleInfo {
   /// 清单 inheritHostTheme（sdk11+）：沉浸页继承宿主色板。
   final bool inheritHostTheme;
 
-  bool get isEngine => kind.split(',').map((e) => e.trim()).contains('engine');
-  bool get isVpn => kind.split(',').map((e) => e.trim()).contains('vpn');
+  Set<String> get kindTokens => kind
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .where((e) => e.isNotEmpty)
+      .toSet();
+  bool get hasUi => kindTokens.contains('ui');
+  bool get isEngine => kindTokens.contains('engine');
+  bool get isService => kindTokens.contains('service');
+  bool get isVpn => kindTokens.contains('vpn');
+
+  /// 纯引擎/服务模块（kind 无 ui，如海阔引擎 kind=engine
+  /// sdk10，2026-12-30 用户上传导入被「kind 不含 ui」拒装
+  /// 令添加适配）：不按音乐模块要求 ui，装后 lifecycle 式
+  /// 加载 attach+engine+registerSource，模块区照常显示可
+  /// 打开其入口页（有 pages 时）。
+  bool get isEngineOnly => !hasUi && (isEngine || isService);
+
+  /// 装完/启动即加载：lifecycle、引擎、服务类都不等打开页。
+  bool get autoLoad => lifecycle || isEngine || isService;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -370,9 +387,25 @@ _openVpmZip(List<int> bytes) {
 /// 判型报一串乱码。Hope 包（manifest+main.js、无 dex、
 /// kind 非 ui）不误认。
 /// kind 是逗号分隔的能力表（MusicBox=ui，MusicK=
-/// engine,native,ui），含 ui 才算可打开的音乐模块。
-bool _kindHasUi(Object? raw) =>
-    '${raw ?? ''}'.split(',').map((e) => e.trim().toLowerCase()).contains('ui');
+/// engine,native,ui，海阔引擎=engine）：ui 类照旧打开，
+/// engine/service 无 ui 类按引擎/服务模块装载，不再一律
+/// 当音乐模块要求 kind 含 ui。
+Set<String> _kindTokens(Object? raw) => '${raw ?? ''}'
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .where((e) => e.isNotEmpty)
+    .toSet();
+
+bool _kindHasUi(Object? raw) => _kindTokens(raw).contains('ui');
+
+/// 本壳认的模块形态：ui/engine/service 至少占一；
+/// native/vpn/proxy 是修饰位，单独出现不算形态。
+bool _kindRecognized(Object? raw) {
+  final tokens = _kindTokens(raw);
+  return tokens.contains('ui') ||
+      tokens.contains('engine') ||
+      tokens.contains('service');
+}
 
 bool looksLikeVpm(List<int> bytes) {
   final opened = _openVpmZip(bytes);
@@ -391,8 +424,13 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
       !opened.byName.containsKey('classes.dex')) {
     return null;
   }
-  if (!_kindHasUi(manifest['kind'])) {
-    throw const FormatException('音乐模块清单 kind 不含 ui，已拒装');
+  if (!_kindRecognized(manifest['kind'])) {
+    final rawKind = '${manifest['kind'] ?? ''}'.trim();
+    throw FormatException(
+      rawKind.isEmpty
+          ? '模块清单没声明 kind，已拒装（本壳认 ui/engine/service）'
+          : '模块清单 kind「$rawKind」本壳不认，已拒装（本壳认 ui/engine/service）',
+    );
   }
   // 路径越界先查全包：任一文件越界整包拒。
   final files = <String, List<int>>{};
@@ -400,34 +438,34 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
     if (!file.isFile) continue;
     final rel = _safeRelPath(file.name);
     if (rel == null) {
-      throw const FormatException('音乐模块包里有越界路径，已拒装');
+      throw const FormatException('模块包里有越界路径，已拒装');
     }
     if (rel == 'manifest.json') continue;
     files[rel] = file.content as List<int>;
   }
   final id = '${manifest['id'] ?? ''}'.trim();
   if (!_isDottedId(id)) {
-    throw const FormatException('音乐模块清单 id 不合法，已拒装');
+    throw const FormatException('模块清单 id 不合法，已拒装');
   }
   final entry = '${manifest['entry'] ?? ''}'.trim();
   if (!_isDottedId(entry)) {
-    throw const FormatException('音乐模块清单没声明入口类 entry，已拒装');
+    throw const FormatException('模块清单没声明入口类 entry，已拒装');
   }
   final version = '${manifest['version'] ?? ''}'.trim();
   if (version.isEmpty) {
-    throw const FormatException('音乐模块清单没声明版本，已拒装');
+    throw const FormatException('模块清单没声明版本，已拒装');
   }
   final sdkRaw = manifest['sdk'];
   final sdk = sdkRaw is num ? sdkRaw.toInt() : int.tryParse('$sdkRaw') ?? 0;
   if (sdk <= 0) {
-    throw const FormatException('音乐模块清单没声明 sdk，已拒装');
+    throw const FormatException('模块清单没声明 sdk，已拒装');
   }
   if (sdk > kVpmHostSdk) {
     throw FormatException('模块需要更新的壳（模块 sdk $sdk，本壳支持到 $kVpmHostSdk），升级后再装');
   }
   final dex = files['classes.dex'];
   if (dex == null) {
-    throw const FormatException('音乐模块包里缺 classes.dex，已拒装');
+    throw const FormatException('模块包里缺 classes.dex，已拒装');
   }
   // dex 魔数：'dex\n' + 三位版本号 + '\0'，头长 112 字节。
   if (dex.length < 112 ||
@@ -436,50 +474,50 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
       dex[2] != 0x78 ||
       dex[3] != 0x0A ||
       dex[7] != 0) {
-    throw const FormatException('音乐模块 classes.dex 不是合法 dex，已拒装');
+    throw const FormatException('模块 classes.dex 不是合法 dex，已拒装');
   }
   // 入口类必须真在 dex class_defs 里定义：清单与 dex
   // 不一致的包装上也打不开、还会被自愈反复重装同一份
   // 坏包，装前拒掉明示。
   if (!dexContainsEntryClass(dex, entry)) {
-    throw FormatException('音乐模块入口类 $entry 不在包内 dex 里，已拒装');
+    throw FormatException('模块入口类 $entry 不在包内 dex 里，已拒装');
   }
   // files 逐文件 sha256 核对：清单声明的每个文件必须在包内
   // 且哈希对上；包内载荷（manifest/签名件除外）也必须被
   // 清单覆盖，不许夹带未校验文件。
   final declared = manifest['files'];
   if (declared is! Map || declared.isEmpty) {
-    throw const FormatException('音乐模块清单缺 files 校验表，已拒装');
+    throw const FormatException('模块清单缺 files 校验表，已拒装');
   }
   final declaredHashes = <String, String>{};
   for (final e in declared.entries) {
     final rel = _safeRelPath('${e.key}');
     if (rel == null) {
-      throw const FormatException('音乐模块清单 files 里有越界路径，已拒装');
+      throw const FormatException('模块清单 files 里有越界路径，已拒装');
     }
     declaredHashes[rel] = '${e.value}'.trim().toLowerCase();
   }
   if (!declaredHashes.containsKey('classes.dex')) {
-    throw const FormatException('音乐模块清单 files 没覆盖 classes.dex，已拒装');
+    throw const FormatException('模块清单 files 没覆盖 classes.dex，已拒装');
   }
   for (final e in declaredHashes.entries) {
     final content = files[e.key];
     if (content == null) {
-      throw FormatException('音乐模块包里缺清单声明的文件 ${e.key}，已拒装');
+      throw FormatException('模块包里缺清单声明的文件 ${e.key}，已拒装');
     }
     if (sha256.convert(content).toString() != e.value) {
-      throw FormatException('音乐模块文件 ${e.key} 校验没通过，已拒装');
+      throw FormatException('模块文件 ${e.key} 校验没通过，已拒装');
     }
   }
   for (final rel in files.keys) {
     if (rel == 'signer.pub' || rel == 'signature.sig') continue;
     if (!declaredHashes.containsKey(rel)) {
-      throw FormatException('音乐模块包里有清单未覆盖的文件 $rel，已拒装');
+      throw FormatException('模块包里有清单未覆盖的文件 $rel，已拒装');
     }
   }
   final icon = '${manifest['icon'] ?? ''}'.trim();
   if (icon.isNotEmpty && !files.containsKey(icon)) {
-    throw const FormatException('音乐模块包里缺清单声明的图标，已拒装');
+    throw const FormatException('模块包里缺清单声明的图标，已拒装');
   }
   // 原生后端（lib/<abi>/*.so，如 MusicK libmusick.so）：
   // 只收 arm64-v8a ELF，本机单架构，错架构装了也拉不起来。
@@ -489,7 +527,7 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
     if (parts.length != 3 ||
         parts[1] != 'arm64-v8a' ||
         !parts[2].endsWith('.so')) {
-      throw FormatException('音乐模块原生库路径不支持 ${e.key}，已拒装');
+      throw FormatException('模块原生库路径不支持 ${e.key}，已拒装');
     }
     final so = e.value;
     final machine = so.length >= 20 ? so[18] | (so[19] << 8) : 0;
@@ -499,12 +537,12 @@ VpmPackage? parseVpmPackage(List<int> bytes) {
         so[2] != 0x4C ||
         so[3] != 0x46 ||
         machine != 183) {
-      throw FormatException('音乐模块原生库 ${e.key} 不是 arm64 ELF，已拒装');
+      throw FormatException('模块原生库 ${e.key} 不是 arm64 ELF，已拒装');
     }
   }
   final info = VpmModuleInfo.fromJson(manifest);
   if (info == null) {
-    throw const FormatException('音乐模块清单不完整，已拒装');
+    throw const FormatException('模块清单不完整，已拒装');
   }
   if (info.abi.isNotEmpty && info.abi != 'arm64-v8a' && info.abi != 'any') {
     throw FormatException('模块架构 ${info.abi} 不支持（本机只出 arm64），已拒装');
@@ -1251,10 +1289,9 @@ class VpmModuleStore {
       if (hook != null) {
         await hook(id);
       } else {
-        await const MethodChannel(kVpmModuleChannel).invokeMethod<void>(
-          'close',
-          {'moduleId': id, 'uninstall': uninstall},
-        );
+        await const MethodChannel(
+          kVpmModuleChannel,
+        ).invokeMethod<void>('close', {'moduleId': id, 'uninstall': uninstall});
       }
     } catch (_) {}
   }
@@ -1268,7 +1305,7 @@ class VpmModuleStore {
   Future<VpmModuleInfo> _installBytes(List<int> bytes) async {
     final pkg = parseVpmPackage(bytes);
     if (pkg == null) {
-      throw const FormatException('不是音乐模块包（缺 manifest.json kind 含 ui）');
+      throw const FormatException('不是 vpm 模块包（缺 manifest.json 或 classes.dex）');
     }
     final info = pkg.info;
     if (isRemovedMusicModule(info.id, info.name)) {
@@ -1307,17 +1344,20 @@ class VpmModuleStore {
       }
       // 原包留档：宿主 env.archive() 给模块自解压原生件
       // 兜底（MusicK extractTo 读包内 lib 条目）。
-      await File('${staging.path}/package.vpm')
-          .writeAsBytes(bytes, flush: true);
+      await File(
+        '${staging.path}/package.vpm',
+      ).writeAsBytes(bytes, flush: true);
       for (final name in const ['signer.pub', 'signature.sig']) {
         final content = pkg.files[name];
         if (content != null) {
-          await File('${staging.path}/$name')
-              .writeAsBytes(content, flush: true);
+          await File(
+            '${staging.path}/$name',
+          ).writeAsBytes(content, flush: true);
         }
       }
-      await File('${staging.path}/module-info.json')
-          .writeAsString(jsonEncode(info.toJson()), flush: true);
+      await File(
+        '${staging.path}/module-info.json',
+      ).writeAsString(jsonEncode(info.toJson()), flush: true);
       // 保留旧 data（曲库/账号/配置）：整目录搬进 staging。
       final oldData = Directory('${dir.path}/data');
       if (await oldData.exists()) {
@@ -1367,9 +1407,11 @@ class VpmModuleStore {
     }
     // 唱KTV 刚装好就后台预载曲库，不等第一次打开。
     if (info.id == kKtvModuleId) unawaited(preloadKtvMusicDb());
-    // sdk11/12 lifecycle：装完即加载并派发 install/update
-    // -> enable -> hostReady，不等打开页面。
-    if (info.lifecycle) {
+    // lifecycle/引擎/服务模块：装完即加载（attach+engine+
+    // registerSource 登记站源，lifecycle 另派发 install/
+    // update -> enable -> hostReady），不等打开页面。本地
+    // 导入与市场安装同路，不再只有市场装才加载引擎。
+    if (info.autoLoad) {
       unawaited(
         vpmLoadModule(
           info,

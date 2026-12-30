@@ -437,7 +437,14 @@ class LocalFileImportService {
             LocalImportFileResult(
               fileName: file.name,
               ok: true,
-              sites: [(name: info.name, zone: '音乐模块，去插件市场或底栏打开')],
+              sites: [
+                (
+                  name: info.name,
+                  zone: info.isEngineOnly
+                      ? '引擎模块，已加载登记站源，去模块区打开'
+                      : '模块，去插件市场或底栏打开',
+                ),
+              ],
               siteIds: ['vpm_module:${info.id}'],
             ),
           );
