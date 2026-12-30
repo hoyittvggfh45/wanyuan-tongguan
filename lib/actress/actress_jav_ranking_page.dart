@@ -6,6 +6,7 @@ import '../services/follow_store.dart';
 import '../services/library_store.dart';
 import '../services/shelf_store.dart';
 import 'actress_adapter_repository.dart';
+import 'actress_annual2026_page.dart';
 import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
@@ -36,6 +37,7 @@ const javRankingLimit = 1000;
 const javRankingPoolLimit = 3000;
 
 const javRankingTabs = [
+  '2026年',
   '女优榜',
   '作品榜',
   '我的收藏',
@@ -190,7 +192,8 @@ class JavRankingPage extends StatefulWidget {
 }
 
 class _JavRankingPageState extends State<JavRankingPage> {
-  var _tab = 0;
+  // 默认停女优榜，2026年入口并列在最前不抢首屏。
+  var _tab = 1;
   var _loading = true;
   var _persons = <ActressPerson>[];
   var _watchRank = WatchRankData();
@@ -399,11 +402,17 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _tabBody() {
-    if (_loading && _tab != 1) {
+    if (_loading && _tab != 2) {
       return const Center(child: CircularProgressIndicator());
     }
     switch (_tab) {
-      case 1:
+      case 0:
+        return Annual2026Page(
+          repository: widget.repository,
+          persons: _persons,
+          onOpenPerson: _openPerson,
+        );
+      case 2:
         return FilmRankingPage(
           repository: widget.repository,
           store: widget.store,
@@ -412,15 +421,15 @@ class _JavRankingPageState extends State<JavRankingPage> {
           today: widget.today,
           watchRankLoader: widget.watchRankLoader,
         );
-      case 2:
-        return _favTab();
       case 3:
-        return _followTab();
+        return _favTab();
       case 4:
-        return _historyTab(playlist: false);
+        return _followTab();
       case 5:
-        return _historyTab(playlist: true);
+        return _historyTab(playlist: false);
       case 6:
+        return _historyTab(playlist: true);
+      case 7:
         return _personGrid(
           buildActressRecommend(
             _filtered,
@@ -434,7 +443,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           ),
           emptyText: '暂无推荐（先导入女优库）',
         );
-      case 7:
+      case 8:
         return _profileTab();
       default:
         final grid = _personGrid(
