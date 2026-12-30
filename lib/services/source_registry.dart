@@ -2449,7 +2449,9 @@ class SourceRegistry {
     }
     // dr3 源自报站名优先于空名/文件名：上传文件名常是乱码串，
     // 且短剧分区判定靠站名含「短剧」，拿文件名登记就进错区。
-    final dr3Title = effectiveForm == JsSpiderForm.dr3
+    final dr3Title =
+        effectiveForm == JsSpiderForm.dr3 ||
+            effectiveForm == JsSpiderForm.drRule
         ? (analyzed?.title ?? extractDr3SpiderTitle(text))
         : '';
     final trimmedName = name.trim();

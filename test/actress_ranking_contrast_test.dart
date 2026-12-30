@@ -94,7 +94,9 @@ void main() {
   }
 
   Future<void> checkProfile(WidgetTester tester, String scene) async {
-    await tester.tap(find.byKey(const ValueKey('jav-ranking-tab-7')));
+    await tester.ensureVisible(find.byKey(const ValueKey('jav-ranking-tab-8')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('jav-ranking-tab-8')));
     await tester.pumpAndSettle();
     final card = tester.widget<Card>(find.byType(Card).first);
     expect(card.color, isNotNull, reason: '$scene profile card color');

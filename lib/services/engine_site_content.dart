@@ -12,6 +12,7 @@ import 'jar_bridge.dart';
 import 'js_bridge.dart';
 import 'js_catvod_runtime.dart';
 import 'js_dr3_runtime.dart';
+import 'js_dr_rule_runtime.dart';
 import 'js_shun_runtime.dart';
 import 'js_spider_package.dart';
 import 'js_xptv_runtime.dart';
@@ -954,6 +955,31 @@ class JsSiteContentClient extends DramaSiteContentClient
   /// 是 unknown/classic，不按源码识别就得让用户删了重导。
   bool get _dr3Form => form == JsSpiderForm.dr3 || isDr3SpiderScript(script);
 
+  /// dr2/ds 规则形态同理按源码再认一遍：补丁前导入的规则源
+  /// 登记表里存的是 drRule/unknown，不按源码识别就得删了重导，
+  /// 且旧链路落经典驱动必报 does not provide categoryContent。
+  bool get _drRuleForm => form == JsSpiderForm.drRule || isDrRuleScript(script);
+
+  Future<Map<String, dynamic>> _drRule(
+    String operation, {
+    String tid = '',
+    int page = 1,
+    String query = '',
+    String vodId = '',
+    String flag = '',
+    String playId = '',
+  }) => callDrRuleSpider(
+    script: _scriptWithLib,
+    operation: operation,
+    tid: tid,
+    page: page,
+    query: query,
+    vodId: vodId,
+    flag: flag,
+    playId: playId,
+    ext: ext,
+  );
+
   /// 听书插件包（ShunSources/ebook）：整包源码 + siteKey 挑源，
   /// 分类/列表/详情/取流走 js_shun_runtime 映射 TVBox 形状，
   /// 听书区详情目录与番茄听书播放器、记忆播放直接吃。
@@ -1111,6 +1137,9 @@ class JsSiteContentClient extends DramaSiteContentClient
     if (_dr3Form) {
       return parseTvboxCategories(await _dr3('home'));
     }
+    if (_drRuleForm) {
+      return parseTvboxCategories(await _drRule('home'));
+    }
     final home = await JsBridge.run(script: _plainScript, operation: 'home');
     return parseTvboxCategories(home);
   }
@@ -1163,6 +1192,15 @@ class JsSiteContentClient extends DramaSiteContentClient
       }
       return parseTvboxCatalog(
         await _dr3('category', tid: categoryId, page: page),
+      );
+    }
+    if (_drRuleForm) {
+      if (categoryId == 'all' || categoryId.isEmpty) {
+        final items = parseTvboxItems(await _drRule('homeVod'));
+        return DramaSiteCatalogPage(items: items, hasMore: false);
+      }
+      return parseTvboxCatalog(
+        await _drRule('category', tid: categoryId, page: page),
       );
     }
     final json = await JsBridge.run(
@@ -1237,6 +1275,9 @@ class JsSiteContentClient extends DramaSiteContentClient
     if (_dr3Form) {
       return parseTvboxDetail(await _dr3('detail', vodId: seriesId));
     }
+    if (_drRuleForm) {
+      return parseTvboxDetail(await _drRule('detail', vodId: seriesId));
+    }
     final json = await JsBridge.run(
       script: _plainScript,
       operation: 'detail',
@@ -1265,6 +1306,9 @@ class JsSiteContentClient extends DramaSiteContentClient
     }
     if (_dr3Form) {
       return parseTvboxItems(await _dr3('search', query: query, page: 1));
+    }
+    if (_drRuleForm) {
+      return parseTvboxItems(await _drRule('search', query: query, page: 1));
     }
     final json = await JsBridge.run(
       script: _plainScript,
@@ -1327,6 +1371,12 @@ class JsSiteContentClient extends DramaSiteContentClient
         pageUrl: playId,
       );
     }
+    if (_drRuleForm) {
+      return parseTvboxPlayResolved(
+        await _drRule('play', flag: parts[0], playId: playId),
+        pageUrl: playId,
+      );
+    }
     final json = await JsBridge.run(
       script: _plainScript,
       operation: 'player',
@@ -1340,7 +1390,7 @@ class JsSiteContentClient extends DramaSiteContentClient
   Future<LocalProxyResponse?> localProxy(Uri uri) async {
     // 路由型接口的本地代理是 `app.get('/proxy/:a/:b/…')` 那种路径参数
     // 形态，壳这边还没有对应的转接口径：如实回「未实现」，不拿空包糊弄。
-    if (_serverForm || _xptvForm) return null;
+    if (_serverForm || _xptvForm || _drRuleForm) return null;
     // 源检测探流会把 proxy:// 地址原样传进来：整串即查询，
     // Uri.queryParameters 解析不到，先抽查询串再拆参数。
     var params = uri.queryParameters;
