@@ -184,9 +184,9 @@ void main() {
         synthesizer: (_, _) async => Uint8List.fromList([9, 8, 7, 6]),
         directoryProvider: () async => dir,
       );
-      await audio.sourceFor('c1', toneId: 'standard');
+      await audio.sourceFor('c1', toneId: 'storytelling');
       for (var i = 0; i < 50; i++) {
-        final again = await audio.sourceFor('c1', toneId: 'standard');
+        final again = await audio.sourceFor('c1', toneId: 'storytelling');
         if (again.url.startsWith('file://')) break;
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -221,5 +221,38 @@ void main() {
       isNotEmpty,
     );
     expect(players.first.isPlaying, isTrue);
+  });
+
+  test('换音色缓存失效重合成，同音色命中缓存不重合成', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('novel_tts_cachegen');
+    addTearDown(() => dir.delete(recursive: true));
+    var calls = 0;
+    final styles = <NovelNarrationStyle>[];
+    final audio = NovelTtsAudio(
+      _book(),
+      synthesizer: (text, style) async {
+        calls++;
+        styles.add(style);
+        return Uint8List.fromList([1, 2, 3, 4]);
+      },
+      directoryProvider: () async => dir,
+    );
+    // 先女声整章落缓存，再换云希男声必须重合成（旧女声缓存
+    // 不能冒充男声，补丁100百度女声缓存定根），缓存代次已升。
+    expect(novelTtsCacheGeneration, greaterThanOrEqualTo(2));
+    await audio.sourceFor('c1', toneId: 'standard');
+    final afterFemale = calls;
+    expect(afterFemale, greaterThan(0));
+    final male = await audio.sourceFor('c1', toneId: 'lifelike');
+    expect(calls, greaterThan(afterFemale), reason: '换男声重合成');
+    expect(styles.last.isMale, isTrue);
+    expect(male.toneId, 'lifelike');
+    final afterMale = calls;
+    await audio.sourceFor('c1', toneId: 'lifelike');
+    expect(calls, afterMale, reason: '同音色同参数命中缓存');
+    // 旁白选择落盘，重开沿用云希不回默认女声。
+    final sp = await SharedPreferences.getInstance();
+    expect(sp.getString('system_tts_style'), 'lifelike');
   });
 }

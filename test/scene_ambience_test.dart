@@ -165,4 +165,17 @@ void main() {
       ResumeDecision.fail,
     );
   });
+
+  test('场景音量35%强度也听得见，默认55%不盖人声', () {
+    // 旧公式 35% 时约0.14乘句强度0.66只剩0.09，用户报没环境声。
+    expect(
+      SceneAmbienceMixer.loopVolumeFor(0.35, 0.66),
+      greaterThan(0.15),
+    );
+    expect(
+      SceneAmbienceMixer.loopVolumeFor(0.55, 1),
+      inInclusiveRange(0.3, 0.45),
+    );
+    expect(SceneAmbienceMixer.loopVolumeFor(0, 0), 0);
+  });
 }

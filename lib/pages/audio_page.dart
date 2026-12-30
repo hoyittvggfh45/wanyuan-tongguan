@@ -630,6 +630,10 @@ class _AudioPageState extends State<AudioPage> {
           offlinePacks: loaded.offlinePacks,
           onDownloadPack: loaded.onDownloadPack,
           onDeletePack: loaded.onDeletePack,
+          // 重构时别丢：当前场景/下载进度/实际路线明示全靠这三路。
+          sceneCurrentLabel: loaded.sceneCurrentLabel,
+          voicePackProgress: loaded.voicePackProgress,
+          routeLabel: loaded.routeLabel,
         );
       } catch (_) {
         customization = null;

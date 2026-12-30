@@ -12,7 +12,7 @@ class NovelTtsPreferences {
     this.rateFactor = 1,
     this.pitchPercent = 0,
     this.sceneEnabled = true,
-    this.sceneIntensity = 0.35,
+    this.sceneIntensity = 0.55,
     this.sceneManualId,
   });
 
@@ -88,7 +88,7 @@ class NovelTtsPreferences {
         rateFactor: rate.isFinite ? rate.clamp(0.7, 1.4) : 1,
         pitchPercent: (sp.getInt('novel_tts_pitch') ?? 0).clamp(-30, 30),
         sceneEnabled: sp.getBool('novel_tts_scene_enabled') ?? true,
-        sceneIntensity: (sp.getDouble('novel_tts_scene_intensity') ?? 0.35)
+        sceneIntensity: (sp.getDouble('novel_tts_scene_intensity') ?? 0.55)
             .clamp(0.0, 1.0),
         sceneManualId: sp.getString('novel_tts_scene_manual'),
       );

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -395,6 +396,11 @@ class BuiltinTtsEngine {
 
 /// Edge 在线合成：逐句一条 WebSocket，收 mp3。音色随朗读风格走
 /// （标准晓晓 / 真人云希 / 说书云扬）。
+/// 最近一次合成实际走的路线与音色（声音设置明示，不让用户猜
+/// 为什么选了男声听到的还是女声）：在线 Edge·云希·真人 /
+/// 离线 Kokoro·云希·真人 / 百度备用·晓晓·温暖。
+final ValueNotifier<String> novelTtsRouteLabel = ValueNotifier('尚未合成');
+
 class EdgeTtsSynthesizer {
   /// 语速倍率（0.5–3），合成时换算成 SSML rate 百分比。
   double rate = 1;
@@ -418,14 +424,19 @@ class EdgeTtsSynthesizer {
       await DsServerPluginStore.instance.ensureRunning('ra-tts');
       final prefs = await SharedPreferences.getInstance();
       final template = (prefs.getString('ra_tts_url') ?? '').trim();
-      if (template.isNotEmpty) {
+      // 模板没有音色占位时服务只会回它自己的默认音色（多为女声），
+      // 选了男声还走它就是「换男声还是女声」。带 {{voice}} 占位
+      // 才用并把所选音色传过去，否则跳过走离线/Edge 真音色路。
+      if (template.isNotEmpty && template.contains('{{voice}}')) {
         final url = template
             .replaceAll('{{speakText}}', Uri.encodeQueryComponent(text))
+            .replaceAll('{{voice}}', Uri.encodeQueryComponent(style.voice))
             .replaceAll('{{speakSpeedPct}}', '${((rate - 1) * 100).round()}');
         final response = await http
             .get(Uri.parse(url))
             .timeout(const Duration(seconds: 20));
         if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          novelTtsRouteLabel.value = '本机朗读服务·${style.label}';
           return response.bodyBytes;
         }
       }
@@ -437,11 +448,13 @@ class EdgeTtsSynthesizer {
     try {
       final pack = OfflineVoicePack();
       if (await pack.ready()) {
-        return await pack.synthesize(
+        final audio = await pack.synthesize(
           text,
           style,
           speed: (rate * style.rateFactor * userRateFactor).clamp(0.6, 1.8),
         );
+        novelTtsRouteLabel.value = '离线 Kokoro·${style.label}';
+        return audio;
       }
     } catch (_) {
       // 离线合成失败回落在线路，不把整章打死。
@@ -449,7 +462,9 @@ class EdgeTtsSynthesizer {
     Object? edgeError;
     if (_edgeBrokenUntil == null || DateTime.now().isAfter(_edgeBrokenUntil!)) {
       try {
-        return await _edgeOnce(text);
+        final audio = await _edgeOnce(text);
+        novelTtsRouteLabel.value = '在线 Edge·${style.label}';
+        return audio;
       } catch (e) {
         edgeError = e;
         // 握手 403 是整路被拒（区域节点/token 世代），不是抖动：
@@ -458,7 +473,9 @@ class EdgeTtsSynthesizer {
           _edgeBrokenUntil = DateTime.now().add(const Duration(minutes: 10));
         } else {
           try {
-            return await _edgeOnce(text);
+            final audio = await _edgeOnce(text);
+            novelTtsRouteLabel.value = '在线 Edge·${style.label}';
+            return audio;
           } catch (e2) {
             edgeError = e2;
           }
@@ -470,7 +487,9 @@ class EdgeTtsSynthesizer {
     // 男声全路失败明说并指离线声音包。
     if (!style.isMale) {
       try {
-        return await _baiduOnce(text);
+        final audio = await _baiduOnce(text);
+        novelTtsRouteLabel.value = '百度备用·${style.label}（单女声）';
+        return audio;
       } catch (baiduError) {
         throw StateError(
           '在线朗读合成失败：Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}；'

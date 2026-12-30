@@ -905,8 +905,14 @@ class SceneAmbienceMixer {
   /// 开关/强度/手动场景改动后即时生效。
   Future<void> refresh() => _apply();
 
+  /// 场景循环音量：35% 强度也要听得见现场感（旧公式 0.04+0.35*0.28
+  /// ≈0.14 再乘句强度只剩 0.07，用户报没有环境声），抬到
+  /// 0.10+强度*0.45，55% 默认约 0.35 乘句强度，不盖人声。
+  static double loopVolumeFor(double intensity, double cueIntensity) =>
+      (0.10 + intensity.clamp(0.0, 1.0) * 0.45) * cueIntensity;
+
   double _baseVolume(NovelTtsPreferences prefs) =>
-      0.04 + prefs.sceneIntensity * 0.28;
+      loopVolumeFor(prefs.sceneIntensity, 1);
 
   Future<void> _playOneShot(SceneOneShot shot) async {
     final prefs = NovelTtsPreferences.current;

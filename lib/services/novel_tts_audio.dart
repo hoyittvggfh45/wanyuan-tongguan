@@ -17,6 +17,7 @@ import 'novel_tts_preferences.dart';
 import 'offline_tts.dart';
 import 'offline_voice_pack.dart';
 import 'scene_ambience.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'system_tts.dart';
 
 /// 其他书源小说听书的音频供给：正文分段用自带在线朗读（Edge 音色）
@@ -44,6 +45,13 @@ Future<Uint8List> _edgeSynthesize(String text, NovelNarrationStyle style) {
 
 /// 一段待合成文本与其音色（多人模式旁白/男声/女声各用各的）。
 typedef NovelTtsChunk = ({String text, NovelNarrationStyle style});
+
+/// 章节合成缓存代次。补丁100 时 Edge 整路断、男声章节落百度
+/// 单女声合成整章落缓存，缓存键与 101/102 相同，路线修好后
+/// 仍播旧女声缓存——用户选云希男声听到的还是女声定根。
+/// 代次进缓存键，旧缓存整批失效重合成；以后合成路线/音色
+/// 语义再变必须再升代次。
+const novelTtsCacheGeneration = 2;
 
 class _ChapterJob {
   _ChapterJob(this.key, this.chunks, this.cacheFile, this.estimatedDuration);
@@ -179,7 +187,25 @@ class NovelTtsAudio {
       await _offlineTts.synthesizeUnavailable();
     }
     final prefs = await NovelTtsPreferences.load();
-    final key = '${_key(index, style)}|${prefs.cacheSignature}';
+    // 旁白选择落盘：重开这本书沿用所选音色，不回旧默认女声。
+    if (toneId != null && toneId != offlineTtsToneId) {
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (sp) => sp.setString('system_tts_style', style.id),
+        ),
+      );
+    }
+    final packReady = await OfflineVoicePack().ready();
+    final characters = await NovelCharacterVoices.load(book.bookId);
+    final rolesSignature =
+        (characters.roles.entries.toList()
+              ..sort((a, b) => a.key.compareTo(b.key)))
+            .map((e) => '${e.key}:${e.value.name}')
+            .join(',');
+    final key =
+        'gen$novelTtsCacheGeneration|${_key(index, style)}|'
+        '${prefs.cacheSignature}|${packReady ? 'offline' : 'online'}|'
+        '$rolesSignature';
     final chapter = book.chapters[index];
     final text = await textFor(index);
     // 场景音效逐句跟随正文（2026-12-30 用户真机视频令）：
@@ -198,6 +224,7 @@ class NovelTtsAudio {
     if (await file.exists() && await file.length() > 0) {
       final duration = durationForBytes(await file.length());
       _durations[key] = duration;
+      _durations[_key(index, style)] = duration;
       return AudioSource(
         itemId: chapter.itemId,
         url: 'file://${file.path}',
@@ -207,7 +234,6 @@ class NovelTtsAudio {
     }
     var job = _jobs[key];
     if (job == null || job.error != null) {
-      final characters = await NovelCharacterVoices.load(book.bookId);
       final learned = <String, NovelVoiceRole>{};
       job = _ChapterJob(
         key,
@@ -283,6 +309,7 @@ class NovelTtsAudio {
       await staging.writeAsBytes(bytes, flush: true);
       await staging.rename(job.cacheFile.path);
       _durations[job.key] = durationForBytes(bytes.length);
+      _durations[_key(index, style)] = _durations[job.key]!;
       job.done = true;
       job.notify();
       // 预合成下一章：连播跨章不现场等合成（后台锁屏同理）。

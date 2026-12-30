@@ -64,6 +64,7 @@ class VoiceCustomization {
     this.onDownloadPack,
     this.onDeletePack,
     this.voicePackProgress,
+    this.routeLabel,
   });
 
   final bool multiVoice;
@@ -109,6 +110,10 @@ class VoiceCustomization {
   /// 离线语音包下载进度静态通知：关设置切界面下载继续，
   /// 重开设置凭它重新挂上进度，不归零。
   final ValueListenable<double?>? voicePackProgress;
+
+  /// 当前实际合成路线与音色明示（在线 Edge·云希 / 离线 Kokoro·
+  /// 云希 / 百度备用单女声），选了什么、实际播的什么一眼对上。
+  final ValueListenable<String>? routeLabel;
 }
 
 /// 声音设置 panel mirroring the official client: 真人讲书 rows, then a
@@ -152,7 +157,7 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
   late double _rateFactor = widget.customization?.rateFactor ?? 1;
   late int _pitchPercent = widget.customization?.pitchPercent ?? 0;
   late bool _sceneEnabled = widget.customization?.sceneEnabled ?? true;
-  late double _sceneIntensity = widget.customization?.sceneIntensity ?? 0.35;
+  late double _sceneIntensity = widget.customization?.sceneIntensity ?? 0.55;
   late String? _sceneManualId = widget.customization?.sceneManualId;
   late List<OfflinePackOption> _packs = [
     ...?widget.customization?.offlinePacks,
@@ -160,6 +165,7 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
   final Map<String, double> _packProgress = {};
   String? _previewingId;
   String _sceneCurrent = '';
+  String _routeLabel = '';
 
   @override
   void initState() {
@@ -167,6 +173,8 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
     final customization = widget.customization;
     _sceneCurrent = customization?.sceneCurrentLabel?.value ?? '';
     customization?.sceneCurrentLabel?.addListener(_onSceneCurrent);
+    _routeLabel = customization?.routeLabel?.value ?? '';
+    customization?.routeLabel?.addListener(_onRouteLabel);
     customization?.voicePackProgress?.addListener(_onPackProgress);
     final progress = customization?.voicePackProgress?.value;
     if (progress != null && progress < 1) {
@@ -177,6 +185,7 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
   @override
   void dispose() {
     widget.customization?.sceneCurrentLabel?.removeListener(_onSceneCurrent);
+    widget.customization?.routeLabel?.removeListener(_onRouteLabel);
     widget.customization?.voicePackProgress?.removeListener(_onPackProgress);
     super.dispose();
   }
@@ -187,6 +196,11 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
       () =>
           _sceneCurrent = widget.customization?.sceneCurrentLabel?.value ?? '',
     );
+  }
+
+  void _onRouteLabel() {
+    if (!mounted) return;
+    setState(() => _routeLabel = widget.customization?.routeLabel?.value ?? '');
   }
 
   void _onPackProgress() {
@@ -296,6 +310,14 @@ class _VoiceSettingsSheetState extends State<VoiceSettingsSheet> {
     }
 
     return [
+      if (_routeLabel.isNotEmpty) ...[
+        Text(
+          '当前实际：$_routeLabel',
+          key: const Key('voice_route_current'),
+          style: TextStyle(color: palette.accentText, fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+      ],
       Row(
         children: [
           const Expanded(child: _SectionTitle('多人朗读')),

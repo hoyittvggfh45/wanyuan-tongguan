@@ -26,7 +26,7 @@ import 'audio_page.dart';
 AudioPage buildNovelTtsAudioPage({
   required SystemTtsBook book,
   double? startFraction,
-  NovelNarrationStyle initialStyle = NovelNarrationStyle.standard,
+  NovelNarrationStyle initialStyle = NovelNarrationStyle.storytelling,
   NovelTtsSynthesize? synthesizer,
   NativePlayer Function()? playerFactory,
   Future<Directory> Function()? directoryProvider,
@@ -181,6 +181,7 @@ AudioPage buildNovelTtsAudioPage({
           }
         },
         sceneCurrentLabel: SceneAmbienceMixer.instance.currentLabel,
+        routeLabel: novelTtsRouteLabel,
         voicePackProgress: OfflineVoicePack.progressNotifier,
         onDeletePack: (packId) async {
           if (packId == 'voice') {
@@ -217,7 +218,12 @@ Future<void> openNovelTtsListening(
   final prefs = await SystemTtsPreferences.load();
   // 没选过音色默认云扬说书（现场说书感），选过照用户选择。
   final sp = await SharedPreferences.getInstance();
-  final initialStyle = sp.getString('system_tts_style') == null
+  // 旧默认 standard（晓晓女声）是历史默认值不是用户选择，
+  // 与没选过同口径默认云扬说书男声；选过其他音色照选择
+  // （旁白选择已在 sourceFor 落盘）。
+  final savedStyle = sp.getString('system_tts_style');
+  final initialStyle =
+      savedStyle == null || savedStyle == NovelNarrationStyle.standard.id
       ? NovelNarrationStyle.storytelling
       : prefs.style;
   if (!context.mounted) return;
