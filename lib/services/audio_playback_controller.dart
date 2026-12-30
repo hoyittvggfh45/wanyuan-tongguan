@@ -1038,7 +1038,7 @@ class _AudioPlaybackController extends ChangeNotifier
       return loader(
         itemId,
         toneId: _toneId,
-      ).timeout(const Duration(seconds: 30));
+      ).timeout(request.sourceLoadTimeout);
     }
     final cacheKey = '$itemId|$_toneId';
     final cached = _audioSourceCache[cacheKey];

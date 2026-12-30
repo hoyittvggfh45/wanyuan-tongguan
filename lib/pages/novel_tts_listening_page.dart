@@ -1,0 +1,117 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../models/audio_extra.dart';
+import '../models/audio_time_track.dart';
+import '../models/chapter_media.dart';
+import '../services/builtin_tts.dart';
+import '../services/native_player.dart';
+import '../services/novel_tts_audio.dart';
+import '../services/system_tts.dart';
+import 'audio_page.dart';
+
+/// 其他书源小说听书 → 原生听书界面（[AudioPage]）。
+///
+/// 封面、章名、正文句、倍速、书架、下载、进度、目录、上下章、
+/// 定时、智能朗读音色、边听边读全是原生那套；音频由
+/// [NovelTtsAudio] 整章合成后喂播放器。「系统朗读」简陋页不再
+/// 是其他书源的默认入口，只保留给设置里手动选了系统引擎的人。
+AudioPage buildNovelTtsAudioPage({
+  required SystemTtsBook book,
+  double? startFraction,
+  NovelNarrationStyle initialStyle = NovelNarrationStyle.standard,
+  NovelTtsSynthesize? synthesizer,
+  NativePlayer Function()? playerFactory,
+  Future<Directory> Function()? directoryProvider,
+}) {
+  final audio = NovelTtsAudio(
+    book,
+    synthesizer: synthesizer,
+    directoryProvider: directoryProvider,
+  );
+  return AudioPage(
+    bookId: book.bookId,
+    title: book.title,
+    cover: book.coverUrl,
+    chapters: book.chapters,
+    startIndex: book.startIndex,
+    startFraction: startFraction,
+    initialToneId: initialStyle.id,
+    resumeSession: false,
+    // 整章合成比取地址慢得多：长章十几段并发合成也要一分钟级，
+    // 超时放宽到合成够用，失败由合成层明说不假装。
+    sourceLoadTimeout: const Duration(minutes: 3),
+    playerFactory: playerFactory,
+    sourceLoader: (itemId, {toneId}) => audio.sourceFor(itemId, toneId: toneId),
+    voicesLoader: () async => [
+      for (final style in NovelNarrationStyle.values)
+        AudioVoice(id: style.id, label: style.label),
+    ],
+    extrasLoader: (_) async => AudioExtras(
+      tones: AudioToneSet(
+        ttsTones: [
+          for (final style in NovelNarrationStyle.values)
+            AudioTone(
+              id: style.id,
+              title: style.label,
+              description: style.description,
+              badge: style == NovelNarrationStyle.lifelike ? '多角色' : '',
+              gender: style == NovelNarrationStyle.standard ? 2 : 1,
+            ),
+        ],
+        // 边听边读打开的就是这本书本身：原著 id 与听书 id 同一个，
+        // 目录/正文都由下面注入的 loader 给，不碰番茄接口。
+        relatedNovel: RelatedWork(
+          kind: 'book',
+          id: book.bookId,
+          title: book.title,
+          cover: book.coverUrl,
+          label: '原著小说',
+        ),
+      ),
+    ),
+    subtitleLoader: audio.subtitleFor,
+    timePointLoader: (itemId, toneId) async {
+      final index = audio.indexOf(itemId);
+      if (index < 0) return AudioTimeTrack.empty;
+      return AudioTimeTrack(
+        const [],
+        textItemId: itemId,
+        novelItemId: itemId,
+        novelChapterTitle: book.chapters[index].title,
+      );
+    },
+    contentLoader: audio.contentFor,
+    excerptLoader: audio.excerptFor,
+    directoryLoader: (_) async => book.chapters,
+  );
+}
+
+/// 打开其他书源的原生听书页。音色沿用用户在朗读设置里选的风格。
+Future<void> openNovelTtsListening(
+  BuildContext context,
+  SystemTtsBook book, {
+  double? startFraction,
+}) async {
+  final prefs = await SystemTtsPreferences.load();
+  if (!context.mounted) return;
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => buildNovelTtsAudioPage(
+        book: book,
+        startFraction: startFraction,
+        initialStyle: prefs.style,
+      ),
+    ),
+  );
+}
+
+/// 用户是否在设置里手动选了系统 TTS 引擎（非自带在线朗读）。
+/// 选了才保留旧「系统朗读」页；没选过/选自带的一律进原生听书页，
+/// 不让旧的听书方式偏好把人困在简陋页里。
+Future<bool> manualSystemTtsEngineSelected() async {
+  final prefs = await SystemTtsPreferences.load();
+  final engine = prefs.engine;
+  return engine != null && engine != builtinTtsEnginePackage;
+}

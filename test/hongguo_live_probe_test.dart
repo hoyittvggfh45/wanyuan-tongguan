@@ -8,6 +8,8 @@
 // 失败只代表当次出口/站方状态，报错信息里会写清卡在哪一步。
 import 'dart:convert';
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -37,6 +39,7 @@ Future<void> _headRange(String label, String url, Map<String, String> headers) a
 }
 
 void main() {
+  HttpOverrides.global = null;
   test('hongguo live chain probe', () async {
     final client = HongguoContentClient();
 

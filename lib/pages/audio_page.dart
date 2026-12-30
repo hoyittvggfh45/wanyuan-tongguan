@@ -138,6 +138,11 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
+  /// 注入 [sourceLoader] 的取流超时。默认 30 秒（取地址往返足够）；
+  /// 其他书源听书要先整章合成音频，调用方放宽到合成够用的时长，
+  /// 不让长章合成被 30 秒掐死报取流失败。
+  final Duration sourceLoadTimeout;
+
   const AudioPage({
     super.key,
     required this.bookId,
@@ -164,6 +169,7 @@ class AudioPage extends StatefulWidget {
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
+    this.sourceLoadTimeout = const Duration(seconds: 30),
   });
 
   @override

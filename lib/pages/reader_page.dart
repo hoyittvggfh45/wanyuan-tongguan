@@ -69,6 +69,7 @@ import '../widgets/reader/reader_theme.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/reader/reader_book_end_sheet.dart';
 import 'audio_page.dart';
+import 'novel_tts_listening_page.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'text_replacement_page.dart';
 
