@@ -12,6 +12,8 @@ import 'actress_models.dart';
 import 'actress_javbus_web.dart';
 import 'actress_onewk_web.dart' show onewkDefaultFetch;
 import 'actress_work_detail_page.dart';
+import 'javdb_api.dart' show JavdbActor, JavdbApiClient;
+import 'javdb_view.dart' show JavdbActorPage;
 import 'code_meta_section.dart';
 
 /// JavDB 2026 年度盘点（2026-12-30 用户令「排行榜按照这个写
@@ -270,6 +272,8 @@ class Annual2026Page extends StatefulWidget {
     required this.persons,
     required this.onOpenPerson,
     this.coverLoader,
+    this.actorSearch,
+    this.coverSearch,
   });
 
   final AppRepository repository;
@@ -281,6 +285,11 @@ class Annual2026Page extends StatefulWidget {
   /// 测试注入封面表；生产走库内批量查+补全源+落盘缓存。
   final Future<Map<String, String>> Function()? coverLoader;
 
+  /// 测试注入在线补源；生产走 JavDB 网站按名/番号补
+  /// （2026-12-31 用户令「库内没有网站上不是有吗」）。
+  final Future<JavdbActor?> Function(String name)? actorSearch;
+  final Future<String> Function(String code)? coverSearch;
+
   @override
   State<Annual2026Page> createState() => _Annual2026PageState();
 }
@@ -288,6 +297,11 @@ class Annual2026Page extends StatefulWidget {
 class _Annual2026PageState extends State<Annual2026Page> {
   Map<String, String> _covers = const {};
   Map<String, String> _prefixCovers = const {};
+
+  /// 在线补到的女优（名字 → JavDB 演员 id/头像），落盘
+  /// 本地覆盖层下次秒显，不改库本体。
+  Map<String, JavdbActor> _onlineActors = const {};
+  final _javdb = JavdbApiClient();
 
   AppRepository get repository => widget.repository;
   List<ActressPerson> get persons => widget.persons;
@@ -297,6 +311,7 @@ class _Annual2026PageState extends State<Annual2026Page> {
   void initState() {
     super.initState();
     unawaited(_loadCovers());
+    unawaited(_loadOnlineActors());
   }
 
   List<String> get _allCodes => {
@@ -357,7 +372,7 @@ class _Annual2026PageState extends State<Annual2026Page> {
         try {
           final result = await ActressLibraryDbFallback.shared
               .handle({'op': 'search', 'q': code, 'page': 1})
-              .timeout(const Duration(seconds: 20));
+              .timeout(const Duration(seconds: 8));
           final pic = annualRemoteCoverPick(
             result['items'] as List? ?? const [],
             code,
@@ -371,6 +386,31 @@ class _Annual2026PageState extends State<Annual2026Page> {
     }
 
     await Future.wait([for (var i = 0; i < 6; i++) remoteWorker()]);
+    // JavDB 网站段（2026-12-31 用户截图经典翻红只出第一
+    // 张）：库内/在线库都没的番号去 JavDB 按番号搜封面，
+    // 非标准番号（MD0250-1、Blackedraw.2025.09.08）也补，
+    // 不再被标准番号正则挡在补全外。
+    final javdbMissing = [
+      for (final code in codes)
+        if ((merged[code.toUpperCase()] ?? '').isEmpty) code,
+    ];
+    var javdbCursor = 0;
+    Future<void> javdbWorker() async {
+      while (javdbCursor < javdbMissing.length && mounted) {
+        final code = javdbMissing[javdbCursor++];
+        try {
+          final cover = await (widget.coverSearch ??
+                  _javdb.searchCoverByCodeWeb)(code)
+              .timeout(const Duration(seconds: 15));
+          if (cover.isNotEmpty) {
+            merged = {...merged, code.toUpperCase(): cover};
+            if (mounted) setState(() => _covers = merged);
+          }
+        } catch (_) {}
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) javdbWorker()]);
     final missing = [
       for (final code in codes)
         if ((merged[code.toUpperCase()] ?? '').isEmpty &&
@@ -399,6 +439,109 @@ class _Annual2026PageState extends State<Annual2026Page> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('annual2026_covers_v2', jsonEncode(merged));
     } catch (_) {}
+  }
+
+  List<String> get _allActressNames => {
+    for (final section in annual2026ActressSections) ...section.names,
+    for (final c in annual2026Champions)
+      if (!RegExp(r'^[A-Z]').hasMatch(c.value)) c.value,
+  }.toList();
+
+  /// 女优在线补：覆盖层先上屏，库内没人或没头像的逐个去
+  /// JavDB 网站按名补 id/头像，补到落盘下次秒显。
+  Future<void> _loadOnlineActors() async {
+    // 测试注入封面表时不真联网补（注入 actorSearch 才跑）。
+    if (widget.coverLoader != null && widget.actorSearch == null) return;
+    var actors = <String, JavdbActor>{};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('annual2026_online_actors_v1') ?? '';
+      if (raw.isNotEmpty) {
+        for (final e in (jsonDecode(raw) as Map).entries) {
+          final row = e.value as Map;
+          actors[e.key.toString()] = JavdbActor(
+            id: (row['id'] ?? '').toString(),
+            name: e.key.toString(),
+            avatarUrl: (row['avatar'] ?? '').toString(),
+          );
+        }
+      }
+    } catch (_) {}
+    if (mounted && actors.isNotEmpty) {
+      setState(() => _onlineActors = actors);
+    }
+    final missing = [
+      for (final name in _allActressNames)
+        if (!actors.containsKey(name) &&
+            (_matchPerson(name)?.avatarUrl ?? '').isEmpty)
+          name,
+    ];
+    var cursor = 0;
+    Future<void> worker() async {
+      while (cursor < missing.length && mounted) {
+        final name = missing[cursor++];
+        final actor = await _searchActor(name);
+        if (actor != null) {
+          actors = {...actors, name: actor};
+          if (mounted) setState(() => _onlineActors = actors);
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) worker()]);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'annual2026_online_actors_v1',
+        jsonEncode({
+          for (final e in actors.entries)
+            e.key: {'id': e.value.id, 'avatar': e.value.avatarUrl},
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<JavdbActor?> _searchActor(String name) async {
+    try {
+      return await (widget.actorSearch ?? _javdb.searchActorByNameWeb)(name)
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 点女优：库内有人走库内下钻；库内没有去 JavDB 补到
+  /// 演员后进在线女优页（作品网格），不再报「库内暂无」。
+  Future<void> _openActress(BuildContext context, String name) async {
+    final person = _matchPerson(name);
+    if (person != null) {
+      onOpenPerson(person);
+      return;
+    }
+    var actor = _onlineActors[name];
+    if (actor == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('正在去 JavDB 补 $name…')));
+      actor = await _searchActor(name);
+      if (actor != null && mounted) {
+        setState(() => _onlineActors = {..._onlineActors, name: actor!});
+      }
+    }
+    if (!context.mounted) return;
+    if (actor == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('JavDB 暂时没补到 $name，稍后再试')));
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: 'detail'),
+        builder: (_) =>
+            JavdbActorPage(actor: actor!, repository: repository),
+      ),
+    );
   }
 
   /// 卡片图：真封面/头像（2026-12-31 用户截图令修复番号影片
@@ -457,7 +600,10 @@ class _Annual2026PageState extends State<Annual2026Page> {
       borderRadius: BorderRadius.circular(radius),
       child: ActressAvatarImage(
         name: name,
-        candidates: [person?.avatarUrl ?? ''],
+        candidates: [
+          person?.avatarUrl ?? '',
+          _onlineActors[name]?.avatarUrl ?? '',
+        ],
         placeholder: ColoredBox(
           color: AvStyle.fieldFill,
           child: Center(
@@ -642,8 +788,7 @@ class _Annual2026PageState extends State<Annual2026Page> {
               if (isWork) {
                 _openWork(context, c.value);
               } else {
-                final person = _matchPerson(c.value);
-                if (person != null) onOpenPerson(person);
+                unawaited(_openActress(context, c.value));
               }
             },
             child: Container(
@@ -771,19 +916,10 @@ class _Annual2026PageState extends State<Annual2026Page> {
       itemCount: names.length,
       itemBuilder: (context, i) {
         final name = names[i];
-        final person = _matchPerson(name);
         return InkWell(
           key: ValueKey('annual2026-actress-$name-$i'),
           borderRadius: BorderRadius.circular(10),
-          onTap: () {
-            if (person != null) {
-              onOpenPerson(person);
-            } else {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(SnackBar(content: Text('库内暂无 $name')));
-            }
-          },
+          onTap: () => unawaited(_openActress(context, name)),
           child: Column(
             children: [
               Expanded(

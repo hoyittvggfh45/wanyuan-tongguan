@@ -11,6 +11,7 @@ import 'package:fqapp/actress/actress_jav_ranking_page.dart';
 import 'package:fqapp/actress/code_meta_section.dart';
 import 'package:fqapp/actress/actress_avatar.dart' show ActressAvatarImage;
 import 'package:fqapp/actress/actress_models.dart' show ActressPerson;
+import 'package:fqapp/actress/javdb_api.dart';
 
 void main() {
   test('2026年度榜入口与现有榜单并列在最前', () {
@@ -164,6 +165,76 @@ void main() {
     );
     // 不再拿首字占位冒充头像。
     expect(find.text('彩'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 61));
+  });
+
+  test('库内没有去JavDB补:演员搜索卡解析加简繁认人加番号挑封面', () {
+    const actorHtml =
+        '<div class="box actor-box"><a href="/actors/RdEb4" '
+        'title="彩月七绪"><figure class="image">'
+        '<img class="avatar" '
+        'src="https://c0.jdbstatic.com/avatars/rd/RdEb4.jpg">'
+        '</figure><strong>彩月七绪</strong></a></div>';
+    final actors = javdbParseActorSearchHtml(actorHtml);
+    expect(actors.single.id, 'RdEb4');
+    expect(actors.single.avatarUrl, contains('/avatars/rd/RdEb4.jpg'));
+    // 榜单名繁体形、站上简体形，归一认人。
+    expect(javdbPickActorByName(actors, '彩月七緒')?.id, 'RdEb4');
+    expect(javdbPickActorByName(const [], '彩月七緒'), isNull);
+    const movies = [
+      JavdbMovie(
+        id: '5nNXqD',
+        number: 'MD0250-1',
+        title: 't',
+        coverUrl: 'https://c0.jdbstatic.com/covers/5n/5nNXqD.jpg',
+      ),
+      JavdbMovie(
+        id: 'Ww7WXQ',
+        number: 'Blackedraw.2025.09.08',
+        title: 't',
+        coverUrl: 'https://c0.jdbstatic.com/covers/ww/Ww7WXQ.jpg',
+      ),
+    ];
+    expect(javdbPickCoverByCode(movies, 'md0250-1'), contains('5nNXqD'));
+    expect(
+      javdbPickCoverByCode(movies, 'Blackedraw.2025.09.08'),
+      contains('Ww7WXQ'),
+    );
+    expect(javdbPickCoverByCode(movies, 'MD0270-1'), '');
+  });
+
+  testWidgets('库内无女优点开走JavDB在线补进女优页不报库内暂无', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Annual2026Page(
+            repository: FixtureRepository(),
+            persons: const [],
+            onOpenPerson: (_) {},
+            coverLoader: () async => const {},
+            actorSearch: (name) async => name == '彩月七緒'
+                ? const JavdbActor(
+                    id: 'RdEb4',
+                    name: '彩月七绪',
+                    avatarUrl:
+                        'https://c0.jdbstatic.com/avatars/rd/RdEb4.jpg',
+                  )
+                : null,
+            coverSearch: (_) async => '',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // 五冠王人气女神库内无人，点开在线补后进 JavDB 女优页。
+    await tester.tap(find.byKey(const ValueKey('annual2026-champion-1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('库内暂无'), findsNothing);
+    expect(find.text('她的作品'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 61));
   });
