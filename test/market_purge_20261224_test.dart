@@ -188,7 +188,7 @@ void main() {
         isFalse,
         reason: e.pluginId,
       );
-      expect(e.unsupportedReason, contains('只保留站点与 MusicK'));
+      expect(e.unsupportedReason, contains('只保留站点、MusicK 与演员库插件'));
     }
   });
 

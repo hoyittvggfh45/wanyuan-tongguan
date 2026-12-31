@@ -18,6 +18,7 @@ import '../../services/music_mini_player.dart';
 import '../../services/file_text_picker.dart';
 import '../../services/fxp/plugin_market_store.dart';
 import '../../services/local_file_import.dart' show kLocalImportMimeTypes;
+import '../../services/actress_plugin_host.dart';
 import '../../services/vpm_module.dart';
 import '../bottom_nav_style_selector.dart';
 import '../series_detail/moyi_detail_theme.dart';
@@ -157,6 +158,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   @override
   void initState() {
     super.initState();
+    // 成人门切换即时过滤市场三面（演员库插件显隐）。
+    MidnightGate.activated.addListener(_onAdultGateChanged);
+    unawaited(MidnightGate.ensureLoaded());
     unawaited(_load());
     unawaited(_core.refreshState());
     unawaited(BottomNavPrefs.instance.load());
@@ -169,8 +173,13 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     });
   }
 
+  void _onAdultGateChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    MidnightGate.activated.removeListener(_onAdultGateChanged);
     _search.dispose();
     super.dispose();
   }
@@ -264,6 +273,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     // 新增 idj 与 enc 插件区，条目按类型归位见 entry.zone）。
     final names = <String>{'全部插件', if (!kShellOnly) '内核', 'idj', 'enc'};
     for (final entry in _entries.where((e) => e.installable)) {
+      // 成人门关：成人条目连分类都不露（模块区不因演员
+      // 库插件单独出现，批1三面过滤）。
+      if (entry.isAdultEntry && !MidnightGate.activated.value) continue;
       if (entry.zone.isEmpty) continue;
       names.add(entry.zone);
       // Hope 新插件单开专区（2026-12-15 用户令「新的插件要
@@ -280,6 +292,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       kMarketHopeCategory,
       kMarketCrawlerToolCategory,
       '内核',
+      '模块',
       '影视',
       '短剧',
       '直播',
@@ -316,7 +329,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         // 市场只列能真正装进本版的站点插件，别的分类不混进来。
         if (!entry.installable) return false;
         // 成人条目（hentai-node）未开成人门控不显示。
-        if (entry.adult && !MidnightGate.activated.value) return false;
+        if (entry.isAdultEntry && !MidnightGate.activated.value) return false;
         if (!entry.matchesMarketCategory(_category)) return false;
         if (keyword.isEmpty) return true;
         return entry.name.toLowerCase().contains(keyword) ||
@@ -381,6 +394,31 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
 
   Future<void> _uninstall(MarketPluginEntry entry) async {
     if (_busyId.isNotEmpty || _bulkBusy) return;
+    // 演员库插件卸载默认保留数据（批1）：选项弹窗写明
+    // 保留约148MB库，另给删缓存/删全部（自导入二次确认）。
+    if (entry.isActressPluginEntry) {
+      final option = await showActressUninstallDialog(
+        context,
+        name: entry.name,
+        version: entry.version,
+        selfImportedDb: await actressDbIsSelfImported(),
+      );
+      if (option == null || !mounted) return;
+      setState(() => _busyId = entry.pluginId);
+      final outcome = await _store.uninstall(entry);
+      if (outcome.ok) await applyActressUninstallDataOption(option);
+      if (!mounted) return;
+      setState(() => _busyId = '');
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(outcome.message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => _XpConfirmDialog(
@@ -533,7 +571,11 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       // 露脸，其打开/卸载走底栏与模块区。
       _entries.where(
         (entry) =>
-            _isInstalled(entry) && !entry.isMusicEntry && !entry.isMarketPurged,
+            _isInstalled(entry) &&
+            !entry.isMusicEntry &&
+            !entry.isMarketPurged &&
+            // 成人门关：已装成人条目也不在市场露脸。
+            !(entry.isAdultEntry && !MidnightGate.activated.value),
       ),
       installed: _installed,
     );

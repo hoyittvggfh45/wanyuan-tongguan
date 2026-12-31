@@ -292,6 +292,9 @@ class MarketPluginEntry {
     // vpm 不再全是音乐模块：dr引擎/猫源引擎归系统引擎、
     // Mihomo 归系统引擎、劳动光荣归工具，只有唱KTV/
     // MusicK 归音乐（2026-12-24 用户令）。
+    // 演员库插件市场分类定版「模块」（批1/批4上架口径），
+    // 不进成人/音乐等角色分类；成人门控另按 isAdultEntry。
+    if (isActressPluginEntry) return '模块';
     if (isVpm) return role.category;
     if (isMuseTv) return role.category;
     if (isEnc) return 'enc';
@@ -355,6 +358,20 @@ class MarketPluginEntry {
       pluginId == 'com.fanren.plugin.vpm.musick' ||
       pluginId == 'org.jmwpower.musick';
 
+  /// 演员库插件条目（2026-12-31 批准整套插件化批1）：
+  /// 市场清仓只给这一条 vpm 开收录例外，精确认市场条目
+  /// id 且必须是 vpm 形态——同名 data/数据库条目
+  /// （com.fanren.plugin.data.actress_db）与其它 app/env/
+  /// 工具/引擎条目一律不放行、继续市场面隐藏。名称定版
+  /// 🔞演员库、category 模块（上架批4），壳侧不靠名称
+  /// 猜、只认 id+形态。
+  bool get isActressPluginEntry =>
+      pluginId == kActressPluginId && isVpm && !isMuseTv;
+
+  /// 成人条目判定（市场面门控）：索引 adult 字段或演员库
+  /// 插件本体恒成人，清单/索引漏写也不露脸。
+  bool get isAdultEntry => adult || isActressPluginEntry;
+
   /// 站点条目：py/jar/hiker/live/idj/enc/Hope 站点包与
   /// 站点合集/内置核心（sitemod）。MuseTV 第二索引源整源
   /// 已删（模块/引擎/工具/服务/源包全不列），其条目一律
@@ -381,7 +398,8 @@ class MarketPluginEntry {
   /// （女优库自动更新认 actress_db 条目），只是市场面
   /// 不露脸；已装存量模块的打开/卸载走底栏与模块区，
   /// 不受市场清理影响，本地导入也不受影响。
-  bool get isMarketPurged => !isSiteEntry && !isMusicKEntry;
+  bool get isMarketPurged =>
+      !isSiteEntry && !isMusicKEntry && !isActressPluginEntry;
 
   bool matchesMarketCategory(String marketCategory) {
     // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
@@ -444,7 +462,7 @@ class MarketPluginEntry {
   /// 给人看的不支持原因（可装的条目返回空串）。
   String get unsupportedReason {
     if (installable) return '';
-    if (isMarketPurged) return '已下架：插件市场只保留站点与 MusicK';
+    if (isMarketPurged) return '已下架：插件市场只保留站点、MusicK 与演员库插件';
     return switch (fxpKind) {
       'module' => '这是模块包（演员库/海阔），本版没有对应页面',
       'idj' => '包里是 JS 载荷，本版暂不支持随包 JS 插件',
@@ -679,6 +697,7 @@ List<MarketPluginEntry> parseMuseTvMarketText(String text) {
 const Map<String, String> kMarketEntryIdAliases = {
   'com.fanren.plugin.vpm.musick': 'org.jmwpower.musick',
   'com.fanren.plugin.vpm.ktv': 'org.local.ktv',
+  kActressPluginId: kActressModuleId,
 };
 
 String marketEntryCanonicalId(MarketPluginEntry entry) {
@@ -2906,6 +2925,13 @@ class PluginMarketStore {
       if (entry.vpmTail == 'musick' &&
           !moduleIds.contains('org.jmwpower.musick')) {
         moduleIds = [...moduleIds, 'org.jmwpower.musick'];
+      }
+      // 演员库插件同理恒带本体 id，半装/账丢也真卸摘页签；
+      // 数据默认保留由 VpmModuleStore.uninstall 对演员库
+      // 本体定版（keepData 缺省 true），市场卸载不删库。
+      if (entry.isActressPluginEntry &&
+          !moduleIds.contains(kActressModuleId)) {
+        moduleIds = [...moduleIds, kActressModuleId];
       }
       for (final moduleId in moduleIds) {
         await VpmModuleStore.instance.uninstall(moduleId);

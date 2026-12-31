@@ -146,8 +146,10 @@ class ActressDbOnlineAutoLoad {
   static String _lastCheckedVersion = '';
   static DateTime? _lastFailedAt;
 
-  /// 在线版判定：官方瘦身库版号恒带 slim3（如
-  /// 20261215slim3lyt3suren）。
+  /// 在线版判定（旧口径兼容）：官方瘦身库版号恒带 slim3。
+  /// 批1起主判定走激活记录 origin（见
+  /// [ActressDbActivation.isOnlineManaged]），本函数只
+  /// 留作旧记录/测试兼容，手动 slim3 不再靠它顶替。
   static bool isOnlineManagedVersion(String version) =>
       version.contains('slim3');
 
@@ -232,7 +234,10 @@ class ActressDbOnlineAutoLoad {
     final status = await source.status();
     final currentVersion = status.activation?.libraryVersion ?? '';
     final hasLibrary = status.hasUsableLibrary;
-    if (hasLibrary && !isOnlineManagedVersion(currentVersion)) {
+    // origin 判据（批1）：自导入（含手动 slim3）不覆盖；
+    // 在线导入记 origin=online，旧在线记录靠 slim3 兼容。
+    if (hasLibrary &&
+        !(status.activation?.isOnlineManaged ?? false)) {
       return ActressDbOnlineAutoResult(
         ActressDbOnlineAutoOutcome.customKept,
         version: currentVersion,
@@ -593,6 +598,9 @@ class ActressDbMarketImport {
         path: payloadFile.path,
         sourceName: sourceName,
         deleteAfter: true,
+        // 在线通用链激活记 origin=online，自动更新只认它
+        // 与旧 slim3 记录；手动导入同槽记 import 不顶替。
+        origin: 'online',
         onProgress: (progress) {
           onProgress(
             ImportJobProgress(

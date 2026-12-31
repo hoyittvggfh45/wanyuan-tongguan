@@ -51,6 +51,7 @@ import com.fongmi.vodplus.module.media.ModuleMedia;
 import com.fongmi.vodplus.module.ModuleEnvironment;
 import com.fongmi.vodplus.module.ModulePage;
 import com.fongmi.vodplus.module.ModuleTasks;
+import com.fongmi.vodplus.module.actress.ActressHost;
 import com.fongmi.vodplus.module.slot.SlotHost;
 import com.fongmi.vodplus.module.slot.SlotInfo;
 import com.fongmi.vodplus.module.ModuleTab;
@@ -268,6 +269,7 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                         "native_libraries", "module_ui", "vpn_stub",
                         "sdk12", "lifecycle", "lifecycle.visibility",
                         "tasks", "network.events", "page.toolbar",
+                        "actress.host.v1", "play.lines",
                         "page.edgeToEdge", "slots"));
                 result.success(info);
                 break;
@@ -405,6 +407,28 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                                 "engine_call", message, null));
                     }
                 });
+                break;
+            }
+            case "playFailed": {
+                // 播失败回调换线（批1）：Dart 播放器线路失败
+                // 通知插件 entry.onPlayFailed，插件可换线重播。
+                String failedModuleId = stringArg(call, "moduleId");
+                LoadedModule failedModule = failedModuleId == null
+                        ? null : MODULES.get(failedModuleId);
+                boolean delivered = false;
+                if (failedModule != null && failedModule.entry != null) {
+                    try {
+                        Integer lineIndex = intArg(call, "lineIndex");
+                        failedModule.entry.onPlayFailed(
+                                stringArg(call, "bookId"),
+                                lineIndex == null ? 0 : lineIndex,
+                                stringArg(call, "url"));
+                        delivered = true;
+                    } catch (Throwable t) {
+                        Log.w(TAG, "onPlayFailed 回调异常", t);
+                    }
+                }
+                result.success(delivered);
                 break;
             }
             default:
@@ -607,6 +631,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 case "page.edgeToEdge":
                 case "slots":
                     return true;
+                case "actress.host.v1":
+                    return "com.fanren.actress".equals(moduleId);
                 default:
                     return capability.contains("native")
                             || capability.contains("media")
@@ -622,6 +648,68 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
             }
             if (module.tasks == null) module.tasks = new TasksImpl(module);
             return module.tasks;
+        }
+
+        @Override
+        public ActressHost actress() {
+            // 演员库宿主桥真实现（批1）：转发 Dart 桥，
+            // 仅演员库插件可调，其余模块回错误 JSON。
+            return (method, argsJson, callback) -> {
+                java.util.function.Consumer<String> cb = callback;
+                if (!"com.fanren.actress".equals(moduleId)) {
+                    if (cb != null) {
+                        cb.accept("{\"ok\":false,"
+                                + "\"error\":\"宿主桥只对演员库插件开放\"}");
+                    }
+                    return;
+                }
+                MethodChannel ch = channel;
+                if (ch == null) {
+                    if (cb != null) {
+                        cb.accept("{\"ok\":false,"
+                                + "\"error\":\"宿主通道未就绪\"}");
+                    }
+                    return;
+                }
+                Map<String, Object> args = new HashMap<>();
+                args.put("moduleId", moduleId);
+                args.put("method", method);
+                args.put("argsJson", argsJson == null ? "" : argsJson);
+                Runnable action = () -> ch.invokeMethod(
+                        "actressHostCall", args,
+                        new MethodChannel.Result() {
+                            @Override
+                            public void success(Object result) {
+                                if (cb != null) {
+                                    cb.accept(result instanceof String
+                                            ? (String) result
+                                            : "{\"ok\":true}");
+                                }
+                            }
+
+                            @Override
+                            public void error(String code,
+                                    String message, Object details) {
+                                if (cb != null) {
+                                    cb.accept("{\"ok\":false,"
+                                            + "\"error\":\"宿主桥调用失败\"}");
+                                }
+                            }
+
+                            @Override
+                            public void notImplemented() {
+                                if (cb != null) {
+                                    cb.accept("{\"ok\":false,"
+                                            + "\"error\":\"宿主桥未实现\"}");
+                                }
+                            }
+                        });
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    action.run();
+                } else {
+                    MAIN.post(action);
+                }
+            };
         }
     }
 
@@ -2114,6 +2202,14 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
         }
 
         @Override
+        public void play(org.json.JSONObject request) {
+            // play 契约扩容（批1）：整份请求 JSON 透传 Dart
+            // 解析多线路/headers/cover/bookId/起播位置。
+            if (request == null) return;
+            VpmModuleHost.playRequest(request.toString(), moduleId);
+        }
+
+        @Override
         public boolean isVodHome() {
             return false;
         }
@@ -2354,12 +2450,68 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 return;
             }
             if (resolver == null || !playEpisode.dynamic) {
-                // 直链集直接交壳播放器。
+                // 直链集走 play 扩容（批1）：全部线路/集直链
+                // 成 lines（headers 取 episode.options），
+                // cover/bookId/起播线一并交壳播放器换线。
                 if (playEpisode.resource != null
                         && playEpisode.resource.startsWith("http")) {
-                    play(playEpisode.resource,
-                            media.title != null ? media.title
-                                    : playEpisode.label);
+                    try {
+                        org.json.JSONObject request =
+                                new org.json.JSONObject();
+                        request.put("title", media.title != null
+                                ? media.title : playEpisode.label);
+                        request.put("cover",
+                                media.poster != null ? media.poster : "");
+                        request.put("bookId",
+                                media.id != null ? media.id : "");
+                        org.json.JSONArray lines =
+                                new org.json.JSONArray();
+                        int startIndex = 0;
+                        for (ModuleLine candidateLine : media.lines) {
+                            for (ModuleEpisode candidateEp
+                                    : candidateLine.episodes) {
+                                if (candidateEp.dynamic
+                                        || candidateEp.resource == null
+                                        || !candidateEp.resource
+                                                .startsWith("http")) {
+                                    continue;
+                                }
+                                if (candidateEp == playEpisode) {
+                                    startIndex = lines.length();
+                                }
+                                org.json.JSONObject row =
+                                        new org.json.JSONObject();
+                                row.put("label", candidateLine.name
+                                        + " · " + candidateEp.label);
+                                row.put("url", candidateEp.resource);
+                                if (candidateEp.options != null) {
+                                    org.json.JSONObject headers =
+                                            candidateEp.options
+                                                    .optJSONObject(
+                                                            "headers");
+                                    if (headers != null) {
+                                        row.put("headers", headers);
+                                    }
+                                    long positionMs = candidateEp.options
+                                            .optLong("positionMs", 0);
+                                    if (candidateEp == playEpisode
+                                            && positionMs > 0) {
+                                        request.put("startPositionMs",
+                                                positionMs);
+                                    }
+                                }
+                                lines.put(row);
+                            }
+                        }
+                        request.put("lines", lines);
+                        request.put("startIndex", startIndex);
+                        play(request);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "openMedia 扩容组装失败", t);
+                        play(playEpisode.resource,
+                                media.title != null ? media.title
+                                        : playEpisode.label);
+                    }
                     return;
                 }
                 if (resolver == null) return;
@@ -2539,6 +2691,26 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 ch.invokeMethod("play", args);
             } catch (Throwable t) {
                 Log.w(TAG, "play invoke 失败", t);
+            }
+        });
+    }
+
+    private static void playRequest(String requestJson,
+            String moduleId) {
+        if (requestJson == null || requestJson.isEmpty()) return;
+        MAIN.post(() -> {
+            MethodChannel ch = channel;
+            if (ch == null) {
+                Log.w(TAG, "playRequest 无通道（Dart 未就绪）");
+                return;
+            }
+            Map<String, Object> args = new HashMap<>();
+            args.put("requestJson", requestJson);
+            args.put("moduleId", moduleId != null ? moduleId : "");
+            try {
+                ch.invokeMethod("play", args);
+            } catch (Throwable t) {
+                Log.w(TAG, "playRequest invoke 失败", t);
             }
         });
     }

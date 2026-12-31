@@ -116,6 +116,17 @@ public interface ModuleEntry {
         return null;
     }
 
+    /**
+     * 播失败回调（批1 play 契约扩容）：壳播放器某条线路
+     * 起播失败时调，插件可据此换线重播（再调
+     * PageHost.play）或记死链。壳同时把其余线路作
+     * variants 自动换线，本回调是通知不是唯一换线路。
+     * 主线程调用，缺省空实现旧模块不回归。
+     */
+    default void onPlayFailed(String bookId, int lineIndex,
+            String url) {
+    }
+
     /** 详情扩展（sdk10+），无回 null。 */
     default com.fongmi.vodplus.module.detail.DetailProvider detail() {
         return null;

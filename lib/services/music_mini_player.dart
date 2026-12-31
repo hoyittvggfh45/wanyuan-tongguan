@@ -18,6 +18,7 @@ import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 
+import 'module_role.dart';
 import 'musick_lx_seed.dart';
 import 'native_player.dart';
 import 'vpm_module.dart';
@@ -84,6 +85,15 @@ class MusicMiniPlayerController extends ChangeNotifier {
 
   bool get hasModule => moduleId != null && moduleId!.isNotEmpty;
 
+  /// 当前模块是否音乐模块（唱KTV/MusicK）：收起语义分档
+  /// （批1）——音乐模块收起成迷你条保活不停播；非音乐
+  /// 模块（演员库插件等）收起不留迷你条，单活动视图
+  /// 保活在宿主层移出屏幕外，状态不销毁，再打开同模块
+  /// 直接恢复原页（不重建 PlatformView）。
+  bool get moduleIsMusic =>
+      hasModule &&
+      moduleRoleFor(id: moduleId!, name: moduleTitle).isMusic;
+
   /// 打开 MusicK 即播种内置墨澜洛雪音源（2026-12-26
   /// 用户上传 v2.5.0 令内置）：后端随模块打开才起，
   /// 播种轮询等它起来后经导入接口自动导入一次；
@@ -133,8 +143,9 @@ class MusicMiniPlayerController extends ChangeNotifier {
     openInline(id, title);
   }
 
-  /// 离开核心模块区（切到别的顶部分类）：内嵌收起成迷你
-  /// 条，视图回全局宿主保活，音乐照播不停。
+  /// 离开核心模块区（切到别的顶部分类）：音乐模块内嵌
+  /// 收起成迷你条保活不停播；非音乐模块只收起不留迷你
+  /// 条，单活动视图保活待恢复（批1收起语义）。
   void leaveInline() {
     if (!inline) return;
     inline = false;
@@ -159,7 +170,8 @@ class MusicMiniPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 退出模块页 = 收起成迷你条，音乐不停、视图不销毁。
+  /// 退出模块页 = 收起（音乐成迷你条不停播；非音乐不留
+  /// 迷你条），视图不销毁、状态可恢复。
   void minimize() {
     if (!expanded && !inline) return;
     expanded = false;
@@ -232,7 +244,7 @@ class MusicMiniPlayerController extends ChangeNotifier {
       !expanded &&
       (!inline || inlineRouteSuspended) &&
       !routePopupOnTop &&
-      (hasModule || hasShellMedia);
+      ((hasModule && moduleIsMusic) || hasShellMedia);
 
   Future<void> playShellMedia({
     required String url,

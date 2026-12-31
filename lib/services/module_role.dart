@@ -109,6 +109,10 @@ const Map<String, ModuleRole> kModuleRolesById = {
   // hentai-node 是成人源服务：归成人档过成人门控，
   // 不混影视（2026-12-24 审计）。
   'hentai-node': kRoleAdult,
+  // 演员库插件（批1）：成人角色，底栏进多媒体组、过成人
+  // 门控；市场分类另走「模块」区（条目 zone 定版）。
+  'com.fanren.actress': kRoleAdult,
+  'com.fanren.plugin.vpm.actress': kRoleAdult,
   // DS 二进制落盘 id（旧版二进制名推导存量）：与市场 id
   // 同角色，存量已装不串组。
   'duoju': kRoleAudio,

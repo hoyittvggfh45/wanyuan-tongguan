@@ -109,6 +109,15 @@ public interface ModuleEnvironment {
         };
     }
 
+    /**
+     * 演员库宿主桥（批1）：仅演员库插件可用，宿主真实现
+     * 转发 Dart 桥；其余宿主/模块缺省抛不支持，插件先
+     * supports("actress.host.v1") 探测。
+     */
+    default com.fongmi.vodplus.module.actress.ActressHost actress() {
+        throw new UnsupportedOperationException("当前宿主不支持演员库宿主桥");
+    }
+
     default com.fongmi.vodplus.module.catalog.CatalogHost catalog() {
         throw new UnsupportedOperationException("当前宿主不支持内容服务");
     }

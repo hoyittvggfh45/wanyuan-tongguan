@@ -66,6 +66,27 @@ public interface PageHost {
     /** 把视频交壳播放器播（如 MV 进壳详情播放器），不占模块页。 */
     void play(String url, String title);
 
+    /**
+     * play 契约扩容（批1）：多线路/headers/cover/bookId/
+     * 起播位置。request 形状：
+     * {title, cover, bookId, startIndex, startPositionMs,
+     *  lines:[{label,url,headers:{...}}]}。
+     * 壳播放器线路成集表可手动换线、其余线路作 variants
+     * 起播失败自动换线，失败另回调
+     * ModuleEntry.onPlayFailed。缺省降级单线 play，
+     * 旧宿主不崩。
+     */
+    default void play(org.json.JSONObject request) {
+        if (request == null) return;
+        String url = request.optString("url", "");
+        org.json.JSONArray lines = request.optJSONArray("lines");
+        if (url.isEmpty() && lines != null && lines.length() > 0) {
+            org.json.JSONObject first = lines.optJSONObject(0);
+            if (first != null) url = first.optString("url", "");
+        }
+        play(url, request.optString("title", ""));
+    }
+
     /** 本页是否嵌在点播首页（sdk 11）；独立模块页回 false。 */
     default boolean isVodHome() {
         return false;

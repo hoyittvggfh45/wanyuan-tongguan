@@ -21,6 +21,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'music_mini_player.dart';
 import 'musick_lx_seed.dart';
@@ -44,6 +45,21 @@ const String kVpmModuleViewType = 'fqapp/vpm_module_page';
 
 /// 现行音乐模块唱KTV：曲库内置自动加载只认它。
 const String kKtvModuleId = 'org.local.ktv';
+
+/// 演员库插件（2026-12-31 用户批准整套插件化批1定版）：
+/// 市场条目 id 与模块本体 id 分开登记（同 MusicK 口径）——
+/// 市场只给这一条 vpm 开收录例外（category 模块、名称
+/// 🔞演员库），其余 app/env/工具/引擎/数据条目继续隐藏；
+/// 数据库条目 com.fanren.plugin.data.actress_db 不放行、
+/// 继续市场面隐藏，148MB 库不打进插件包。模块 id 尾段
+/// actress 与市场条目尾段一致，已装对账/卸载兜底同路。
+const String kActressPluginId = 'com.fanren.plugin.vpm.actress';
+const String kActressModuleId = 'com.fanren.actress';
+
+/// 存量用户自动安装的卸载墓碑键：用户主动卸载演员库插件
+/// 后记账，自动安装不再把插件装回（手动市场安装清墓碑）。
+const String kActressPluginUninstalledKey =
+    'actress_plugin_user_uninstalled_v1';
 
 /// dr引擎更新包（2026-12-30 用户上传 drengine.vpm 令
 /// 「引擎更新一下」）：v1.7.15（versionCode 61、sdk12、
@@ -211,6 +227,7 @@ class VpmModuleInfo {
     this.lifecycle = false,
     this.categories = const [],
     this.inheritHostTheme = false,
+    this.adult = false,
   });
 
   /// 模块 id（清单 id，如 com.blanktimeline.musicbox），落盘目录名。
@@ -261,6 +278,14 @@ class VpmModuleInfo {
   /// 清单 inheritHostTheme（sdk11+）：沉浸页继承宿主色板。
   final bool inheritHostTheme;
 
+  /// 清单 adult：成人模块标记（演员库插件批1）。底栏/
+  /// 模块区/市场三面按 MidnightGate 过滤；演员库插件本体
+  /// 即使清单漏写也恒成人（[isAdultModule]），不靠清单自报。
+  final bool adult;
+
+  bool get isAdultModule =>
+      adult || id == kActressModuleId || name.startsWith('🔞');
+
   Set<String> get kindTokens => kind
       .split(',')
       .map((e) => e.trim().toLowerCase())
@@ -300,6 +325,7 @@ class VpmModuleInfo {
     'lifecycle': lifecycle,
     'categories': categories,
     'inheritHostTheme': inheritHostTheme,
+    'adult': adult,
   };
 
   static VpmModuleInfo? fromJson(Map<String, dynamic> raw) {
@@ -335,6 +361,7 @@ class VpmModuleInfo {
             ]
           : const [],
       inheritHostTheme: raw['inheritHostTheme'] == true,
+      adult: raw['adult'] == true,
     );
   }
 }
@@ -663,6 +690,16 @@ const Set<String> kVpmHostClasses = {
   'media/ModuleEpisode\$Builder',
   'media/ModuleLine\$Builder',
   'media/ModuleMedia\$Builder',
+  // 批1契约白名单扩容（逐个核宿主实现）：ModuleTasks
+  // 宿主真实现（TasksImpl 调度/网络监听/停用取消）；
+  // actress/ActressHost 宿主真实现（转发 Dart 宿主桥，
+  // 仅演员库插件可调）。catalog/settings/config/fonts/
+  // navigation/slot/content/detail 等宿主口是桩或抛
+  // UnsupportedOperationException，不放行——插件 dex
+  // 引用它们装时即报缺类，不装完才撞墙。
+  'ModuleTasks',
+  'ModuleTasks\$Handle',
+  'actress/ActressHost',
 };
 
 /// 扫 dex string_ids 里 com/fongmi/vodplus/module 引用，
@@ -704,9 +741,37 @@ List<String> missingVpmHostClasses(List<int> dex) {
 
 bool _vpmHostHandlerReady = false;
 
+/// 模块推播/页内关闭回调（MusicMiniPlayerHost 登记）：
+/// 与站源登记共用同一条通道同一份 handler——此前两处各
+/// setMethodCallHandler 互相覆盖，后登记者把先登记者的
+/// play/closePage 或 sourceRegistered 吞掉。批1统一分发：
+/// 本文件是通道唯一 handler，play/closePage 转交这里。
+Future<dynamic> Function(MethodCall call)? _vpmPlayHandler;
+
+void registerVpmPlayHandler(
+  Future<dynamic> Function(MethodCall call)? handler,
+) {
+  _vpmPlayHandler = handler;
+  ensureVpmHostHandler();
+}
+
+/// 演员库宿主桥回调（actress_plugin_host 登记）：dex 侧
+/// ActressHost.call 经 Java 宿主转发到这里，args 含
+/// moduleId/method/argsJson，回 JSON 字符串。未登记时
+/// 回错误 JSON，不假活。
+Future<String> Function(Map<String, dynamic> args)? _actressHostHandler;
+
+void registerActressHostHandler(
+  Future<String> Function(Map<String, dynamic> args)? handler,
+) {
+  _actressHostHandler = handler;
+  ensureVpmHostHandler();
+}
+
 /// 宿主→Dart 回调登记：registerSource 真进站源列表、
-/// removeSource 摘行、showModulePage 切模块区打开。
-/// 启动/装引擎模块前调一次。
+/// removeSource 摘行、showModulePage 切模块区打开、
+/// play/closePage 转迷你播放器宿主、actressHostCall 转
+/// 演员库宿主桥。启动/装引擎模块前调一次。
 void ensureVpmHostHandler() {
   if (_vpmHostHandlerReady) return;
   _vpmHostHandlerReady = true;
@@ -715,6 +780,15 @@ void ensureVpmHostHandler() {
         ? Map<String, dynamic>.from(call.arguments as Map)
         : const <String, dynamic>{};
     switch (call.method) {
+      case 'play':
+      case 'closePage':
+        return _vpmPlayHandler?.call(call);
+      case 'actressHostCall':
+        final handler = _actressHostHandler;
+        if (handler == null) {
+          return '{"ok":false,"error":"演员库宿主桥未就绪"}';
+        }
+        return handler(args);
       case 'sourceRegistered':
         await SourceRegistry.instance.addVpmEngineSource(
           moduleId: '${args['moduleId'] ?? ''}',
@@ -1422,12 +1496,28 @@ class VpmModuleStore {
       ).writeAsString(jsonEncode(info.toJson()), flush: true);
       // 保留旧 data（曲库/账号/配置）：整目录搬进 staging。
       final oldData = Directory('${dir.path}/data');
-      if (await oldData.exists()) {
+      final hadOldData = await oldData.exists();
+      if (hadOldData) {
         final stagedData = Directory('${staging.path}/data');
         if (await stagedData.exists()) {
           await stagedData.delete(recursive: true);
         }
         await oldData.rename(stagedData.path);
+      }
+      // 演员库插件重装认回保留数据：卸载时搬走的 data/
+      // 在没有旧 data 时搬回 staging（旧 data 在场说明是
+      // 覆盖更新，照旧保留旧 data、保留区不叠加）。
+      if (info.id == kActressModuleId && !hadOldData) {
+        try {
+          final retained = await retainedDataDir(info.id);
+          if (await retained.exists()) {
+            final stagedData = Directory('${staging.path}/data');
+            if (await stagedData.exists()) {
+              await stagedData.delete(recursive: true);
+            }
+            await retained.rename(stagedData.path);
+          }
+        } catch (_) {}
       }
       // 整体换名：旧目录先挪 trash，staging 上位，失败回滚。
       var movedOld = false;
@@ -1459,6 +1549,13 @@ class VpmModuleStore {
         if (await marker.exists()) await marker.delete();
       } catch (_) {}
     }
+    if (info.id == kActressModuleId) {
+      // 手动/自动装好即清卸载墓碑：之后再卸载才重新记账。
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(kActressPluginUninstalledKey);
+      } catch (_) {}
+    }
     hasInstalledModules.value = true;
     _notifyInstalledChange(info.id, true);
     // MusicK 装好即播种内置墨澜洛雪音源（2026-12-26
@@ -1485,10 +1582,83 @@ class VpmModuleStore {
     return info;
   }
 
-  Future<void> uninstall(String id) => _serialized(() => _uninstall(id));
+  /// 卸载保留的模块数据目录（演员库插件默认保留数据）：
+  /// vpm_modules/.retained/<id>/data，重装时搬回 data/，
+  /// 插件私有数据（补全覆盖层/缓存）不随卸载丢失；壳级
+  /// 数据库/挂载/收藏/历史本就不在模块目录里，卸载默认
+  /// 一字不动（删全部数据走宿主桥显式选项）。
+  Future<Directory> retainedDataDir(String id) async =>
+      Directory('${(await _root()).path}/.retained/$id/data');
 
-  Future<void> _uninstall(String id) async {
+  Future<bool> hasRetainedData(String id) async =>
+      (await retainedDataDir(id)).exists();
+
+  /// 删保留数据里的缓存子目录（cache/tmp/dex-opt），
+  /// 其余保留数据不动。回删掉的目录数。
+  Future<int> clearRetainedCache(String id) async {
+    var removed = 0;
+    final data = await retainedDataDir(id);
+    for (final name in const ['cache', 'tmp', 'dex-opt']) {
+      final dir = Directory('${data.path}/$name');
+      try {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+          removed++;
+        }
+      } catch (_) {}
+    }
+    // 已装状态下删缓存同口径清模块 data 里的缓存子目录。
+    final live = Directory('${await dataDirOf(id)}/cache');
+    try {
+      if (await live.exists()) {
+        await live.delete(recursive: true);
+        removed++;
+      }
+    } catch (_) {}
+    return removed;
+  }
+
+  /// 删保留的模块数据（删全部数据选项用）。
+  Future<void> deleteRetainedData(String id) async {
+    final dir = Directory('${(await _root()).path}/.retained/$id');
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+  }
+
+  /// 卸载模块。演员库插件默认保留数据（[keepData] 缺省
+  /// 对演员库为 true、其余模块 false 照旧整目录删）：
+  /// data/ 先搬进保留区再删模块目录，页签照常摘除，
+  /// 重装认回。用户主动卸载演员库插件记墓碑，存量自动
+  /// 安装不再装回；手动再装清墓碑（见 _installBytes）。
+  Future<void> uninstall(String id, {bool? keepData}) =>
+      _serialized(() => _uninstall(id, keepData: keepData));
+
+  Future<void> _uninstall(String id, {bool? keepData}) async {
     await closeModule(id, uninstall: true);
+    if (id == kActressModuleId) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(kActressPluginUninstalledKey, true);
+      } catch (_) {}
+    }
+    final keep = keepData ?? id == kActressModuleId;
+    if (keep) {
+      try {
+        final data = Directory(await dataDirOf(id));
+        if (await data.exists()) {
+          final retained = await retainedDataDir(id);
+          await retained.parent.create(recursive: true);
+          if (await retained.exists()) {
+            await retained.delete(recursive: true);
+          }
+          await data.rename(retained.path);
+        }
+      } catch (_) {
+        // 保留搬移失败不挡卸载摘页签；数据库等壳级数据
+        // 不在模块目录里，不受影响。
+      }
+    }
     if (id == kKtvModuleId) {
       // 先记墓碑再删目录：卸载触发的导航重扫会调
       // ensureBuiltinKtvModule，墓碑在就不自动装回，

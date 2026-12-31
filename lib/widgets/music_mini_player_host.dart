@@ -23,6 +23,9 @@ import 'package:flutter/services.dart';
 import '../models/media_item.dart';
 import '../pages/player_page.dart';
 import '../services/music_mini_player.dart';
+import '../services/actress_plugin_host.dart'
+    show VpmPlayRequest, actressPlayLineUrl;
+import '../services/midnight_gate.dart';
 import '../services/module_role.dart';
 import '../services/vpm_module.dart';
 
@@ -103,14 +106,16 @@ class _MusicMiniPlayerHostState extends State<MusicMiniPlayerHost> {
     super.initState();
     _c.hostAttached = true;
     _c.addListener(_onController);
-    _channel.setMethodCallHandler(_onHostCall);
+    // 通道统一分发（批1）：play/closePage 登记给
+    // vpm_module 的唯一 handler，不再各设一份互相覆盖。
+    registerVpmPlayHandler(_onHostCall);
     _syncPolling();
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
-    _channel.setMethodCallHandler(null);
+    registerVpmPlayHandler(null);
     _c.removeListener(_onController);
     _c.hostAttached = false;
     super.dispose();
@@ -176,14 +181,18 @@ class _MusicMiniPlayerHostState extends State<MusicMiniPlayerHost> {
       return true;
     }
     if (call.method != 'play') return null;
+    // play 契约扩容（批1）：多线路/headers/cover/bookId/
+    // 起播位置；旧单 url+标题解析成单线，旧模块不回归。
     // http 明文链升 https，否则播放器回 2007 等不到首帧。
-    final url = vpmPlayableUrl('${args['url'] ?? ''}');
+    final request = VpmPlayRequest.parse(
+      Map<String, dynamic>.from(args),
+    );
+    final url = request.firstUrl;
     if (url.isEmpty) return null;
-    final title = '${args['title'] ?? ''}'.trim().isEmpty
-        ? _c.moduleTitle
-        : '${args['title']}'.trim();
-    final cover = vpmPlayableUrl('${args['cover'] ?? ''}');
-    if (MusicMiniPlayerController.isAudioUrl(url)) {
+    final title = request.title.isEmpty ? _c.moduleTitle : request.title;
+    final cover = request.cover;
+    if (request.lines.length == 1 &&
+        MusicMiniPlayerController.isAudioUrl(url)) {
       // 音频进迷你条：收起模块，逛任何界面照播。
       _c.minimize();
       try {
@@ -198,15 +207,70 @@ class _MusicMiniPlayerHostState extends State<MusicMiniPlayerHost> {
     // 视频链进全页播放器前先收起模块成迷你条，免得展开/
     // 内嵌的宿主层盖住播放页。
     _c.minimize();
+    final effectiveModuleId = _c.moduleId ?? moduleId;
+    final bookId = request.bookId.isNotEmpty
+        ? request.bookId
+        : 'vpm:$effectiveModuleId:$url';
     await nav.push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(
-          bookId: 'vpm:${_c.moduleId ?? moduleId}:$url',
+          bookId: bookId,
           title: title,
           cover: cover,
-          eps: [Chapter(itemId: url, title: title, volumeName: '')],
-          startIndex: 0,
-          contentLoader: (chapter) async => {'video_url': chapter.itemId},
+          // 多线路成集表：线路名即集名，用户可手动换线；
+          // 其余线路同时作 variants，起播失败播放器自动
+          // 换下一条（失败回调另通知插件 onPlayFailed）。
+          eps: [
+            for (var i = 0; i < request.lines.length; i++)
+              Chapter(
+                itemId: '$i',
+                title: request.lines[i].label,
+                volumeName: '',
+              ),
+          ],
+          startIndex: request.startIndex,
+          startPosition: request.startPositionMs > 0
+              ? Duration(milliseconds: request.startPositionMs)
+              : null,
+          onSourceFailed: (chapter) {
+            final index = int.tryParse(chapter.itemId) ?? 0;
+            unawaited(
+              _channel
+                  .invokeMethod<bool>('playFailed', {
+                    'moduleId': effectiveModuleId,
+                    'bookId': bookId,
+                    'lineIndex': index,
+                    'url': index < request.lines.length
+                        ? request.lines[index].url
+                        : '',
+                  })
+                  .catchError((_) => false),
+            );
+          },
+          contentLoader: (chapter) async {
+            final index =
+                (int.tryParse(chapter.itemId) ?? 0).clamp(
+                  0,
+                  request.lines.length - 1,
+                );
+            final line = request.lines[index];
+            // headers 经本地代理带上（prepCrossPlayUrl 同
+            // 演员库详情口径），不裸链触发机器人拦截。
+            final playUrl = await actressPlayLineUrl(line);
+            return {
+              'video_url': playUrl,
+              'headers': line.headers,
+              'original_url': line.url,
+              'variants': [
+                for (var i = 0; i < request.lines.length; i++)
+                  if (i != index)
+                    {
+                      'name': request.lines[i].label,
+                      'url': await actressPlayLineUrl(request.lines[i]),
+                    },
+              ],
+            };
+          },
         ),
       ),
     );
@@ -730,6 +794,10 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
     // 核心模块区装/卸即时刷新：市场装好/卸掉 vpm 不用
     // 重进模块档，切换钮与当前模块当场跟上。
     VpmModuleStore.instance.installedRevision.addListener(_onInstalledChanged);
+    // 成人门三面过滤（批1）：门关时成人模块不进模块区，
+    // 开关切换即时重扫。
+    MidnightGate.activated.addListener(_onInstalledChanged);
+    unawaited(MidnightGate.ensureLoaded());
     _loadModules();
   }
 
@@ -739,6 +807,7 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
     VpmModuleStore.instance.installedRevision.removeListener(
       _onInstalledChanged,
     );
+    MidnightGate.activated.removeListener(_onInstalledChanged);
     super.dispose();
   }
 
@@ -761,7 +830,15 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
           // 唱KTV 合并内置：没装先自动装，核心模块区打开
           // 即有模块；其余 vpm 装了同样进这一区。
           await VpmModuleStore.instance.ensureBuiltinKtvModule();
-          final installed = await VpmModuleStore.instance.installed();
+          await MidnightGate.ensureLoaded();
+          final installedAll = await VpmModuleStore.instance.installed();
+          // 成人门关：成人模块（演员库插件）不进模块区
+          // 切换钮，也不自动内嵌打开。
+          final installed = {
+            for (final e in installedAll.entries)
+              if (!e.value.isAdultModule || MidnightGate.activated.value)
+                e.key: e.value,
+          };
           if (!mounted) return;
           const knownOrder = [kKtvModuleId, 'org.jmwpower.musick'];
           final modules = installed.values.toList()

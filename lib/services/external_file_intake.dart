@@ -485,10 +485,20 @@ class ExternalFileIntakeService {
     }
     final state = job.state.value;
     if (state.phase == ImportJobPhase.succeeded) {
+      // 外部 .db 入口留壳（批1）：过渡期壳内演员库保留，
+      // 导入照走共用导入槽不断档；演员库插件未装时提示
+      // 去市场安装（插件上架后装显页签，库原地共用）。
+      var message = state.message ?? '数据库导入成功';
+      try {
+        final installed = await VpmModuleStore.instance.installed();
+        if (!installed.containsKey(kActressModuleId)) {
+          message = '$message\n演员库插件未安装，可到插件市场安装「🔞演员库」';
+        }
+      } catch (_) {}
       return ExternalIntakeResult(
         fileName: name,
         ok: true,
-        message: state.message ?? '数据库导入成功',
+        message: message,
       );
     }
     return ExternalIntakeResult(

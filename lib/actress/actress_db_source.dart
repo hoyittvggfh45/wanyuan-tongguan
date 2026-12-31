@@ -81,17 +81,39 @@ class ActressDbActivation {
     this.formatVersion = '',
     this.coreVersion = '',
     this.activatedAtMs = 0,
+    this.originV2 = false,
   });
 
-  /// 'import' = 经导入链过版本门激活；'legacy' = 存量过渡
-  /// （+2 时代导入槽里已在用的库，无版本字段也继续可用）。
+  /// 'import' = 手动经导入链激活（自导入，含手动导入的
+  /// slim3 包）；'online' = 在线导入通用链激活（官方库，
+  /// 自动更新只认它）；'legacy' = 存量过渡（+2 时代导入
+  /// 槽里已在用的库，无版本字段也继续可用）。
+  /// 批1 origin 判据定版：此前在线/手动同记 import、靠
+  /// 版号含 slim3 猜在线版，手动导入 slim3 包会被自动
+  /// 更新顶替；现按来源记账，手动 slim3 是自导入不覆盖，
+  /// 旧记录无 online 时仍按 slim3 版号兼容判在线（存量
+  /// 在线库不因升级丢自动更新）。
   final String origin;
   final String libraryVersion;
   final String formatVersion;
   final String coreVersion;
   final int activatedAtMs;
 
+  /// 批1 origin 记账代次：新代码写的记录恒 true（来源
+  /// 已分清 import/online）；旧记录缺字段为 false，靠
+  /// slim3 版号兼容判在线。手动导入 slim3 包的新记录
+  /// origin=import+originV2=true，明确自导入不被顶替。
+  final bool originV2;
+
   bool get isLegacy => origin == 'legacy';
+
+  /// 在线托管判定：origin=online 恒真；旧记录（无
+  /// originV2 且版号含 slim3）兼容为真；手动新导入的
+  /// slim3 包 origin=import+originV2=true 判自导入，
+  /// 自动更新不顶替。
+  bool get isOnlineManaged =>
+      origin == 'online' ||
+      (!originV2 && libraryVersion.contains('slim3'));
 
   /// 管理页展示用一句话。去版本化（2026-11-28 用户令「数据
   /// 库版本彻底取消」）：不出现「库版本/格式」字样，只说人
@@ -108,6 +130,7 @@ class ActressDbActivation {
     'formatVersion': formatVersion,
     'coreVersion': coreVersion,
     'activatedAtMs': activatedAtMs,
+    'originV2': originV2,
   };
 
   static ActressDbActivation? fromJson(Object? raw) {
@@ -116,13 +139,16 @@ class ActressDbActivation {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       final origin = '${decoded['origin'] ?? ''}';
-      if (origin != 'import' && origin != 'legacy') return null;
+      if (origin != 'import' && origin != 'legacy' && origin != 'online') {
+        return null;
+      }
       return ActressDbActivation(
         origin: origin,
         libraryVersion: '${decoded['libraryVersion'] ?? ''}',
         formatVersion: '${decoded['formatVersion'] ?? ''}',
         coreVersion: '${decoded['coreVersion'] ?? ''}',
         activatedAtMs: (decoded['activatedAtMs'] as num?)?.toInt() ?? 0,
+        originV2: decoded['originV2'] == true,
       );
     } catch (_) {
       return null;
@@ -363,7 +389,8 @@ class ActressDbSource {
   }
 
   /// 落一条激活记录并通知变更（导入服务在导入成功换库后调；
-  /// origin 只认 'import' / 'legacy'）。
+  /// origin 只认 'import' / 'online' / 'legacy'，其余归
+  /// 'import' 自导入口径）。
   Future<void> markActivated({
     required String origin,
     String libraryVersion = '',
@@ -371,11 +398,16 @@ class ActressDbSource {
     String coreVersion = '',
   }) async {
     final record = ActressDbActivation(
-      origin: origin == 'legacy' ? 'legacy' : 'import',
+      origin: origin == 'legacy'
+          ? 'legacy'
+          : origin == 'online'
+          ? 'online'
+          : 'import',
       libraryVersion: libraryVersion,
       formatVersion: formatVersion,
       coreVersion: coreVersion,
       activatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      originV2: true,
     );
     try {
       final prefs = await _preferences();

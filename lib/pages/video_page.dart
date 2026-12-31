@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../actress/whos_crawl_launcher.dart';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -598,7 +597,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     final initialZone = landing?.zone ?? SiteGridZone.builtin;
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entriesWithHiker,
       selectedId: _videoZoneId,
       initialZone: initialZone,

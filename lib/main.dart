@@ -61,6 +61,7 @@ import 'pages/ds_plugin_page.dart';
 import 'services/ds_binary_plugin.dart';
 import 'services/ds_server_plugin.dart';
 import 'services/fxp/plugin_market_store.dart';
+import 'services/actress_plugin_host.dart';
 import 'services/vpm_module.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
@@ -1220,6 +1221,10 @@ class _RootShellState extends State<RootShell>
       // vpm 引擎模块启动即加载登记站源（registerSource
       // 真进站源列表，不等打开模块页）。
       ensureVpmHostHandler();
+      // 演员库宿主桥登记 + 存量用户自动安装接线（批1）：
+      // 插件未上架时自动安装静默无事，不弹窗骚扰新用户。
+      ActressPluginHost.ensureRegistered();
+      unawaited(ActressPluginAutoInstall.ensure());
       for (final info in vpmInstalled.values) {
         if (info.autoLoad) {
           unawaited(vpmLoadModule(info));
@@ -1259,7 +1264,11 @@ class _RootShellState extends State<RootShell>
             if (!info.adult || MidnightGate.activated.value)
               (id: info.id, title: info.name),
           for (final info in vpmInstalled.values)
-            (id: info.id, title: info.name),
+            // 成人门三面过滤（批1）：门关时成人 vpm 模块
+            // （演员库插件）不摆底栏钮；弧形/可编辑形态
+            // 不摆模块钮、原生演员库页签照旧过门。
+            if (!info.isAdultModule || MidnightGate.activated.value)
+              (id: info.id, title: info.name),
         ], iconPaths: iconPaths);
         _moduleTitles = {
           for (final info in dsInstalled.values) info.id: info.title,
@@ -1307,6 +1316,36 @@ class _RootShellState extends State<RootShell>
     if (!_vpmModuleIds.contains(pluginId)) return;
     final name = _moduleTitles[pluginId] ?? pluginId;
     final version = _vpmModuleVersions[pluginId] ?? '';
+    // 演员库插件卸载默认保留数据（批1）：选项弹窗写明
+    // 保留约148MB库，另给删缓存/删全部（自导入二次确认）。
+    if (pluginId == kActressModuleId) {
+      final option = await showActressUninstallDialog(
+        context,
+        name: name,
+        version: version,
+        selfImportedDb: await actressDbIsSelfImported(),
+      );
+      if (option == null || !mounted) return;
+      try {
+        final controller = MusicMiniPlayerController.instance;
+        if (controller.moduleId == pluginId) {
+          await controller.closeModule();
+          await controller.stopShellMedia();
+        }
+        await VpmModuleStore.instance.uninstall(pluginId);
+        await applyActressUninstallDataOption(option);
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已卸载「$name」')));
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('卸载失败：$e')));
+      }
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1371,6 +1410,8 @@ class _RootShellState extends State<RootShell>
     if (!kHmysUi && MidnightGate.activated.value) {
       unawaited(_bottomNavPrefs.restore('actress'));
     }
+    // 成人门切换即时重扫模块页签（底栏成人模块钮显隐）。
+    unawaited(_loadDsModules());
     setState(() {});
   }
 
@@ -1421,7 +1462,13 @@ class _RootShellState extends State<RootShell>
     // 返回选择页签（实验版）：各区顶部/页内入口点开选择面板，
     // 选中即切底栏页签；可选序列与底栏可见序列同口径。
     // 分组底栏后可选序列 = 两组子页签全集 + 首页/我的。
-    final tabPickerIds = kHmysUi ? kHmysTabPickerIds : const <String>[];
+    // 选择页签按成人门过滤（批1）：门关时不列演员库。
+    final tabPickerIds = kHmysUi
+        ? [
+            for (final id in kHmysTabPickerIds)
+              if (id != 'actress' || MidnightGate.activated.value) id,
+          ]
+        : const <String>[];
     void pickTab(String picked) {
       // 选择页签里的短剧是短剧区列表，全屏流只走中间圆钮。
       if (kHmysUi && picked == 'drama') {

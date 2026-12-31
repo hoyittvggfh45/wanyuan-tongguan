@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../actress/whos_crawl_launcher.dart';
 import '../actress/whos_local_library.dart' show WhosLocalWork;
 
 import 'dart:math' as math;
@@ -761,7 +760,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     final currentId = _readingSiteIdOf(zone);
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entries,
       selectedId: currentId ?? readingZoneMergedSiteId,
       builtinEmptyHint: loadFailureHint,
@@ -970,7 +968,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entriesWithHiker,
       selectedId: _filmSiteId,
       builtinEmptyHint: loadFailureHint,
@@ -1940,7 +1937,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entries,
       selectedId: _dramaSiteId,
       initialZone: landing?.zone ?? zoneFor(_dramaSiteId),
