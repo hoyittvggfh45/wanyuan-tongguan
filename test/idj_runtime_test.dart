@@ -78,6 +78,22 @@ void main() {
       expect(script, contains('__idjHostAllowed'));
       expect(script, contains("'cookie': 1"));
     });
+
+    test('1.6 宿主面：host.error 回真错误、http.allowed/cookie/storage.remove', () {
+      final script = buildIdjDriverScript(
+        pluginScript: 'export default { home() {} };',
+        manifest: manifest(storage: true),
+        op: 'home',
+        args: const {},
+        storage: const {},
+      );
+      // throw host.error(...) 必须抛带 code 的 Error，不能是 undefined。
+      expect(script, contains('e.code = code'));
+      expect(script, contains('allowed: function'));
+      expect(script, contains('cookie: {'));
+      expect(script, contains('remove: function'));
+      expect(idjHostSpecVersion, '1.6.50');
+    });
   });
 
   group('契约转换', () {
