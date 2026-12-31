@@ -23,8 +23,12 @@ import 'js_catvod_runtime.dart';
 /// - play：lazy 函数回 {parse,url,header}，缺失按 play_parse
 ///   与 rule.headers 直给。
 ///
-/// 宿主全局按 drpy 契约补：request/fetch/get/post（走原生
-/// request 同步通道、包成 Promise）、pdfa/pdfh/pd（原生
+/// 宿主全局按 drpy 契约补：$js.toString(fn)（dr2 版在
+/// rule 定义期就调用、把函数体转成 js: 代码串，须在源脚本
+/// 之前定义）、request/fetch/get/post（走原生 request
+/// 同步通道同步回正文——dr2 版同步用、ds 版 await 同步值
+/// 同样成立）、setResult/VOD/VODS/input 改写回结果、
+/// pdfa/pdfh/pd（原生
 /// Jsoup 桥）、log/print、urljoin、base64Encode/Decode、
 /// md5/sha1/sha256（垫片 CryptoJS 有才有）、getVar/putVar
 /// （单次 eval 内仓，不跨调用持久——与 dr3 同边界）、
@@ -110,12 +114,46 @@ String buildDrRuleDriverScript({
     'var __drNativePrint = (typeof print === "function") ? print '
         ': ((typeof log === "function") ? log : null);',
     nodeCompatPrelude,
+    drRuleHostPrelude,
     script,
     drRuleDriverTemplate
         .replaceAll('__DR_OP__', operation)
         .replaceAll('__DR_ARGS__', jsonEncode(args)),
   ].join('\n');
 }
+
+/// 源脚本之前的宿主前置：dr2 规则在 rule 定义期就调用
+/// `$js.toString(() => {...})` 把函数体转成 js: 代码串
+/// （2026-12-31 GetAV-dr2 真机报 '$js' is not defined
+/// 定根：驱动全局在源脚本之后才定义、定义期引用不到）。
+/// 同时把定义期可能引用的 UA/ENV 常量前置。源脚本自己
+/// 定义了同名全局时不覆盖（typeof 守卫）。
+const String drRuleHostPrelude = r'''
+var $js = (typeof $js !== 'undefined' && $js) ? $js : {
+  toString: function (fn) {
+    if (typeof fn !== 'function') return String(fn);
+    var src = fn.toString().trim();
+    var arrow = src.indexOf('=>');
+    if (arrow >= 0) {
+      var rest = src.slice(arrow + 2).trim();
+      if (rest.charAt(0) !== '{') return 'js:return (' + rest + ');';
+    }
+    var open = src.indexOf('{');
+    var close = src.lastIndexOf('}');
+    if (open < 0 || close <= open) return 'js:' + src;
+    return 'js:' + src.slice(open + 1, close);
+  }
+};
+if (typeof MOBILE_UA === 'undefined') {
+  var MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) ' +
+    'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+}
+if (typeof PC_UA === 'undefined') {
+  var PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+    'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+}
+if (typeof ENV === 'undefined') { var ENV = {}; }
+''';
 
 // __DR_RULE_DRIVER_BEGIN__
 /// 驱动模板：占位符 __DR_OP__ / __DR_ARGS__ 由组装方替换。
@@ -192,12 +230,14 @@ const String drRuleDriverTemplate = r'''
     }
     return text;
   }
-  G.request = async function (url, opts) { return __reqSync(url, opts); };
-  G.fetch = async function (url, opts) { return __reqSync(url, opts); };
-  G.get = async function (url, headers) {
+  // drpy 契约 request 同步回正文：dr2 版同步用（html.length
+  // 直接判），ds 版 await 同步值同样成立，不包 Promise。
+  G.request = function (url, opts) { return __reqSync(url, opts); };
+  G.fetch = function (url, opts) { return __reqSync(url, opts); };
+  G.get = function (url, headers) {
     return __reqSync(url, { method: 'GET', headers: headers || {} });
   };
-  G.post = async function (url, body, opts) {
+  G.post = function (url, body, opts) {
     opts = opts || {};
     return __reqSync(url, {
       method: 'POST',
@@ -319,19 +359,38 @@ const String drRuleDriverTemplate = r'''
     G.TYPE = ctx.TYPE;
     G.HOST = __host();
   }
+  // dr2 函数体回结果四路：setResult(值)、VODS/VOD 全局、
+  // lazy 改写 input 成 {parse,url,header}、直接 return。
+  // setResult 在运行期换成捕获器、跑完还原原生桥，驱动
+  // 末尾的 setResult(result) 不受影响。
+  async function __withCapture(run) {
+    var captured;
+    var hasCaptured = false;
+    var origSetResult = G.setResult;
+    G.setResult = function (v) { captured = v; hasCaptured = true; };
+    var out;
+    try {
+      out = await run();
+    } finally {
+      G.setResult = origSetResult;
+    }
+    if (hasCaptured) return captured;
+    if (Array.isArray(G.VODS) && G.VODS.length) return G.VODS;
+    if (G.VOD && typeof G.VOD === 'object' &&
+        Object.keys(G.VOD).length) return G.VOD;
+    return out;
+  }
   async function __runJsCode(code, ctx) {
     __setGlobals(ctx);
     G.VODS = [];
     G.VOD = {};
     var fn = new Function('ctx', 'input', 'MY_CATE', 'MY_PAGE', 'MY_FL',
       'KEY', 'TYPE', 'HOST',
-      'return (async function(){ ' + code + '\n })()');
-    var out = await fn.call(ctx, ctx, ctx.input, ctx.MY_CATE,
-      ctx.MY_PAGE, ctx.MY_FL, ctx.KEY, ctx.TYPE, __host());
-    if (out !== undefined && out !== null) return out;
-    if (Array.isArray(G.VODS) && G.VODS.length) return G.VODS;
-    if (G.VOD && Object.keys(G.VOD).length) return G.VOD;
-    return G.VODS;
+      'return (async function(){ ' + code + '\n;return input;\n })()');
+    return __withCapture(function () {
+      return fn.call(ctx, ctx, ctx.input, ctx.MY_CATE,
+        ctx.MY_PAGE, ctx.MY_FL, ctx.KEY, ctx.TYPE, __host());
+    });
   }
   // DSL 一级/搜索/推荐：列表;标题;封面;备注;链接（字段可带
   // [替换:a>>b] 后缀，链接字段缺省取 a&&href）。
@@ -388,7 +447,17 @@ const String drRuleDriverTemplate = r'''
     if (field === undefined || field === null || field === '') return null;
     if (typeof field === 'function') {
       __setGlobals(ctx);
-      return await field.call(ctx);
+      G.VODS = [];
+      G.VOD = {};
+      var out = await __withCapture(function () {
+        return field.call(ctx);
+      });
+      // lazy 函数改写 this.input 成播放对象且不 return 时认它。
+      if ((out === undefined || out === null) &&
+          ctx.input && typeof ctx.input === 'object') {
+        return ctx.input;
+      }
+      return out;
     }
     var text = __str(field).trim();
     if (text === '*') return '*';
