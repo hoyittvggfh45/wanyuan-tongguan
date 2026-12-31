@@ -488,18 +488,10 @@ class ExternalFileIntakeService {
       // 外部 .db 入口留壳（批1）：过渡期壳内演员库保留，
       // 导入照走共用导入槽不断档；演员库插件未装时提示
       // 去市场安装（插件上架后装显页签，库原地共用）。
-      var message = state.message ?? '数据库导入成功';
-      try {
-        final installed = await VpmModuleStore.instance.installed();
-        if (!installed.containsKey(kActressModuleId)) {
-          message = '$message\n演员库插件未安装，可到插件市场安装「🔞演员库」';
-        }
-      } catch (_) {}
-      return ExternalIntakeResult(
-        fileName: name,
-        ok: true,
-        message: message,
-      );
+      // 演员库插件给 Koreplay 用，鸿蒙视界不提示去市场装，
+      // 导入走壳内原生演员库共用槽。
+      final message = state.message ?? '数据库导入成功';
+      return ExternalIntakeResult(fileName: name, ok: true, message: message);
     }
     return ExternalIntakeResult(
       fileName: name,

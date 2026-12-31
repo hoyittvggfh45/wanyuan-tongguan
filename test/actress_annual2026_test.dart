@@ -9,6 +9,8 @@ import 'actress_fixtures.dart';
 import 'package:fqapp/actress/actress_annual2026_page.dart';
 import 'package:fqapp/actress/actress_jav_ranking_page.dart';
 import 'package:fqapp/actress/code_meta_section.dart';
+import 'package:fqapp/actress/actress_avatar.dart' show ActressAvatarImage;
+import 'package:fqapp/actress/actress_models.dart' show ActressPerson;
 
 void main() {
   test('2026年度榜入口与现有榜单并列在最前', () {
@@ -81,7 +83,7 @@ void main() {
     expect(annualRemoteCoverPick(items, 'XXX-001'), '');
   });
 
-  testWidgets('2026榜单入口常驻:入口直达2026年子榜页签首位可见', (tester) async {
+  testWidgets('2026榜单与女优榜单合并:女优榜单直达2026年子榜页签首位可见', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = LocalStore();
     addTearDown(store.dispose);
@@ -109,12 +111,59 @@ void main() {
     // 页签行首位恒是2026年入口。
     expect(find.byKey(const ValueKey('jav-ranking-tab-0')), findsOneWidget);
     expect(find.text('2026年'), findsOneWidget);
-    // 入口行点「2026榜单」(initialTab=0+request递增)直达2026子榜。
+    // 入口行只剩女优榜单一件，点它(initialTab=0+request递增)直达2026子榜，
+    // 与女优榜/作品榜同一页签行并列。
     request.value = (0, 1);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const ValueKey('annual2026-list')), findsOneWidget);
     expect(find.text('2026年'), findsOneWidget);
+    expect(find.text('女优榜'), findsOneWidget);
+    expect(find.text('作品榜'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 61));
+  });
+
+  testWidgets('番号封面与女优头像走字节解密链真图组件', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Annual2026Page(
+            repository: FixtureRepository(),
+            persons: const [
+              ActressPerson(
+                displayName: '彩月七緒',
+                avatarUrl: 'https://c0.jdbstatic.com/avatars/ab/cd.jpg',
+              ),
+            ],
+            onOpenPerson: (_) {},
+            coverLoader: () async => {
+              'SNOS-334': 'https://c0.jdbstatic.com/covers/snos334.jpg',
+              'JUR-615': 'https://img.example/jur615.jpg',
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // 神作TOP20作品卡挂真封面组件（旧实现只画番号文本）。
+    final workCard = find.byKey(const ValueKey('annual2026-work-SNOS-334-0')).first;
+    expect(workCard, findsOneWidget);
+    expect(
+      find.descendant(of: workCard, matching: find.byType(ActressAvatarImage)),
+      findsOneWidget,
+    );
+    // 五冠王人气女神走按名头像解析链（旧实现只认库内单地址网络图）。
+    final champion = find.byKey(const ValueKey('annual2026-champion-1'));
+    expect(champion, findsOneWidget);
+    expect(
+      find.descendant(of: champion, matching: find.byType(ActressAvatarImage)),
+      findsOneWidget,
+    );
+    // 不再拿首字占位冒充头像。
+    expect(find.text('彩'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 61));
   });

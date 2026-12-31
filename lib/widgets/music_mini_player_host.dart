@@ -184,9 +184,7 @@ class _MusicMiniPlayerHostState extends State<MusicMiniPlayerHost> {
     // play 契约扩容（批1）：多线路/headers/cover/bookId/
     // 起播位置；旧单 url+标题解析成单线，旧模块不回归。
     // http 明文链升 https，否则播放器回 2007 等不到首帧。
-    final request = VpmPlayRequest.parse(
-      Map<String, dynamic>.from(args),
-    );
+    final request = VpmPlayRequest.parse(Map<String, dynamic>.from(args));
     final url = request.firstUrl;
     if (url.isEmpty) return null;
     final title = request.title.isEmpty ? _c.moduleTitle : request.title;
@@ -248,11 +246,10 @@ class _MusicMiniPlayerHostState extends State<MusicMiniPlayerHost> {
             );
           },
           contentLoader: (chapter) async {
-            final index =
-                (int.tryParse(chapter.itemId) ?? 0).clamp(
-                  0,
-                  request.lines.length - 1,
-                );
+            final index = (int.tryParse(chapter.itemId) ?? 0).clamp(
+              0,
+              request.lines.length - 1,
+            );
             final line = request.lines[index];
             // headers 经本地代理带上（prepCrossPlayUrl 同
             // 演员库详情口径），不裸链触发机器人拦截。
@@ -836,7 +833,10 @@ class _CoreModuleAreaViewState extends State<CoreModuleAreaView> {
           // 切换钮，也不自动内嵌打开。
           final installed = {
             for (final e in installedAll.entries)
-              if (!e.value.isAdultModule || MidnightGate.activated.value)
+              // 演员库插件给 Koreplay 用，鸿蒙视界模块区不露
+              // 入口（已装存量也隐藏）；成人门过滤照旧。
+              if (!isActressPluginModuleId(e.key) &&
+                  (!e.value.isAdultModule || MidnightGate.activated.value))
                 e.key: e.value,
           };
           if (!mounted) return;

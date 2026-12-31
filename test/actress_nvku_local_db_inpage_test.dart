@@ -167,10 +167,7 @@ void main() {
         ),
       ),
     );
-    await _until(
-      tester,
-      () => find.text('本地作品 ABC-001').evaluate().isNotEmpty,
-    );
+    await _until(tester, () => find.text('本地作品 ABC-001').evaluate().isNotEmpty);
     expect(find.text('本地作品 ABC-001'), findsWidgets);
 
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
@@ -187,6 +184,15 @@ void main() {
     expect(navigator.canPop(), isFalse);
     expect(find.byKey(const ValueKey('nvku-search')), findsOneWidget);
     expect(find.byKey(const ValueKey('nvku-entrance-all')), findsOneWidget);
+    // 2026榜单已与女优榜单合并：入口行不再单列2026榜单件。
+    expect(
+      find.byKey(const ValueKey('nvku-entrance-annual2026')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('nvku-entrance-film-ranking')),
+      findsOneWidget,
+    );
     // 列表已切换：首页作品退场（IndexedStack 未选页签为 offstage），
     // 本地数据库空态在本页内出中文说明与去处按钮，不白屏。
     expect(find.text('本地作品 ABC-001'), findsNothing);
@@ -197,18 +203,13 @@ void main() {
 
     // 点「全部」切回：首页作品流回来，本地数据库视图退场。
     await tester.tap(find.byKey(const ValueKey('nvku-entrance-all')));
-    await _until(
-      tester,
-      () => find.text('本地作品 ABC-001').evaluate().isNotEmpty,
-    );
+    await _until(tester, () => find.text('本地作品 ABC-001').evaluate().isNotEmpty);
     expect(find.text('本地作品 ABC-001'), findsWidgets);
     expect(find.byKey(const ValueKey('local-db-empty')), findsNothing);
     expect(navigator.canPop(), isFalse);
   });
 
-  testWidgets('本地数据库页双形态：内嵌不出 AppBar、独立页带 AppBar', (
-    tester,
-  ) async {
+  testWidgets('本地数据库页双形态：内嵌不出 AppBar、独立页带 AppBar', (tester) async {
     // 真实文件 IO 必须走 runAsync：在 testWidgets 的假时钟区里
     // 直接 await dart:io 会死锁（本测试第一版就死在这）。
     late final Directory tmp;

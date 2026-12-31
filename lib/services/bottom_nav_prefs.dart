@@ -459,6 +459,9 @@ Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
     });
   final out = <String, List<BottomNavModuleTab>>{};
   for (final item in items) {
+    // 演员库插件给 Koreplay 用，鸿蒙视界底栏不摆入口
+    // （已装存量也隐藏，原生演员库页签不动）。
+    if (isActressPluginModuleId(item.id)) continue;
     final group = bottomNavModuleGroupFor(item.id, item.title);
     if (group.isEmpty) continue;
     out

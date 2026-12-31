@@ -189,8 +189,8 @@ class JavRankingPage extends StatefulWidget {
   /// 常驻，下方只换榜单内容。
   final bool embedded;
 
-  /// 入口指定的子榜（2026-12-31 用户报2026榜单入口没了）：
-  /// 演员库入口行「2026榜单」直达 0、女优榜单直达 1。
+  /// 入口指定的子榜（2026-12-31 用户令2026榜单与女优榜单合并）：
+  /// 入口行只剩女优榜单一件，直达 0（2026年，与女优榜/作品榜并列）。
   final int initialTab;
 
   /// 入口点击序号：每次点入口递增，已建好的榜单页据此切子榜
@@ -202,9 +202,9 @@ class JavRankingPage extends StatefulWidget {
 }
 
 class _JavRankingPageState extends State<JavRankingPage> {
-  // 默认停女优榜，2026年入口并列在最前不抢首屏；入口行点
-  // 「2026榜单」进来时 initialTab=0 直达2026年。
-  var _tab = 1;
+  // 合并后默认停2026年（女优榜单入口直达），女优榜/作品榜
+  // 在同一页签行并列切换。
+  var _tab = 0;
   var _lastTabRequest = 0;
   final _chipsScroll = ScrollController();
   var _loading = true;

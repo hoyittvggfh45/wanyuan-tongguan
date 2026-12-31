@@ -62,6 +62,7 @@ import 'services/ds_binary_plugin.dart';
 import 'services/ds_server_plugin.dart';
 import 'services/fxp/plugin_market_store.dart';
 import 'services/actress_plugin_host.dart';
+import 'services/module_role.dart';
 import 'services/vpm_module.dart';
 import 'services/app_log.dart';
 import 'services/builtin_site_update.dart';
@@ -1221,11 +1222,12 @@ class _RootShellState extends State<RootShell>
       // vpm 引擎模块启动即加载登记站源（registerSource
       // 真进站源列表，不等打开模块页）。
       ensureVpmHostHandler();
-      // 演员库宿主桥登记 + 存量用户自动安装接线（批1）：
-      // 插件未上架时自动安装静默无事，不弹窗骚扰新用户。
+      // 演员库插件给 Koreplay 用（2026-12-31 用户澄清），
+      // 鸿蒙视界不自动安装、不露底栏/模块区/市场入口；
+      // 壳内原生演员库页签保留。宿主桥登记保留无害。
       ActressPluginHost.ensureRegistered();
-      unawaited(ActressPluginAutoInstall.ensure());
       for (final info in vpmInstalled.values) {
+        if (isActressPluginModuleId(info.id)) continue;
         if (info.autoLoad) {
           unawaited(vpmLoadModule(info));
         }
@@ -1264,20 +1266,25 @@ class _RootShellState extends State<RootShell>
             if (!info.adult || MidnightGate.activated.value)
               (id: info.id, title: info.name),
           for (final info in vpmInstalled.values)
-            // 成人门三面过滤（批1）：门关时成人 vpm 模块
-            // （演员库插件）不摆底栏钮；弧形/可编辑形态
-            // 不摆模块钮、原生演员库页签照旧过门。
-            if (!info.isAdultModule || MidnightGate.activated.value)
+            // 演员库插件给 Koreplay 用，底栏不摆入口（已装
+            // 存量也隐藏）；成人门过滤照旧，原生演员库页签不动。
+            if (!isActressPluginModuleId(info.id) &&
+                (!info.isAdultModule || MidnightGate.activated.value))
               (id: info.id, title: info.name),
         ], iconPaths: iconPaths);
         _moduleTitles = {
           for (final info in dsInstalled.values) info.id: info.title,
           for (final info in serverInstalled.values) info.id: info.name,
-          for (final info in vpmInstalled.values) info.id: info.name,
+          for (final info in vpmInstalled.values)
+            if (!isActressPluginModuleId(info.id)) info.id: info.name,
         };
-        _vpmModuleIds = vpmInstalled.keys.toSet();
+        _vpmModuleIds = {
+          for (final id in vpmInstalled.keys)
+            if (!isActressPluginModuleId(id)) id,
+        };
         _vpmModuleVersions = {
-          for (final info in vpmInstalled.values) info.id: info.version,
+          for (final info in vpmInstalled.values)
+            if (!isActressPluginModuleId(info.id)) info.id: info.version,
         };
         _dsServerModuleIds = serverInstalled.keys.toSet();
       });
@@ -1350,9 +1357,7 @@ class _RootShellState extends State<RootShell>
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('卸载插件？'),
-        content: Text(
-          version.isEmpty ? '卸载「$name」？' : '卸载「$name」v$version？',
-        ),
+        content: Text(version.isEmpty ? '卸载「$name」？' : '卸载「$name」v$version？'),
         actions: [
           TextButton(
             key: const Key('bottom_nav_uninstall_cancel'),

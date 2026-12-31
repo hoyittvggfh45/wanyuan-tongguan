@@ -322,7 +322,7 @@ class _Annual2026PageState extends State<Annual2026Page> {
     Map<String, String> cached = {};
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('annual2026_covers_v1') ?? '';
+      final raw = prefs.getString('annual2026_covers_v2') ?? '';
       if (raw.isNotEmpty) {
         cached = {
           for (final e in (jsonDecode(raw) as Map).entries)
@@ -397,11 +397,17 @@ class _Annual2026PageState extends State<Annual2026Page> {
     await Future.wait([for (var i = 0; i < 4; i++) worker()]);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('annual2026_covers_v1', jsonEncode(merged));
+      await prefs.setString('annual2026_covers_v2', jsonEncode(merged));
     } catch (_) {}
   }
 
-  /// 卡片图：真封面/头像，加载中与失败回带字占位不空卡。
+  /// 卡片图：真封面/头像（2026-12-31 用户截图令修复番号影片
+  /// 封面和女优头像）。定根：旧实现走 Image.network，JavDB
+  /// 图床封面字节带 XOR 加密普通网络图解不出必失败回占位，
+  /// 且作品行根本没挂图只画番号文本。改走 ActressAvatarImage
+  /// 字节通道（取字节→解密判定→魔数校验，瞬时失败同地址
+  /// 重试、成功记账缓存），封面/头像同一条真图链；加载中与
+  /// 全失败回带字占位不空卡。
   Widget _cardImage(String url, String fallback, {double radius = 10}) {
     Widget placeholder() => ColoredBox(
       color: AvStyle.fieldFill,
@@ -433,20 +439,56 @@ class _Annual2026PageState extends State<Annual2026Page> {
       borderRadius: BorderRadius.circular(radius),
       child: url.trim().isEmpty
           ? placeholder()
-          : Image.network(
-              url,
-              headers: const {
-                'User-Agent':
-                    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
-                    '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
-              },
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              loadingBuilder: (_, child, progress) =>
-                  progress == null ? child : placeholder(),
-              errorBuilder: (_, _, _) => placeholder(),
+          : ActressAvatarImage(
+              name: fallback,
+              candidates: [url],
+              lookup: false,
+              placeholder: placeholder(),
             ),
+    );
+  }
+
+  /// 女优头像：走按名解析链（库内地址→JavDB/潮流同名追加，
+  /// 字节解密+重试+成功账），五冠王与女优格共用，不再只认
+  /// 库内单地址 Image.network（加密图床必空）。
+  Widget _actressImage(String name, {double radius = 10}) {
+    final person = _matchPerson(name);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: ActressAvatarImage(
+        name: name,
+        candidates: [person?.avatarUrl ?? ''],
+        placeholder: ColoredBox(
+          color: AvStyle.fieldFill,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.face_retouching_natural_outlined,
+                    color: AvStyle.dim,
+                    size: 22,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    name,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AvStyle.dim,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -617,13 +659,13 @@ class _Annual2026PageState extends State<Annual2026Page> {
                   SizedBox(
                     width: 72,
                     height: 88,
-                    child: _cardImage(
-                      isWork
-                          ? annualCoverFor(_covers, c.value)
-                          : (_matchPerson(c.value)?.avatarUrl ?? ''),
-                      c.value,
-                      radius: 8,
-                    ),
+                    child: isWork
+                        ? _cardImage(
+                            annualCoverFor(_covers, c.value),
+                            c.value,
+                            radius: 8,
+                          )
+                        : _actressImage(c.value, radius: 8),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -689,24 +731,10 @@ class _Annual2026PageState extends State<Annual2026Page> {
                 children: [
                   Stack(
                     children: [
-                      Container(
+                      SizedBox(
                         height: 108,
                         width: 136,
-                        decoration: BoxDecoration(
-                          color: AvStyle.fieldFill,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AvStyle.border),
-                        ),
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.all(6),
-                        child: Text(
-                          code,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: AvStyle.text,
-                          ),
-                        ),
+                        child: _cardImage(annualCoverFor(_covers, code), code),
                       ),
                       Positioned(left: 6, top: 6, child: _rankBadge(i + 1)),
                     ],
@@ -762,25 +790,7 @@ class _Annual2026PageState extends State<Annual2026Page> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: ActressAvatarImage(
-                        name: name,
-                        candidates: [person?.avatarUrl ?? ''],
-                        placeholder: ColoredBox(
-                          color: AvStyle.fieldFill,
-                          child: Center(
-                            child: Text(
-                              name.characters.first,
-                              style: TextStyle(
-                                fontSize: 24,
-                                color: AvStyle.text,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    _actressImage(name),
                     Positioned(left: 5, top: 5, child: _rankBadge(i + 1)),
                   ],
                 ),

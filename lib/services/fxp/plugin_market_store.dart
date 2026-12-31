@@ -398,8 +398,9 @@ class MarketPluginEntry {
   /// （女优库自动更新认 actress_db 条目），只是市场面
   /// 不露脸；已装存量模块的打开/卸载走底栏与模块区，
   /// 不受市场清理影响，本地导入也不受影响。
-  bool get isMarketPurged =>
-      !isSiteEntry && !isMusicKEntry && !isActressPluginEntry;
+  // 演员库插件给 Koreplay 用（2026-12-31 用户澄清），
+  // 鸿蒙视界市场不露条目、不可装、不自动更新。
+  bool get isMarketPurged => !isSiteEntry && !isMusicKEntry;
 
   bool matchesMarketCategory(String marketCategory) {
     // 已删分类（app/env/音乐）任何筛选都不列，「全部插件」
@@ -462,7 +463,7 @@ class MarketPluginEntry {
   /// 给人看的不支持原因（可装的条目返回空串）。
   String get unsupportedReason {
     if (installable) return '';
-    if (isMarketPurged) return '已下架：插件市场只保留站点、MusicK 与演员库插件';
+    if (isMarketPurged) return '已下架：插件市场只保留站点与 MusicK';
     return switch (fxpKind) {
       'module' => '这是模块包（演员库/海阔），本版没有对应页面',
       'idj' => '包里是 JS 载荷，本版暂不支持随包 JS 插件',
@@ -2929,8 +2930,7 @@ class PluginMarketStore {
       // 演员库插件同理恒带本体 id，半装/账丢也真卸摘页签；
       // 数据默认保留由 VpmModuleStore.uninstall 对演员库
       // 本体定版（keepData 缺省 true），市场卸载不删库。
-      if (entry.isActressPluginEntry &&
-          !moduleIds.contains(kActressModuleId)) {
+      if (entry.isActressPluginEntry && !moduleIds.contains(kActressModuleId)) {
         moduleIds = [...moduleIds, kActressModuleId];
       }
       for (final moduleId in moduleIds) {

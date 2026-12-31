@@ -32,6 +32,13 @@ class ModuleRole {
   bool get isSystem => category == '系统引擎' || category == '系统运行时';
 }
 
+/// 演员库模块插件（2026-12-31 用户澄清）：该插件是给
+/// Koreplay 那边用的、没说鸿蒙视界这边用。鸿蒙视界底栏/
+/// 模块区/市场三面一律不露入口（已装存量也隐藏），壳内
+/// 原生演员库页签保留不动。本体 id 与市场条目 id 都认。
+bool isActressPluginModuleId(String id) =>
+    id == 'com.fanren.actress' || id == 'com.fanren.plugin.vpm.actress';
+
 const ModuleRole kRoleSystemEngine = ModuleRole('系统引擎', '');
 const ModuleRole kRoleSystemRuntime = ModuleRole('系统运行时', '');
 const ModuleRole kRoleTool = ModuleRole('工具', 'media');

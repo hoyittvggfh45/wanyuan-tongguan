@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/services/actress_plugin_host.dart';
+import 'package:fqapp/services/bottom_nav_prefs.dart';
+import 'package:fqapp/services/module_role.dart';
 import 'package:fqapp/services/fxp/plugin_market_store.dart';
 import 'package:fqapp/services/music_mini_player.dart';
 import 'package:fqapp/services/vpm_module.dart';
@@ -36,15 +38,26 @@ void main() {
     adult: adult,
   );
 
-  test('市场只给演员库vpm开例外：可见可装、分类模块、恒成人', () {
+  test('演员库插件给Koreplay用：鸿蒙视界市场不露不可装', () {
     final actress = entry(kActressPluginId, name: '🔞演员库');
     expect(actress.isActressPluginEntry, isTrue);
-    expect(actress.isMarketPurged, isFalse);
-    expect(actress.installable, isTrue);
-    expect(actress.zone, '模块');
-    expect(actress.isAdultEntry, isTrue, reason: '索引漏写 adult 也恒成人');
-    expect(actress.matchesMarketCategory('全部插件'), isTrue);
-    expect(actress.matchesMarketCategory('模块'), isTrue);
+    expect(actress.isMarketPurged, isTrue);
+    expect(actress.installable, isFalse);
+    expect(actress.matchesMarketCategory('全部插件'), isFalse);
+    expect(actress.matchesMarketCategory('模块'), isFalse);
+  });
+
+  test('演员库插件底栏不摆入口：已装存量也隐藏、其余模块照旧', () {
+    expect(isActressPluginModuleId(kActressModuleId), isTrue);
+    expect(isActressPluginModuleId(kActressPluginId), isTrue);
+    expect(isActressPluginModuleId('org.jmwpower.musick'), isFalse);
+    final tabs = bottomNavModuleTabs(const [
+      (id: kActressModuleId, title: '🔞演员库'),
+      (id: kActressPluginId, title: '🔞演员库'),
+      (id: 'org.jmwpower.musick', title: 'MusicK'),
+    ]);
+    final ids = [for (final list in tabs.values) ...list.map((t) => t.id)];
+    expect(ids, ['org.jmwpower.musick']);
   });
 
   test('其余隐藏继续隐藏：数据库data/app/env/工具/引擎/其它vpm', () {
