@@ -28,6 +28,7 @@ import 'source_registry.dart';
 import 'hot_asset_override.dart';
 import 'ktv_cleartext_proxy.dart';
 import 'listening_session.dart';
+import 'local_media_proxy.dart';
 
 /// 本壳支持的 vpm 模块 sdk 上限：清单 sdk 高于它拒装，
 /// 不装完打不开假活。
@@ -43,6 +44,17 @@ const String kVpmModuleViewType = 'fqapp/vpm_module_page';
 
 /// 现行音乐模块唱KTV：曲库内置自动加载只认它。
 const String kKtvModuleId = 'org.local.ktv';
+
+/// dr引擎更新包（2026-12-30 用户上传 drengine.vpm 令
+/// 「引擎更新一下」）：v1.7.15（versionCode 61、sdk12、
+/// kind engine,ui,native），比市场旧版 1.7.7 新。随补丁
+/// 资产下发，已装旧版启动自动更新（data/ 保留、装好即
+/// 加载登记站源），未装不强装，用户装了更新版不降级。
+const String kDrEngineModuleId = 'org.local.drengine';
+const String kDrEngineAsset = 'assets/modules/drengine.vpm';
+const int kDrEngineVersionCode = 61;
+const String kDrEnginePackageSha256 =
+    'd5e4eabf5b4d2bc1297ad5e4a011341551f0918f331fd19d7d4d16af7b96a584';
 
 /// 唱KTV 合并内置（用户 2026-12-23 20:43 上传 KTV vpm +
 /// pan jar 令「模块加这个jar一起用的合并内置进去」、20:44
@@ -730,6 +742,19 @@ void ensureVpmHostHandler() {
   });
 }
 
+/// 壳本地媒体代理实际端口（9978 起找空闲）：dr引擎
+/// proxyUrl 兜底调宿主 com.github.catvod.Proxy.getPort()
+/// 拼 /proxy?do=dr 地址，端口不对封面/播放代理全落空。
+/// 起不来回 9978 约定值，地址解包层仍能接。
+Future<int> _localProxyPort() async {
+  try {
+    await LocalMediaProxy.instance.ensureStarted();
+    return LocalMediaProxy.instance.port ?? 9978;
+  } catch (_) {
+    return 9978;
+  }
+}
+
 /// 通知宿主加载模块（attach + engine() + registerSource）：
 /// 引擎模块装完/启动即登记站源，不等打开页面。宿主未到
 /// 静默，下次启动再试。
@@ -753,6 +778,7 @@ Future<bool> vpmLoadModule(
           'versionCode': info.versionCode,
           'event': event,
           'previousVersionCode': previousVersionCode,
+          'proxyPort': await _localProxyPort(),
         })
         .timeout(const Duration(seconds: 15));
     return ok ?? false;
@@ -798,6 +824,7 @@ Future<Map<String, dynamic>> vpmEngineCall({
         'flag': flag,
         'playId': playId,
         'params': params,
+        'proxyPort': await _localProxyPort(),
       })
       .timeout(const Duration(seconds: 90));
   if (raw is Map) return Map<String, dynamic>.from(raw);
@@ -994,6 +1021,41 @@ class VpmModuleStore {
     return _builtinKtvInFlight ??= _serialized(
       () => _ensureBuiltinKtvModule(assetLoader, packageFetcher),
     ).whenComplete(() => _builtinKtvInFlight = null);
+  }
+
+  /// dr引擎自动更新：只更新已装旧版，未装不强装（引擎
+  /// 不是人人要装的内置件）；资产哈希钉死验过才装，
+  /// 装好走 _installBytes 的 autoLoad 加载登记站源。
+  /// [assetLoader] 供单测注入字节。
+  Future<VpmModuleInfo?> ensureDrEngineUpdate({
+    Future<ByteData> Function(String assetPath)? assetLoader,
+  }) {
+    return _serialized(() async {
+      try {
+        final current = (await installed())[kDrEngineModuleId];
+        if (current == null || current.versionCode >= kDrEngineVersionCode) {
+          return current;
+        }
+        final loader = assetLoader ?? HotAssets.load;
+        final data = await loader(kDrEngineAsset);
+        final bytes = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+        if (sha256.convert(bytes).toString() != kDrEnginePackageSha256) {
+          return current;
+        }
+        final pkg = parseVpmPackage(bytes);
+        if (pkg == null ||
+            pkg.info.id != kDrEngineModuleId ||
+            pkg.info.versionCode < kDrEngineVersionCode) {
+          return current;
+        }
+        return await _installBytes(bytes);
+      } catch (_) {
+        return null;
+      }
+    });
   }
 
   Future<VpmModuleInfo?> _ensureBuiltinKtvModule(

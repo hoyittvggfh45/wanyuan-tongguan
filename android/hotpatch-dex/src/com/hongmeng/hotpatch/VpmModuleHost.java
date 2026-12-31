@@ -62,6 +62,7 @@ import com.fongmi.vodplus.module.PageWidgets;
 import com.fongmi.vodplus.module.ProxyHost;
 import com.fongmi.vodplus.module.SourceRequest;
 import com.fongmi.vodplus.module.VpnControl;
+import com.github.catvod.Proxy;
 import com.github.catvod.crawler.Spider;
 
 import dalvik.system.DexClassLoader;
@@ -338,6 +339,8 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 final String event = stringArg(call, "event");
                 final Integer previousVersionCode =
                         intArg(call, "previousVersionCode");
+                final Integer proxyPort = intArg(call, "proxyPort");
+                if (proxyPort != null) Proxy.setPort(proxyPort);
                 if (moduleId == null || dexPath == null || entry == null) {
                     result.success(false);
                     break;
@@ -376,6 +379,10 @@ public class VpmModuleHost implements FlutterPlugin, ActivityAware,
                 break;
             }
             case "engineCall": {
+                final Integer engineProxyPort = intArg(call, "proxyPort");
+                if (engineProxyPort != null) {
+                    Proxy.setPort(engineProxyPort);
+                }
                 // 引擎站源调用在 IO 线程跑 Spider，JSON 回 Dart。
                 final Map<String, Object> args = new HashMap<>();
                 if (call.arguments instanceof Map) {

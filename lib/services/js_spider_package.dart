@@ -33,7 +33,8 @@ enum JsSpiderForm {
   shunAudio,
 
   /// dr2/ds 规则对象（var rule={...}，lang dr2/ds）：
-  /// 壳无 drpy2 规则引擎，登记了也是坏站。
+  /// 由 js_dr_rule_runtime 规则引擎适配（class_name/推荐/
+  /// 一级/二级/搜索/lazy 桥接 TVBox 全链）。
   drRule,
 
   /// cat 形态（lang cat / __jsEvalReturn）：壳无此消费端。
@@ -121,11 +122,9 @@ class JsSpiderPackage {
     if (form == JsSpiderForm.catvodServer ||
         form == JsSpiderForm.xptv ||
         form == JsSpiderForm.shunAudio ||
-        form == JsSpiderForm.dr3) {
+        form == JsSpiderForm.dr3 ||
+        form == JsSpiderForm.drRule) {
       return '';
-    }
-    if (form == JsSpiderForm.drRule) {
-      return 'dr2/ds 规则形态本壳没有规则引擎，登记了也打不开';
     }
     if (form == JsSpiderForm.catRule) {
       return 'cat 形态本壳没有消费端，登记了也打不开';
@@ -194,7 +193,9 @@ JsSpiderPackage analyzeJsSpider(String source) {
   return JsSpiderPackage(
     form: form,
     sites: extractJsSpiderSites(code),
-    title: form == JsSpiderForm.dr3 ? extractDr3SpiderTitle(code) : '',
+    title: form == JsSpiderForm.dr3 || form == JsSpiderForm.drRule
+        ? extractDr3SpiderTitle(code)
+        : '',
     needsNodeCrypto:
         code.contains("require('node:crypto')") ||
         code.contains('require("node:crypto")') ||

@@ -451,6 +451,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 页面）：第一次点到才建，建好后常驻当前页下方。
   var _rankingVisited = false;
 
+  /// 2026榜单入口常驻（2026-12-31 用户报2026榜单入口没了）：
+  /// 入口行直达榜单页签的2026年子榜，不再只靠榜单页签横滑行
+  /// 里第一颗小药丸找。tabRequest 每次点入口递增，榜单页据此
+  /// 切子榜并把页签行滚回最左，2026年恒在首位可见。
+  var _rankingInitialTab = 1;
+  var _rankingTabRequest = 0;
+
   /// 女优名单页报上来的左上角信息（2026-11-29 版式令）：
   /// 「演员库/人数 + 地球站点筛选」摆进本页搜索框那一行的
   /// 左侧，只在女优 tab 显示；名单页没建/已销毁时为空。
@@ -2108,7 +2115,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               // 再删底栏。
               // 源切换条已撤（2026-11-29 合并令）：合并视图是
               // 唯一门面，顶部不再有按来源切换的入口。
-              if (_query.isEmpty && !widget.embedded) _entranceRow(),
+              // 入口行常驻（2026-12-31 用户报2026榜单入口没了）：
+              // 搜索态也不藏整行，全部/女优/2026榜单/女优榜单/
+              // 本地数据库恒可见可点，不让人困在搜索结果里找不到榜单。
+              if (!widget.embedded) _entranceRow(),
               Expanded(
                 // 进库不重载（内层）：三个页签用 IndexedStack 常驻，切走
                 // 再回来状态还在——女优列表页不再每次重跑 _bootstrap，
@@ -2154,6 +2164,17 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       if (index == 2) _localDbVisited = true;
       if (index == 3) _rankingVisited = true;
       _tab = index;
+    });
+  }
+
+  /// 点榜单入口（2026榜单/女优榜单）：切到榜单页签并指定子榜，
+  /// 已建好的榜单页也照切，不停在上次的子榜上装没入口。
+  void _selectRanking(int subTab) {
+    setState(() {
+      _rankingVisited = true;
+      _rankingInitialTab = subTab;
+      _rankingTabRequest++;
+      _tab = 3;
     });
   }
 
@@ -2385,10 +2406,17 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           ),
           const SizedBox(width: 8),
           item(
+            keyName: 'nvku-entrance-annual2026',
+            iconSlot: iconOf(Icons.calendar_month_outlined),
+            label: '2026榜单',
+            onTap: () => _selectRanking(0),
+          ),
+          const SizedBox(width: 8),
+          item(
             keyName: 'nvku-entrance-film-ranking',
             iconSlot: iconOf(Icons.emoji_events_outlined),
             label: '女优榜单',
-            onTap: () => _selectTab(3),
+            onTap: () => _selectRanking(1),
           ),
           const SizedBox(width: 8),
           item(
@@ -2462,6 +2490,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     return JavRankingPage(
       key: ValueKey('nvku-ranking-$_dbEpoch'),
       embedded: true,
+      initialTab: _rankingInitialTab,
+      tabRequest: _rankingTabRequest,
       repository: widget.repository,
       store: widget.store,
       database: widget.database ?? SqfliteActressDatabase.instance,

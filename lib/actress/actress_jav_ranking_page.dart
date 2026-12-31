@@ -6,6 +6,7 @@ import '../services/follow_store.dart';
 import '../services/library_store.dart';
 import '../services/shelf_store.dart';
 import 'actress_adapter_repository.dart';
+import 'actress_annual2026_page.dart';
 import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
@@ -36,6 +37,7 @@ const javRankingLimit = 1000;
 const javRankingPoolLimit = 3000;
 
 const javRankingTabs = [
+  '2026年',
   '女优榜',
   '作品榜',
   '我的收藏',
@@ -161,6 +163,8 @@ class JavRankingPage extends StatefulWidget {
     this.detailFallback,
     this.watchRankLoader,
     this.embedded = false,
+    this.initialTab = 1,
+    this.tabRequest = 0,
   });
 
   final AppRepository repository;
@@ -185,12 +189,24 @@ class JavRankingPage extends StatefulWidget {
   /// 常驻，下方只换榜单内容。
   final bool embedded;
 
+  /// 入口指定的子榜（2026-12-31 用户报2026榜单入口没了）：
+  /// 演员库入口行「2026榜单」直达 0、女优榜单直达 1。
+  final int initialTab;
+
+  /// 入口点击序号：每次点入口递增，已建好的榜单页据此切子榜
+  /// 并把页签行滚回最左，2026年恒在首位可见不被横滑藏掉。
+  final int tabRequest;
+
   @override
   State<JavRankingPage> createState() => _JavRankingPageState();
 }
 
 class _JavRankingPageState extends State<JavRankingPage> {
-  var _tab = 0;
+  // 默认停女优榜，2026年入口并列在最前不抢首屏；入口行点
+  // 「2026榜单」进来时 initialTab=0 直达2026年。
+  var _tab = 1;
+  var _lastTabRequest = 0;
+  final _chipsScroll = ScrollController();
   var _loading = true;
   var _persons = <ActressPerson>[];
   var _watchRank = WatchRankData();
@@ -202,7 +218,30 @@ class _JavRankingPageState extends State<JavRankingPage> {
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab;
+    _lastTabRequest = widget.tabRequest;
     _load();
+  }
+
+  @override
+  void didUpdateWidget(JavRankingPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tabRequest != _lastTabRequest) {
+      _lastTabRequest = widget.tabRequest;
+      setState(() {
+        _tab = widget.initialTab;
+        _drill.clear();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_chipsScroll.hasClients) _chipsScroll.jumpTo(0);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _chipsScroll.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -284,6 +323,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
     final content = Column(
       children: [
         SingleChildScrollView(
+          controller: _chipsScroll,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Row(
@@ -399,11 +439,17 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _tabBody() {
-    if (_loading && _tab != 1) {
+    if (_loading && _tab != 2 && _tab != 0) {
       return const Center(child: CircularProgressIndicator());
     }
     switch (_tab) {
-      case 1:
+      case 0:
+        return Annual2026Page(
+          repository: widget.repository,
+          persons: _persons,
+          onOpenPerson: _openPerson,
+        );
+      case 2:
         return FilmRankingPage(
           repository: widget.repository,
           store: widget.store,
@@ -412,15 +458,15 @@ class _JavRankingPageState extends State<JavRankingPage> {
           today: widget.today,
           watchRankLoader: widget.watchRankLoader,
         );
-      case 2:
-        return _favTab();
       case 3:
-        return _followTab();
+        return _favTab();
       case 4:
-        return _historyTab(playlist: false);
+        return _followTab();
       case 5:
-        return _historyTab(playlist: true);
+        return _historyTab(playlist: false);
       case 6:
+        return _historyTab(playlist: true);
+      case 7:
         return _personGrid(
           buildActressRecommend(
             _filtered,
@@ -434,7 +480,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           ),
           emptyText: '暂无推荐（先导入女优库）',
         );
-      case 7:
+      case 8:
         return _profileTab();
       default:
         final grid = _personGrid(

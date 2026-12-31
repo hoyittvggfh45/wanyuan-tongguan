@@ -104,6 +104,11 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
   bool _started = false;
   bool _starting = false;
   bool _controlsVisible = true;
+
+  /// 刷剧全屏外壳接管中：同一会话同一纹理只在刷剧页画，详情页
+  /// 这边不重复挂 Texture（同 textureId 两处挂载会抢画面），
+  /// 播放器本身不停不销毁，回程摘掉标记原地接着画。
+  bool _externalSurface = false;
   Timer? _hideTimer;
   int _generation = 0;
 
@@ -365,8 +370,26 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
   bool get _hasPlayer => _session.hasPlayer;
 
   /// 从指定集起播（海报播放钮与选集格子都走这里）。
-  Future<void> playEpisode(int index) async {
+  /// [reuseIfSame] 刷剧回程用：会话已在播同一集就原地接着播，
+  /// 不重新取流不转圈；切集/换线仍走 activate 重载。
+  Future<void> playEpisode(int index, {bool reuseIfSame = false}) async {
     if (widget.episodes.isEmpty) return;
+    final reuseTarget = index.clamp(0, widget.episodes.length - 1);
+    if (reuseIfSame &&
+        _session.hasPlayer &&
+        _session.error.value == null &&
+        _session.activeEpisodeIndex == reuseTarget) {
+      _externalSurface = false;
+      if (mounted) {
+        setState(() {
+          _started = true;
+          _starting = false;
+          _controlsVisible = true;
+        });
+      }
+      _armHideTimer();
+      return;
+    }
     // 切集会换播放器：悬浮小窗还占着旧播放器时先收窗。
     await _stopPip();
     final target = index.clamp(0, widget.episodes.length - 1);
@@ -594,10 +617,8 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     widget.onFullscreen?.call();
   }
 
-  /// 挂起内嵌会话供外部全屏页（刷剧）接管：与 [_openFullscreen] 同一条
+  /// 挂起内嵌会话供外部全屏页接管：与 [_openFullscreen] 同一条
   /// 交接（悬浮小窗先收、进度先存档、播放器销毁），只差不推整页播放器。
-  /// 回程由父级按落盘历史重新 [playEpisode] 续播（刷剧页退出时带回
-  /// 最后集号，见 `ShuajuPage` 的 pop 返回值）。
   Future<void> suspendForExternalPlayback() async {
     await _stopPip();
     await _session.disposePlayer();
@@ -606,6 +627,29 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
       _starting = false;
       _controlsVisible = true;
     });
+  }
+
+  /// 进刷剧：同一会话交刷剧页共用（2026-12-30 用户令来回切换
+  /// 接着播不重新加载）。只收悬浮小窗、摘掉本页纹理挂载，
+  /// 播放器不停不销毁不重新取流；回程 [endSharedExternalPlayback]
+  /// 摘标记原地接着画。会话还没起播时刷剧页经同一会话起播。
+  Future<void> prepareSharedExternalPlayback() async {
+    await _stopPip();
+    _externalSurface = true;
+    if (mounted) setState(() {});
+  }
+
+  /// 刷剧回程：恢复本页纹理挂载并与会话实际状态对齐（刷剧里
+  /// 切过集/暂停过都以会话为准），不重新起播。
+  void endSharedExternalPlayback() {
+    _externalSurface = false;
+    if (!mounted) return;
+    setState(() {
+      if (_session.hasPlayer) _started = true;
+      _starting = false;
+      _controlsVisible = true;
+    });
+    _armHideTimer();
   }
 
   void _showControlsTemporarily() {
@@ -730,7 +774,7 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (textureId != null)
+        if (textureId != null && !_externalSurface)
           _videoTexture(textureId)
         else if (widget.coverUrl.isNotEmpty)
           _poster()
