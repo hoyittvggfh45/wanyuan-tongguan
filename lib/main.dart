@@ -1011,6 +1011,9 @@ class _RootShellState extends State<RootShell>
   Map<String, List<BottomNavModuleTab>> _moduleTabs = const {};
   Map<String, String> _moduleTitles = const {};
 
+  /// 已装 vpm 模块版本（底栏长按卸载确认弹窗显名+版本）。
+  Map<String, String> _vpmModuleVersions = const {};
+
   /// 模块页签表加载代次（2026-12-24 用户令安装也要和
   /// 页签一起显示、卸载连页签一起卸载）：装/卸连发多次
   /// _loadDsModules 并发跑，旧一趟读的是装前/卸前清单、
@@ -1175,6 +1178,7 @@ class _RootShellState extends State<RootShell>
       };
       _moduleTitles = {..._moduleTitles}..remove(id);
       _vpmModuleIds = {..._vpmModuleIds}..remove(id);
+      _vpmModuleVersions = {..._vpmModuleVersions}..remove(id);
     });
   }
 
@@ -1263,6 +1267,9 @@ class _RootShellState extends State<RootShell>
           for (final info in vpmInstalled.values) info.id: info.name,
         };
         _vpmModuleIds = vpmInstalled.keys.toSet();
+        _vpmModuleVersions = {
+          for (final info in vpmInstalled.values) info.id: info.version,
+        };
         _dsServerModuleIds = serverInstalled.keys.toSet();
       });
     } catch (_) {
@@ -1288,6 +1295,57 @@ class _RootShellState extends State<RootShell>
         ),
       ),
     );
+  }
+
+  /// 底栏 vpm 插件长按卸载（2026-12-31 用户令「底部导航
+  /// vpm插件支持长按卸载」）：只认已装 vpm 模块，DS/服务
+  /// 模块与内置原生页签长按不卸载。弹确认显插件名+版本，
+  /// 确认后先停该模块播放保活（保活视图/迷你条/壳音频），
+  /// 再走 VpmModuleStore.uninstall 真删落盘；installedRevision
+  /// 触发底栏摘钮与核心模块区刷新，装卸即时生效不重启。
+  Future<void> _confirmUninstallVpmModule(String pluginId) async {
+    if (!_vpmModuleIds.contains(pluginId)) return;
+    final name = _moduleTitles[pluginId] ?? pluginId;
+    final version = _vpmModuleVersions[pluginId] ?? '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('卸载插件？'),
+        content: Text(
+          version.isEmpty ? '卸载「$name」？' : '卸载「$name」v$version？',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('bottom_nav_uninstall_cancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const Key('bottom_nav_uninstall_confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final controller = MusicMiniPlayerController.instance;
+      if (controller.moduleId == pluginId) {
+        await controller.closeModule();
+        await controller.stopShellMedia();
+      }
+      await VpmModuleStore.instance.uninstall(pluginId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已卸载「$name」')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('卸载失败：$e')));
+    }
   }
 
   void _onLocalDataReady() {
@@ -1676,6 +1734,8 @@ class _RootShellState extends State<RootShell>
               navState: _bottomNavPrefs.state,
               moduleTabs: _moduleTabs,
               onSelectModule: _openDsModule,
+              onLongPressModule: (id) =>
+                  unawaited(_confirmUninstallVpmModule(id)),
             )
           : EditableBottomNavBar(
               showLabels: true,

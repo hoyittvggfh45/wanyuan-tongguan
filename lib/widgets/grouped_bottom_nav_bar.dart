@@ -88,6 +88,7 @@ class GroupedBottomNavBar extends StatefulWidget {
     this.navState = BottomNavState.defaults,
     this.moduleTabs = const {},
     this.onSelectModule,
+    this.onLongPressModule,
   });
 
   /// 底栏偏好（隐藏集）：首页/阅读等按钮隐藏必须生效
@@ -114,6 +115,11 @@ class GroupedBottomNavBar extends StatefulWidget {
   /// 表里、不占位，装卸靠 installedRevision 即时增减。
   final Map<String, List<BottomNavModuleTab>> moduleTabs;
   final ValueChanged<String>? onSelectModule;
+
+  /// 模块钮长按（2026-12-31 用户令「底部导航vpm插件支持
+  /// 长按卸载」）：回调模块 id，壳层只对 vpm 插件弹卸载
+  /// 确认；内置原生页签不挂长按、长按不卸载。
+  final ValueChanged<String>? onLongPressModule;
 
   @override
   State<GroupedBottomNavBar> createState() => _GroupedBottomNavBarState();
@@ -322,6 +328,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
     return InkWell(
       key: Key('grouped_nav_module_${module.id}'),
       onTap: () => widget.onSelectModule?.call(module.id),
+      onLongPress: widget.onLongPressModule == null
+          ? null
+          : () => widget.onLongPressModule!.call(module.id),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [

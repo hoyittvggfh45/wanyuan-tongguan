@@ -264,6 +264,36 @@ void main() {
     expect(module, 'org.local.ktv');
   });
 
+  testWidgets('底栏vpm插件长按卸载：长按模块钮回调id，内置原生页签长按不回调',
+      (tester) async {
+    // 2026-12-31 用户令「底部导航vpm插件支持长按卸载」：
+    // 长按走卸载确认流（壳层弹名+版本），原生项不卸载。
+    String? longPressed;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _Host(
+          initial: 'film',
+          moduleTabs: bottomNavModuleTabs(const [
+            (id: 'org.jmwpower.musick', title: 'MusicK'),
+          ]),
+          onLongPressModule: (id) => longPressed = id,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('grouped_nav_group_media')));
+    await tester.pumpAndSettle();
+    // 内置原生「直播」长按不触发卸载回调。
+    await tester.longPress(find.byKey(const Key('grouped_nav_live')));
+    await tester.pumpAndSettle();
+    expect(longPressed, isNull);
+    await tester.longPress(
+      find.byKey(const Key('grouped_nav_module_org.jmwpower.musick')),
+    );
+    await tester.pumpAndSettle();
+    expect(longPressed, 'org.jmwpower.musick');
+  });
+
   testWidgets('中间短剧大播放按钮：88dp，暂停显三角播放显双杠，点按回调', (tester) async {
     var taps = 0;
     await tester.pumpWidget(
@@ -302,6 +332,7 @@ class _Host extends StatefulWidget {
     this.onDrama,
     this.moduleTabs = const {},
     this.onSelectModule,
+    this.onLongPressModule,
   });
 
   final String initial;
@@ -309,6 +340,7 @@ class _Host extends StatefulWidget {
   final void Function(bool)? onDrama;
   final Map<String, List<BottomNavModuleTab>> moduleTabs;
   final void Function(String)? onSelectModule;
+  final void Function(String)? onLongPressModule;
 
   @override
   State<_Host> createState() => _HostState();
@@ -339,6 +371,7 @@ class _HostState extends State<_Host> {
               },
         moduleTabs: widget.moduleTabs,
         onSelectModule: widget.onSelectModule,
+        onLongPressModule: widget.onLongPressModule,
       ),
     );
   }
