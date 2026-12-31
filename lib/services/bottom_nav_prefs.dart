@@ -58,6 +58,12 @@ const String kBottomNavOrderKey = 'bottom_nav_order_v1';
 const String kBottomNavHiddenKey = 'bottom_nav_hidden_v1';
 const String kBottomNavStyleKey = 'bottom_nav_style_v1';
 
+/// 底栏模块钮隐藏集（2026-12-31 鸿蒙群反馈「这三个按钮能
+/// 隐藏关闭吗」指底栏尾部唱KTV/EPG/iPTV 等已装模块钮）：
+/// 按模块 id 隐藏，只藏底栏入口不卸载不影响模块区打开，
+/// 默认空集即现样全显，设置底部导航管理里逐个开关。
+const String kBottomNavHiddenModulesKey = 'bottom_nav_hidden_modules_v1';
+
 /// 底部导航样式（2026-12-16 用户令：鉴权版也要支持切换）。
 /// 双版共用同一套切换：鉴权版默认分组导航、测试版默认弧形
 /// 导航，用户切了就按用户选的走，落盘后重启还在，切换当场
@@ -234,12 +240,18 @@ class BottomNavPrefs extends ChangeNotifier {
 
   BottomNavState _state = BottomNavState.defaults;
   BottomNavStyle _style = kBottomNavDefaultStyle;
+  Set<String> _hiddenModuleIds = const {};
   bool _loaded = false;
 
   BottomNavState get state => _state;
 
   /// 当前导航样式（分组/弧形），双版可切换。
   BottomNavStyle get style => _style;
+
+  /// 底栏隐藏的已装模块 id 集（默认空，全显）。
+  Set<String> get hiddenModuleIds => _hiddenModuleIds;
+
+  bool isModuleHidden(String id) => _hiddenModuleIds.contains(id);
   bool get loaded => _loaded;
 
   List<String> get visibleIds => visibleBottomNavIds(_state);
@@ -253,6 +265,11 @@ class BottomNavPrefs extends ChangeNotifier {
       prefs.getStringList(kBottomNavHiddenKey),
     );
     _style = resolveBottomNavStyle(prefs.getString(kBottomNavStyleKey));
+    _hiddenModuleIds = {
+      for (final id in prefs.getStringList(kBottomNavHiddenModulesKey) ??
+          const <String>[])
+        if (id.trim().isNotEmpty) id,
+    };
     _loaded = true;
     notifyListeners();
     return _state;
@@ -341,6 +358,21 @@ class BottomNavPrefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 隐藏/恢复单个底栏模块钮：先落盘再通知，底栏当场
+  /// 增减，不卸载模块、模块区入口不受影响。
+  Future<void> setModuleHidden(String id, bool hidden) async {
+    if (id.trim().isEmpty || isModuleHidden(id) == hidden) return;
+    final next = {..._hiddenModuleIds};
+    hidden ? next.add(id) : next.remove(id);
+    final prefs = await _prefsFactory();
+    await prefs.setStringList(
+      kBottomNavHiddenModulesKey,
+      next.toList()..sort(),
+    );
+    _hiddenModuleIds = next;
+    notifyListeners();
+  }
+
   /// 恢复默认布局：清掉三个键，状态与导航样式回本版默认
   /// （鉴权版分组、测试版弧形）。
   Future<void> reset() async {
@@ -348,8 +380,10 @@ class BottomNavPrefs extends ChangeNotifier {
     await prefs.remove(kBottomNavOrderKey);
     await prefs.remove(kBottomNavHiddenKey);
     await prefs.remove(kBottomNavStyleKey);
+    await prefs.remove(kBottomNavHiddenModulesKey);
     _state = BottomNavState.defaults;
     _style = kBottomNavDefaultStyle;
+    _hiddenModuleIds = const {};
     notifyListeners();
   }
 }
@@ -438,6 +472,7 @@ String bottomNavModuleGroupFor(String pluginId, String title) {
 Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
   Iterable<({String id, String title})> installed, {
   Map<String, String> iconPaths = const {},
+  Set<String> hiddenModuleIds = const {},
 }) {
   // 聚多星/MusicBox 已删除（2026-12-23 用户令），已知序
   // 不再留两者，存量已装由各 store 墓碑扫除；MusicK 同日
@@ -462,6 +497,8 @@ Map<String, List<BottomNavModuleTab>> bottomNavModuleTabs(
     // 演员库插件给 Koreplay 用，鸿蒙视界底栏不摆入口
     // （已装存量也隐藏，原生演员库页签不动）。
     if (isActressPluginModuleId(item.id)) continue;
+    // 用户在底部导航管理里关掉的模块钮不摆底栏（只藏入口）。
+    if (hiddenModuleIds.contains(item.id)) continue;
     final group = bottomNavModuleGroupFor(item.id, item.title);
     if (group.isEmpty) continue;
     out

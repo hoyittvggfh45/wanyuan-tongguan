@@ -234,4 +234,38 @@ void main() {
     await prefs.move('mine', -5);
     expect(prefs.visibleIds.first, 'mine');
   });
+
+  test('底栏模块钮逐个隐藏：默认全显、落盘重载、reset 清除', () async {
+    final prefs = BottomNavPrefs();
+    await prefs.load();
+    expect(prefs.hiddenModuleIds, isEmpty);
+    const installed = [
+      (id: 'org.local.ktv', title: '唱KTV'),
+      (id: 'epg', title: 'EPG'),
+      (id: 'iptv', title: 'iPTV'),
+    ];
+    expect(
+      bottomNavModuleTabs(installed).values.expand((e) => e).length,
+      3,
+    );
+    await prefs.setModuleHidden('epg', true);
+    await prefs.setModuleHidden('iptv', true);
+    final tabs = bottomNavModuleTabs(
+      installed,
+      hiddenModuleIds: prefs.hiddenModuleIds,
+    );
+    expect(
+      tabs.values.expand((e) => e).map((t) => t.id),
+      ['org.local.ktv'],
+    );
+    final reloaded = BottomNavPrefs();
+    await reloaded.load();
+    expect(reloaded.hiddenModuleIds, {'epg', 'iptv'});
+    await reloaded.setModuleHidden('epg', false);
+    expect(reloaded.isModuleHidden('epg'), isFalse);
+    await reloaded.reset();
+    expect(reloaded.hiddenModuleIds, isEmpty);
+    final raw = await SharedPreferences.getInstance();
+    expect(raw.getStringList(kBottomNavHiddenModulesKey), isNull);
+  });
 }

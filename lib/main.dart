@@ -1784,7 +1784,15 @@ class _RootShellState extends State<RootShell>
                 _selectTab(_pageTabIds.indexOf('drama'));
               },
               navState: _bottomNavPrefs.state,
-              moduleTabs: _moduleTabs,
+              // 底栏模块钮逐个可隐藏（底部导航管理开关，
+              // 只藏入口不卸载，默认全显）。
+              moduleTabs: {
+                for (final entry in _moduleTabs.entries)
+                  entry.key: [
+                    for (final tab in entry.value)
+                      if (!_bottomNavPrefs.isModuleHidden(tab.id)) tab,
+                  ],
+              },
               onSelectModule: _openDsModule,
               onLongPressModule: (id) =>
                   unawaited(_confirmUninstallVpmModule(id)),
