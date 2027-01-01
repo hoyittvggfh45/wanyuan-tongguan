@@ -28,7 +28,11 @@ import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
 import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart'
-    show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
+    show
+        LocalMediaProxy,
+        isMissavShieldCdnUrl,
+        missavShieldHeaders,
+        shieldCdnLast;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
@@ -758,7 +762,11 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 必挂，在线备选反而抢了首选——292MY-997 定根）。
         final rawPlayUrls = item['playUrls'] as List? ?? const [];
         final rawPlaySources = item['playSources'] as List? ?? const [];
-        final playEntries = <({String url, String source})>[
+        // surrit 盾线沉本地线队尾（2027-01-01 MissAV 线
+        // 修复）：who's/8k 先播、MissAV 备选，单线仍播它。
+        // 只排库内线——保存线路单独置顶、手动选线直达，
+        // 都不经这里、不被改序。
+        final playEntries = shieldCdnLast(<({String url, String source})>[
           for (var i = 0; i < rawPlayUrls.length; i++)
             if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
               (
@@ -767,7 +775,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   i < rawPlaySources.length ? rawPlaySources[i].toString() : '',
                 ),
               ),
-        ];
+        ], (e) => e.url);
         _lines
           ..clear()
           ..addAll([
@@ -1186,7 +1194,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       for (final row in rawUrls)
         if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
     ], magnets);
-    final urls = dual.playUrls;
+    // 按番号反查的库内线同口径：surrit 沉队尾（来源标记
+    // 按原下标取，降序后标签可能与线错位一格——来源名只
+    // 是显示、且 DB 层已先排过序，这里是远程旧回包兜底）。
+    final urls = shieldCdnLast(dual.playUrls, (u) => u);
     if (urls.isEmpty) return null;
     // 库内多条播放链接全挂（首条经本线 target，其余各成
     // 一线带来源名），不只取第一条丢掉 8k 等其余线路。

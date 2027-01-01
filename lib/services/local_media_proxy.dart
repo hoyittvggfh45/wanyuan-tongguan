@@ -10,7 +10,10 @@ import 'cf_fetch_bridge.dart';
 import 'fixad_m3u8.dart';
 import 'hls_ad_filter.dart';
 import 'local_proxy_preferences.dart';
+import 'shield_cdn.dart';
 import 'shell_proxy_url.dart';
+
+export 'shield_cdn.dart' show isMissavShieldCdnUrl, shieldCdnLast;
 import 'token_signer.dart';
 
 /// 单个已取回的分片/密钥：整包字节 + 上游类型 + 状态码，供缓存直出。
@@ -113,11 +116,14 @@ bool looksLikeCloudflareBlocked(
   }
   final text = body == null || body.isEmpty
       ? ''
-      : utf8.decode(
-          body.length > 8192 ? body.sublist(0, 8192) : body,
-          allowMalformed: true,
-        ).toLowerCase();
-  final marker = text.contains('attention required') ||
+      : utf8
+            .decode(
+              body.length > 8192 ? body.sublist(0, 8192) : body,
+              allowMalformed: true,
+            )
+            .toLowerCase();
+  final marker =
+      text.contains('attention required') ||
       text.contains('just a moment') ||
       text.contains('cf_chl') ||
       text.contains('challenge-platform') ||
@@ -127,22 +133,31 @@ bool looksLikeCloudflareBlocked(
   return cfHeader;
 }
 
-/// MissAV 片源 CDN（surrit.com 及子域）：按客户端指纹挡直连，
-/// 2026-12-18 用户实报 5 条 surrit m3u8 手机不能播放。裸链进
-/// 播放器必 403，必须经本机中继 /r/ 带 Referer/UA 转发，
-/// 中继上游再被挡时换 cloudscraper 过盾通道取 playlist 与分片。
-bool isMissavShieldCdnUrl(String url) {
-  final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-  return host == 'surrit.com' || host.endsWith('.surrit.com');
-}
-
-/// surrit 中转默认头：调用方已带的不覆盖。
+/// surrit 中转默认头：调用方已带的不覆盖。Referer/Origin
+/// 对齐现行站域名 missav123.nl（与 actress_py_bridge 的
+/// site 同口径；旧 missav.ws 已非现行域名，2027-01-01
+/// MissAV 线修复批）。调用方自带 Referer 时 Origin 按其
+/// 来源补，不硬塞另一域名造成 Referer/Origin 不一致。
 Map<String, String> missavShieldHeaders(Map<String, String> headers) {
   final out = Map<String, String>.from(headers);
-  bool has(String name) =>
-      out.keys.any((k) => k.toLowerCase() == name.toLowerCase());
-  if (!has('Referer')) out['Referer'] = 'https://missav.ws/';
-  if (!has('User-Agent')) {
+  String? get(String name) {
+    for (final e in out.entries) {
+      if (e.key.toLowerCase() == name.toLowerCase()) return e.value;
+    }
+    return null;
+  }
+
+  final referer = get('Referer');
+  if (referer == null || referer.trim().isEmpty) {
+    out['Referer'] = 'https://www.missav123.nl/';
+  }
+  if (get('Origin') == null) {
+    final refUri = Uri.tryParse(out['Referer'] ?? referer ?? '');
+    out['Origin'] = (refUri != null && refUri.host.isNotEmpty)
+        ? '${refUri.scheme}://${refUri.host}'
+        : 'https://www.missav123.nl';
+  }
+  if (get('User-Agent') == null) {
     out['User-Agent'] =
         'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
@@ -269,12 +284,12 @@ class LocalMediaProxy {
 
   /// 预取统计（单测/诊断用）：发起数、完成数、缓存命中数、缓存现况。
   Map<String, int> prefetchStatsForTest() => {
-        'started': _prefetchStarted,
-        'completed': _prefetchCompleted,
-        'cacheHits': _cacheHits,
-        'cachedEntries': _segmentCache.length,
-        'cachedBytes': _segmentCacheBytes,
-      };
+    'started': _prefetchStarted,
+    'completed': _prefetchCompleted,
+    'cacheHits': _cacheHits,
+    'cachedEntries': _segmentCache.length,
+    'cachedBytes': _segmentCacheBytes,
+  };
 
   /// 等预取全部落定（在途取完、门空闲），超时即返回，不抛错。
   Future<void> debugWaitForPrefetchIdle({
@@ -318,8 +333,7 @@ class LocalMediaProxy {
     final described = TokenSigner.parse(targetUrl);
     final effectiveUrl = described?.url ?? targetUrl;
     final shieldCdn = isMissavShieldCdnUrl(effectiveUrl);
-    final sessionHeaders =
-        shieldCdn ? missavShieldHeaders(headers) : headers;
+    final sessionHeaders = shieldCdn ? missavShieldHeaders(headers) : headers;
     final token = _randomToken();
     _sessions[token] = _ProxySession(
       Map<String, String>.from(sessionHeaders),
@@ -335,12 +349,19 @@ class LocalMediaProxy {
     // 一律走老路（只按目标后缀），不拦播放。只探顶层播放地址，分片与
     // 密钥地址不走这里（_rewritePlaylist 直接调 _proxyUrl，不探不加）。
     String? detectedSuffix;
-    try {
-      if (await _isHlsTarget(effectiveUrl, headers)) {
-        detectedSuffix = '.m3u8';
+    // 已带 .m3u8/.mpd 后缀的目标不用探：_proxyUrl 本就按
+    // 路径后缀留尾巴，探一趟只是多一次注定被盾挡的往返
+    // （surrit 清单全是 .m3u8）。无后缀才探，且必须用补头
+    // 后的会话头——裸头探 surrit 必 403、探活结论全废。
+    final targetPath = Uri.tryParse(effectiveUrl)?.path.toLowerCase() ?? '';
+    if (!targetPath.endsWith('.m3u8') && !targetPath.endsWith('.mpd')) {
+      try {
+        if (await _isHlsTarget(effectiveUrl, sessionHeaders)) {
+          detectedSuffix = '.m3u8';
+        }
+      } catch (_) {
+        detectedSuffix = null;
       }
-    } catch (_) {
-      detectedSuffix = null;
     }
     return _proxyUrl(token, effectiveUrl, detectedSuffix: detectedSuffix);
   }
@@ -349,9 +370,7 @@ class LocalMediaProxy {
   /// localProxy），返回的地址形如 `http://127.0.0.1:端口/h/令牌?原查询`。
   /// 开关关着时不建会话、报诚实错误（调用方 _proxyIfNeeded 本来就会把
   /// StateError 往上抛，播放失败时报「本地代理已关闭」，不静默）。
-  Future<String> registerHandler({
-    required LocalProxyHandler handler,
-  }) async {
+  Future<String> registerHandler({required LocalProxyHandler handler}) async {
     if (!enabled) {
       throw StateError('本地代理已关闭，请在设置 → 服务 → 本地代理里开启');
     }
@@ -421,7 +440,8 @@ class LocalMediaProxy {
     // detectedSuffix 非空时是 register() 探到的结论（无后缀 HLS 补
     // .m3u8），它只能补后缀、不能去掉路径本身带出的后缀。
     final path = Uri.tryParse(targetUrl)?.path.toLowerCase() ?? '';
-    final suffix = detectedSuffix ??
+    final suffix =
+        detectedSuffix ??
         (path.endsWith('.m3u8')
             ? '.m3u8'
             : path.endsWith('.mpd')
@@ -505,9 +525,9 @@ class LocalMediaProxy {
         await streamed.stream.drain<void>().catchError((_) {});
         return false;
       }
-      final first = await streamed.stream
-          .first
-          .timeout(const Duration(seconds: 8));
+      final first = await streamed.stream.first.timeout(
+        const Duration(seconds: 8),
+      );
       // first 取完即取消订阅：只嗅首块，不拉后续正文。
       return _startsWithExtM3u(first);
     } catch (_) {
@@ -638,10 +658,13 @@ class LocalMediaProxy {
       // 这条会话已确认上游只认「能过盾的客户端」：预取也直接走通道，
       // 否则每个分片先白跑一趟 403，预取窗口永远追不上播放。
       if (viaShield) {
-        final cf = await CfFetchBridge.fetchBytes(signedTarget, headers);
+        final cf = await CfFetchBridge.fetchBytes(
+          signedTarget,
+          headers,
+          preferOkHttp: isMissavShieldCdnUrl(signedTarget),
+        );
         if (cf == null || epoch != _epoch) return null;
-        if (_isHlsContentType(cf.contentType) ||
-            _startsWithExtM3u(cf.body)) {
+        if (_isHlsContentType(cf.contentType) || _startsWithExtM3u(cf.body)) {
           return null;
         }
         return _CachedSegment(cf.body, cf.contentType, cf.status);
@@ -658,11 +681,15 @@ class LocalMediaProxy {
         if (res.statusCode >= 400 &&
             (isMissavShieldCdnUrl(target) ||
                 looksLikeCloudflareBlocked(
-              res.statusCode,
-              res.headers,
-              res.bodyBytes,
+                  res.statusCode,
+                  res.headers,
+                  res.bodyBytes,
                 ))) {
-          final cf = await CfFetchBridge.fetchBytes(target, headers);
+          final cf = await CfFetchBridge.fetchBytes(
+            target,
+            headers,
+            preferOkHttp: isMissavShieldCdnUrl(target),
+          );
           if (cf != null && epoch == _epoch) {
             if (_isHlsContentType(cf.contentType) ||
                 _startsWithExtM3u(cf.body)) {
@@ -713,15 +740,17 @@ class LocalMediaProxy {
         signer: signer,
       );
       _segmentInflight[target] = future;
-      future.then((cached) {
-        if (identical(_segmentInflight[target], future)) {
-          _segmentInflight.remove(target);
-        }
-        if (cached != null && epoch == _epoch) {
-          _prefetchCompleted++;
-          _storeSegment(target, cached);
-        }
-      }).catchError((_) {});
+      future
+          .then((cached) {
+            if (identical(_segmentInflight[target], future)) {
+              _segmentInflight.remove(target);
+            }
+            if (cached != null && epoch == _epoch) {
+              _prefetchCompleted++;
+              _storeSegment(target, cached);
+            }
+          })
+          .catchError((_) {});
     }
   }
 
@@ -814,7 +843,8 @@ class LocalMediaProxy {
   /// 之类）改写回本代理的 h 会话，否则播放器会去敲一个不存在的端口。
   String _rewriteForeignProxyUrls(String text, String token) {
     final pattern = RegExp(
-      r'https?://(?:127\.0\.0\.1|localhost):\d+/proxy(\?[^\s"''#]*)?',
+      r'https?://(?:127\.0\.0\.1|localhost):\d+/proxy(\?[^\s"'
+      '#]*)?',
     );
     return text.replaceAllMapped(pattern, (match) {
       final query = match.group(1) ?? '';
@@ -982,8 +1012,8 @@ class LocalMediaProxy {
         response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       }
     }
-    final isPlaylist = _isHlsContentType(proxied.mime) ||
-        _startsWithExtM3u(proxied.body);
+    final isPlaylist =
+        _isHlsContentType(proxied.mime) || _startsWithExtM3u(proxied.body);
     if (isPlaylist && status == 200) {
       final base = request.uri.queryParameters['u'] ?? '';
       final text = utf8.decode(body, allowMalformed: true);
@@ -1100,7 +1130,8 @@ class LocalMediaProxy {
             response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
           }
         }
-        final isPlaylist = _isHlsContentType(proxied.mime) ||
+        final isPlaylist =
+            _isHlsContentType(proxied.mime) ||
             request.uri.path.toLowerCase().endsWith('.m3u8') ||
             _startsWithExtM3u(proxied.body);
         if (isPlaylist && status == 200) {
@@ -1201,7 +1232,11 @@ class LocalMediaProxy {
       var shieldType = '';
       var shieldStatus = 0;
       if (session.cfFallback) {
-        final viaShield = await CfFetchBridge.fetchBytes(target, headers);
+        final viaShield = await CfFetchBridge.fetchBytes(
+          target,
+          headers,
+          preferOkHttp: isMissavShieldCdnUrl(target),
+        );
         if (viaShield != null) {
           shieldBody = viaShield.body;
           shieldType = viaShield.contentType;
@@ -1223,7 +1258,11 @@ class LocalMediaProxy {
                 upstream.headers,
                 probe,
               )) {
-            final viaShield = await CfFetchBridge.fetchBytes(target, headers);
+            final viaShield = await CfFetchBridge.fetchBytes(
+              target,
+              headers,
+              preferOkHttp: isMissavShieldCdnUrl(target),
+            );
             if (viaShield != null) {
               session.cfFallback = true;
               shieldBody = viaShield.body;
@@ -1250,7 +1289,8 @@ class LocalMediaProxy {
           int.tryParse(upHeaders['content-length'] ?? '') ?? 0;
       // 只给「音频」和「大包」走流式：HLS 的视频分片通常只有 1~2MB，
       // 继续走下面的缓冲 + 分片缓存 + 预取，不破坏原来的顺滑度。
-      final streamMedia = upstream != null &&
+      final streamMedia =
+          upstream != null &&
           (upstreamType.startsWith('audio/') ||
               upstreamLength > 4 * 1024 * 1024 ||
               // chunked无content-length的视频整包缓冲会等整段下完才出画
@@ -1299,7 +1339,8 @@ class LocalMediaProxy {
           };
         }
       }
-      final isPlaylist = _isHlsContentType(effectiveHeaders['content-type']) ||
+      final isPlaylist =
+          _isHlsContentType(effectiveHeaders['content-type']) ||
           target.split('?').first.toLowerCase().endsWith('.m3u8') ||
           _startsWithExtM3u(body);
       response.statusCode = upStatus;
@@ -1312,8 +1353,7 @@ class LocalMediaProxy {
         response.headers.set(HttpHeaders.acceptRangesHeader, acceptRanges);
       }
       if (isPlaylist && upStatus == 200) {
-        final playlistText =
-            utf8.decode(body, allowMalformed: true);
+        final playlistText = utf8.decode(body, allowMalformed: true);
         // 去广告（同步批 B1）：必须在改写成本代理地址之前、按原始
         // 分片地址做指纹过滤；改写后全是本机地址，指纹会塌成一个。
         // 预取目标同样按过滤后的清单算，不预取已删的广告分片。
@@ -1336,8 +1376,11 @@ class LocalMediaProxy {
           );
         }
         final bytes = utf8.encode(rewritten);
-        response.headers.contentType =
-            ContentType('application', 'vnd.apple.mpegurl', charset: 'utf-8');
+        response.headers.contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+          charset: 'utf-8',
+        );
         response.headers.contentLength = bytes.length;
         response.add(bytes);
       } else {

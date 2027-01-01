@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -793,8 +794,19 @@ class SourceRegistry {
 
   List<SourceEntry> get cloudDriveEntries => List.unmodifiable(_cloudEntries);
 
+  /// 网盘登录集合变更信号（2027-01-01 用户真机：账号管理
+  /// 115 已登录、多媒体仍报「还没有登录任何网盘」）：站表
+  /// 此前整表替换不通知，IndexedStack 保活的多媒体页
+  /// initState 时读到空表就永远停在空态。集合真变才递增，
+  /// 保活页订阅后重读重刮。
+  final ValueNotifier<int> cloudDriveEntriesVersion = ValueNotifier<int>(0);
+
   void setCloudDriveEntries(List<SourceEntry> entries) {
+    final before = _cloudEntries.map((e) => e.id).join(',');
     _cloudEntries = List.unmodifiable(entries);
+    if (before != entries.map((e) => e.id).join(',')) {
+      cloudDriveEntriesVersion.value++;
+    }
   }
 
   Set<String> _disabledBuiltin = {};

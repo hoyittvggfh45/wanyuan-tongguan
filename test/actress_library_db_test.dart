@@ -39,7 +39,9 @@ class _FakeDb {
   ]) async {
     calls.add((sql, args));
     if (sql.contains('sqlite_master')) {
-      return [for (final t in tables) {'name': t}];
+      return [
+        for (final t in tables) {'name': t},
+      ];
     }
     if (sql.contains('FROM video_ranking')) {
       return [_videoRow('rank-001')];
@@ -65,6 +67,16 @@ class _FakeDb {
       // 带 EXISTS (SELECT 1 FROM video_play_urls...) 有链接谓词，
       // 不能被这条特征误认成播放地址单独查询。
       if (sql.contains('LIMIT 8')) {
+        if (args?.first == 'miss-001') {
+          // 旧序形态：surrit 在前（字母序），服务层须沉队尾。
+          return [
+            {
+              'play_url': 'https://c.surrit.com/x/playlist.m3u8',
+              'play_from': 'missav',
+            },
+            {'play_url': 'https://v.hersav.me/h/h.m3u8', 'play_from': 'whos'},
+          ];
+        }
         return [
           {'play_url': 'https://v.hersav.me/h/h.m3u8'},
           {'play_url': 'https://cdn.test/alt.m3u8'},
@@ -193,10 +205,7 @@ void main() {
     test('works actress：name 与 cate_id 双命中子查询', () async {
       final db = _FakeDb();
       final service = _service(db);
-      final result = await service.handle({
-        'op': 'works',
-        'actress': '演员甲',
-      });
+      final result = await service.handle({'op': 'works', 'actress': '演员甲'});
       expect(result['ok'], isTrue);
       final call = db.calls.firstWhere(
         (c) => c.$1.contains('a.name = ? OR a.cate_id = ?'),
@@ -285,7 +294,10 @@ void main() {
     test('detail：多线路去重组装 + 女优/标签/相关作品', () async {
       final db = _FakeDb();
       final service = _service(db);
-      final result = await service.handle({'op': 'detail', 'vodId': 'SSIS-001'});
+      final result = await service.handle({
+        'op': 'detail',
+        'vodId': 'SSIS-001',
+      });
       expect(result['ok'], isTrue);
       final item = result['item'] as Map;
       expect(item['vodId'], 'ssis-001');
@@ -300,9 +312,31 @@ void main() {
       expect(item['related'], isA<List>());
     });
 
+    test('detail：surrit 沉队尾，who\'s 首选；取序 SQL 带盾降序', () async {
+      final db = _FakeDb();
+      final service = _service(db);
+      final result = await service.handle({
+        'op': 'detail',
+        'vodId': 'MISS-001',
+      });
+      expect(result['ok'], isTrue);
+      final item = result['item'] as Map;
+      expect(item['playUrls'], [
+        'https://v.hersav.me/h/h.m3u8',
+        'https://c.surrit.com/x/playlist.m3u8',
+      ]);
+      expect(item['play'], 'https://v.hersav.me/h/h.m3u8');
+      final orderCall = db.calls.firstWhere((c) => c.$1.contains('LIMIT 8'));
+      expect(orderCall.$1, contains('surrit.com'));
+      expect(orderCall.$1, contains('CASE WHEN'));
+    });
+
     test('detail：库里没有的番号回 ok:false', () async {
       final service = _service(_FakeDb());
-      final result = await service.handle({'op': 'detail', 'vodId': 'gone-001'});
+      final result = await service.handle({
+        'op': 'detail',
+        'vodId': 'gone-001',
+      });
       expect(result['ok'], isFalse);
     });
 

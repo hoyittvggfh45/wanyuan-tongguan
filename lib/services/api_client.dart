@@ -1290,16 +1290,28 @@ class ApiClient {
       if (chapterId.isNotEmpty) chapterId,
     };
     // Older lists may omit the group ID. Empty results can also mean that
-    // the reply lookup received the wrong group for the comment.
-    for (final group in groups) {
-      final page = await commentReplies(
-        bookId,
-        comment.id,
-        groupId: group,
-        commentSource: 503,
-      );
-      if (page.isNotEmpty) return page;
+    // the reply lookup received the wrong group for the comment. One
+    // group's error envelope must not abort the ladder (2026-12-28 panel
+    // feedback: 气泡评论回复加载失败打开重试 — the first group threw and
+    // the book/chapter groups never ran), and comments that arrived via
+    // the ugc fallback may sit in the 501 namespace, so retry that too.
+    Object? lastError;
+    for (final source in const [503, 501]) {
+      for (final group in groups) {
+        try {
+          final page = await commentReplies(
+            bookId,
+            comment.id,
+            groupId: group,
+            commentSource: source,
+          );
+          if (page.isNotEmpty) return page;
+        } catch (error) {
+          lastError = error;
+        }
+      }
     }
+    if (lastError != null) throw lastError;
     return CommentReplyPage.empty;
   }
 

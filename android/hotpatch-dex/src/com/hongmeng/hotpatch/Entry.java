@@ -43,6 +43,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.Iterator;
+import java.util.concurrent.TimeUnit;
+
+import org.json.JSONObject;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * 热补丁 dex 入口（2026-12-23 用户令「添加这样的热更新和原来的
@@ -62,6 +71,10 @@ import java.util.concurrent.Executors;
  * handler 后注册者生效，即 dex 版接管同名通道；基线已有新版
  * 原生时行为一致，不回退功能。
  *
+ * DEX_VERSION 10（2027-01-01）：okhttpFetch——surrit 盾
+ * CDN 取字节 OkHttp 通道（补丁120 dex 已带 okhttp 通用
+ * 运行时，Entry 加方法即可热更带入不须整包），Dart 侧
+ * CfFetchBridge 在 cloudscraper 前先试、失败回落原路。
  * DEX_VERSION 9（2026-12-25）：listeningGuard——听书会话
  * 在场取消原生后台补丁 15 分钟闹钟（唤醒+四路查信号，
  * Dart 防护认不到这条原生链），会话结束重排；bump 强制
@@ -97,7 +110,7 @@ public class Entry implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler,
         PluginRegistry.ActivityResultListener {
 
-    public static final int DEX_VERSION = 9;
+    public static final int DEX_VERSION = 10;
     private static final int PICKER_REQUEST = 0x4844; // "HD"
     private static final int MAX_FILE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_BATCH_FILES = 200;
@@ -204,8 +217,14 @@ public class Entry implements FlutterPlugin, ActivityAware,
                         "pickBookFiles", "pickBookFolder", "vpm_module",
                         "vpm_inmemory_fallback", "host_dexopt_self_heal",
                         "apk_package", "vpm_engine_call",
-                        "listening_guard"));
+                        "listening_guard", "okhttp_fetch"));
                 result.success(info);
+                break;
+            }
+            case "okhttpFetch": {
+                String url = call.argument("url");
+                String headers = call.argument("headers");
+                okhttpFetch(url, headers, result);
                 break;
             }
             case "listeningGuard": {
@@ -249,6 +268,69 @@ public class Entry implements FlutterPlugin, ActivityAware,
                 result.notImplemented();
                 break;
         }
+    }
+
+    // ---------- surrit 盾 CDN：OkHttp 取字节 ----------
+
+    /**
+     * MissAV 线修复（2027-01-01）：surrit 按客户端指纹挡
+     * 非浏览器客户端，树内实证 OkHttp 能过 missav 系盾
+     * （5d97d498）。只放 surrit.com 及子域（专用通道，
+     * 不作通用代理）；回 JSON 串 {ok,status,ct,b64,url}
+     * 与 Python cf_fetch_bytes 同形，Dart 侧解析共用。
+     * 失败回 null，Dart 落 cloudscraper 原路。
+     */
+    private void okhttpFetch(String url, String headersJson,
+            MethodChannel.Result result) {
+        ioExecutor.execute(() -> {
+            String payload = null;
+            try {
+                Uri uri = Uri.parse(url == null ? "" : url);
+                String host = uri.getHost() == null ? ""
+                        : uri.getHost().toLowerCase(java.util.Locale.ROOT);
+                if (!host.equals("surrit.com")
+                        && !host.endsWith(".surrit.com")) {
+                    throw new IllegalArgumentException("host not allowed");
+                }
+                Request.Builder builder = new Request.Builder().url(url);
+                if (headersJson != null && !headersJson.isEmpty()) {
+                    JSONObject headers = new JSONObject(headersJson);
+                    Iterator<String> keys = headers.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        // Range 由中继层处理，整包取回不带。
+                        if (key.equalsIgnoreCase("Range")
+                                || key.equalsIgnoreCase("Host")) continue;
+                        builder.header(key, headers.optString(key, ""));
+                    }
+                }
+                OkHttpClient client = new OkHttpClient.Builder()
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(30, TimeUnit.SECONDS)
+                        .build();
+                try (Response response =
+                        client.newCall(builder.build()).execute()) {
+                    ResponseBody body = response.body();
+                    byte[] bytes = body == null ? new byte[0] : body.bytes();
+                    if (bytes.length > MAX_FILE_BYTES) {
+                        throw new IllegalStateException("body too large");
+                    }
+                    JSONObject out = new JSONObject();
+                    out.put("ok", response.isSuccessful());
+                    out.put("status", response.code());
+                    String ct = response.header("Content-Type", "");
+                    out.put("ct", ct == null ? "" : ct);
+                    out.put("b64", android.util.Base64.encodeToString(
+                            bytes, android.util.Base64.NO_WRAP));
+                    out.put("url", response.request().url().toString());
+                    payload = out.toString();
+                }
+            } catch (Throwable t) {
+                payload = null;
+            }
+            String finalPayload = payload;
+            mainHandler.post(() -> result.success(finalPayload));
+        });
     }
 
     // ---------- 听书守护：原生补丁闹钟让路 ----------

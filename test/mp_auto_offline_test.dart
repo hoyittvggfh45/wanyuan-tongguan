@@ -248,7 +248,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 200));
         return [(code: sub.code, title: sub.name, actress: '',
             cover: '', links: [
-              'magnet:?xt=urn:btih:${'A' * 39}'
+              'magnet:?xt=urn:btih:${'A' * 38}'
               '${sub.code.codeUnitAt(6)}',
             ])];
       },

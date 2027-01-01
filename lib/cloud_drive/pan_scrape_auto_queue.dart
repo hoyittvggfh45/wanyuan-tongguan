@@ -2419,6 +2419,14 @@ class PanScrapeAutoBootstrap {
     const PanScrapeProgressSnapshot({}),
   );
 
+  /// 页内补刮进度（多媒体页 _enrichAll）：后台队列没开
+  /// （autoScrape 关）时页内照样在刮，右上角圆圈此前只认
+  /// 队列快照、刮着也不转（2027-01-01 用户令右上角应有
+  /// 圆圈在转）。null＝页内没在刮。
+  static final pageScrapeProgress = ValueNotifier<({int done, int total})?>(
+    null,
+  );
+
   /// 后台刮削前台服务是否在跑（进度视图显示用）。
   static bool get foregroundRunning => _foregroundRunning;
 
@@ -2506,6 +2514,7 @@ class PanScrapeAutoBootstrap {
     _queue = null;
     _starting = null;
     progressListenable.value = const PanScrapeProgressSnapshot({});
+    pageScrapeProgress.value = null;
   }
 
   /// 测试注入前台服务桥（断言启停口径，不碰真通道）。
