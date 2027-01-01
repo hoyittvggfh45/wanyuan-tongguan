@@ -36,22 +36,19 @@ void main() {
 
     test('403 但没有任何盾特征：不当盾（别把签名过期也拿去换通道）', () {
       expect(
-        looksLikeCloudflareBlocked(
-          403,
-          {'content-type': 'application/json'},
-          utf8.encode('{"code":403,"msg":"token expired"}'),
-        ),
+        looksLikeCloudflareBlocked(403, {
+          'content-type': 'application/json',
+        }, utf8.encode('{"code":403,"msg":"token expired"}')),
         isFalse,
       );
     });
 
     test('200 永远不是盾', () {
       expect(
-        looksLikeCloudflareBlocked(
-          200,
-          {'server': 'cloudflare', 'cf-ray': 'x'},
-          utf8.encode('Attention Required'),
-        ),
+        looksLikeCloudflareBlocked(200, {
+          'server': 'cloudflare',
+          'cf-ray': 'x',
+        }, utf8.encode('Attention Required')),
         isFalse,
       );
     });
@@ -69,18 +66,24 @@ void main() {
   });
 
   group('过盾通道回包解析', () {
-    tearDown(() => CfFetchBridge.debugInvoke = null);
+    tearDown(() {
+      CfFetchBridge.debugInvoke = null;
+      CfFetchBridge.debugOkHttpInvoke = null;
+    });
 
     test('成功回包：base64 解回原始字节', () async {
       final payload = List<int>.generate(64, (i) => i);
       CfFetchBridge.debugInvoke = (url, headers) async => jsonEncode({
-            'ok': true,
-            'status': 200,
-            'ct': 'video/mp2t',
-            'b64': base64Encode(payload),
-            'url': url,
-          });
-      final result = await CfFetchBridge.fetchBytes('https://cdn.test/a.ts', {});
+        'ok': true,
+        'status': 200,
+        'ct': 'video/mp2t',
+        'b64': base64Encode(payload),
+        'url': url,
+      });
+      final result = await CfFetchBridge.fetchBytes(
+        'https://cdn.test/a.ts',
+        {},
+      );
       expect(result, isNotNull);
       expect(result!.status, 200);
       expect(result.contentType, 'video/mp2t');
@@ -89,15 +92,62 @@ void main() {
 
     test('对端非 2xx：回 null（保持原来的失败语义）', () async {
       CfFetchBridge.debugInvoke = (url, headers) async => jsonEncode({
-            'ok': true,
-            'status': 403,
-            'ct': 'text/html',
-            'b64': base64Encode([1, 2, 3]),
-          });
+        'ok': true,
+        'status': 403,
+        'ct': 'text/html',
+        'b64': base64Encode([1, 2, 3]),
+      });
       expect(
         await CfFetchBridge.fetchBytes('https://cdn.test/a.ts', {}),
         isNull,
       );
+    });
+
+    test('preferOkHttp：OkHttp 先行取到就不走 cloudscraper', () async {
+      var cloudCalls = 0;
+      CfFetchBridge.debugOkHttpInvoke = (url, headers) async => jsonEncode({
+        'ok': true,
+        'status': 200,
+        'ct': 'application/vnd.apple.mpegurl',
+        'b64': base64Encode(utf8.encode('#EXTM3U')),
+        'url': url,
+      });
+      CfFetchBridge.debugInvoke = (url, headers) async {
+        cloudCalls++;
+        return null;
+      };
+      final result = await CfFetchBridge.fetchBytes(
+        'https://c.surrit.com/x/playlist.m3u8',
+        const {},
+        preferOkHttp: true,
+      );
+      expect(result, isNotNull);
+      expect(utf8.decode(result!.body), '#EXTM3U');
+      expect(cloudCalls, 0);
+    });
+
+    test('preferOkHttp 取不到回落 cloudscraper；不 prefer 不碰 OkHttp', () async {
+      var okHttpCalls = 0;
+      CfFetchBridge.debugOkHttpInvoke = (url, headers) async {
+        okHttpCalls++;
+        return null;
+      };
+      CfFetchBridge.debugInvoke = (url, headers) async => jsonEncode({
+        'ok': true,
+        'status': 200,
+        'ct': 'video/mp2t',
+        'b64': base64Encode([9, 9]),
+        'url': url,
+      });
+      final fallen = await CfFetchBridge.fetchBytes(
+        'https://c.surrit.com/x/a.ts',
+        const {},
+        preferOkHttp: true,
+      );
+      expect(fallen!.body, [9, 9]);
+      expect(okHttpCalls, 1);
+      await CfFetchBridge.fetchBytes('https://cdn.test/a.ts', const {});
+      expect(okHttpCalls, 1, reason: '非 surrit 不走 OkHttp 通道');
     });
 
     test('通道不存在 / 回包坏掉：回 null，不抛错', () async {
@@ -193,28 +243,48 @@ void main() {
       await fetchProxied(proxied);
       final afterFirst = upstreamHits;
       await fetchProxied(proxied);
-      expect(
-        upstreamHits,
-        afterFirst,
-        reason: '会话已确认必须换客户端，第二次应直接走通道',
-      );
+      expect(upstreamHits, afterFirst, reason: '会话已确认必须换客户端，第二次应直接走通道');
     });
   });
   group('surrit 中转代理', () {
     test('surrit 及子域认盾 CDN，其余不认', () {
-      expect(isMissavShieldCdnUrl('https://surrit.com/x/playlist.m3u8'), isTrue);
-      expect(isMissavShieldCdnUrl('https://c.surrit.com/x/842x480/video.m3u8'), isTrue);
+      expect(
+        isMissavShieldCdnUrl('https://surrit.com/x/playlist.m3u8'),
+        isTrue,
+      );
+      expect(
+        isMissavShieldCdnUrl('https://c.surrit.com/x/842x480/video.m3u8'),
+        isTrue,
+      );
       expect(isMissavShieldCdnUrl('https://example.com/x.m3u8'), isFalse);
       expect(isMissavShieldCdnUrl('https://notsurrit.com/x.m3u8'), isFalse);
     });
-    test('中转补 Referer/UA，已带不覆盖', () {
+    test('中转补现行域名 Referer/Origin/UA，已带不覆盖', () {
       final h = missavShieldHeaders(const {});
-      expect(h['Referer'], 'https://missav.ws/');
+      expect(h['Referer'], 'https://www.missav123.nl/');
+      expect(h['Origin'], 'https://www.missav123.nl');
       expect(h['User-Agent'], contains('Chrome'));
       final kept = missavShieldHeaders(const {'referer': 'https://a/'});
       expect(kept['referer'], 'https://a/');
       expect(kept.containsKey('Referer'), isFalse);
+      // 自带 Referer 时 Origin 按其来源补，不串域名。
+      expect(kept['Origin'], 'https://a');
+      final keptOrigin = missavShieldHeaders(const {
+        'Origin': 'https://missav.live',
+      });
+      expect(keptOrigin['Origin'], 'https://missav.live');
+    });
+    test('surrit 沉队尾：非盾保序在前，单线/全盾不变', () {
+      const whos = 'https://v.hersav.me/h/h.m3u8';
+      const k8 = 'https://cdn8k.test/x.m3u8';
+      const miss = 'https://c.surrit.com/x/playlist.m3u8';
+      expect(shieldCdnLast([miss, whos, k8], (u) => u), [whos, k8, miss]);
+      expect(shieldCdnLast([miss], (u) => u), [miss]);
+      expect(shieldCdnLast([miss, 'https://surrit.com/y.m3u8'], (u) => u), [
+        miss,
+        'https://surrit.com/y.m3u8',
+      ]);
+      expect(shieldCdnLast([whos, k8], (u) => u), [whos, k8]);
     });
   });
-
 }

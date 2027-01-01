@@ -24,7 +24,7 @@ import 'net_resilience.dart';
 
 /// 宿主实现的 idj1 规格水平（与魔蚁一致）：minAppVersion 只认这个
 /// 规格版本比对，不用 App 版本号。
-const String idjHostSpecVersion = '1.5.2';
+const String idjHostSpecVersion = '1.6.50';
 
 /// 插件索引的 SharedPreferences 键：值是 JSON 对象字符串，
 /// `{pluginId: {name, version, type, adult, enabled, origin, fileHash,

@@ -1216,6 +1216,21 @@ class PanScrapeAutoQueue {
   /// 测试直接调）。
   void pumpNow() => _pump();
 
+  /// 催发现轮（2027-01-01 用户真机：刮削已启动也刮不
+  /// 出）：开关开着、已登录已选盘、没在发现、也没排队/
+  /// 在途任务时直接起一轮——此前只有新登录差分与掉队续
+  /// 跑能起轮，登录集合没变（保活页/重启后同集）时发现
+  /// 轮永远不起，墙一直空。进多媒体页与开关重开时调。
+  void kickDiscovery() {
+    if (!_service.settings.autoScrape) return;
+    for (final providerId in _loggedIn) {
+      if (!_driveEnabled(providerId)) continue;
+      if (_discovering.contains(providerId)) continue;
+      if (_hasQueuedWork(providerId)) continue;
+      unawaited(startRound(providerId));
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 发现（多路列夹＋流水线喂刮）
   // -------------------------------------------------------------------------
@@ -2419,6 +2434,14 @@ class PanScrapeAutoBootstrap {
     const PanScrapeProgressSnapshot({}),
   );
 
+  /// 页内补刮进度（多媒体页 _enrichAll）：后台队列没开
+  /// （autoScrape 关）时页内照样在刮，右上角圆圈此前只认
+  /// 队列快照、刮着也不转（2027-01-01 用户令右上角应有
+  /// 圆圈在转）。null＝页内没在刮。
+  static final pageScrapeProgress = ValueNotifier<({int done, int total})?>(
+    null,
+  );
+
   /// 后台刮削前台服务是否在跑（进度视图显示用）。
   static bool get foregroundRunning => _foregroundRunning;
 
@@ -2506,6 +2529,7 @@ class PanScrapeAutoBootstrap {
     _queue = null;
     _starting = null;
     progressListenable.value = const PanScrapeProgressSnapshot({});
+    pageScrapeProgress.value = null;
   }
 
   /// 测试注入前台服务桥（断言启停口径，不碰真通道）。
@@ -2630,6 +2654,7 @@ class PanScrapeAutoBootstrap {
     // 不用等 30 秒定时器或回页；关着时两调用都是空操作。
     queue.pumpNow();
     queue.resumeUnfinished();
+    queue.kickDiscovery();
     _syncForeground(queue);
   }
 

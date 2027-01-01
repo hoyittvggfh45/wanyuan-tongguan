@@ -20,6 +20,7 @@ import '../services/live_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
+import '../services/screen_awake.dart';
 import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
 import '../source_picker_sheet.dart';
@@ -217,6 +218,7 @@ class _LivePageState extends State<LivePage> {
   bool _controlsVisible = true;
   Timer? _controlsHideTimer;
   bool _playing = false;
+  final String _screenAwakeOwner = ScreenAwake.owner('live-inline');
 
   /// 倍速/静音/铺满：切频道新建播放器时带过去，不重置。
   double _rate = 1;
@@ -554,6 +556,7 @@ class _LivePageState extends State<LivePage> {
     _epgTick?.cancel();
     _controlsHideTimer?.cancel();
     _gridScroll.dispose();
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _teardownPlayer();
     super.dispose();
   }
@@ -1779,6 +1782,7 @@ class _LivePageState extends State<LivePage> {
       player.playWhenReadyStream.listen((playing) {
         if (_isCurrentPlayer(generation, player) && mounted) {
           setState(() => _playing = playing);
+          unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
           // 暂停时触控层常显，恢复播放后重新计隐藏时。
           if (playing) {
             _scheduleControlsHide();
