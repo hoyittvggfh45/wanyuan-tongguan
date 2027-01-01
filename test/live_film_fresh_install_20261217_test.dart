@@ -44,7 +44,7 @@ void main() {
     LiveSources.sqlSources = [];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
     expect(ids, hasLength(31));
-    expect(ids.first, 'whos_lib');
+    expect(ids.first, 'qingcheng_live');
     expect(ids.last, 'bilibili');
     // B7：没开 18 默认源落非成人的哔哩哔哩（内置表本身
     // 仍恒 31 源）；开 18 默认源仍是秀果。

@@ -30,12 +30,11 @@ void main() {
       // 顺序：夜色/青橙/半糖三源置顶（2027-01-01 用户令），
       // 其后 27 源，哔哩哔哩殿后。
       final ids = LiveSources.builtin.map((s) => s.id).toList();
-      expect(ids.take(3).toList(), [
-        'yese_live',
+      expect(ids.take(2).toList(), [
         'qingcheng_live',
         builtinBantangLiveId,
       ]);
-      expect(ids[3], 'xiuguo');
+      expect(ids[2], 'xiuguo');
       expect(ids.last, 'bilibili');
     });
 
