@@ -49,7 +49,8 @@ void main() {
     final ids = LiveSources.builtin.map((s) => s.id).toList();
     expect(ids, hasLength(32));
     expect(ids.first, 'yese_live');
-    expect(ids[1], 'xiuguo');
+    expect(ids.take(4).toList(),
+        ['yese_live', 'qingcheng_live', 'bantang_live', 'xiuguo']);
     expect(ids.last, 'bilibili');
     expect(ids, isNot(contains('market_film_row')));
     expect(LiveSources.byId('xiuguo')?.endpoint, '/tmp/xiuguo.m3u');

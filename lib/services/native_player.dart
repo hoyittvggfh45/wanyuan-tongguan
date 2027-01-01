@@ -736,6 +736,28 @@ class NativePlayer {
   Future<void> selectAudioTrack(String trackId) =>
       _invoke('selectAudioTrack', {'trackId': trackId});
 
+  /// 直播无声兜底（2027-01-01 用户报直播有时候没有声音）：
+  /// 部分 FLV/HLS 流音轨晚到或默认选轨落空，画面在播却无声，
+  /// 且不报错。起播后延时自检：有音轨但一条没选中就显式选
+  /// 第一条，并重申音量（焦点被预览/其他播放器压过时恢复）。
+  /// 返回宿主当前是否枚举到音轨，调用方据此决定换线/重拉。
+  /// 枚举失败按「有」处理，不误杀正在播的流。
+  Future<bool> ensureAudioTrackSelected({required bool muted}) async {
+    if (_disposed) return true;
+    try {
+      final tracks = await getTracks();
+      if (_disposed) return true;
+      if (tracks.audio.isEmpty) return false;
+      if (!tracks.audio.any((track) => track.selected)) {
+        await selectAudioTrack(tracks.audio.first.id);
+      }
+      await setVolume(muted ? 0 : 1);
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// 选字幕轨：[trackId] 为 null 表示关闭字幕。
   Future<void> selectSubtitleTrack(String? trackId) =>
       _invoke('selectSubtitleTrack', {'trackId': trackId});

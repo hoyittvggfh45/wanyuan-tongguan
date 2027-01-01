@@ -17,19 +17,25 @@ void main() {
       expect(bantang.protocol, LiveProtocol.api);
       expect(bantang.adult, isTrue);
       expect(bantang.builtin, isTrue);
-      // 没开 18 不露脸，开 18 在表内；默认源仍秀果不被顶掉。
+      // 直播常驻不随 18 开关藏（2026-12-20 定版）；默认源仍秀果。
       expect(
         LiveSources.visibleBuiltin(adultEnabled: false).map((s) => s.id),
-        isNot(contains(builtinBantangLiveId)),
+        contains(builtinBantangLiveId),
       );
       expect(
         LiveSources.visibleBuiltin(adultEnabled: true).map((s) => s.id),
         contains(builtinBantangLiveId),
       );
       expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
-      // 顺序：半糖在哔哩哔哩之前殿后区。
+      // 顺序：夜色/青橙/半糖三源置顶（2027-01-01 用户令），
+      // 其后 27 源，哔哩哔哩殿后。
       final ids = LiveSources.builtin.map((s) => s.id).toList();
-      expect(ids.indexOf(builtinBantangLiveId), ids.length - 2);
+      expect(ids.take(3).toList(), [
+        'yese_live',
+        'qingcheng_live',
+        builtinBantangLiveId,
+      ]);
+      expect(ids[3], 'xiuguo');
       expect(ids.last, 'bilibili');
     });
 

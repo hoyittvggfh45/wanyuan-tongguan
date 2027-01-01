@@ -101,6 +101,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// 起播停滞看门狗（与内嵌页同款 15 秒）：buffering / 等首帧
   /// 超时落报错卡带重试，DRM 频道除外（不起播、无从重试）。
   Timer? _bufferWatchdog;
+  Timer? _audioAssuranceTimer;
+  bool _audioReloaded = false;
   static const _bufferStallLimit = Duration(seconds: 15);
 
   /// DRM 明示文案（与内嵌页同口径）。
@@ -189,7 +191,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     bool keepRoute = false,
     bool autoRouteSwitch = false,
   }) async {
-    if (!autoRouteSwitch) _triedRoutes.clear();
+    if (!autoRouteSwitch) {
+      _triedRoutes.clear();
+      _audioReloaded = false;
+    }
     final generation = ++_generation;
     final channel = _channels[index];
     _sleepTimer.clearSleepPaused();
@@ -251,6 +256,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       if (_rate != 1) await player.setRate(_rate);
       await player.setVolume(_muted ? 0 : 1);
       if (!_isCurrentLoad(generation, player)) return;
+      _armAudioAssurance(generation, player);
       if (mounted) setState(() {});
     } catch (error) {
       if (!_isCurrentLoad(generation, player)) return;
@@ -316,8 +322,42 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     ];
   }
 
+  /// 无声自检（与内嵌页同口径）：1.2 秒选轨/恢复音量，4 秒
+  /// 复检仍无音轨就换线，单线路整流重拉一次，不无限重试。
+  void _armAudioAssurance(int generation, NativePlayer player) {
+    _audioAssuranceTimer?.cancel();
+    var checks = 0;
+    void schedule(Duration delay) {
+      _audioAssuranceTimer = Timer(delay, () async {
+        if (!_isCurrentLoad(generation, player)) return;
+        checks++;
+        final hasAudio = await player.ensureAudioTrackSelected(
+          muted: _muted,
+        );
+        if (!_isCurrentLoad(generation, player) || hasAudio) return;
+        // 还没出首帧/仍在缓冲时音轨没枚举到不算无声，
+        // 延后复检（最多三轮），不误换线。
+        if (checks < 2 || (!player.firstFrameRendered && checks < 4)) {
+          schedule(const Duration(milliseconds: 2800));
+          return;
+        }
+        if (_tryNextRoute()) return;
+        if (!_audioReloaded) {
+          _audioReloaded = true;
+          unawaited(
+            _loadChannel(_index, keepRoute: true, autoRouteSwitch: true),
+          );
+        }
+      });
+    }
+
+    schedule(const Duration(milliseconds: 1200));
+  }
+
   void _teardownPlayer() {
     _disarmBufferWatchdog();
+    _audioAssuranceTimer?.cancel();
+    _audioAssuranceTimer = null;
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
