@@ -672,7 +672,7 @@ jobs:
           if [ "${GITHUB_REPOSITORY##*/}" = "hongmeng-yingshi" ] || [ "$HMYS_TEST_VAR" = "1" ]; then
             expected_package="com.hongmeng.yingshi"
           else
-            expected_package="com.hongmeng.shijie.stable"
+            expected_package="com.hongmeng.shijie"
           fi
           expected_code="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/.*\+([0-9]+).*/\1/')"
           version_args+=(--expected-package "$expected_package" \

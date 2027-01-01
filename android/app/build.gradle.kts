@@ -130,7 +130,7 @@ android {
         // 「鸿蒙视界」不变（覆盖装数据不丢），界面功能与测试版全同、
         // 鉴权保留（Dart 侧 kHmysUi/kHmysTest 拆分，见 app_variant）。
         val hmysTest = System.getenv("HMYS_TEST") == "1"
-        applicationId = if (hmysTest) "com.hongmeng.yingshi" else "com.hongmeng.shijie.stable"
+        applicationId = if (hmysTest) "com.hongmeng.yingshi" else "com.hongmeng.shijie"
         manifestPlaceholders["appLabel"] = if (hmysTest) "鸿蒙影视" else "鸿蒙视界"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
