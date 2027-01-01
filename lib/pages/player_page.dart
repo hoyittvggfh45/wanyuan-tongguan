@@ -34,6 +34,8 @@ import '../services/watched_episodes.dart';
 import '../services/nonvideo_play.dart';
 import '../services/web_page_fetch.dart';
 import '../services/web_sniff.dart';
+import '../services/page_line_playback.dart'
+    show PageLineRefreshBudget, isPageLineUrl;
 import '../services/screen_awake.dart';
 import 'listen_mode_page.dart';
 import 'pics_viewer_page.dart';
@@ -297,6 +299,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 已试判死的集下标（无 flag 直链集换备选记账，防来回弹）。
   final Set<int> _triedEpisodeIndexes = <int>{};
+
+  /// 页面线路（91三级/黄果/591AV）播放中签名过期自动换链
+  /// 预算：同集现换新链续播，换来的链立刻又死才换备选线。
+  final PageLineRefreshBudget _pageLineRefresh = PageLineRefreshBudget();
 
   /// 点播演员库互通换链（2026-12-20 用户令）：本页线路全
   /// 失效后按番号查演员库数据库线路、再在线搜索同番号线
@@ -2376,6 +2382,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     widget.onSourceFailed?.call(widget.eps[_index]);
     if (_retrySilently()) return;
     if (_tryPostDisplayDecoderFallback()) return;
+    // 页面线路播放中签名过期/403：同集重新取流现换新链、
+    // 带进度续播，不判死换源（2027-01-01 用户令自动实时
+    // 更新）。取流走 contentLoader 现备地址，页面线每次都
+    // 现换签名链。预算防死循环，耗尽落回下面自动换线。
+    if (!_switchingSeries &&
+        isPageLineUrl(_currentSource?.originalUrl ?? '')) {
+      final position = _player?.position ?? Duration.zero;
+      final duration = _player?.duration ?? Duration.zero;
+      final nearEnd =
+          duration > Duration.zero &&
+          position > Duration.zero &&
+          duration - position <= const Duration(seconds: 5);
+      if (!nearEnd &&
+          _pageLineRefresh.tryRefresh(
+            widget.eps[_index].itemId,
+            position,
+          )) {
+        if (position > Duration.zero) {
+          _listenResume = (_index, position);
+        }
+        unawaited(_persistProgress());
+        unawaited(
+          _loadVideo(refresh: true, autoplay: _lastAutoplay, silent: true),
+        );
+        return;
+      }
+    }
     // 自动换备选线路（2026-12-20 用户令全部区域线路失效自动
     // 切换）：出画前失败、已出画中途失效都切集表里下一条没
     // 试过的线路同序号集续播，位置带过去；全部线路试完才落

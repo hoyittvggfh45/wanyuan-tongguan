@@ -38,7 +38,7 @@ import '../services/local_media_proxy.dart'
 import '../services/native_player.dart' show NativePlayer;
 import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
-import '../services/sanji91_playback.dart';
+import '../services/page_line_playback.dart';
 import '../services/player_history.dart' show PlayerHistory;
 import '../services/subtitle_online.dart'
     show SubtitleLibrary, SubtitleWorkInfo, parseSubtitleDurationMinutes;
@@ -648,6 +648,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 清洗慢被超时打断时先重试包裹（清洗多半已进缓存），
   /// 不直接回退带广告原链；再失败才走终端兜底。
   final _wrappedTimeoutRetried = <String>{};
+
+  /// 页面线路（91三级/黄果/591AV）播放中签名过期自动换链
+  /// 预算：同线现换新链续播，换来的链立刻又死才判死换线。
+  final _pageLineRefresh = PageLineRefreshBudget();
   static bool _stillCaptureBusy = false;
   var _watchReported = false;
   var _browseReported = false;
@@ -824,7 +828,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         final playEntries = shieldCdnLast(<({String url, String source})>[
           for (var i = 0; i < rawPlayUrls.length; i++)
             if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])) ||
-                isSanji91PageUrl(_playUrlText(rawPlayUrls[i])))
+                isPageLineUrl(_playUrlText(rawPlayUrls[i])))
               (
                 url: _playUrlText(rawPlayUrls[i]),
                 source: dbPlaySourceDisplayName(
@@ -1194,7 +1198,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         final item = Map<String, dynamic>.from(direct['item'] as Map);
         for (final row in (item['playUrls'] as List? ?? const [])) {
           final url = _playUrlText(row);
-          if (isDirectPlayUrl(url) || isSanji91PageUrl(url))
+          if (isDirectPlayUrl(url) || isPageLineUrl(url))
             return ActressPlayTarget(url);
         }
       }
@@ -1250,7 +1254,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final dual = assembleDualLines([
       for (final row in rawUrls)
         if (isDirectPlayUrl(_playUrlText(row)) ||
-            isSanji91PageUrl(_playUrlText(row)))
+            isPageLineUrl(_playUrlText(row)))
           _playUrlText(row),
     ], magnets);
     // 按番号反查的库内线同口径：surrit 沉队尾（来源标记
@@ -2476,9 +2480,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   // ================= 起播（页内） =================
 
   Future<bool> _verify(ActressPlayTarget target) async {
-    // 91三级页面线验活认 playback 换链成功，不探页面 HTML。
-    if (isSanji91PageUrl(target.url)) {
-      return await resolveSanji91PlayUrl(target.url) != null;
+    // 页面线路（91三级/黄果/591AV）验活认换链成功，不探页面 HTML。
+    if (isPageLineUrl(target.url)) {
+      return await resolvePageLinePlayUrl(target.url) != null;
     }
     try {
       final uri = Uri.tryParse(target.url);
@@ -2529,7 +2533,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 器报错、既有自动换线落到在线备选，不卡死。
   bool _isLocalDirectLine(_Line line, ActressPlayTarget target) =>
       line.id.startsWith('local-') &&
-      (isDirectPlayUrl(target.url) || isSanji91PageUrl(target.url));
+      (isDirectPlayUrl(target.url) || isPageLineUrl(target.url));
 
   /// 库内 playUrls 行取地址：本地库回字符串，远程分片旧形
   /// 回 {url, from} 映射——两种都认（2026-12-17 本地数据
@@ -2927,14 +2931,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final prep =
         widget.playUrlPrep ??
         (String url, Map<String, String> headers) async {
-          // 91三级长期线路存详情页/选集页地址，起播前现换
+          // 有时效页面线路存详情页/选集页地址，起播前现换
           // 签名链，带 UA+Referer 经本地代理播放。
-          if (isSanji91PageUrl(url)) {
-            final resolved = await resolveSanji91PlayUrl(url);
+          if (isPageLineUrl(url)) {
+            final resolved = await resolvePageLinePlayUrl(url);
             if (resolved != null) {
               return LocalMediaProxy.instance.register(
                 targetUrl: resolved,
-                headers: sanji91Headers(),
+                headers: pageLineHeaders(url),
               );
             }
           }
@@ -3156,6 +3160,27 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _startPlayback(
           playingLine,
           playingTarget,
+        ).whenComplete(() => _switchingLine = false),
+      );
+      return;
+    }
+    // 页面线路播放中签名过期/403：先同线现换新链、带进度
+    // 续播，不判死换源让用户手动重试（2027-01-01 用户令
+    // 自动实时更新）。预算防死循环：换来的链立刻又死两次
+    // 才落回下面自动换线。_startPlayback 内 _prepPlayUrl
+    // 对页面地址现换链，resumeOverride 恢复进度。
+    if (playingTarget != null &&
+        playingLine != null &&
+        isPageLineUrl(playingTarget.url) &&
+        _pageLineRefresh.tryRefresh(playingLine.id, _lastInlinePosition)) {
+      unawaited(
+        _startPlayback(
+          playingLine,
+          playingTarget,
+          autoLineSwitch: true,
+          resumeOverride: _lastInlinePosition > Duration.zero
+              ? _lastInlinePosition
+              : null,
         ).whenComplete(() => _switchingLine = false),
       );
       return;
@@ -3384,6 +3409,23 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
           shortSeries: false,
           contentLoader: (chapter) async {
             final id = chapter.itemId.split('\u0001').last;
+            // 当前线也每次现备地址：页面线路（91三级/黄果/
+            // 591AV）签名过期后播放页重试/换链回来时现换新
+            // 链，不回进全屏时那条旧签名链；original_url 带
+            // 页面地址供播放页认页面线自动换链续播。
+            if (id == lineId && _playingTarget != null) {
+              final target = _playingTarget!;
+              final prepared = await _prepPlayUrl(
+                target.url,
+                target.headers,
+              );
+              return {
+                'video_url': prepared,
+                'key_hex': '',
+                if (target.headers.isNotEmpty) 'headers': target.headers,
+                'original_url': target.url,
+              };
+            }
             if (id == lineId) return {'video_url': url, 'key_hex': ''};
             final line = lineRows.where((row) => row.id == id).firstOrNull;
             final target = await line?.resolve();
