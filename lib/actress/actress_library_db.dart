@@ -1723,6 +1723,7 @@ class ActressLibraryDbFallback {
     // 与 playUrls 平行的站点来源标记（play_from：黄色仓库
     // hsck / 8k影库等），详情站源卡按它显示来源。
     final playSources = <String>[];
+    final columnExpiryByUrl = <String, String>{};
     void addUrl(String url, [String source = '']) {
       final trimmed = url.trim();
       if (trimmed.isNotEmpty && !playUrls.contains(trimmed)) {
@@ -1736,16 +1737,23 @@ class ActressLibraryDbFallback {
       final fromCol = playUrlCols.contains('play_from')
           ? 'play_from'
           : "'' AS play_from";
+      // 瘦身库（2027-01-02）：到期日回填进 video_play_urls.expires_at，
+      // meta 附属表不再存 play_url 全文；有列就优先读列。
+      final expiryCol = playUrlCols.contains('expires_at')
+          ? 'expires_at'
+          : "'' AS expires_at";
       final urls = await query(
-        'SELECT play_url, $fromCol FROM video_play_urls WHERE vod_id = ? '
-        'ORDER BY $_playUrlOrder LIMIT 8',
+        'SELECT play_url, $fromCol, $expiryCol FROM video_play_urls '
+        'WHERE vod_id = ? ORDER BY $_playUrlOrder LIMIT 8',
         [vodId],
       );
       for (final row in urls) {
-        addUrl(
-          row['play_url']?.toString() ?? '',
-          row['play_from']?.toString() ?? '',
-        );
+        final url = row['play_url']?.toString().trim() ?? '';
+        addUrl(url, row['play_from']?.toString() ?? '');
+        final expiresAt = row['expires_at']?.toString().trim() ?? '';
+        if (url.isNotEmpty && expiresAt.isNotEmpty) {
+          columnExpiryByUrl[url] = expiresAt;
+        }
       }
     }
     addUrl(item['play'] as String);
@@ -1772,7 +1780,7 @@ class ActressLibraryDbFallback {
     // 按 play_url 对齐回与 playUrls 平行的 playExpiries。表/列
     // 不在（旧库）就整段跳过回空串，绝不让可选附属表把详情
     // 查询打挂。
-    final expiryByUrl = <String, String>{};
+    final expiryByUrl = <String, String>{...columnExpiryByUrl};
     for (final table in tables) {
       if (!table.endsWith('_play_url_meta')) continue;
       try {
@@ -1790,7 +1798,7 @@ class ActressLibraryDbFallback {
           final url = row['play_url']?.toString().trim() ?? '';
           final expiresAt = row['expires_at']?.toString().trim() ?? '';
           if (url.isNotEmpty && expiresAt.isNotEmpty) {
-            expiryByUrl[url] = expiresAt;
+            expiryByUrl.putIfAbsent(url, () => expiresAt);
           }
         }
       } catch (_) {

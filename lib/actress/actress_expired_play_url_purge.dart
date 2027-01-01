@@ -245,6 +245,10 @@ Future<List<ExpiredPlayUrlRow>> collectExpiredPlayUrlsWithExecutor(
     final fromCol = playCols.contains('play_from')
         ? 'play_from'
         : "'' AS play_from";
+    // 瘦身库到期日列优先于 meta 附属表（2027-01-02）。
+    final expiryCol = playCols.contains('expires_at')
+        ? 'expires_at'
+        : "'' AS expires_at";
     final countRows = await db.rawQuery(
       'SELECT COUNT(*) AS c FROM video_play_urls $whereVod',
       whereArgs,
@@ -253,7 +257,8 @@ Future<List<ExpiredPlayUrlRow>> collectExpiredPlayUrlsWithExecutor(
     var offset = 0;
     while (true) {
       final rows = await db.rawQuery(
-        'SELECT vod_id, play_url, $fromCol FROM video_play_urls '
+        'SELECT vod_id, play_url, $fromCol, $expiryCol '
+        'FROM video_play_urls '
         '$whereVod ORDER BY vod_id, play_url LIMIT ? OFFSET ?',
         [...whereArgs, batchSize, offset],
       );
@@ -269,7 +274,10 @@ Future<List<ExpiredPlayUrlRow>> collectExpiredPlayUrlsWithExecutor(
           PlayLineExpiryInput(
             url: url,
             source: row['play_from']?.toString() ?? '',
-            metaExpiresAt: metaByKey['$id|$url'] ?? '',
+            metaExpiresAt:
+                (row['expires_at']?.toString().trim().isNotEmpty ?? false)
+                ? row['expires_at'].toString().trim()
+                : metaByKey['$id|$url'] ?? '',
           ),
         );
       }
