@@ -66,6 +66,7 @@ import 'actress_onewk_web.dart' show onewkDefaultFetch;
 import 'actress_javdb_image.dart';
 import 'actress_line_cache.dart';
 import 'actress_line_reservation.dart';
+import 'actress_expired_play_url_purge.dart';
 import 'actress_play_url_backfill.dart';
 import 'play_url_expiry.dart';
 import 'javdb_detail_sections.dart';
@@ -203,6 +204,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.lineCache,
     this.lineReservation,
     this.playUrlBackfill,
+    this.expiredPlayUrlPurge,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -241,6 +243,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.lineCache,
     this.lineReservation,
     this.playUrlBackfill,
+    this.expiredPlayUrlPurge,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -283,6 +286,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.lineCache,
     this.lineReservation,
     this.playUrlBackfill,
+    this.expiredPlayUrlPurge,
     this.magnetOffline,
     this.autoOffline,
     this.drivePlayFinder,
@@ -340,6 +344,11 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// [ActressPlayUrlBackfiller] 写回女优库 video_play_urls，
   /// 见 actress_play_url_backfill.dart）。
   final ActressPlayUrlBackfillFn? playUrlBackfill;
+
+  /// 删除本部过期播放链接（测试注入假件；生产缺省走
+  /// [ActressExpiredPlayUrlPurger] 删生效库过期行，见
+  /// actress_expired_play_url_purge.dart）。
+  final ActressExpiredPlayUrlPurgeFn? expiredPlayUrlPurge;
 
   /// 磁力点按 → 115 离线提交的判定单元（测试注入假件；生产
   /// 缺省走引擎的登录判据 + 离线客户端，见 _prodMagnetSubmitter）。
@@ -457,6 +466,21 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 本地线路时效汇总（2027-01-01 用户令）：有时效线路才有
   /// 值，信息卡里摆一行到期提示；无时效信息为 null 不占位。
   PlayExpirySummary? _playExpiry;
+
+  /// 本地线路原始三元组（url/来源/附属表到期日）：删过期
+  /// 后本地重算时效行与线路池用，不必整页重拉详情。
+  var _localPlayLines = <PlayLineExpiryInput>[];
+
+  /// 删除过期链接在飞防重入。
+  var _expiryPurgeBusy = false;
+
+  late final ActressExpiredPlayUrlPurger _defaultExpiredPurger =
+      ActressExpiredPlayUrlPurger();
+
+  ActressExpiredPlayUrlPurgeFn get _expiredPurge =>
+      widget.expiredPlayUrlPurge ??
+      (({required String vodId}) =>
+          _defaultExpiredPurger.deleteExpired(vodId: vodId));
   var _tags = <String>[];
   var _cast = <({String name, String avatar})>[];
 
@@ -765,9 +789,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // play_url_expiry.dart。只算汇总一行，线路列表本身
         // 仍不上屏（2026-11-27 隐藏令不变）。
         final rawPlayExpiries = item['playExpiries'] as List? ?? const [];
-        _playExpiry = summarizePlayExpiry([
+        _localPlayLines = [
           for (var i = 0; i < rawPlayUrls.length; i++)
-            playUrlExpiryOf(
+            PlayLineExpiryInput(
               url: _playUrlText(rawPlayUrls[i]),
               source: i < rawPlaySources.length
                   ? rawPlaySources[i].toString()
@@ -775,6 +799,14 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               metaExpiresAt: i < rawPlayExpiries.length
                   ? rawPlayExpiries[i].toString()
                   : '',
+            ),
+        ];
+        _playExpiry = summarizePlayExpiry([
+          for (final line in _localPlayLines)
+            playUrlExpiryOf(
+              url: line.url,
+              source: line.source,
+              metaExpiresAt: line.metaExpiresAt,
             ),
         ]);
         final playEntries = <({String url, String source})>[
@@ -2164,6 +2196,95 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     await Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => const HongguoLoginPage()));
+  }
+
+  /// 删除本部过期播放链接（2027-01-01 用户令）：时效行
+  /// 点按入口，只删已过期线路（无时效/未过期/无标记全
+  /// 保留），先确认再删，删完本地重算时效行并把过期线
+  /// 从线路池摘掉，不整页重拉、不打断正在播的画面。
+  Future<void> _deleteExpiredPlayUrls() async {
+    final expiry = _playExpiry;
+    if (_expiryPurgeBusy || expiry == null || expiry.expiredCount <= 0) {
+      return;
+    }
+    final vodId = (_resolvedLocalVodId ?? widget.localVodId ?? _code).trim();
+    if (vodId.isEmpty) return;
+    // 确认数以库里实扫为准（详情线路有条数上限，汇总数
+    // 可能少于库里真过期数）；注入假件时用汇总数。
+    var deleteCount = expiry.expiredCount;
+    if (widget.expiredPlayUrlPurge == null) {
+      setState(() => _expiryPurgeBusy = true);
+      try {
+        deleteCount = (await _defaultExpiredPurger.scan(vodId: vodId)).lines;
+      } catch (error) {
+        if (!mounted) return;
+        _snack('删除失败：${actressErrorText(error, fallback: '库读不到')}');
+        return;
+      } finally {
+        if (mounted) setState(() => _expiryPurgeBusy = false);
+      }
+      if (!mounted) return;
+      if (deleteCount <= 0) {
+        _snack('没有可删的过期链接');
+        return;
+      }
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => XpAlertDialog(
+        title: const Text('删除过期播放链接'),
+        content: Text(
+          '将删除本部 $deleteCount 条已过期的本地播放链接，'
+          '无时效和未过期的线路保留。删掉的链接不能恢复。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const ValueKey('work-detail-expiry-purge-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('删除', style: TextStyle(color: Neon.pink)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _expiryPurgeBusy = true);
+    try {
+      final deleted = await _expiredPurge(vodId: vodId);
+      if (!mounted) return;
+      final expiredIndexes = expiredPlayLineIndexes(_localPlayLines).toSet();
+      final expiredUrls = {
+        for (final index in expiredIndexes) _localPlayLines[index].url,
+      };
+      setState(() {
+        _localPlayLines = [
+          for (var i = 0; i < _localPlayLines.length; i++)
+            if (!expiredIndexes.contains(i)) _localPlayLines[i],
+        ];
+        _playExpiry = summarizePlayExpiry([
+          for (final line in _localPlayLines)
+            playUrlExpiryOf(
+              url: line.url,
+              source: line.source,
+              metaExpiresAt: line.metaExpiresAt,
+            ),
+        ]);
+        _lines.removeWhere(
+          (line) =>
+              line.id.startsWith('local-') &&
+              expiredUrls.contains(line.target?.url),
+        );
+      });
+      _snack(deleted > 0 ? '已删除 $deleted 条过期播放链接' : '没有可删的过期链接');
+    } catch (error) {
+      if (!mounted) return;
+      _snack('删除失败：${actressErrorText(error, fallback: '库写不进去')}');
+    } finally {
+      if (mounted) setState(() => _expiryPurgeBusy = false);
+    }
   }
 
   void _snack(String text) {
@@ -4611,18 +4732,52 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                         ),
                       ),
                       Expanded(
-                        child: Text(
-                          expiry.text,
-                          key: const ValueKey('work-detail-play-expiry'),
-                          style: TextStyle(
-                            color: expiry.expired
-                                ? const Color(0xFFFF9E9E)
-                                : expiry.expiringSoon
-                                ? const Color(0xFFF2B33D)
-                                : Neon.text,
-                            fontSize: 13.5,
-                          ),
-                        ),
+                        child: expiry.expiredCount > 0
+                            ? InkWell(
+                                key: const ValueKey(
+                                  'work-detail-play-expiry-purge',
+                                ),
+                                onTap: _expiryPurgeBusy
+                                    ? null
+                                    : () =>
+                                          unawaited(_deleteExpiredPlayUrls()),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        expiry.text,
+                                        key: const ValueKey(
+                                          'work-detail-play-expiry',
+                                        ),
+                                        style: TextStyle(
+                                          color: const Color(0xFFFF9E9E),
+                                          fontSize: 13.5,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      _expiryPurgeBusy ? '删除中…' : '删除过期',
+                                      style: TextStyle(
+                                        color: Neon.pink,
+                                        fontSize: 13.5,
+                                        decoration: TextDecoration.underline,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : Text(
+                                expiry.text,
+                                key: const ValueKey(
+                                  'work-detail-play-expiry',
+                                ),
+                                style: TextStyle(
+                                  color: expiry.expiringSoon
+                                      ? const Color(0xFFF2B33D)
+                                      : Neon.text,
+                                  fontSize: 13.5,
+                                ),
+                              ),
                       ),
                     ],
                   ),

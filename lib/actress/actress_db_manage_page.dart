@@ -17,6 +17,7 @@ import 'actress_db_link_rewrite.dart';
 import 'actress_db_market.dart';
 import 'actress_db_remote.dart';
 import 'actress_deadlink_purge.dart';
+import 'actress_expired_play_url_purge.dart';
 import 'link_swap_memory.dart';
 import 'actress_db_source.dart';
 import 'actress_adapter_repository.dart';
@@ -90,6 +91,8 @@ class ActressDbManagePage extends StatefulWidget {
     this.exportDirectoryProvider,
     this.dbExporter,
     this.deadlinkCenter,
+    this.expiredPlayUrlScanner,
+    this.expiredPlayUrlPurger,
   });
 
   /// 来源层（测试注入假件；默认单例）。
@@ -164,6 +167,11 @@ class ActressDbManagePage extends StatefulWidget {
   /// 死链接检测中心（测试注入假件；默认进程级单例——挂
   /// 载自动检测与本页手动检测共用同一份会话与结果）。
   final DeadlinkCheckCenter? deadlinkCenter;
+
+  /// 清理过期播放链接扫描/删除（测试注入假件；默认真服务
+  /// 只写生效库，见 actress_expired_play_url_purge.dart）。
+  final ActressExpiredPlayUrlScanFn? expiredPlayUrlScanner;
+  final ActressExpiredPlayUrlPurgeAllFn? expiredPlayUrlPurger;
 
   @override
   State<ActressDbManagePage> createState() => _ActressDbManagePageState();
@@ -245,6 +253,13 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
 
   var _mountEntries = const <MountedLibraryEntry>[];
   var _mountBusy = false;
+
+  /// 清理过期播放链接在飞状态与进度文案（扫描/删除共用）。
+  var _expiryPurgeBusy = false;
+  String? _expiryPurgeProgress;
+
+  late final ActressExpiredPlayUrlPurger _defaultExpiredPurger =
+      ActressExpiredPlayUrlPurger();
 
   /// 已并存导入的磁力分类库登记（在导入库里）：只供状态行
   /// 跟随数据库带出计数（见 _magnetMergedStatus），不再有
@@ -823,6 +838,146 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
         );
       }
     }
+  }
+
+  /// 清理过期播放链接（2027-01-01 用户令）：先分批扫描
+  /// 全库过期线路数，确认后批量删除。只动生效库（导入
+  /// 槽），外置/挂载只读库不碰；只删已过期，无时效与
+  /// 未过期线路保留，口径见 actress_expired_play_url_purge。
+  Future<void> _purgeExpiredPlayUrls() async {
+    if (_expiryPurgeBusy) return;
+    final scanner =
+        widget.expiredPlayUrlScanner ??
+        (({void Function(int, int)? onProgress}) =>
+            _defaultExpiredPurger.scan(onProgress: onProgress));
+    final purger =
+        widget.expiredPlayUrlPurger ??
+        (({void Function(int, int)? onProgress}) =>
+            _defaultExpiredPurger.deleteExpired(onProgress: onProgress));
+    void progress(int scanned, int total) {
+      if (!mounted) return;
+      setState(() {
+        _expiryPurgeProgress = total > 0
+            ? '正在扫描播放链接 $scanned/$total…'
+            : '正在扫描播放链接…';
+      });
+    }
+
+    setState(() {
+      _expiryPurgeBusy = true;
+      _expiryPurgeProgress = '正在扫描播放链接…';
+      _localMessage = null;
+      _localError = null;
+    });
+    try {
+      final scan = await scanner(onProgress: progress);
+      if (!mounted) return;
+      if (scan.lines <= 0) {
+        setState(() {
+          _localMessage = '没有已过期的播放链接，不用清理';
+          _localError = null;
+        });
+        return;
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => XpAlertDialog(
+          backgroundColor: Neon.surface,
+          title: Text('清理过期播放链接', style: TextStyle(color: Neon.text)),
+          content: Text(
+            '全库共 ${scan.lines} 条已过期的播放链接（涉及 ${scan.works} 部作品），'
+            '将全部删除。无时效和未过期的线路保留，删掉的链接不能恢复。',
+            style: TextStyle(color: Neon.textDim),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              key: const ValueKey('dual-expiry-purge-confirm'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text('删除', style: TextStyle(color: Neon.pink)),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final deleted = await purger(onProgress: progress);
+      if (!mounted) return;
+      setState(() {
+        _localMessage = '已删除 $deleted 条过期播放链接';
+        _localError = null;
+      });
+      await _notifyLibraryChanged();
+      await _refresh();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _localError =
+            '清理过期链接失败：${error is StateError ? error.message : '库读写失败'}';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _expiryPurgeBusy = false;
+          _expiryPurgeProgress = null;
+        });
+      }
+    }
+  }
+
+  /// 清理过期播放链接入口块：与爬取区同款容器，按钮＋
+  /// 说明＋扫描进度行。
+  Widget _expiryPurgeSection() {
+    return Container(
+      key: const ValueKey('expiry-purge-section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Neon.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Neon.violet.withValues(alpha: .45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '清理过期播放链接',
+                  style: TextStyle(
+                    color: Neon.text,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                key: const ValueKey('dual-expiry-purge'),
+                onPressed: _expiryPurgeBusy
+                    ? null
+                    : () => unawaited(_purgeExpiredPlayUrls()),
+                child: Text(_expiryPurgeBusy ? '处理中…' : '扫描清理'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '只删已过期的本地播放链接，无时效和未过期的保留；'
+            '只动已激活的导入库，外置和挂载库不碰。',
+            style: TextStyle(color: Neon.textDim, fontSize: 12),
+          ),
+          if (_expiryPurgeProgress != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _expiryPurgeProgress!,
+              style: TextStyle(color: Neon.textDim, fontSize: 12),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _deleteImported() async {
@@ -1426,6 +1581,8 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                 _importSection(),
                 const SizedBox(height: 12),
                 _crawlSection(),
+                const SizedBox(height: 12),
+                _expiryPurgeSection(),
                 if (_lastFailure != null) ...[
                   const SizedBox(height: 10),
                   _failureCard(_lastFailure!),

@@ -159,6 +159,51 @@ void main() {
       expect(s!.expired, isTrue);
       expect(s.expiringSoon, isFalse);
       expect(s.text, '本地链接 2026-12-01 已过期 · 另有无时效线路');
+      expect(s.expiredCount, 1);
+    });
+  });
+
+  group('删除过期判定', () {
+    final now = DateTime(2027, 1, 1);
+
+    test('只挑已过期：今天到期/30天内/无时效/无标记都不删', () {
+      final indexes = expiredPlayLineIndexes(
+        const [
+          PlayLineExpiryInput(url: 'https://x/a', source: 'A·2026-12-31到期'),
+          PlayLineExpiryInput(url: 'https://x/b', source: 'B·2027-01-01到期'),
+          PlayLineExpiryInput(url: 'https://x/c', source: 'C·2027-01-20到期'),
+          PlayLineExpiryInput(url: 'https://x/d', source: 'D·无时效'),
+          PlayLineExpiryInput(url: 'https://x/e', source: '8k影库'),
+          PlayLineExpiryInput(
+            url: 'https://x/f',
+            source: 'F',
+            metaExpiresAt: '2026-06-01',
+          ),
+        ],
+        now: now,
+      );
+      expect(indexes, [0, 5]);
+    });
+
+    test('e 参数过期也挑，汇总过期条数对位', () {
+      final past = DateTime(2026, 1, 1).millisecondsSinceEpoch ~/ 1000;
+      final lines = [
+        PlayLineExpiryInput(url: 'https://x/a?e=$past', source: ''),
+        const PlayLineExpiryInput(url: 'https://x/b', source: 'B·无时效'),
+      ];
+      expect(expiredPlayLineIndexes(lines, now: now), [0]);
+      final s = summarizePlayExpiry(
+        [
+          for (final line in lines)
+            playUrlExpiryOf(
+              url: line.url,
+              source: line.source,
+              metaExpiresAt: line.metaExpiresAt,
+            ),
+        ],
+        now: now,
+      );
+      expect(s!.expiredCount, 1);
     });
   });
 }

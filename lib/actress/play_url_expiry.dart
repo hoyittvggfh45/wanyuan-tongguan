@@ -115,6 +115,7 @@ class PlayExpirySummary {
     required this.hasNoExpiryLine,
     required this.expired,
     required this.expiringSoon,
+    required this.expiredCount,
     required this.text,
   });
 
@@ -129,6 +130,9 @@ class PlayExpirySummary {
 
   /// 30 天内到期（含今天），显示变色提醒。
   final bool expiringSoon;
+
+  /// 已过期线路条数（详情页删除过期入口显隐/确认文案用）。
+  final int expiredCount;
 
   /// 上屏文案，如「本地链接 2028-12-17 到期 · 另有无时效线路」。
   final String text;
@@ -156,6 +160,12 @@ PlayExpirySummary? summarizePlayExpiry(
   if (nearest == null) return null;
   final today = now ?? DateTime.now();
   final todayDate = DateTime(today.year, today.month, today.day);
+  final expiredCount = lines
+      .where(
+        (line) =>
+            line.expiresAt != null && line.expiresAt!.isBefore(todayDate),
+      )
+      .length;
   final daysLeft = nearest.difference(todayDate).inDays;
   final expired = daysLeft < 0;
   final soon = !expired && daysLeft <= 30;
@@ -168,6 +178,48 @@ PlayExpirySummary? summarizePlayExpiry(
     hasNoExpiryLine: hasNoExpiry,
     expired: expired,
     expiringSoon: soon,
+    expiredCount: expiredCount,
     text: text,
   );
+}
+
+/// 一条待判定线路的原始三元组（删除过期链接的纯判定输入）。
+class PlayLineExpiryInput {
+  const PlayLineExpiryInput({
+    required this.url,
+    this.source = '',
+    this.metaExpiresAt = '',
+  });
+
+  final String url;
+  final String source;
+  final String metaExpiresAt;
+}
+
+/// 是否已过期：到期日严格早于今天才算（今天到期不删，
+/// 30 天内将到期只提醒不删；无时效/无标记永不算过期）。
+bool isPlayUrlExpired(PlayUrlExpiry expiry, {DateTime? now}) {
+  final at = expiry.expiresAt;
+  if (at == null) return false;
+  final today = now ?? DateTime.now();
+  return at.isBefore(DateTime(today.year, today.month, today.day));
+}
+
+/// 挑出已过期线路的下标（删除口径唯一出处：详情页单部
+/// 删除与库管理页全库清理共用，不许各写一份判定）。
+List<int> expiredPlayLineIndexes(
+  List<PlayLineExpiryInput> lines, {
+  DateTime? now,
+}) {
+  final indexes = <int>[];
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final expiry = playUrlExpiryOf(
+      url: line.url,
+      source: line.source,
+      metaExpiresAt: line.metaExpiresAt,
+    );
+    if (isPlayUrlExpired(expiry, now: now)) indexes.add(i);
+  }
+  return indexes;
 }
