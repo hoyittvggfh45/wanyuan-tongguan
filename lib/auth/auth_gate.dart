@@ -18,9 +18,13 @@ import 'tg_auth_config.dart';
 /// 官方包名。四壳同步时只改这一行。
 const String kAuthOfficialPackage = 'com.hongmeng.shijie';
 
+/// 2027.1.1 独立包名（与稳定版共存，2027-01-01 用户令）：
+/// 同为官方包，鉴权门放行；桌面名同为鸿蒙视界。
+const String kAuth2027Package = 'com.hongmeng.shijie2027';
+
 /// 鉴权核心候选文件：按自身签名命中哪把钥各自解密。
-/// 2026-12-18 用户令下一版换签名、不覆盖安装：149 起单签新钥
-/// hongmeng-release-20261218（指纹 0797dd07…cb81c），核心只留
+/// 2026-12-18 用户令下一版换签名、不覆盖安装：149 起单签新钥；2027-01-01 证书再换新（指纹 1c362b1b…ba01），
+/// core_v3 已按新指纹重派生，核心只留
 /// core_v3.bin（按新指纹派生）；旧核心 core/core_1285/core_v2/
 /// core_local 随 149 摘除，旧钥重签的新代码包解不开核心，
 /// 换签名斩断旧路。预设100核心包去留待用户裁决，暂保留。
@@ -182,7 +186,8 @@ class AuthGate {
       return AuthDecision.retryable('probe-unavailable');
     }
     final packageName = '${info['packageName'] ?? ''}';
-    if (packageName != kAuthOfficialPackage) {
+    if (packageName != kAuthOfficialPackage &&
+        packageName != kAuth2027Package) {
       return AuthDecision.tamper('package:$packageName');
     }
     // 签名轮换包：不同 API 读到的当前签名者不同（API 33+ 新钥、
