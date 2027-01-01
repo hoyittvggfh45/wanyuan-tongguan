@@ -81,8 +81,8 @@ const String kHotPatchFlavor = 'auth';
 /// 完整性靠签名+SHA-256，代理改内容过不了验签。
 const String kHotPatchPublicKeyJwk =
     '{"kty":"EC","crv":"P-256",'
-    '"x":"LZFY8BuqozDd9bf26xuSSG7TxARLWFULaaVwuNNzdKw",'
-    '"y":"OCCK1CnaHGQeCfUnm_9HexuJceOX2i6IuyXIL0nJKcE"}';
+    '"x":"oANJ6ya27htQFZN52IJOcMXspB9kDBOFFCfwM_V_zRI",'
+    '"y":"-6_jLJFkD4y402mDG_tNv18S-8jU7IdH5eUPAhitw_s"}';
 
 /// 过渡豁免：148 补丁4 是带验签代码的首个补丁，它自己的
 /// 清单条目发布时旧壳不验签；新代码对 148 基线补丁≤4 的
