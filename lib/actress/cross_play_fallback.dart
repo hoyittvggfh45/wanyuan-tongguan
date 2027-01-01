@@ -2,7 +2,12 @@ import 'dart:async';
 
 import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart'
-    show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
+    show
+        LocalMediaProxy,
+        isMissavShieldCdnUrl,
+        missavShieldHeaders,
+        isGetAvCdnUrl,
+        getAvCdnHeaders;
 import '../services/play_route_save.dart' show isDirectPlayUrl;
 import 'actress_crosssite_probe.dart' show extractAvId;
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
@@ -190,6 +195,12 @@ Future<String> prepCrossPlayUrl(CrossPlayLine line) async {
     return LocalMediaProxy.instance.register(
       targetUrl: line.url,
       headers: missavShieldHeaders(line.headers),
+    );
+  }
+  if (isGetAvCdnUrl(line.url)) {
+    return LocalMediaProxy.instance.register(
+      targetUrl: line.url,
+      headers: getAvCdnHeaders(),
     );
   }
   final cleaned = await FixAdService.instance.applyToUrl(

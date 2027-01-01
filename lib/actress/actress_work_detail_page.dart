@@ -31,6 +31,8 @@ import '../services/local_media_proxy.dart'
     show
         LocalMediaProxy,
         isMissavShieldCdnUrl,
+        isGetAvCdnUrl,
+        getAvCdnHeaders,
         missavShieldHeaders,
         shieldCdnLast;
 import '../services/native_player.dart' show NativePlayer;
@@ -2919,6 +2921,12 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
             return LocalMediaProxy.instance.register(
               targetUrl: url,
               headers: missavShieldHeaders(headers),
+            );
+          }
+          if (isGetAvCdnUrl(url)) {
+            return LocalMediaProxy.instance.register(
+              targetUrl: url,
+              headers: getAvCdnHeaders(),
             );
           }
           final cleaned = await FixAdService.instance.applyToUrl(

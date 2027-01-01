@@ -13,7 +13,8 @@ import 'local_proxy_preferences.dart';
 import 'shield_cdn.dart';
 import 'shell_proxy_url.dart';
 
-export 'shield_cdn.dart' show isMissavShieldCdnUrl, shieldCdnLast;
+export 'shield_cdn.dart'
+    show isMissavShieldCdnUrl, shieldCdnLast, isGetAvCdnUrl, getAvCdnHeaders;
 import 'token_signer.dart';
 
 /// 单个已取回的分片/密钥：整包字节 + 上游类型 + 状态码，供缓存直出。
@@ -333,7 +334,11 @@ class LocalMediaProxy {
     final described = TokenSigner.parse(targetUrl);
     final effectiveUrl = described?.url ?? targetUrl;
     final shieldCdn = isMissavShieldCdnUrl(effectiveUrl);
-    final sessionHeaders = shieldCdn ? missavShieldHeaders(headers) : headers;
+    final sessionHeaders = shieldCdn
+        ? missavShieldHeaders(headers)
+        : isGetAvCdnUrl(effectiveUrl)
+        ? getAvCdnHeaders()
+        : headers;
     final token = _randomToken();
     _sessions[token] = _ProxySession(
       Map<String, String>.from(sessionHeaders),
