@@ -47,7 +47,7 @@ import 'app_log.dart';
 /// （用户 2026-12-16 令），公开清单不再有 test 条目。
 const String kHotPatchFlavor = 'auth';
 
-/// 热补丁清单签名公钥（ECDSA P-256 JWK，2026-12-17 核查
+/// 热补丁清单签名公钥（ECDSA P-256 JWK，2027-01-01 换钥：旧私钥备份丢失无从找回，自 2026.12.156 整包起换新钥匙，151-154 旧装机不再吃新补丁，须升整包；2026-12-17 核查
 /// C-P1：清单无签名+第三方代理下发，代理/仓库被改即可下发
 /// 任意 libapp.so 远程代码）。私钥只在发布机签名备份目录
 /// （hotpatch-signing-key.pem，不入仓），发布走
@@ -56,8 +56,8 @@ const String kHotPatchFlavor = 'auth';
 /// 完整性靠签名+SHA-256，代理改内容过不了验签。
 const String kHotPatchPublicKeyJwk =
     '{"kty":"EC","crv":"P-256",'
-    '"x":"LZFY8BuqozDd9bf26xuSSG7TxARLWFULaaVwuNNzdKw",'
-    '"y":"OCCK1CnaHGQeCfUnm_9HexuJceOX2i6IuyXIL0nJKcE"}';
+    '"x":"oANJ6ya27htQFZN52IJOcMXspB9kDBOFFCfwM_V_zRI",'
+    '"y":"-6_jLJFkD4y402mDG_tNv18S-8jU7IdH5eUPAhitw_s"}';
 
 /// 过渡豁免：148 补丁4 是带验签代码的首个补丁，它自己的
 /// 清单条目发布时旧壳不验签；新代码对 148 基线补丁≤4 的
