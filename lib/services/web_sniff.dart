@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'sanji91_playback.dart';
+
 /// 站点播放页通用静态嗅探（对比唐三果糖果取流后补齐，自研实现）：
 /// playerContent 回 parse=1、地址是播放网页而不是直链时，拉页面
 /// 静态提取媒体直链（HTML/JS 里的 m3u8/mp4 等、iframe 递归）。
@@ -247,6 +249,12 @@ Future<List<String>> sniffPlayPageMedia(
   Duration timeout = const Duration(seconds: 12),
 }) async {
   if (!_sniffablePageUrl(pageUrl)) return const [];
+  // 91三级播放页 videoSrc 已空，页面嗅不到直链：走站方
+  // playback 接口现换签名链（sanji91_playback.dart）。
+  if (isSanji91PageUrl(pageUrl)) {
+    final resolved = await resolveSanji91PlayUrl(pageUrl);
+    if (resolved != null) return [resolved];
+  }
   final fetch = fetcher ?? _defaultFetcher;
   final originalHost = Uri.parse(pageUrl).host;
   var budget = 6;

@@ -9,6 +9,7 @@ import '../services/local_media_proxy.dart'
         isGetAvCdnUrl,
         getAvCdnHeaders;
 import '../services/play_route_save.dart' show isDirectPlayUrl;
+import '../services/sanji91_playback.dart';
 import 'actress_crosssite_probe.dart' show extractAvId;
 import 'actress_library_db.dart' show ActressLibraryDbFallback;
 import 'actress_models.dart' show actressCanonicalCode, avCodesMatch;
@@ -105,7 +106,10 @@ Future<List<CrossPlayLine>> actressDbCrossLines(
     final rows = item['playUrls'] as List? ?? const [];
     for (var i = 0; i < rows.length; i++) {
       final url = _rowUrl(rows[i]);
-      if (!isDirectPlayUrl(url) || !seen.add(url)) continue;
+      if ((!isDirectPlayUrl(url) && !isSanji91PageUrl(url)) ||
+          !seen.add(url)) {
+        continue;
+      }
       lines.add(CrossPlayLine(label: _rowLabel(rows[i], i), url: url));
     }
     return lines;
@@ -191,6 +195,17 @@ Future<List<CrossPlayLine>> crossPlayLines(
 /// 线路 Referer/Cookie/UA 头经本地代理带上，surrit 盾
 /// CDN 走中继头，去广告清洗同在此收口，不裸链直连。
 Future<String> prepCrossPlayUrl(CrossPlayLine line) async {
+  // 91三级长期线路存详情页/选集页地址，起播前现换签名链，
+  // 带 UA+Referer 经本地代理播放。
+  if (isSanji91PageUrl(line.url)) {
+    final resolved = await resolveSanji91PlayUrl(line.url);
+    if (resolved != null) {
+      return LocalMediaProxy.instance.register(
+        targetUrl: resolved,
+        headers: sanji91Headers(),
+      );
+    }
+  }
   if (isMissavShieldCdnUrl(line.url)) {
     return LocalMediaProxy.instance.register(
       targetUrl: line.url,

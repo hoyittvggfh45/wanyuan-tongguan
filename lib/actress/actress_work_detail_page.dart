@@ -38,6 +38,7 @@ import '../services/local_media_proxy.dart'
 import '../services/native_player.dart' show NativePlayer;
 import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
+import '../services/sanji91_playback.dart';
 import '../services/player_history.dart' show PlayerHistory;
 import '../services/subtitle_online.dart'
     show SubtitleLibrary, SubtitleWorkInfo, parseSubtitleDurationMinutes;
@@ -822,7 +823,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // who's/8k 先播、MissAV 备选，单线仍播它。只排库内线。
         final playEntries = shieldCdnLast(<({String url, String source})>[
           for (var i = 0; i < rawPlayUrls.length; i++)
-            if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
+            if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])) ||
+                isSanji91PageUrl(_playUrlText(rawPlayUrls[i])))
               (
                 url: _playUrlText(rawPlayUrls[i]),
                 source: dbPlaySourceDisplayName(
@@ -1192,7 +1194,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         final item = Map<String, dynamic>.from(direct['item'] as Map);
         for (final row in (item['playUrls'] as List? ?? const [])) {
           final url = _playUrlText(row);
-          if (isDirectPlayUrl(url)) return ActressPlayTarget(url);
+          if (isDirectPlayUrl(url) || isSanji91PageUrl(url))
+            return ActressPlayTarget(url);
         }
       }
     }
@@ -1246,7 +1249,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final rawUrls = item['playUrls'] as List? ?? const [];
     final dual = assembleDualLines([
       for (final row in rawUrls)
-        if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
+        if (isDirectPlayUrl(_playUrlText(row)) ||
+            isSanji91PageUrl(_playUrlText(row)))
+          _playUrlText(row),
     ], magnets);
     // 按番号反查的库内线同口径：surrit 沉队尾（来源标记
     // 按原下标取，降序后标签可能与线错位一格——来源名只
@@ -2471,6 +2476,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   // ================= 起播（页内） =================
 
   Future<bool> _verify(ActressPlayTarget target) async {
+    // 91三级页面线验活认 playback 换链成功，不探页面 HTML。
+    if (isSanji91PageUrl(target.url)) {
+      return await resolveSanji91PlayUrl(target.url) != null;
+    }
     try {
       final uri = Uri.tryParse(target.url);
       if (uri == null || uri.host.isEmpty) return false;
@@ -2519,7 +2528,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// hsck 直链却走了 AV01 在线查找）。直链真播不了时播放
   /// 器报错、既有自动换线落到在线备选，不卡死。
   bool _isLocalDirectLine(_Line line, ActressPlayTarget target) =>
-      line.id.startsWith('local-') && isDirectPlayUrl(target.url);
+      line.id.startsWith('local-') &&
+      (isDirectPlayUrl(target.url) || isSanji91PageUrl(target.url));
 
   /// 库内 playUrls 行取地址：本地库回字符串，远程分片旧形
   /// 回 {url, from} 映射——两种都认（2026-12-17 本地数据
@@ -2917,6 +2927,17 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     final prep =
         widget.playUrlPrep ??
         (String url, Map<String, String> headers) async {
+          // 91三级长期线路存详情页/选集页地址，起播前现换
+          // 签名链，带 UA+Referer 经本地代理播放。
+          if (isSanji91PageUrl(url)) {
+            final resolved = await resolveSanji91PlayUrl(url);
+            if (resolved != null) {
+              return LocalMediaProxy.instance.register(
+                targetUrl: resolved,
+                headers: sanji91Headers(),
+              );
+            }
+          }
           if (isMissavShieldCdnUrl(url)) {
             return LocalMediaProxy.instance.register(
               targetUrl: url,
