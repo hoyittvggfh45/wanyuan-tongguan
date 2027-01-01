@@ -283,13 +283,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-            child: Icon(
-              group.id == 'reading'
-                  ? LucideIcons.book_open
-                  : LucideIcons.clapperboard,
-              size: 26,
-              color: widget.unselectedColor,
-            ),
+            child: ColorfulNavIcon(id: _moduleIconId(group, module), size: 26),
           ),
           const SizedBox(height: 2),
           Text(
@@ -305,6 +299,18 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         ],
       ),
     );
+  }
+
+  /// 模块钮彩色图标选型（补丁123 口径移植）：阅读组书本、
+  /// 音乐类音符、其余影视场记板，与原生页签同套彩色立体。
+  String _moduleIconId(BottomNavGroup group, BottomNavModuleTab module) {
+    if (group.id == 'reading') return 'module_reading';
+    final label = module.label;
+    if (label.contains('音乐') ||
+        label.toLowerCase().contains('music')) {
+      return 'module_music';
+    }
+    return 'module_media';
   }
 
   /// 组内底栏首槽：返回按钮图标（用户 2026-12-14 18:22 令

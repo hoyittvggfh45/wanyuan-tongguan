@@ -45,6 +45,11 @@ class ColorfulNavIcon extends StatelessWidget {
     'media': Color(0xFF5B8CFF),
     'reading': Color(0xFF9B7BFF),
     'return': Color(0xFF8FA3BF),
+    // 已装模块钮（多聚短剧/聚多星/MusicBox/MusicK/多聚阅听）：
+    // 与页签同套彩色立体图标同尺寸，不再细线图标混排。
+    'module_media': Color(0xFFFF8A3D),
+    'module_music': Color(0xFFB45CFF),
+    'module_reading': Color(0xFF3DBE8B),
   };
 
   static Color colorOf(String id) => palette[id] ?? const Color(0xFF8FA3BF);
@@ -348,6 +353,56 @@ class _ColorfulNavIconPainter extends CustomPainter {
           ..quadraticBezierTo(24, 26, 36, 38)
           ..close();
         canvas.drawPath(body, white);
+      case 'module_media':
+        // 场记板：顶条 + 板身三角。
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(10, 15, 28, 20),
+            const Radius.circular(3),
+          ),
+          white,
+        );
+        canvas.drawRect(
+          const Rect.fromLTWH(10, 15, 28, 6),
+          Paint()..color = dark,
+        );
+        final play2 = Path()
+          ..moveTo(21, 24)
+          ..lineTo(21, 32)
+          ..lineTo(29, 28)
+          ..close();
+        canvas.drawPath(play2, Paint()..color = dark);
+      case 'module_music':
+        // 音符：符头双圆 + 符干横梁。
+        canvas.drawCircle(const Offset(18, 35), 5, white);
+        canvas.drawCircle(const Offset(33, 32), 5, white);
+        canvas.drawRect(const Rect.fromLTWH(22, 13, 3, 22), white);
+        canvas.drawRect(const Rect.fromLTWH(37, 10, 3, 22), white);
+        final beam = Path()
+          ..moveTo(22, 13)
+          ..lineTo(40, 10)
+          ..lineTo(40, 16)
+          ..lineTo(22, 19)
+          ..close();
+        canvas.drawPath(beam, white);
+      case 'module_reading':
+        final book2 = Path()
+          ..moveTo(24, 15)
+          ..quadraticBezierTo(17, 11.5, 11, 13)
+          ..lineTo(11, 35)
+          ..quadraticBezierTo(17, 33.5, 24, 37)
+          ..quadraticBezierTo(31, 33.5, 37, 35)
+          ..lineTo(37, 13)
+          ..quadraticBezierTo(31, 11.5, 24, 15)
+          ..close();
+        canvas.drawPath(book2, white);
+        canvas.drawLine(
+          const Offset(24, 15),
+          const Offset(24, 37),
+          Paint()
+            ..color = dark
+            ..strokeWidth = 2.2,
+        );
       case 'return':
         final arrow = Path()
           ..moveTo(31, 13)
