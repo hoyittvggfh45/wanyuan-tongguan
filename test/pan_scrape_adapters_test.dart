@@ -263,4 +263,44 @@ void main() {
       );
     });
   });
+
+  group('gFriends 头像索引', () {
+    test('并发只下载一次索引', () async {
+      var downloads = 0;
+      final deps = PanScrapeDeps(
+        httpGet: (url, {headers}) async {
+          downloads++;
+          await Future<void>.delayed(Duration.zero);
+          return jsonEncode({'女优甲': 'a.jpg', '女优乙': 'b.jpg'});
+        },
+      );
+      final source = PanGfriendsAvatarSource();
+      final urls = await Future.wait([
+        source.avatarFor('女优甲', deps),
+        source.avatarFor('女优乙', deps),
+        source.avatarFor('女优甲', deps),
+      ]);
+      expect(downloads, 1);
+      expect(urls[0], contains('a.jpg'));
+      expect(urls[1], contains('b.jpg'));
+    });
+
+    test('下载失败负缓存 10 分钟，期内不重试', () async {
+      var downloads = 0;
+      var now = 1000000;
+      final deps = PanScrapeDeps(
+        httpGet: (url, {headers}) async {
+          downloads++;
+          throw StateError('网络炸了');
+        },
+      );
+      final source = PanGfriendsAvatarSource(nowMs: () => now);
+      expect(await source.avatarFor('女优甲', deps), '');
+      expect(await source.avatarFor('女优甲', deps), '');
+      expect(downloads, 1);
+      now += const Duration(minutes: 11).inMilliseconds;
+      expect(await source.avatarFor('女优甲', deps), '');
+      expect(downloads, 2);
+    });
+  });
 }

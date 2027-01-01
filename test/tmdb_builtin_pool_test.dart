@@ -164,4 +164,54 @@ void main() {
     );
     expect(meta, isNull);
   });
+
+  test('搜索无果不逐枚轮换内置 key，直接降级', () async {
+    final searchKeys = <String?>[];
+    final service = TmdbService(
+      client: MockClient((request) async {
+        if (request.url.path.contains('/search/')) {
+          searchKeys.add(request.url.queryParameters['api_key']);
+          return http.Response(
+            jsonEncode({'results': <dynamic>[]}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 500);
+      }),
+    );
+    final meta = await service.fetchMetadata(
+      title: '查无此片xyz',
+      typeHint: 'movie',
+      config: const TmdbConfig(),
+      prefs: await freshPrefs(),
+    );
+    expect(meta, isNull);
+    expect(searchKeys.length, 1);
+  });
+
+  test('内置池第一枚限流 429 轮换下一枚', () async {
+    final seenKeys = <String?>[];
+    final service = TmdbService(
+      client: MockClient((request) async {
+        final key = request.url.queryParameters['api_key'];
+        seenKeys.add(key);
+        if (key == TmdbConfig.builtinApiKeys.first) {
+          return http.Response('{}', 429);
+        }
+        if (request.url.path.contains('/search/')) {
+          return http.Response.bytes(utf8.encode(_searchBody()), 200,
+              headers: {'content-type': 'application/json; charset=utf-8'});
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    final meta = await service.fetchMetadata(
+      title: '凡人修仙传',
+      config: const TmdbConfig(),
+      prefs: await freshPrefs(),
+    );
+    expect(meta?.tmdbId, 42);
+    expect(seenKeys, contains(TmdbConfig.builtinApiKeys[1]));
+  });
 }

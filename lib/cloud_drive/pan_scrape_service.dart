@@ -114,6 +114,7 @@ class PanScrapeService {
     // 有约 25 秒（单次取数超时），取 180 秒余量：到时强行
     // 越过名额继续（不占名额跑完不释放）。
     this.lockWaitTimeout = const Duration(seconds: 180),
+    this.chainTimeout = const Duration(seconds: 25),
   }) : deps = deps ?? PanScrapeDeps(),
        adapters = adapters ?? panBuildAdapters(),
        cache =
@@ -148,6 +149,11 @@ class PanScrapeService {
 
   /// 等单站在途名额的上限（见构造器注释）。
   final Duration lockWaitTimeout;
+
+  /// 适配器链总时限：单件刮削整链最多跑这么久，超时带
+  /// 已刮到的部分结果收尾（没刮到按链出错退避重试），不
+  /// 让一件在冷门站上拖住整个泵。
+  final Duration chainTimeout;
   final PanAvatarFiller? _avatarFiller;
   final PanActressNameMatcher? _actressMatcher;
   final PanLocalDbChangedSince _localDbChangedSince;
@@ -601,8 +607,19 @@ class PanScrapeService {
     final visited = <String>[];
     var chainErrored = false;
     PanScrapedMeta? merged;
+    final chainStartMs = _nowMs();
+    // 已完整但缺 TG 套字段时只续走 JavDB 一站（见下），
+    // 中间站不再陪跑。
+    var onlyJavdbAhead = false;
     for (var chainIndex = 0; chainIndex < chain.length; chainIndex++) {
       final siteId = chain[chainIndex];
+      if (onlyJavdbAhead && siteId != 'javdb') continue;
+      if (_nowMs() - chainStartMs >= chainTimeout.inMilliseconds) {
+        // 链总时限到：有部分结果就带它收尾；还没有结果
+        // 按链出错处理（队列退避重试），不记负缓存终局。
+        if (merged == null) chainErrored = true;
+        break;
+      }
       final adapter = adapters[siteId];
       if (adapter == null) continue;
       // B 层登记站只有规格无真取数（12.92）：逐个走只占站锁
@@ -629,8 +646,24 @@ class PanScrapeService {
                   effective.kind == PanScrapeKind.cid) &&
               merged.publisher.isEmpty &&
               merged.tags.isEmpty &&
+              !visited.contains('javdb') &&
               chain.skip(chainIndex + 1).contains('javdb');
+          // 先 provisional 落缓存再续补（头像/TG 字段）：
+          // 墙面节流重组能立刻读到这件成果，不等整链+头像
+          // 补完；终局 cache.put 会以更全的版本覆盖。
+          await cache.put(
+            itemKey,
+            effective.stableKey,
+            merged,
+            fileName: identity.rawName,
+            sizeBytes: sizeBytes,
+            durationSeconds: durationSeconds,
+            isFolder: isFolder,
+          );
           if (!wantTgFields) break;
+          // JavDB 已试过（visited 含）且已完整走上面 break；
+          // 还没试时只续走 JavDB，DMM/JavBus 等中间站跳过。
+          onlyJavdbAhead = true;
         }
       }
     }

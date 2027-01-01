@@ -614,4 +614,81 @@ void main() {
       expect(grouped['domestic']!.length, 3);
     });
   });
+
+  group('链收尾加速', () {
+    test('已完整缺 TG 字段只续走 JavDB，中间站跳过且先落缓存', () async {
+      final cache = PanScrapeMemoryCache();
+      var provisionalSeen = false;
+      final dmm = _FakeAdapter('dmm', (_) async => null);
+      final javbus = _FakeAdapter('javbus', (_) async => null);
+      final adapters = <String, PanScrapeAdapter>{
+        'local': _FakeAdapter(
+          'local',
+          (_) async => _meta(title: '标题', cover: 'c', site: 'local'),
+        ),
+        'dmm': dmm,
+        'javdb': _FakeAdapter('javdb', (_) async {
+          // 续补 JavDB 前，完整结果已 provisional 落缓存。
+          provisionalSeen =
+              (await cache.byItem('pan115|f9'))?.meta?.title == '标题';
+          return const PanScrapedMeta(
+            title: '标题',
+            cover: 'c',
+            publisher: '发行商',
+            tags: ['类别'],
+            sourceSite: 'javdb',
+          );
+        }),
+        'javbus': javbus,
+      };
+      final settings = PanScrapeDefaults.settings.copyWith(
+        chains: const {
+          'coded': ['local', 'dmm', 'javdb', 'javbus'],
+        },
+        enabledSites: const {'local', 'dmm', 'javdb', 'javbus'},
+      );
+      final service = _service(
+        adapters: adapters,
+        settings: settings,
+        cache: cache,
+      );
+      final outcome = await service.scrape(
+        panIdentify('SSIS-001 x.mkv'),
+        itemKey: 'pan115|f9',
+      );
+      expect(provisionalSeen, isTrue);
+      expect(dmm.calls, 0);
+      expect(javbus.calls, 0);
+      expect(outcome.meta!.publisher, '发行商');
+    });
+
+    test('适配器链总时限到带部分结果收尾，不再走下一站', () async {
+      var now = 1000000;
+      final second = _FakeAdapter('javdb', (_) async => null);
+      final adapters = <String, PanScrapeAdapter>{
+        'local': _FakeAdapter('local', (_) async {
+          now += const Duration(seconds: 30).inMilliseconds;
+          return _meta(title: '只有标题', site: 'local');
+        }),
+        'javdb': second,
+      };
+      final settings = PanScrapeDefaults.settings.copyWith(
+        chains: const {
+          'coded': ['local', 'javdb'],
+        },
+        enabledSites: const {'local', 'javdb'},
+      );
+      final service = _service(
+        adapters: adapters,
+        settings: settings,
+        nowMs: () => now,
+      );
+      final outcome = await service.scrape(
+        panIdentify('SSIS-001 x.mkv'),
+        itemKey: 'pan115|f10',
+      );
+      expect(second.calls, 0);
+      expect(outcome.meta!.title, '只有标题');
+    });
+  });
 }

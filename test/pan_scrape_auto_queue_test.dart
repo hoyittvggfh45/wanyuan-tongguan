@@ -1177,4 +1177,82 @@ void main() {
       expect(record.meta!.actresses, contains('瀬戸環奈'));
     });
   });
+
+  group('限流不停泵与列取超时', () {
+    PanScrapeAutoQueue buildQueue({
+      required FakeAdapter adapter,
+      required PanDriveFolderLister lister,
+      Duration listerTimeout = const Duration(seconds: 30),
+    }) => PanScrapeAutoQueue(
+      service: buildService(adapter),
+      lister: lister,
+      rootFolderIdOf: (_) => 'root',
+      disposalStore: PanAdDisposalMemoryStore(),
+      stateStore: PanAutoQueueMemoryStore(),
+      adMover: ({required providerId, required fileId}) async => true,
+      adRestorer:
+          ({required providerId, required fileId, required targetFolderId}) async =>
+              true,
+      sleeper: (_) async {},
+      nowMs: () => 4000000,
+      pageDelay: Duration.zero,
+      pageRetryDelay: Duration.zero,
+      listerTimeout: listerTimeout,
+    );
+
+    test('发现撞限流后已入队刮削照常刮完', () async {
+      final gate = Completer<void>();
+      final adapter = FakeAdapter((ctx) async {
+        await gate.future;
+        return metaOk;
+      });
+      final queue = buildQueue(
+        adapter: adapter,
+        lister: (providerId, folderId, page) async {
+          if (page == 1) {
+            return (
+              files: [
+                for (var i = 1; i <= 8; i++)
+                  file('v$i', 'IPX-00$i.mp4'),
+              ],
+              hasMore: true,
+            );
+          }
+          throw Exception('HTTP 429');
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await settle();
+      // 发现已撞限流退避，6 件在途被门挡住、2 件待刮。
+      expect(queue.progress.value['pan115']!.rateLimited, isTrue);
+      gate.complete();
+      await settle();
+      // 退避没到点，待刮的 2 件也刮完了（刮削不打网盘接口）。
+      expect(queue.progress.value['pan115']!.scrapeDone, 8);
+      expect(queue.progress.value['pan115']!.rateLimited, isTrue);
+    });
+
+    test('列取悬住超时走失败路径，不无限占工人', () async {
+      var listCalls = 0;
+      final adapter = FakeAdapter((ctx) async => metaOk);
+      final queue = buildQueue(
+        adapter: adapter,
+        listerTimeout: const Duration(milliseconds: 50),
+        lister: (providerId, folderId, page) {
+          listCalls++;
+          return Completer<({List<CloudDriveFile> files, bool hasMore})>()
+              .future;
+        },
+      );
+      await queue.restore();
+      queue.onLoggedInProviders({'pan115'});
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await settle();
+      // 超时重试一次后放弃本夹，发现轮结束、不标限流。
+      expect(listCalls, 2);
+      expect(queue.progress.value['pan115']!.discovering, isFalse);
+      expect(queue.progress.value['pan115']!.rateLimited, isFalse);
+    });
+  });
 }

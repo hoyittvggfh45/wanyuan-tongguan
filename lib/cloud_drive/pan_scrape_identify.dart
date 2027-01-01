@@ -105,12 +105,21 @@ class PanScrapeIdentity {
       case PanScrapeKind.cid:
         return 'cid:${cid ?? ''}';
       case PanScrapeKind.domestic:
-        return 'code:${code ?? ''}';
+        // 无番号的国产（只有厂牌词）：退到 film 形钥匙按
+        // 标题区分——旧口径恒为 'code:'，所有无番号国产
+        // 共用一把钥匙，墙上塌成一卡、缓存互相顶掉。
+        if ((code ?? '').isEmpty) {
+          return 'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}|${parsed?.episode ?? ''}';
+        }
+        return 'code:$code';
       case PanScrapeKind.actress:
         final keys = panActressNameKeys(actressName ?? rawName);
         return 'actress:${keys.isEmpty ? '' : keys.first}';
       case PanScrapeKind.film:
-        return 'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}';
+        // 带集号：同季每集各一把钥匙，不再塌成一卡/共用
+        // 一份缓存（无集号的电影集段为空，与旧钥匙同形多
+        // 一段空尾，墙面解析兼容）。
+        return 'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}|${parsed?.episode ?? ''}';
     }
   }
 }

@@ -14,13 +14,21 @@ import 'tmdb_config.dart';
 import 'tmdb_metadata.dart';
 
 class TmdbConnectionException implements Exception {
-  const TmdbConnectionException(this.message, {this.invalidKey = false});
+  const TmdbConnectionException(
+    this.message, {
+    this.invalidKey = false,
+    this.rateLimited = false,
+  });
 
   final String message;
 
   /// 是否 TMDB key 无效（401/403）：是则不回落到无 key 源，直接抛给
   /// 调用方（配置错误要让用户知道、去设置里修，不能静默掩盖）。
   final bool invalidKey;
+
+  /// 是否 TMDB 限流（429）：是则内置 key 池可轮换下一枚；
+  /// 搜索无果/其它错误轮换同查只会重复打同一库，不轮换。
+  final bool rateLimited;
 
   @override
   String toString() => message;
@@ -116,7 +124,9 @@ class TmdbService {
     TmdbMetadata? meta;
     // 免填顺序（2026-12-08 定版）：Worker（可选）→ 用户自填 key
     // （优先覆盖，key 无效直接抛让用户修设置）→ 内置默认 key 池
-    // 轮换（一枚失效/限流自动切下一枚，全池无果再降级）→ 无 key 源。
+    // （只在 key 失效/限流时轮换下一枚；搜索无果说明库里没
+    // 这条，逐枚同查纯浪费，直接降级）→ 无 key 源。
+    var searchedNoResult = false;
     if (effectiveConfig.workerConfigured) {
       try {
         meta = await _fetchTmdb(
@@ -126,6 +136,7 @@ class TmdbService {
           year: year,
           typeHint: typeHint,
         );
+        if (meta == null) searchedNoResult = true;
       } catch (_) {
         meta = null;
       }
@@ -139,12 +150,13 @@ class TmdbService {
           year: year,
           typeHint: typeHint,
         );
+        if (meta == null) searchedNoResult = true;
       } catch (e) {
         if (e is TmdbConnectionException && e.invalidKey) rethrow;
         meta = null;
       }
     }
-    if (meta == null) {
+    if (meta == null && !searchedNoResult) {
       for (final builtinKey in TmdbConfig.builtinApiKeys) {
         if (builtinKey.trim().isEmpty ||
             builtinKey.trim() == effectiveConfig.apiKey.trim()) {
@@ -158,10 +170,19 @@ class TmdbService {
             year: year,
             typeHint: typeHint,
           );
-        } catch (_) {
+        } catch (e) {
           meta = null;
+          // 只在 key 失效（401/403）/限流（429）时轮换下一
+          // 枚；超时/5xx 等换 key 同样打不通，直接降级。
+          final rotatable =
+              e is TmdbConnectionException &&
+              (e.invalidKey || e.rateLimited);
+          if (rotatable) continue;
+          break;
         }
-        if (meta != null) break;
+        // 命中或搜索无果（meta 为 null 且没抛错：库里没这
+        // 条）都不再逐枚重搜，无果直接降级无 key 源。
+        break;
       }
     }
     meta ??= await _fetchKeyless(query, year: year, typeHint: typeHint);
@@ -536,7 +557,10 @@ class TmdbService {
       );
     }
     if (response.statusCode == 429) {
-      throw const TmdbConnectionException('TMDB 请求太频繁，请稍后再试');
+      throw const TmdbConnectionException(
+        'TMDB 请求太频繁，请稍后再试',
+        rateLimited: true,
+      );
     }
     throw TmdbConnectionException('TMDB 请求失败（HTTP ${response.statusCode}）');
   }

@@ -161,4 +161,22 @@ void main() {
       expect(panImageSizeOf([1, 2, 3]), isNull);
     });
   });
+
+  group('stableKey 不塌陷', () {
+    test('无番号国产按标题区分，不恒为 code:', () {
+      final a = panIdentify('天美传媒 姐姐的秘密.mp4');
+      final b = panIdentify('天美传媒 妹妹的秘密.mp4');
+      expect(a.kind, PanScrapeKind.domestic);
+      expect(a.stableKey, isNot('code:'));
+      expect(a.stableKey, startsWith('film:'));
+      expect(a.stableKey, isNot(b.stableKey));
+    });
+
+    test('同季每集钥匙不同', () {
+      final e5 = panIdentify('庆余年 第二季 第05集.mp4');
+      final e6 = panIdentify('庆余年 第二季 第06集.mp4');
+      expect(e5.stableKey, isNot(e6.stableKey));
+      expect(e5.stableKey, endsWith('|2|5'));
+    });
+  });
 }

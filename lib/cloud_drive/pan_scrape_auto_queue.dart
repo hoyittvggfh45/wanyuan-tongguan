@@ -645,6 +645,7 @@ class PanScrapeAutoQueue {
     ],
     this.pageDelay = const Duration(milliseconds: 300),
     this.pageRetryDelay = const Duration(seconds: 2),
+    this.listerTimeout = const Duration(seconds: 30),
     this.maxPagesPerFolder = 200,
     this.maxFoldersPerRound = 3000,
     this.maxDiscoveredPerRound = 5000,
@@ -725,6 +726,10 @@ class PanScrapeAutoQueue {
 
   /// 单页请求失败后的重试等待（只重试一次）。
   final Duration pageRetryDelay;
+
+  /// 单页列取超时：接口悬住不返回时按列取失败走重试/
+  /// 放弃本夹记续轮账，不无限占发现工人槽。
+  final Duration listerTimeout;
 
   /// 保险上限：单夹最大页数（200 页×页长 20–100 远超真实
   /// 单夹规模；撞顶停本夹本轮、记 capped、下轮续翻）。
@@ -1224,12 +1229,29 @@ class PanScrapeAutoQueue {
   /// 已在跑的轮不重起；登出/新轮靠代号让旧轮在页边界自停。
   /// 手动停（autoScrape 关）不新起轮——关开关就是停。
   Future<void> startRound(String providerId) async {
-    if (!_service.settings.autoScrape) return;
-    if (!_loggedIn.contains(providerId)) return;
-    if (!_driveEnabled(providerId)) return;
-    if (_discovering.contains(providerId)) return;
+    // no-op 分支逐条记日志:刮削「没动静」时能从日志看出
+    // 卡在哪一闸,不再静默 return 查无可查。
+    if (!_service.settings.autoScrape) {
+      debugPrint('[pan-scrape] startRound 跳过 $providerId: 自动刮削开关关');
+      return;
+    }
+    if (!_loggedIn.contains(providerId)) {
+      debugPrint('[pan-scrape] startRound 跳过 $providerId: 未登录');
+      return;
+    }
+    if (!_driveEnabled(providerId)) {
+      debugPrint('[pan-scrape] startRound 跳过 $providerId: 未在刮削设置勾选');
+      return;
+    }
+    if (_discovering.contains(providerId)) {
+      debugPrint('[pan-scrape] startRound 跳过 $providerId: 发现轮已在跑');
+      return;
+    }
     final root = rootFolderIdOf(providerId);
-    if (root.isEmpty) return;
+    if (root.isEmpty) {
+      debugPrint('[pan-scrape] startRound 跳过 $providerId: 根目录 id 为空');
+      return;
+    }
     final gen = (_discoveryGen[providerId] ?? 0) + 1;
     _discoveryGen[providerId] = gen;
     _discovering.add(providerId);
@@ -1368,7 +1390,11 @@ class PanScrapeAutoQueue {
         }
         if (!_roundAlive(providerId, gen)) return null;
         try {
-          return await lister(providerId, folderId, page);
+          // 单页列取 30 秒超时:某家接口悬住不返回时,发现
+          // 工人不能无限占槽——超时按普通列取失败走重试/
+          // 放弃本夹记续轮账的既有路径。
+          return await lister(providerId, folderId, page)
+              .timeout(listerTimeout);
         } catch (e) {
           // 限流不消耗普通重试额度：信号上抛，整轮退避后
           // 续跑（见 worker 页循环）。
@@ -1794,7 +1820,10 @@ class PanScrapeAutoQueue {
     unawaited(_maybeRunOrganizes());
   }
 
-  bool _isRateLimited(String providerId) {
+  /// 限流退避是否还在生效（到点自动清账）：只约束打网
+  /// 盘接口的活（发现列取、广告处置/整理移动），已入队
+  /// 刮削打元数据站不受它停泵。
+  bool _rateLimitActive(String providerId) {
     if (!_rateLimited.contains(providerId)) return false;
     if (_nowMs() < (_rateLimitedUntilMs[providerId] ?? 0)) return true;
     _rateLimited.remove(providerId);
@@ -1808,9 +1837,9 @@ class PanScrapeAutoQueue {
       final job = _pending[i];
       // 没勾选的盘待刮留队暂停，不占并发槽、不挡别家。
       if (!_driveEnabled(job.providerId)) continue;
-      // 限流退避须停刮削泵:只停发现不停泵,429后已入队任务
-      // 仍并发打同一家盘,退避形同虚设可能打成封号。
-      if (_isRateLimited(job.providerId)) continue;
+      // 限流退避只停发现、不停已入队刮削:刮削打的是元数
+      // 据站,不打网盘接口,停泵只会让已发现的成果迟迟不
+      // 上墙(发现列取/移动处置打网盘接口,仍受退避约束)。
       if (job.isFolder && !_confirmedFolderKeys.contains(job.itemKey)) {
         continue;
       }
@@ -2005,8 +2034,7 @@ class PanScrapeAutoQueue {
     return _pending.any(
       (job) =>
           _driveEnabled(job.providerId) &&
-          !_isRateLimited(job.providerId) &&
-          // 与_takeDueJob同口径:未确认文件夹不算到期可跑,
+          // 与_takeDueJob同口径(限流不停已入队刮削):未确认文件夹不算到期可跑,
           // 否则一个挂着就堵死广告处置永不开工。
           !(job.isFolder && !_confirmedFolderKeys.contains(job.itemKey)) &&
           job.nextAtMs <= now &&
@@ -2030,7 +2058,9 @@ class PanScrapeAutoQueue {
         final idx = _disposals.indexWhere(
           (job) =>
               _loggedIn.contains(job.providerId) &&
-              _driveEnabled(job.providerId),
+              _driveEnabled(job.providerId) &&
+              // 处置移动打网盘接口，限流退避期内不跑。
+              !_rateLimitActive(job.providerId),
         );
         if (idx < 0) break;
         final job = _disposals.removeAt(idx);
@@ -2208,7 +2238,9 @@ class PanScrapeAutoQueue {
         final idx = _organizes.indexWhere(
           (job) =>
               _loggedIn.contains(job.providerId) &&
-              _driveEnabled(job.providerId),
+              _driveEnabled(job.providerId) &&
+              // 整理移动打网盘接口，限流退避期内不跑。
+              !_rateLimitActive(job.providerId),
         );
         if (idx < 0) break;
         final job = _organizes.removeAt(idx);

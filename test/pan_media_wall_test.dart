@@ -866,4 +866,50 @@ void main() {
       );
     });
   });
+
+  group('刮削中节流重组判定', () {
+    final t0 = DateTime(2027, 1, 1, 18, 0, 0);
+    test('多刮满 10 条立刻重组', () {
+      expect(
+        panWallRefreshDue(
+          scrapeDone: 11,
+          lastWallScrapeDone: 1,
+          lastWallAt: t0,
+          now: t0.add(const Duration(seconds: 1)),
+        ),
+        isTrue,
+      );
+    });
+    test('有新成果且隔满 10 秒重组，没满不重组', () {
+      expect(
+        panWallRefreshDue(
+          scrapeDone: 3,
+          lastWallScrapeDone: 1,
+          lastWallAt: t0,
+          now: t0.add(const Duration(seconds: 10)),
+        ),
+        isTrue,
+      );
+      expect(
+        panWallRefreshDue(
+          scrapeDone: 3,
+          lastWallScrapeDone: 1,
+          lastWallAt: t0,
+          now: t0.add(const Duration(seconds: 9)),
+        ),
+        isFalse,
+      );
+    });
+    test('没有新成果不重组', () {
+      expect(
+        panWallRefreshDue(
+          scrapeDone: 5,
+          lastWallScrapeDone: 5,
+          lastWallAt: t0,
+          now: t0.add(const Duration(minutes: 5)),
+        ),
+        isFalse,
+      );
+    });
+  });
 }

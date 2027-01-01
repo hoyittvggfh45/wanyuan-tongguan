@@ -30,6 +30,22 @@ import 'pan_scrape_models.dart';
 
 /// 正记录但分类判不出的组 id（与负记录的「未识别」分开：
 /// 这组是刮到了、只是归不进 12 类）。
+/// 刮削进行中海报墙节流重组判定（纯函数）：已刮数较上
+/// 次组墙多 ≥10 条，或距上次组墙 ≥10 秒且有新成果，就
+/// 该重组——整轮刮一小时只等转闲才组墙，推荐段会整轮
+/// 只有旧成果。转闲重组由页面另行保证，不走这里。
+bool panWallRefreshDue({
+  required int scrapeDone,
+  required int lastWallScrapeDone,
+  required DateTime? lastWallAt,
+  required DateTime now,
+}) {
+  if (scrapeDone - lastWallScrapeDone >= 10) return true;
+  if (scrapeDone == lastWallScrapeDone) return false;
+  if (lastWallAt == null) return true;
+  return now.difference(lastWallAt) >= const Duration(seconds: 10);
+}
+
 const panMediaWallOtherGroupId = '__other';
 const panMediaWallOtherGroupLabel = '其他';
 
@@ -306,6 +322,7 @@ PanScrapeIdentity panIdentityFromStableKey(
     final name = parts.first;
     final year = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : null;
     final season = parts.length > 2 ? int.tryParse(parts[2]) : null;
+    final episode = parts.length > 3 ? int.tryParse(parts[3]) : null;
     final title = meta?.title ?? '';
     return PanScrapeIdentity(
       kind: PanScrapeKind.film,
@@ -316,6 +333,7 @@ PanScrapeIdentity panIdentityFromStableKey(
         searchTitle: name,
         year: year,
         season: season,
+        episode: episode,
       ),
     );
   }

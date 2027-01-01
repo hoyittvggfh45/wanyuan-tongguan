@@ -353,6 +353,9 @@ const List<({String id, String label})> panScrapeDriveOptions = [
   (id: 'pikpak', label: 'PikPak网盘'),
   (id: 'guangya', label: '光鸭云盘'),
   (id: 'telegram', label: 'TG网盘'),
+  (id: 'webdav', label: 'WebDAV网盘'),
+  (id: 'alist', label: 'Alist网盘'),
+  (id: 'emby', label: 'Emby网盘'),
 ];
 
 /// 出厂全选的网盘 id 集。
@@ -365,6 +368,9 @@ const Set<String> panScrapeAllDriveIds = {
   'pikpak',
   'guangya',
   'telegram',
+  'webdav',
+  'alist',
+  'emby',
 };
 
 /// 刮削并发档位（设置页可选）：2 省流量、6 出厂默认、

@@ -183,6 +183,17 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
 
   /// 后台队列上一帧是否在跑（由活转闲＝一轮刮完，重组墙）。
   var _queueWasActive = false;
+
+  /// 上次因队列进度组墙时的已刮数与时刻（节流重组：刮削
+  /// 一轮可能跑一小时，只等转闲才组墙，推荐段整轮只有旧
+  /// 成果——每多刮 10 条或隔 10 秒有新成果就重组一次）。
+  var _lastWallScrapeDone = 0;
+  DateTime? _lastWallAt;
+
+  /// 组墙 in-flight 合并：组墙未完又来请求只记 pending，
+  /// 本轮组完再补组一次，不叠跑多份全量读缓存。
+  var _wallLoadInFlight = false;
+  var _wallLoadPending = false;
   final _pageCache = <String, ({List<_PanEntry> entries, String warning})>{};
   var _generation = 0;
   var _tmdbConfig = const TmdbConfig();
@@ -290,6 +301,8 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       queue.disposalVersion.addListener(_onDisposalChanged);
       queue.organizeVersion.addListener(_onDisposalChanged);
       _queueWasActive = queue.progress.value.active;
+      _lastWallScrapeDone = queue.progress.value.aggregate.scrapeDone;
+      _lastWallAt = DateTime.now();
       queue.progress.addListener(_onQueueProgress);
       await _reloadVirtualDisposed();
       queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
@@ -304,13 +317,30 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     unawaited(_loadWall());
   }
 
-  /// 后台队列一轮刮完（进度由活转闲）后重组海报墙：新刮
-  /// 到的成果不用等用户切页就上墙。
+  /// 后台队列进度 → 重组海报墙：转闲必组；还在跑时节流
+  /// 组（已刮数较上次组墙多 ≥10 条，或距上次组墙 ≥10 秒
+  /// 且有新成果），新刮到的不用等整轮刮完/切页就上墙。
   void _onQueueProgress() {
     final queue = _autoQueue;
     if (queue == null) return;
-    final active = queue.progress.value.active;
-    if (_queueWasActive && !active) unawaited(_loadWall());
+    final snapshot = queue.progress.value;
+    final active = snapshot.active;
+    final done = snapshot.aggregate.scrapeDone;
+    final now = DateTime.now();
+    final lastAt = _lastWallAt;
+    final throttledDue =
+        active &&
+        panWallRefreshDue(
+          scrapeDone: done,
+          lastWallScrapeDone: _lastWallScrapeDone,
+          lastWallAt: lastAt,
+          now: now,
+        );
+    if ((_queueWasActive && !active) || throttledDue) {
+      _lastWallScrapeDone = done;
+      _lastWallAt = now;
+      unawaited(_loadWall());
+    }
     _queueWasActive = active;
   }
 
@@ -780,6 +810,24 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   /// 之后又没有任何路径补读，刮好的视频一直在缓存里、墙
   /// 就是不显示。_syncDrives 是同步纯函数，调用成本可忽略。
   Future<void> _loadWall() async {
+    if (_wallLoadInFlight) {
+      _wallLoadPending = true;
+      return;
+    }
+    _wallLoadInFlight = true;
+    try {
+      await _loadWallOnce();
+      while (_wallLoadPending && mounted) {
+        _wallLoadPending = false;
+        await _loadWallOnce();
+      }
+    } finally {
+      _wallLoadInFlight = false;
+      _wallLoadPending = false;
+    }
+  }
+
+  Future<void> _loadWallOnce() async {
     _syncDrives();
     if (_drives.isEmpty) return;
     if (mounted) setState(() => _wallLoading = true);

@@ -556,14 +556,21 @@ class PanTmdbAdapter extends PanScrapeAdapter {
     final parsed = ctx.identity.parsed;
     if (parsed == null || parsed.searchTitle.isEmpty) return null;
     try {
+      // 有季/集标记判剧集、否则判电影:typeHint 传下去,
+      // 电影时 TmdbService 跳过 TVMaze(只有剧集,同名剧
+      // 海报贴电影是张冠李戴),也给 TMDB 选优加权。
+      final typeHint =
+          (parsed.season != null || parsed.episode != null) ? 'tv' : 'movie';
       final meta = ctx.deps.tmdbFetch != null
           ? await ctx.deps.tmdbFetch!(
               title: parsed.searchTitle,
               year: parsed.year,
+              typeHint: typeHint,
             )
           : await _tmdb.fetchMetadata(
               title: parsed.searchTitle,
               year: parsed.year,
+              typeHint: typeHint,
             );
       if (meta == null) return null;
       final config = ctx.deps.tmdbConfig;
@@ -669,20 +676,41 @@ class PanBangumiAdapter extends PanScrapeAdapter {
 /// 仓索引。索引形态未实证，失败静默回空——头像缺失不影响
 /// 刮削成败。
 class PanGfriendsAvatarSource {
-  PanGfriendsAvatarSource({this.indexUrl = defaultIndexUrl});
+  PanGfriendsAvatarSource({
+    this.indexUrl = defaultIndexUrl,
+    int Function()? nowMs,
+  }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   /// gFriends 仓库文件名索引（公开仓 gfriends/gfriends）。
   static const defaultIndexUrl =
       'https://raw.githubusercontent.com/gfriends/gfriends/master/FileNames/All.json';
 
+  /// 索引下载失败的负缓存时长:期内不再重试下载。
+  static const negativeCacheTtl = Duration(minutes: 10);
+
   final String indexUrl;
+  final int Function() _nowMs;
   Map<String, String>? _index;
 
+  /// 在途索引下载(记忆化):并发补头像共等同一份,不再
+  /// 每件刮削各下一遍全量索引。
+  Future<Map<String, String>>? _indexFuture;
+  int _failedAtMs = 0;
+
   Future<String> avatarFor(String name, PanScrapeDeps deps) async {
+    final loaded = _index;
+    if (loaded != null) return loaded[name] ?? '';
+    if (_failedAtMs > 0 &&
+        _nowMs() - _failedAtMs < negativeCacheTtl.inMilliseconds) {
+      return '';
+    }
     try {
-      _index ??= await _loadIndex(deps);
-      return _index?[name] ?? '';
+      final index = await (_indexFuture ??= _loadIndex(deps));
+      _index = index;
+      return index[name] ?? '';
     } catch (_) {
+      _indexFuture = null;
+      _failedAtMs = _nowMs();
       return '';
     }
   }

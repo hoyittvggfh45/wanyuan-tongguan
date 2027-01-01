@@ -143,9 +143,10 @@ class _Rig {
 
 void main() {
   group('选盘设置值', () {
-    test('出厂全选八家，老存档无键全选，空集一家不刮', () {
+    test('出厂全选十一家，老存档无键全选，空集一家不刮', () {
       expect(PanScrapeDefaults.settings.enabledDriveIds, panScrapeAllDriveIds);
-      expect(panScrapeDriveOptions.length, 8);
+      expect(panScrapeDriveOptions.length, 11);
+      expect(panScrapeAllDriveIds, containsAll(['webdav', 'alist', 'emby']));
       final legacy = PanScrapeSettings.fromJson(
         const {},
         defaults: PanScrapeDefaults.settings,
