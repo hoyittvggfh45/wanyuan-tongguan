@@ -822,6 +822,7 @@ class UnifiedImportDispatch {
     required bool deleteAfter,
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
+    String origin = 'import',
   }) async {
     onProgress(
       const ImportJobProgress(
@@ -875,6 +876,7 @@ class UnifiedImportDispatch {
             path,
             onProgress: onProgress,
             isCancelled: isCancelled,
+            origin: origin,
           );
           return _mirror(kind, tail);
         case UnifiedImportKind.magnetSql:
@@ -926,6 +928,7 @@ class UnifiedImportDispatch {
     String localPath, {
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
+    String origin = 'import',
   }) async {
     try {
       final outcome = await importService.importLocalFile(
@@ -942,6 +945,7 @@ class UnifiedImportDispatch {
           );
         },
         isCancelled: isCancelled,
+        origin: origin,
       );
       if (outcome.needsReload) await _notifyLibraryChanged();
       if (outcome.ok) {

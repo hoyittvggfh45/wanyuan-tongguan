@@ -9,6 +9,38 @@ import 'package:fqapp/services/fxp/plugin_market_store.dart';
 /// 用仓库真实索引与真实插件包做解析验证：市场能不能列出条目、包能不能
 /// 解出站点与 py 载荷。不联网、不起 App，纯解析。
 void main() {
+  test('分区别名归一：short 进短剧区、未知值归点播不拒装', () {
+    expect(normalizeFxpZone('short'), 'drama');
+    expect(normalizeFxpZone('shortDrama'), 'drama');
+    expect(normalizeFxpZone('短剧'), 'drama');
+    expect(normalizeFxpZone('vod'), 'video');
+    expect(normalizeFxpZone('影视'), 'video');
+    expect(normalizeFxpZone('book'), 'novel');
+    expect(normalizeFxpZone('manga'), 'comic');
+    expect(normalizeFxpZone('audiobook'), 'audio');
+    expect(normalizeFxpZone('music'), 'music');
+    expect(normalizeFxpZone('没见过的分区'), 'video');
+    final manifest = parseFxpManifest({
+      'pluginId': 'apk_languo',
+      'version': '1.0.0',
+      'stations': [
+        {
+          'id': 'apk_languo',
+          'name': '蓝果短剧',
+          'zone': 'short',
+          'contentType': 'video',
+          'adult': false,
+          'sort': 0,
+          'kind': 'pyImport',
+          'file': 'languo.py',
+          'homeUrl': '',
+          'ext': '',
+        },
+      ],
+    });
+    expect(manifest.stations.single.zone, 'drama');
+  });
+
   test('仓库索引能全部解析成市场条目', () {
     final text = File('test/fixtures/market_index.json').readAsStringSync();
     final decoded = jsonDecode(text) as Map<String, dynamic>;

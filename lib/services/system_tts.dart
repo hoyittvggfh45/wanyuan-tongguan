@@ -110,9 +110,11 @@ class SystemTts {
   static Future<int> initialize(SystemTtsPreferences prefs) async {
     _activePrefs = prefs;
     _builtinSynthesizer.rate = prefs.rate;
-    // 回退链排序：首选 → 离线系统引擎（默认引擎优先）→ 自带在线
-    // 其他音色。在线合成断网时先落离线系统 TTS，不逐个音色空等
-    // 网络超时；没有系统引擎时再换音色重试。
+    // 回退链排序：用户没选过系统引擎时自带在线朗读打头——鸿蒙
+    // 卓易通容器里系统引擎常初始化与 speak 都报成功却静默不出声，
+    // 番茄自带小说走服务端音频能听、换其他书源只能走朗读就没声
+    // （2026-12-30 用户报）。自带合成失败（断网）再落离线系统
+    // 引擎；用户明确选了系统引擎才系统打头。
     final native = <String?>[
       if (prefs.engine != null && prefs.engine != builtinTtsEnginePackage)
         prefs.engine,
@@ -121,18 +123,17 @@ class SystemTts {
     // 风格首选恒走自带引擎，不受引擎下拉选择影响（失败仍可回退）。
     final preferBuiltin =
         prefs.style.usesBuiltinVoice ||
+        prefs.engine == null ||
         prefs.engine == builtinTtsEnginePackage;
     String? defaultEngine;
-    if (!preferBuiltin) {
-      try {
-        final listed = await engines();
-        defaultEngine = listed.defaultEngine;
-        if (defaultEngine != null) native.add(defaultEngine);
-        for (final e in listed.engines) {
-          if (e.package != builtinTtsEnginePackage) native.add(e.package);
-        }
-      } catch (_) {}
-    }
+    try {
+      final listed = await engines();
+      defaultEngine = listed.defaultEngine;
+      if (defaultEngine != null) native.add(defaultEngine);
+      for (final e in listed.engines) {
+        if (e.package != builtinTtsEnginePackage) native.add(e.package);
+      }
+    } catch (_) {}
     // 默认引擎未知时 null（系统默认）仍是一条独立回退；已知时 null 与
     // 默认引擎包名是同一个引擎，不重复试刚失败的那个。
     if (defaultEngine == null) native.add(null);
@@ -159,7 +160,7 @@ class SystemTts {
     for (final engine in native) {
       add(false, engine, prefs.style);
     }
-    for (final style in NovelNarrationStyle.values) {
+    for (final style in prefs.style.fallbackOrder) {
       add(true, null, style);
     }
     _fallbackChain = chain;
@@ -212,21 +213,42 @@ class SystemTts {
     if (_fallbackIndex < 0) return;
     final kept = <({bool builtin, String? engine, NovelNarrationStyle style})>[
       for (var i = 0; i < _fallbackChain.length; i++)
-        if (i <= _fallbackIndex || _fallbackChain[i].builtin)
-          _fallbackChain[i],
+        if (i <= _fallbackIndex || _fallbackChain[i].builtin) _fallbackChain[i],
     ];
     _fallbackChain = kept;
   }
 
+  /// 本进程是否真的出过声：没出过声就没有孤儿朗读可停，
+  /// 新听书会话起播前的停孤儿声据此跳过无谓的通道调用。
+  static bool _everSpoke = false;
+
   /// Speaks [text] as utterance [id]. [queue] appends it behind the utterance
   /// already playing instead of cutting it off, which is what lets one sentence
   /// follow the previous one without a gap.
-  static Future<void> speak(String text, String id, {bool queue = false}) =>
-      _usingBuiltin
-      ? _builtin.speak(text, id, queue: queue)
-      : _call<void>('speak', {'text': text, 'id': id, 'queue': queue});
+  static Future<void> speak(String text, String id, {bool queue = false}) {
+    _everSpoke = true;
+    return _usingBuiltin
+        ? _builtin.speak(text, id, queue: queue)
+        : _call<void>('speak', {'text': text, 'id': id, 'queue': queue});
+  }
+
   static Future<void> stop() =>
       _usingBuiltin ? _builtin.stop() : _call<void>('stop');
+
+  /// 停可能没人认领的朗读声（问题一双声音）：本进程从没
+  /// 出过声就直接返回，不发通道调用拖起播。
+  static Future<void> stopOrphan() async {
+    if (!_everSpoke && !_usingBuiltin) return;
+    if (_usingBuiltin) {
+      await _builtin.stop();
+      return;
+    }
+    // 不走 _call 的 20 秒超时：停孤儿声是起播前清理，通道
+    // 无响应 300ms 就放弃，不能拖住新会话。
+    await _channel
+        .invokeMethod<void>('stop')
+        .timeout(const Duration(milliseconds: 300));
+  }
 
   /// Stops the engine but **keeps** the audio focus: a pause must not abandon
   /// the focus, or the system never sends the GAIN that follows a call, and
@@ -462,6 +484,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 后台永久丢失焦点后的自动续播重试（锁屏黑屏自动暂停修复）。
   Timer? _focusLossRetryTimer;
+
+  /// 焦点丢失重试是否仍 armed：用户手动暂停/关闭清掉，内部失败
+  /// （_fail）不清——靠它区分「用户按停」与「重试又失败」，
+  /// 防手动暂停被下一轮重试复活。
+  bool _focusLossRetryArmed = false;
   final Set<String> _startedIds = {};
   bool _appActive = true;
   StreamSubscription<dynamic>? _subscription;
@@ -667,7 +694,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     // 直接换自带在线朗读，自带引擎则换下一个音色重试。
     final limit = SystemTts.usingBuiltin
         ? const Duration(seconds: 35)
-        : const Duration(seconds: 6);
+        : const Duration(seconds: 3);
     _startWatchdog = Timer(limit, () {
       if (closed || !wantPlay || _startedIds.contains(id)) return;
       if (_speakingId != id) return;
@@ -717,9 +744,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         await _engineCall<void>(() => SystemTts.stop());
       } catch (_) {}
       if (closed || token != _generation || !wantPlay) return;
-      final maxLength = await _engineCall<int?>(
-        SystemTts.switchToNextFallback,
-      );
+      final maxLength = await _engineCall<int?>(SystemTts.switchToNextFallback);
       if (closed || token != _generation || !wantPlay) return;
       if (maxLength == null) {
         await _fail(StateError('朗读失败，已自动换音色和引擎重试仍不可用，请稍后再试'));
@@ -898,6 +923,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _suspendedForOtherMedia = false;
     _resumeOnFocusGain = false;
     _pendingFocusResume = false;
+    _focusLossRetryArmed = false;
     _focusLossRetryTimer?.cancel();
     await _halt(keepFocus: false);
   }
@@ -924,15 +950,31 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _ready = false;
     await _halt(keepFocus: false);
     if (wasPlaying && !_appActive && _allowed && !closed) {
-      final generation = _generation;
-      _focusLossRetryTimer?.cancel();
-      _focusLossRetryTimer = Timer(const Duration(seconds: 8), () {
-        // 期间用户手动暂停/切章会推进代际，旧重试自动作废。
-        if (closed || generation != _generation || wantPlay) return;
-        if (_appActive || !_allowed) return;
-        unawaited(resume());
-      });
+      _scheduleFocusLossRetry(8);
     }
+  }
+
+  /// 后台焦点丢失的续念重试：不只试一次——锁屏容器可能连续回收
+  /// 焦点/引擎起不来，一次失败就停正是「锁屏听着听着就停止」。
+  /// 退避封顶 60 秒一直重试到续上；用户手动暂停会取消定时器，
+  /// 切章/手动续念推进代际或置 wantPlay，旧重试自动作废。
+  void _scheduleFocusLossRetry(int delaySeconds) {
+    _focusLossRetryArmed = true;
+    final generation = _generation;
+    _focusLossRetryTimer?.cancel();
+    _focusLossRetryTimer = Timer(Duration(seconds: delaySeconds), () async {
+      if (closed || generation != _generation || wantPlay) return;
+      if (_appActive || !_allowed) return;
+      await resume();
+      if (closed ||
+          wantPlay ||
+          _appActive ||
+          !_allowed ||
+          !_focusLossRetryArmed) {
+        return;
+      }
+      _scheduleFocusLossRetry(delaySeconds * 2 > 60 ? 60 : delaySeconds * 2);
+    });
   }
 
   /// [keepFocus] 为真时停朗读但**不放弃音频焦点**：一旦弃了，系统在对方
@@ -956,7 +998,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (closed) return;
     error = SystemTts.errorMessage(e);
     _ready = false;
-    await pause();
+    // 不走 pause()：那会清焦点丢失重试的 armed 标记，后台重试
+    // 失败一次就再也续不上。内部失败只停引擎，用户手动暂停
+    // 才清重试资格。
+    _suspendedForOtherMedia = false;
+    _resumeOnFocusGain = false;
+    _pendingFocusResume = false;
+    await _halt(keepFocus: false);
   }
 
   void _publish({bool notification = true}) {
@@ -1050,6 +1098,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _close() async {
     closed = true;
+    _focusLossRetryArmed = false;
+    _focusLossRetryTimer?.cancel();
     _replacementCancellation?.cancel();
     book.replacementStore.changes.removeListener(_replacementChanged);
     ++_generation;

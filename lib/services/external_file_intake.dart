@@ -15,6 +15,7 @@ import 'local_file_import.dart';
 import 'site_category.dart';
 import 'site_recycle_bin.dart';
 import 'site_library.dart';
+import 'vpm_module.dart';
 import 'source_registry.dart';
 import 'sql_text_stream.dart' show importFailureZh;
 
@@ -30,9 +31,8 @@ import 'sql_text_stream.dart' show importFailureZh;
 /// - .sql/.db/.gz（或文件头就是 SQLite/gzip）→ 统一导入分发
 ///   [UnifiedImportDispatch]，由 [ImportJobService] 驱动（与
 ///   数据库管理页「选其他文件」同一条链：认库＋分段导入）；
-/// - 本地 .jar → 本树 jar 桥只认网址导入（登记表 addJarImport
-///   只收 http 地址），这里给中文说明请用户走站源管理填地址，
-///   不硬塞（第一卷登记的后续项）；
+/// - 本地 .jar → 落盘 imported_jars、枚举 Spider 类逐个登记
+///   （importLocalJarBytes，与批量导入同一条链）；
 /// - 文本链认不出的内容 → 保留原名＋中文报错（importFailureZh
 ///   清洗），不改名、不露英文原文。
 ///
@@ -40,8 +40,13 @@ import 'sql_text_stream.dart' show importFailureZh;
 /// 该py站点并在站点列表置顶」）：外部打开/分享进来的 py 导入
 /// 成功后，该站置顶到站点列表最前（摘同名隐藏、移出回收站），
 /// 结果带 openSiteId/openSiteName，呈现层直接打开该站浏览页，
-/// 不再只弹「导入完成」等用户自己去站点列表里找。其余格式
-/// 保持原口径（结果框告知）。
+/// 不再只弹「导入完成」等用户自己去站点列表里找。
+///
+/// vpm 模块特例（2026-12-23 用户令「vpm要外部分享打开」）：
+/// 外部点开/分享进来的 .vpm 装完，结果带
+/// openVpmModuleId/openVpmModuleName，呈现层直接切顶部核心
+/// 模块区内嵌打开该模块（不跳转页面），不再只弹「已安装」
+/// 让用户自己去市场/底栏找。其余格式保持原口径（结果框告知）。
 
 /// 外部文件分流到的现行导入链。
 enum ExternalIntakeRoute {
@@ -58,10 +63,14 @@ enum ExternalIntakeRoute {
   /// 安装登记（2026-12-15 用户令直接运行 Hope 插件）。
   hopePlugin,
 
+  /// vpm 模块包：走 VpmModuleStore 安装，装完直接切顶部
+  /// 核心模块区内嵌打开（2026-12-23 用户令外部分享打开）。
+  vpmModule,
+
   /// 数据库文件：走统一导入认库分发链。
   library,
 
-  /// 本地 .jar：现行链只收网址，给中文说明、不落账。
+  /// 本地 .jar：落盘枚举登记（importLocalJarBytes）。
   localJar,
 }
 
@@ -75,6 +84,7 @@ ExternalIntakeRoute routeExternalIntakeFile(
 }) {
   final lowerName = name.toLowerCase();
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
+  if (ext == 'vpm') return ExternalIntakeRoute.vpmModule;
   if (ext == 'idjplugin') return ExternalIntakeRoute.idjPlugin;
   if (looksLikeEncPlugin(lowerName, head)) {
     return ExternalIntakeRoute.encPlugin;
@@ -108,6 +118,8 @@ class ExternalIntakeResult {
     this.siteIds = const [],
     this.openSiteId,
     this.openSiteName,
+    this.openVpmModuleId,
+    this.openVpmModuleName,
   });
 
   final String fileName;
@@ -127,6 +139,18 @@ class ExternalIntakeResult {
   /// 是不是「导入完直接打开该站」的结果（呈现层分流判定）。
   bool get shouldAutoOpenSite =>
       ok && openSiteId != null && openSiteId!.isNotEmpty;
+
+  /// 导入成功后要自动打开的 vpm 模块（外部 .vpm 专用）：
+  /// 非空时呈现层切顶部核心模块区内嵌打开、不弹结果框；
+  /// 其余格式恒为 null。
+  final String? openVpmModuleId;
+
+  /// [openVpmModuleId] 的模块名（核心模块区切换钮标题）。
+  final String? openVpmModuleName;
+
+  /// 是不是「装完直接打开该 vpm 模块」的结果。
+  bool get shouldAutoOpenVpmModule =>
+      ok && openVpmModuleId != null && openVpmModuleId!.isNotEmpty;
 }
 
 /// 原生接收通道：待处理文件的推送（onExternalFile）与启动兜底
@@ -164,10 +188,11 @@ class ExternalFileIntakeChannel {
   }
 
   /// 处理完清掉原生侧待处理项（连带删我们拷的临时副本；
-  /// file URI 的原文件原生侧不会删）。
-  static Future<void> clearPendingFile() async {
+  /// file URI 的原文件原生侧不会删）。带 [path] 只清那一份
+  /// （多文件分享队列里还有别的）；不带清队首（旧口径）。
+  static Future<void> clearPendingFile({String? path}) async {
     try {
-      await _channel.invokeMethod<void>('clearPendingFile');
+      await _channel.invokeMethod<void>('clearPendingFile', {'path': ?path});
     } catch (_) {}
   }
 
@@ -203,9 +228,11 @@ class ExternalFileIntakeService {
       );
     }
     final head = bytes.length > 512 ? bytes.sublist(0, 512) : bytes;
-    // Hope 包按内容认（zip 里 manifest.json+main.js 或合包套
-    // zip），扩展名随便改也能进对路；认不出才走原分流。
-    final route = looksLikeHopeBundle(bytes)
+    // vpm 音乐模块/Hope 包按内容认（zip 里 manifest.json），
+    // 扩展名随便改也能进对路；认不出才走原分流。
+    final route = looksLikeVpm(bytes)
+        ? ExternalIntakeRoute.vpmModule
+        : looksLikeHopeBundle(bytes)
         ? ExternalIntakeRoute.hopePlugin
         : routeExternalIntakeFile(name, head: head);
     return switch (route) {
@@ -213,13 +240,35 @@ class ExternalFileIntakeService {
       ExternalIntakeRoute.idjPlugin => await _importIdjPlugin(name, bytes),
       ExternalIntakeRoute.encPlugin => await _importEncPlugin(name, bytes),
       ExternalIntakeRoute.hopePlugin => await _importHopePlugin(name, bytes),
+      ExternalIntakeRoute.vpmModule => await _importVpmModule(name, bytes),
       ExternalIntakeRoute.library => await _importLibrary(name, path),
-      ExternalIntakeRoute.localJar => ExternalIntakeResult(
+      ExternalIntakeRoute.localJar => await _importLocalJar(name, bytes),
+    };
+  }
+
+  /// 本地 jar：与批量导入同一条落盘枚举登记链。
+  Future<ExternalIntakeResult> _importLocalJar(
+    String name,
+    List<int> bytes,
+  ) async {
+    try {
+      final entries = await importLocalJarBytes(bytes, name);
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: true,
+        message:
+            '已导入 ${entries.length} 个 jar 站：'
+            '${entries.map((e) => e.name).take(5).join('、')}'
+            '${entries.length > 5 ? '等' : ''}',
+        siteIds: [for (final entry in entries) entry.id],
+      );
+    } catch (e) {
+      return ExternalIntakeResult(
         fileName: name,
         ok: false,
-        message: '本地 .jar 文件暂时导不了：请在站源管理的「导入蜘蛛」里填 jar 的网址地址导入',
-      ),
-    };
+        message: importFailureZh(e),
+      );
+    }
   }
 
   /// 文本链：与站源管理页批量导入同一条——单文件成一批，
@@ -350,6 +399,31 @@ class ExternalFileIntakeService {
     }
   }
 
+  Future<ExternalIntakeResult> _importVpmModule(
+    String name,
+    List<int> bytes,
+  ) async {
+    try {
+      final info = await VpmModuleStore.instance.installBytes(bytes);
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: true,
+        message: info.isEngineOnly
+            ? '已安装引擎模块「${info.name}」，已加载登记站源'
+            : '已安装模块「${info.name}」并打开',
+        siteIds: ['vpm_module:${info.id}'],
+        openVpmModuleId: info.id,
+        openVpmModuleName: info.name,
+      );
+    } catch (e) {
+      return ExternalIntakeResult(
+        fileName: name,
+        ok: false,
+        message: e is FormatException ? e.message : '模块安装失败',
+      );
+    }
+  }
+
   Future<ExternalIntakeResult> _importEncPlugin(
     String name,
     List<int> bytes,
@@ -411,11 +485,13 @@ class ExternalFileIntakeService {
     }
     final state = job.state.value;
     if (state.phase == ImportJobPhase.succeeded) {
-      return ExternalIntakeResult(
-        fileName: name,
-        ok: true,
-        message: state.message ?? '数据库导入成功',
-      );
+      // 外部 .db 入口留壳（批1）：过渡期壳内演员库保留，
+      // 导入照走共用导入槽不断档；演员库插件未装时提示
+      // 去市场安装（插件上架后装显页签，库原地共用）。
+      // 演员库插件给 Koreplay 用，鸿蒙视界不提示去市场装，
+      // 导入走壳内原生演员库共用槽。
+      final message = state.message ?? '数据库导入成功';
+      return ExternalIntakeResult(fileName: name, ok: true, message: message);
     }
     return ExternalIntakeResult(
       fileName: name,

@@ -188,6 +188,7 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     FilmStripPreviewPreferences.instance.enabled.addListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.formalActive.addListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.addListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.addListener(_onBudget);
     _ticker = createTicker(_onTick)..start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -411,6 +412,7 @@ class _FilmStripPreviewState extends State<FilmStripPreview>
     FilmStripPreviewPreferences.instance.enabled.removeListener(_onSwitch);
     PreviewPlayerBudget.instance.heroActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.formalActive.removeListener(_onBudget);
+    PreviewPlayerBudget.instance.listeningActive.removeListener(_onBudget);
     PreviewPlayerBudget.instance.pressureReduced.removeListener(_onBudget);
     _ticker?.dispose();
     _resumeTimer?.cancel();

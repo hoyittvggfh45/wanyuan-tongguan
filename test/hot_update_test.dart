@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:fqapp/security/hardening.dart';
 import 'package:fqapp/services/hot_update.dart';
+import 'package:fqapp/services/listening_session.dart';
 
 class _FakeGateway implements HotUpdateGateway {
   _FakeGateway({this.update = false, this.fail = false});
@@ -88,6 +89,127 @@ void main() {
     final state = await service.checkManually();
     expect(state.phase, HotUpdatePhase.upToDate);
     expect(gateway.downloads, 0);
+  });
+
+  test('听书中自动延后不伪装已最新，手动检查真下载', () async {
+    // 2026-12-27 用户截图：当前补丁86、仓库最新88、听书
+    // 胶囊在播，软件更新页写已是最新不下载不弹窗。定根
+    // 手动查走到下载前被听书闸整轮延后。
+    ListeningSession.instance.update(
+      bookId: 'book',
+      chapterId: '1',
+      chapterTitle: '第一章',
+      position: const Duration(seconds: 10),
+      duration: const Duration(minutes: 5),
+      playing: true,
+    );
+    try {
+      final gateway = _FakeGateway(update: true)..signal = 3;
+      final service = HotUpdateService(gateway: gateway);
+      // 自动轮次（程序化调用）听书中延后：不下载、说明照实。
+      final auto = await service.checkManually(userInitiated: false);
+      expect(gateway.downloads, 0);
+      expect(auto.phase, HotUpdatePhase.upToDate);
+      expect(auto.message, contains('延后'));
+      expect(auto.latestPatch, 3);
+      // 用户手动检查不被听书挡：真下载进待重启、欠一次弹窗。
+      final manual = await service.checkManually();
+      expect(gateway.downloads, 1);
+      expect(manual.phase, HotUpdatePhase.restartRequired);
+      expect(manual.nextPatch, 3);
+      expect(service.manualPromptRequested, isTrue);
+      expect(service.needsRestartPrompt, isTrue);
+    } finally {
+      ListeningSession.instance.clear();
+    }
+  });
+
+  test('听书暂停久了自动检查放行，刚停仍让路', () async {
+    // 2026-12-29 鸿蒙群反馈从补丁92起不自动热更新、93了
+    // 还是91：暂停的听书会话 active 恒真，自动查/信号/
+    // 弹窗被无限期挡住。真在播或刚停 2 分钟内让路，暂停
+    // 超过宽限自动下载照常。
+    ListeningSession.instance.update(
+      bookId: 'book',
+      chapterId: '1',
+      chapterTitle: '第一章',
+      position: const Duration(seconds: 10),
+      duration: const Duration(minutes: 5),
+      playing: false,
+    );
+    try {
+      final gateway = _FakeGateway(update: true)..signal = 3;
+      var now = DateTime.now();
+      final service = HotUpdateService(gateway: gateway, now: () => now);
+      await service.checkAutomatically();
+      expect(gateway.downloads, 0, reason: '刚暂停仍在宽限内让路');
+      now = now.add(const Duration(minutes: 10));
+      await service.checkAutomatically();
+      expect(gateway.downloads, 1, reason: '暂停久了自动下载放行');
+      expect(service.state.value.phase, HotUpdatePhase.restartRequired);
+      expect(service.state.value.nextPatch, 3);
+    } finally {
+      ListeningSession.instance.clear();
+    }
+  });
+
+  test('待重启就绪跳过不过期挡新补丁，超30分钟重查清单', () async {
+    final gateway = _FakeGateway(update: true)..signal = 3;
+    var now = DateTime(2026, 12, 29, 1);
+    final service = HotUpdateService(gateway: gateway, now: () => now);
+    await service.checkAutomatically();
+    expect(service.state.value.nextPatch, 3);
+    expect(gateway.downloads, 1);
+    // 仓库又上补丁4，信号轮询没送到：30 分钟内定时查跳过
+    // 不重下，超 30 分钟必须重查清单发现新号并下载。
+    gateway
+      ..next = 4
+      ..signal = 4
+      ..downloaded = false;
+    now = now.add(const Duration(minutes: 10));
+    await service.checkAutomatically();
+    expect(gateway.downloads, 1);
+    now = now.add(const Duration(minutes: 25));
+    await service.checkAutomatically();
+    expect(gateway.downloads, 2);
+    expect(service.state.value.nextPatch, 4);
+  });
+
+  testWidgets('听书中手动欠的重启弹窗真弹，自动不弹', (tester) async {
+    ListeningSession.instance.update(
+      bookId: 'book',
+      chapterId: '1',
+      chapterTitle: '第一章',
+      position: const Duration(seconds: 10),
+      duration: const Duration(minutes: 5),
+      playing: true,
+    );
+    try {
+      final gateway = _FakeGateway(update: true);
+      final service = HotUpdateService(gateway: gateway);
+      await service.checkManually();
+      expect(service.state.value.phase, HotUpdatePhase.restartRequired);
+      late BuildContext ctx;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              ctx = context;
+              return const Scaffold(body: Text('软件更新'));
+            },
+          ),
+        ),
+      );
+      final prompt = service.promptRestartIfNeeded(ctx, force: true);
+      await tester.pumpAndSettle();
+      expect(find.text('热更新已自动下载'), findsOneWidget);
+      await tester.tap(find.text('下次打开时生效'));
+      await tester.pumpAndSettle();
+      expect(await prompt, isFalse);
+      expect(service.manualPromptRequested, isFalse);
+    } finally {
+      ListeningSession.instance.clear();
+    }
   });
 
   test('检查失败不抛错，下轮可再试', () async {

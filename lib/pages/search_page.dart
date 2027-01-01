@@ -1761,6 +1761,14 @@ class _SearchPageState extends State<SearchPage> {
                       group.siteId,
                       item,
                       readingCore: group.readingCore,
+                      // 搜索分组已按品类分好：形态信号传下去，混合源
+                      // 小说不落影视详情丢听书入口。
+                      preferReadingKind: switch (group.contentType) {
+                        ContentType.novel => 'novel',
+                        ContentType.comic => 'comic',
+                        ContentType.audio => 'audio',
+                        _ => '',
+                      },
                     ),
                   );
                 }, childCount: group.items.length),

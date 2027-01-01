@@ -225,6 +225,75 @@ void main() {
     expect(centerDecoration.border, isNotNull);
   });
 
+  testWidgets('多媒体组装齐模块一排全显：MusicK 不被横滑藏到屏外', (tester) async {
+    // 用户 2026-12-24 00:30 视频：MusicK 装了导航里没有——
+    // 每槽 66 宽横滑，排最右的 MusicK 滑出屏幕外。
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? module;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _Host(
+          initial: 'film',
+          moduleTabs: bottomNavModuleTabs(const [
+            (id: 'duojudrama', title: '多聚短剧'),
+            (id: 'org.local.ktv', title: '唱KTV'),
+            (id: 'org.jmwpower.musick', title: 'MusicK'),
+          ]),
+          onSelectModule: (id) => module = id,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('grouped_nav_group_media')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('grouped_nav_group_scroll')), findsNothing);
+    for (final label in ['返回', '短剧', '点播', '演员库', '网盘', '直播', '多聚短剧', '唱KTV', 'MusicK']) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    final musick = find.byKey(
+      const Key('grouped_nav_module_org.jmwpower.musick'),
+    );
+    expect(tester.getRect(musick).right, lessThanOrEqualTo(360));
+    await tester.tap(musick);
+    expect(module, 'org.jmwpower.musick');
+    await tester.tap(
+      find.byKey(const Key('grouped_nav_module_org.local.ktv')),
+    );
+    expect(module, 'org.local.ktv');
+  });
+
+  testWidgets('底栏vpm插件长按卸载：长按模块钮回调id，内置原生页签长按不回调',
+      (tester) async {
+    // 2026-12-31 用户令「底部导航vpm插件支持长按卸载」：
+    // 长按走卸载确认流（壳层弹名+版本），原生项不卸载。
+    String? longPressed;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _Host(
+          initial: 'film',
+          moduleTabs: bottomNavModuleTabs(const [
+            (id: 'org.jmwpower.musick', title: 'MusicK'),
+          ]),
+          onLongPressModule: (id) => longPressed = id,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('grouped_nav_group_media')));
+    await tester.pumpAndSettle();
+    // 内置原生「直播」长按不触发卸载回调。
+    await tester.longPress(find.byKey(const Key('grouped_nav_live')));
+    await tester.pumpAndSettle();
+    expect(longPressed, isNull);
+    await tester.longPress(
+      find.byKey(const Key('grouped_nav_module_org.jmwpower.musick')),
+    );
+    await tester.pumpAndSettle();
+    expect(longPressed, 'org.jmwpower.musick');
+  });
+
   testWidgets('中间短剧大播放按钮：88dp，暂停显三角播放显双杠，点按回调', (tester) async {
     var taps = 0;
     await tester.pumpWidget(
@@ -256,11 +325,22 @@ void main() {
 }
 
 class _Host extends StatefulWidget {
-  const _Host({super.key, required this.initial, this.onPicked, this.onDrama});
+  const _Host({
+    super.key,
+    required this.initial,
+    this.onPicked,
+    this.onDrama,
+    this.moduleTabs = const {},
+    this.onSelectModule,
+    this.onLongPressModule,
+  });
 
   final String initial;
   final void Function(String)? onPicked;
   final void Function(bool)? onDrama;
+  final Map<String, List<BottomNavModuleTab>> moduleTabs;
+  final void Function(String)? onSelectModule;
+  final void Function(String)? onLongPressModule;
 
   @override
   State<_Host> createState() => _HostState();
@@ -289,6 +369,9 @@ class _HostState extends State<_Host> {
                 widget.onDrama!.call(fullscreenFeed);
                 select('drama');
               },
+        moduleTabs: widget.moduleTabs,
+        onSelectModule: widget.onSelectModule,
+        onLongPressModule: widget.onLongPressModule,
       ),
     );
   }

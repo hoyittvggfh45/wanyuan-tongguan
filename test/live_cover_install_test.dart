@@ -270,15 +270,15 @@ void main() {
     // 用户报「152覆盖安装把直播源搞没了」。
     SharedPreferences.setMockInitialValues({'adultContentEnabled': true});
     MidnightGate.resetForTest();
-    // 直播常驻：门控未读到/关着也恒 30 源，不只剩哔哩哔哩。
-    expect(LiveSources.visibleBuiltin(), hasLength(30));
+    // 直播常驻：门控未读到/关着也恒 31 源，不只剩哔哩哔哩。
+    expect(LiveSources.visibleBuiltin(), hasLength(31));
     await MidnightGate.ensureLoaded();
     expect(MidnightGate.activated.value, isTrue);
-    expect(LiveSources.visibleBuiltin(), hasLength(30));
+    expect(LiveSources.visibleBuiltin(), hasLength(31));
     expect(LiveSources.defaultSource.id, 'xiuguo');
   });
 
-  test('装站点插件全链（市场收口）：装前装后内置 29 源+频道可读', () async {
+  test('装站点插件全链（市场收口）：装前装后内置 31 源+频道可读', () async {
     // 主症（2026-12-14 用户再报）：安装完站点插件直播源
     // 又没有了。走真实市场安装收口 PluginMarketStore.install
     // （一键全部/单装/批量同路），不是只调 ensure 函数。
@@ -293,7 +293,7 @@ void main() {
     SourceRegistry.instance.debugResetForTest();
 
     Future<void> expectBuiltin29(String stage) async {
-      expect(LiveSources.builtin, hasLength(30), reason: stage);
+      expect(LiveSources.builtin, hasLength(31), reason: stage);
       expect(LiveSources.assetBuiltinComplete, isTrue, reason: stage);
       final listSource = LiveSources.assetBuiltin.firstWhere(
         (s) => s.protocol == LiveProtocol.list,
@@ -302,7 +302,7 @@ void main() {
       expect(channels, isNotEmpty, reason: '$stage 频道可读');
     }
 
-    // 装前：随包内置真抽齐 29 源。
+    // 装前：随包内置真抽齐 31 源。
     await LiveSources.ensureBuiltinLoaded(force: true);
     await expectBuiltin29('装前');
     final victim = LiveSources.assetBuiltin
@@ -324,7 +324,7 @@ void main() {
         })!;
 
     // 单站 py 插件：下载/装载期模拟合集装载冲表（sqlSources
-    // 清空）+ 落盘 m3u 被覆盖清掉，装完收口必须验回 29 源。
+    // 清空）+ 落盘 m3u 被覆盖清掉，装完收口必须验回 31 源。
     final pyBytes = await File(
       'test/fixtures/samples/com_fanren_plugin_py_ai2026.fxp',
     ).readAsBytes();
@@ -342,7 +342,7 @@ void main() {
     await expectBuiltin29('装单站 py 插件后');
 
     // 批量串装（一键全部同路逐个 install）：再装直播包，
-    // 内置 29 源不消失、导入源并存。
+    // 内置 31 源不消失、导入源并存。
     final liveBytes = buildFxpPackageBytes(
       pluginId: 'com.fanren.plugin.live.coverdemo',
       name: '覆盖演示直播',

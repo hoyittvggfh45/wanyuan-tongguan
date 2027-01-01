@@ -142,7 +142,16 @@ class NativePlayer {
     this.audioOnly = false,
     this.preview = false,
     this.systemTts = false,
+    this.listening = false,
+    this.ambience = false,
   });
+
+  /// 听书/朗读会话的出声口：建成起就压制预览、直到销毁才
+  /// 放开，暂停与换章间隙也不放——旧口径暂停即注销，章节
+  /// 切换/缓冲那一瞬首页预览整批重新起播解码，叠加听书
+  /// 本身把进程推过查杀线（2026-12-25 二报仍重启）。
+  /// 音乐迷你条同为 audioOnly 但不算听书会话，不压预览。
+  final bool listening;
 
   /// 胶片带静音预览播放器：起播不走 [beforePlay] 门禁——预览是
   /// 无声的，不该把正在听的听书/音频会话暂停掉；也不参与
@@ -156,6 +165,12 @@ class NativePlayer {
   /// 媒体叠声；别的媒体起播时门禁照旧暂停朗读会话并连带停本播放器。
   final bool systemTts;
 
+  /// 场景音效混音播放器：低音量循环混在听书旁白下（战场枪炮
+  /// 等）。豁免播放互斥门禁与 pauseOthers——它起播不能顶停
+  /// 旁白，旁白起播也不能顶停它；跟随听书播放/暂停由
+  /// SceneAmbienceMixer 同步。
+  final bool ambience;
+
   static const _channel = AppMethodChannel('fqapp/native_player');
   static const _events = AppEventChannel('fqapp/native_player/events');
   static const _methodTimeout = Duration(seconds: 10);
@@ -167,7 +182,9 @@ class NativePlayer {
 
   static Future<void> pauseOthers([NativePlayer? active]) async {
     for (final player in _instances.values.toList(growable: false)) {
-      if (!identical(player, active) && player._playWhenReady) {
+      if (!identical(player, active) &&
+          !player.ambience &&
+          player._playWhenReady) {
         await player.pause();
       }
     }
@@ -473,9 +490,14 @@ class NativePlayer {
   ) async {
     // 正式视频 create 开始即压制预览（不等建成，起播缓冲窗口
     // 内预览不再叠播）；失败/暂停/销毁注销，入池暂停不长期
-    // 压死列表预览。纯音频/朗读不压制。
+    // 压死列表预览。听书/朗读同样压制（2026-12-24 自动重启
+    // 定根：纯音频此前不压制，听书页后面 8 个预览解码器继续
+    // 解码叠加补丁下载，进程被杀后前台服务拉起像自动重启）。
     if (!preview && !audioOnly && !systemTts) {
       PreviewPlayerBudget.instance.formalStarted(this);
+    }
+    if (listening || systemTts) {
+      PreviewPlayerBudget.instance.listeningStarted(this);
     }
     // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
     // 服务（本地代理/直播中继）在听、没在听先拉起再取流，避免冷启
@@ -558,6 +580,7 @@ class NativePlayer {
     } catch (_) {
       _creationFailed = true;
       PreviewPlayerBudget.instance.formalStopped(this);
+      PreviewPlayerBudget.instance.listeningStopped(this);
       await _releaseNative();
       rethrow;
     }
@@ -567,7 +590,7 @@ class NativePlayer {
     // TG 鉴权运行时触发点：每次正式播放重新验凭证（预览不触发）。
     // 凭证失效 → 锁内置源 + 2 分钟倒计时；不挡本次播放起播，
     // 已验证用户零感知。
-    if (!preview && !systemTts) {
+    if (!preview && !systemTts && !ambience) {
       unawaited(TgGroupAuth.instance.guardRuntime('playback'));
     }
     return _setPlayWhenReady(true);
@@ -584,11 +607,15 @@ class NativePlayer {
         PreviewPlayerBudget.instance.formalStopped(this);
       }
     }
+    if ((listening || systemTts) && value) {
+      // 只登记不注销：暂停/换章间隙预览不许回潮，销毁才放开。
+      PreviewPlayerBudget.instance.listeningStarted(this);
+    }
     final generation = ++_playWhenReadyGeneration;
     final previous = _playWhenReady;
     _updatePlayWhenReady(value);
     try {
-      if (value && !preview && !systemTts) {
+      if (value && !preview && !systemTts && !ambience) {
         await beforePlay?.call(this);
         if (_disposed || generation != _playWhenReadyGeneration) return;
       }
@@ -1029,6 +1056,7 @@ class NativePlayer {
   Future<void> _dispose() async {
     _disposed = true;
     PreviewPlayerBudget.instance.formalStopped(this);
+    PreviewPlayerBudget.instance.listeningStopped(this);
     if (_createFuture != null && !_createdCompleter.isCompleted) {
       _createdCompleter.completeError(StateError('NativePlayer disposed'));
     }

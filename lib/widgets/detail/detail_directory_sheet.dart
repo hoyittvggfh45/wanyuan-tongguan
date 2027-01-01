@@ -132,7 +132,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                           child: Text(
                             '目录',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: moyiInkNow,
                               fontSize: 25,
                               fontWeight: FontWeight.w800,
                             ),
@@ -144,7 +144,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                           onPressed: () => Navigator.pop(context),
                           style: IconButton.styleFrom(
                             backgroundColor: moyiSheetCardFill,
-                            foregroundColor: Colors.white,
+                            foregroundColor: moyiInkNow,
                           ),
                           icon: const Icon(LucideIcons.x, size: 20),
                         ),
@@ -153,7 +153,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                     const SizedBox(height: 3),
                     Text(
                       '共 ${widget.chapters.length} ${widget.chapterUnit}',
-                      style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
+                      style: TextStyle(color: moyiMutedNow, fontSize: 12),
                     ),
                     const SizedBox(height: 20),
                     TextField(
@@ -162,10 +162,10 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                       onChanged: (_) => setState(_filter),
                       onSubmitted: (_) => FocusScope.of(context).unfocus(),
                       textInputAction: TextInputAction.search,
-                      style: TextStyle(color: Colors.white, fontSize: 14),
+                      style: TextStyle(color: moyiInkNow, fontSize: 14),
                       decoration: InputDecoration(
                         hintText: '搜索章节名称或序号',
-                        hintStyle: TextStyle(color: moyiMutedOnDark),
+                        hintStyle: TextStyle(color: moyiMutedNow),
                         filled: true,
                         fillColor: moyiSheetCardFill,
                         contentPadding: const EdgeInsets.symmetric(
@@ -175,7 +175,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                         prefixIcon: Icon(
                           LucideIcons.search,
                           size: 19,
-                          color: moyiMutedOnDark,
+                          color: moyiMutedNow,
                         ),
                         suffixIcon: _search.text.isEmpty
                             ? null
@@ -185,7 +185,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                                 icon: Icon(
                                   LucideIcons.x,
                                   size: 18,
-                                  color: moyiMutedOnDark,
+                                  color: moyiMutedNow,
                                 ),
                               ),
                         border: OutlineInputBorder(
@@ -206,10 +206,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                             _search.text.trim().isEmpty
                                 ? '全部章节'
                                 : '找到 ${_visible.length} ${widget.chapterUnit}',
-                            style: TextStyle(
-                              color: moyiMutedOnDark,
-                              fontSize: 12,
-                            ),
+                            style: TextStyle(color: moyiMutedNow, fontSize: 12),
                           ),
                         ),
                         TextButton.icon(
@@ -219,7 +216,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                             _filter();
                           }),
                           style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
+                            foregroundColor: moyiInkNow,
                             minimumSize: const Size(48, 48),
                           ),
                           icon: Icon(
@@ -248,24 +245,22 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                   ),
                   child: Column(
                     children: [
-                      Icon(LucideIcons.search, color: moyiMutedOnDark, size: 30),
+                      Icon(LucideIcons.search, color: moyiMutedNow, size: 30),
                       const SizedBox(height: 14),
                       Text(
                         '没有找到匹配章节',
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white, fontSize: 16),
+                        style: TextStyle(color: moyiInkNow, fontSize: 16),
                       ),
                       const SizedBox(height: 8),
                       Text(
                         '换个名称，或输入章节序号',
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
+                        style: TextStyle(color: moyiMutedNow, fontSize: 12),
                       ),
                       TextButton(
                         onPressed: _clearSearch,
-                        style: TextButton.styleFrom(
-                          foregroundColor: moyiGold,
-                        ),
+                        style: TextButton.styleFrom(foregroundColor: moyiGold),
                         child: const Text('清空搜索'),
                       ),
                     ],

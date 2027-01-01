@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'listening_session.dart';
+
 /// 同屏预览播放器共享预算：首页 hero + 胶片轮播 + 列表封面预览
 /// 合并计，总上限 [maxTotal]。
 ///
@@ -23,8 +25,23 @@ import 'package:flutter/foundation.dart';
 /// 总 4），不再按满额建解码器。另预览建播错峰
 /// （[waitPreviewStartSlot]），6 部不同一帧齐建。
 class PreviewPlayerBudget {
-  PreviewPlayerBudget._();
+  PreviewPlayerBudget._() {
+    // 会话级压制：换章时旧播放器先 dispose、新播放器取流
+    // 数秒后才 create，按播放器计数 listeningActive 会在
+    // 换章间隙掉回 0，首页预览整批回潮重建解码器——听一
+    // 章（十几分钟）回潮一次，正是「听一段时间就重启」
+    // 的周期（三报）。会话还在就恒压制，不认播放器间隙。
+    ListeningSession.instance.addListener(_syncListening);
+  }
   static final PreviewPlayerBudget instance = PreviewPlayerBudget._();
+
+  void _syncListening() {
+    final floor = ListeningSession.instance.active ? 1 : 0;
+    final value = _listeningPlayers.length > floor
+        ? _listeningPlayers.length
+        : floor;
+    if (listeningActive.value != value) listeningActive.value = value;
+  }
 
   static const int maxTotal = 8;
 
@@ -53,11 +70,20 @@ class PreviewPlayerBudget {
   /// >0 时预览名额全收回，正式播放独占解码器与带宽。
   final ValueNotifier<int> formalActive = ValueNotifier<int>(0);
 
+  /// 听书/朗读在播数（2026-12-24 用户报听书听着听着软件自动
+  /// 重启）：此前纯音频明确不压制预览，听书页盖住首页后 8 个
+  /// 预览解码器仍在后台解码（预览面无 RouteAware 停播），叠加
+  /// 热补丁后台下载，低内存/卓易通容器把进程杀掉，前台服务
+  /// 又把软件拉起，看着就是自动重启。听书在播时预览名额全
+  /// 收回，暂停/关闭听书后恢复。
+  final ValueNotifier<int> listeningActive = ValueNotifier<int>(0);
+
   /// 本会话是否已收到系统内存预警并降档。
   final ValueNotifier<bool> pressureReduced = ValueNotifier<bool>(false);
 
   final _stripCounts = <Object, int>{};
   final _formalPlayers = <Object>{};
+  final _listeningPlayers = <Object>{};
   static final _defaultStripKey = Object();
 
   int get effectiveMaxTotal =>
@@ -69,7 +95,7 @@ class PreviewPlayerBudget {
 
   /// 单条胶片带可占上限（已扣 hero 与封面预留）。
   int get filmStripCap {
-    if (formalActive.value > 0) return 0;
+    if (formalActive.value > 0 || listeningActive.value > 0) return 0;
     final cap = effectiveMaxTotal - heroActive.value - effectiveCoverReserve;
     return cap < 0 ? 0 : cap;
   }
@@ -87,7 +113,7 @@ class PreviewPlayerBudget {
   /// [effectiveCoverMax]。胶片带守 [filmStripCap] 时恒为预留数
   /// （hero 在播时 strip 上限同步收紧，预留不被挤）。
   int get coverCap {
-    if (formalActive.value > 0) return 0;
+    if (formalActive.value > 0 || listeningActive.value > 0) return 0;
     final cap = effectiveMaxTotal - heroActive.value - filmStripActive.value;
     if (cap < 0) return 0;
     return cap > effectiveCoverMax ? effectiveCoverMax : cap;
@@ -122,6 +148,17 @@ class PreviewPlayerBudget {
     if (_formalPlayers.remove(player)) {
       formalActive.value = _formalPlayers.length;
     }
+  }
+
+  /// 听书/朗读起播：预览全停让路（防后台解码叠加杀进程重启）。
+  void listeningStarted(Object player) {
+    _listeningPlayers.add(player);
+    _syncListening();
+  }
+
+  void listeningStopped(Object player) {
+    _listeningPlayers.remove(player);
+    _syncListening();
   }
 
   /// 系统内存预警（Flutter didHaveMemoryPressure / 小米公平内存
@@ -172,6 +209,8 @@ class PreviewPlayerBudget {
     filmStripActive.value = 0;
     _formalPlayers.clear();
     formalActive.value = 0;
+    _listeningPlayers.clear();
+    _syncListening();
     pressureReduced.value = false;
     _startGate = Future<void>.value();
     _startQueue = 0;

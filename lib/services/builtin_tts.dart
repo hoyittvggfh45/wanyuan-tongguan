@@ -4,8 +4,15 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'ds_server_plugin.dart';
+import 'edge_tts_token.dart';
+import 'edge_ws.dart';
+import 'offline_voice_pack.dart';
 
 import 'native_player.dart';
 
@@ -22,35 +29,151 @@ const builtinTtsEngineLabel = '自带在线朗读（无需系统引擎）';
 
 typedef BuiltinTtsSynthesizer = Future<Uint8List> Function(String text);
 
-/// 小说朗读风格。标准沿用原晓晓女声；真人/说书是新增的两种男声演绎，
-/// 选了就走自带在线音色（系统引擎换不了音色性格），需要联网。
+/// 小说朗读音色目录。2026-12-30 用户报「tts没有其他声音太死板」
+/// 「至少多人语音真人那种」：由原三档扩成 Edge 中文音色全量。
+/// 清单照 Edge 朗读音色表真网核过（voices/list 200，中文 GA 共
+/// 14 个）；晓辰/晓涵/云枫等 Azure 目录音色不在 Edge 朗读表里、
+/// 合成必死，不列。默认云希真人男声，不再默认死板标准档。
 enum NovelNarrationStyle {
-  standard(
-    id: 'standard',
-    label: '标准朗读',
-    description: '晓晓女声，照原样朗读',
-    voice: 'zh-CN-XiaoxiaoNeural',
-    pitchPercent: 0,
-    rateFactor: 1,
-    volumePercent: 0,
-  ),
   lifelike(
     id: 'lifelike',
-    label: '真人朗读',
-    description: '云希男声，自然口语感，像真人念书',
+    label: '云希·真人',
+    description: '男声·阳光自然，像真人念书（默认）',
     voice: 'zh-CN-YunxiNeural',
+    gender: 1,
     pitchPercent: -2,
     rateFactor: 0.98,
     volumePercent: 0,
   ),
+  standard(
+    id: 'standard',
+    label: '晓晓·温暖',
+    description: '女声·温暖自然，适合小说旁白',
+    voice: 'zh-CN-XiaoxiaoNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoyi(
+    id: 'xiaoyi',
+    label: '晓伊·活泼',
+    description: '女声·活泼灵动',
+    voice: 'zh-CN-XiaoyiNeural',
+    gender: 2,
+    pitchPercent: 2,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunjian(
+    id: 'yunjian',
+    label: '云健·激情',
+    description: '男声·有力量，适合热血段落',
+    voice: 'zh-CN-YunjianNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunxia(
+    id: 'yunxia',
+    label: '云夏·少年',
+    description: '男声·少年感，清亮',
+    voice: 'zh-CN-YunxiaNeural',
+    gender: 1,
+    pitchPercent: 4,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
   storytelling(
     id: 'storytelling',
-    label: '说书朗读',
-    description: '云扬男声，降调放慢、句间停顿，说书腔',
+    label: '云扬·说书',
+    description: '男声·降调放慢、句间停顿，说书腔',
     voice: 'zh-CN-YunyangNeural',
+    gender: 1,
     pitchPercent: -10,
     rateFactor: 0.9,
     volumePercent: 5,
+  ),
+  xiaobei(
+    id: 'xiaobei',
+    label: '晓北·辽宁',
+    description: '女声·东北口音，幽默',
+    voice: 'zh-CN-liaoning-XiaobeiNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoni(
+    id: 'xiaoni',
+    label: '晓妮·陕西',
+    description: '女声·陕西口音，明亮',
+    voice: 'zh-CN-shaanxi-XiaoniNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaochenTw(
+    id: 'xiaochen_tw',
+    label: '晓臻·台湾',
+    description: '女声·台湾腔，亲切',
+    voice: 'zh-TW-HsiaoChenNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  xiaoyuTw(
+    id: 'xiaoyu_tw',
+    label: '晓雨·台湾',
+    description: '女声·台湾腔，柔和',
+    voice: 'zh-TW-HsiaoYuNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  yunjheTw(
+    id: 'yunjhe_tw',
+    label: '云哲·台湾',
+    description: '男声·台湾腔，温和',
+    voice: 'zh-TW-YunJheNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  hiugaaiHk(
+    id: 'hiugaai_hk',
+    label: '晓佳·粤语',
+    description: '女声·粤语',
+    voice: 'zh-HK-HiuGaaiNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  hiumaanHk(
+    id: 'hiumaan_hk',
+    label: '晓曼·粤语',
+    description: '女声·粤语',
+    voice: 'zh-HK-HiuMaanNeural',
+    gender: 2,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
+  ),
+  wanlungHk(
+    id: 'wanlung_hk',
+    label: '云龙·粤语',
+    description: '男声·粤语',
+    voice: 'zh-HK-WanLungNeural',
+    gender: 1,
+    pitchPercent: 0,
+    rateFactor: 1,
+    volumePercent: 0,
   );
 
   const NovelNarrationStyle({
@@ -58,6 +181,7 @@ enum NovelNarrationStyle {
     required this.label,
     required this.description,
     required this.voice,
+    required this.gender,
     required this.pitchPercent,
     required this.rateFactor,
     required this.volumePercent,
@@ -67,12 +191,39 @@ enum NovelNarrationStyle {
   final String label;
   final String description;
   final String voice;
+
+  /// 1 男声、2 女声（与 AudioTone.gender 口径一致）。
+  final int gender;
   final int pitchPercent;
   final double rateFactor;
   final int volumePercent;
 
-  /// 真人/说书靠在线音色演绎，系统引擎给不了，选了恒走自带引擎。
+  bool get isMale => gender == 1;
+
+  /// 非标准档靠在线音色演绎，系统引擎换不了，选了恒走自带引擎。
   bool get usesBuiltinVoice => this != NovelNarrationStyle.standard;
+
+  /// 首选音色合成失败时的回退顺序：只在同性别内换（2026-12-30
+  /// 用户报换男声还是女声——跨性别回退正是元凶之一），同性别
+  /// 自然音色优先，最多三路，不把 14 个音色逐个空等一遍。
+  List<NovelNarrationStyle> get fallbackOrder {
+    final order = <NovelNarrationStyle>[this];
+    void add(NovelNarrationStyle style) {
+      if (!order.contains(style) && style.isMale == isMale) {
+        order.add(style);
+      }
+    }
+
+    if (isMale) {
+      add(NovelNarrationStyle.lifelike);
+      add(NovelNarrationStyle.yunjian);
+      add(NovelNarrationStyle.storytelling);
+    } else {
+      add(NovelNarrationStyle.standard);
+      add(NovelNarrationStyle.xiaoyi);
+    }
+    return order.take(3).toList();
+  }
 
   static NovelNarrationStyle fromId(String? id) => values.firstWhere(
     (style) => style.id == id,
@@ -101,7 +252,11 @@ class _NativeBuiltinTtsPlayer implements BuiltinTtsPlayer {
     if (_stopped) return;
     // systemTts 标记豁免播放门禁：门禁会暂停朗读会话本身，逐句播放器
     // 一出声就把自己停掉，其他书源的自带朗读永远没声音。
-    final player = _player = NativePlayer(audioOnly: true, systemTts: true);
+    final player = _player = NativePlayer(
+      audioOnly: true,
+      systemTts: true,
+      listening: true,
+    );
     final done = _done = Completer<void>();
     final subs = <StreamSubscription<dynamic>>[
       player.completedStream.listen((completed) {
@@ -241,38 +396,161 @@ class BuiltinTtsEngine {
 
 /// Edge 在线合成：逐句一条 WebSocket，收 mp3。音色随朗读风格走
 /// （标准晓晓 / 真人云希 / 说书云扬）。
-class EdgeTtsSynthesizer {
-  static const _trustedToken = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+/// 最近一次合成实际走的路线与音色（声音设置明示，不让用户猜
+/// 为什么选了男声听到的还是女声）：在线 Edge·云希·真人 /
+/// 离线 Kokoro·云希·真人 / 百度备用·晓晓·温暖。
+final ValueNotifier<String> novelTtsRouteLabel = ValueNotifier('尚未合成');
 
+class EdgeTtsSynthesizer {
   /// 语速倍率（0.5–3），合成时换算成 SSML rate 百分比。
   double rate = 1;
 
   /// 当前朗读风格，initialize 时按用户偏好写入。
-  NovelNarrationStyle style = NovelNarrationStyle.standard;
+  NovelNarrationStyle style = NovelNarrationStyle.lifelike;
+
+  /// 用户在听书页调的音调偏移（百分比，-30..30），叠加音色自带音调。
+  int userPitchPercent = 0;
+
+  /// 用户在听书页调的语速倍率（0.7..1.4），叠加播放倍速与音色语速。
+  double userRateFactor = 1;
 
   Future<Uint8List> call(String text) async {
-    final uri = Uri.parse(
-      'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
-      '?TrustedClientToken=$_trustedToken'
-      '&Sec-MS-GEC=${secMsGec(DateTime.now().toUtc())}'
-      '&Sec-MS-GEC-Version=1-143.0.3650.75',
+    // ra-tts 服务消费端：市场装完写 prefs ra_tts_url 模板
+    // （{{speakText}}/{{speakSpeedPct}} 占位），优先走本机
+    // 网络朗读服务，失败回落内置 Edge，不假报。
+    try {
+      // 先拉起再读模板：自动换口后 prefs 已同步新口，
+      // 先读旧模板这一句会打旧口回落内置。
+      await DsServerPluginStore.instance.ensureRunning('ra-tts');
+      final prefs = await SharedPreferences.getInstance();
+      final template = (prefs.getString('ra_tts_url') ?? '').trim();
+      // 模板没有音色占位时服务只会回它自己的默认音色（多为女声），
+      // 选了男声还走它就是「换男声还是女声」。带 {{voice}} 占位
+      // 才用并把所选音色传过去，否则跳过走离线/Edge 真音色路。
+      if (template.isNotEmpty && template.contains('{{voice}}')) {
+        final url = template
+            .replaceAll('{{speakText}}', Uri.encodeQueryComponent(text))
+            .replaceAll('{{voice}}', Uri.encodeQueryComponent(style.voice))
+            .replaceAll('{{speakSpeedPct}}', '${((rate - 1) * 100).round()}');
+        final response = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          novelTtsRouteLabel.value = '本机朗读服务·${style.label}';
+          return response.bodyBytes;
+        }
+      }
+    } catch (_) {
+      // 本机服务没起/超时：回落内置 Edge 在线合成。
+    }
+    // 离线声音包已下载：本机合成真男女多声，断网可用且性别
+    // 不丢，优先于在线路。没下载跳过，不挡在线。
+    try {
+      final pack = OfflineVoicePack();
+      if (await pack.ready()) {
+        final audio = await pack.synthesize(
+          text,
+          style,
+          speed: (rate * style.rateFactor * userRateFactor).clamp(0.6, 1.8),
+        );
+        novelTtsRouteLabel.value = '离线 Kokoro·${style.label}';
+        return audio;
+      }
+    } catch (_) {
+      // 离线合成失败回落在线路，不把整章打死。
+    }
+    Object? edgeError;
+    if (_edgeBrokenUntil == null || DateTime.now().isAfter(_edgeBrokenUntil!)) {
+      try {
+        final audio = await _edgeOnce(text);
+        novelTtsRouteLabel.value = '在线 Edge·${style.label}';
+        return audio;
+      } catch (e) {
+        edgeError = e;
+        // 握手 403 是整路被拒（区域节点/token 世代），不是抖动：
+        // 记住 10 分钟内不再每段空等握手，直接走备用路线。
+        if ('$e'.contains('403')) {
+          _edgeBrokenUntil = DateTime.now().add(const Duration(minutes: 10));
+        } else {
+          try {
+            final audio = await _edgeOnce(text);
+            novelTtsRouteLabel.value = '在线 Edge·${style.label}';
+            return audio;
+          } catch (e2) {
+            edgeError = e2;
+          }
+        }
+      }
+    }
+    // 备用在线路线：百度翻译朗读只有一个女声，只给女声音色用；
+    // 男声绝不落百度女声冒充（用户报换男声还是女声定根），
+    // 男声全路失败明说并指离线声音包。
+    if (!style.isMale) {
+      try {
+        final audio = await _baiduOnce(text);
+        novelTtsRouteLabel.value = '百度备用·${style.label}（单女声）';
+        return audio;
+      } catch (baiduError) {
+        throw StateError(
+          '在线朗读合成失败：Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}；'
+          '百度备用路线 $baiduError',
+        );
+      }
+    }
+    throw StateError(
+      '男声音色在线合成失败（Edge 路线 ${edgeError ?? '近期握手被拒已跳过'}），'
+      '不拿女声冒充；在声音设置下载离线声音包后断网也能男声朗读',
     );
-    final socket = await WebSocket.connect(
-      uri.toString(),
-      headers: const {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
-        'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-        'Pragma': 'no-cache',
-        'Cache-Control': 'no-cache',
-      },
-    ).timeout(const Duration(seconds: 8));
+  }
+
+  static DateTime? _edgeBrokenUntil;
+
+  Future<Uint8List> _baiduOnce(String text) async {
+    final uri = baiduTtsUri(
+      text,
+      style: style,
+      rate: rate,
+      userRateFactor: userRateFactor,
+    );
+    final response = await http
+        .get(
+          uri,
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36',
+            'Referer': 'https://fanyi.baidu.com/',
+          },
+        )
+        .timeout(const Duration(seconds: 25));
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      throw StateError('HTTP ${response.statusCode} 回空音频');
+    }
+    return response.bodyBytes;
+  }
+
+  Future<Uint8List> _edgeOnce(String text) async {
+    // v2 token + 手写 WebSocket 握手：Dart 内置 WS 头形态被
+    // 服务端指纹拒收 403（手机同型），手写按现行客户端头序
+    // 发出即 101（见 edge_ws.dart 定根）。
+    String hex(int n) => List.generate(
+      n,
+      (_) => '0123456789ABCDEF'[Random.secure().nextInt(16)],
+    ).join();
+    final path =
+        '/consumer/speech/synthesize/readaloud/edge/v1'
+        '?TrustedClientToken=$edgeTrustedClientToken'
+        '&ConnectionId=${hex(32).toLowerCase()}'
+        '&Sec-MS-GEC=${edgeSecMsGecV2(DateTime.now().toUtc())}'
+        '&Sec-MS-GEC-Version=$edgeSecMsGecVersion';
+    final socket = await EdgeWebSocket.connect(
+      path,
+    ).timeout(const Duration(seconds: 12));
     final audio = BytesBuilder(copy: false);
     final done = Completer<void>();
-    final sub = socket.listen(
+    final sub = socket.messages.listen(
       (data) {
-        if (data is List<int>) {
+        if (data is Uint8List) {
           final chunk = edgeAudioChunk(data);
           if (chunk != null) audio.add(chunk);
         } else if (data is String && data.contains('Path:turn.end')) {
@@ -287,16 +565,18 @@ class EdgeTtsSynthesizer {
       },
     );
     try {
-      socket.add(edgeConfigMessage(DateTime.now().toUtc()));
-      socket.add(
+      socket.sendText(edgeConfigMessage(DateTime.now().toUtc()));
+      socket.sendText(
         edgeSsmlMessage(
           text,
           rate: rate,
           style: style,
+          userPitchPercent: userPitchPercent,
+          userRateFactor: userRateFactor,
           now: DateTime.now().toUtc(),
         ),
       );
-      await done.future.timeout(const Duration(seconds: 18));
+      await done.future.timeout(const Duration(seconds: 25));
     } finally {
       unawaited(sub.cancel());
       try {
@@ -307,18 +587,6 @@ class EdgeTtsSynthesizer {
     if (bytes.isEmpty) throw StateError('自带朗读合成失败，请检查网络后重试');
     return bytes;
   }
-}
-
-/// Sec-MS-GEC：Windows FILETIME（1601 起 100ns）向下取整到 5 分钟，
-/// 拼 TrustedClientToken 做 SHA-256 大写 hex。服务端按此验客户端身份，
-/// 缺了或算错直接 403。
-String secMsGec(DateTime utcNow) {
-  var ticks = (utcNow.millisecondsSinceEpoch ~/ 1000 + 11644473600) * 10000000;
-  ticks -= ticks % (5 * 60 * 10000000);
-  return sha256
-      .convert(utf8.encode('$ticks${EdgeTtsSynthesizer._trustedToken}'))
-      .toString()
-      .toUpperCase();
 }
 
 String _edgeTimestamp(DateTime utc) {
@@ -355,6 +623,8 @@ String edgeSsmlMessage(
   String text, {
   required double rate,
   NovelNarrationStyle style = NovelNarrationStyle.standard,
+  int userPitchPercent = 0,
+  double userRateFactor = 1,
   required DateTime now,
 }) {
   final random = Random.secure();
@@ -362,7 +632,9 @@ String edgeSsmlMessage(
     32,
     (_) => '0123456789abcdef'[random.nextInt(16)],
   ).join();
-  final percent = ((rate * style.rateFactor - 1) * 100).round().clamp(-50, 100);
+  final percent = ((rate * style.rateFactor * userRateFactor - 1) * 100)
+      .round()
+      .clamp(-50, 100);
   final rateText = percent >= 0 ? '+$percent%' : '$percent%';
   String signed(int v) => v >= 0 ? '+$v%' : '$v%';
   final escaped = text
@@ -391,7 +663,7 @@ String edgeSsmlMessage(
       'Path:ssml\r\n\r\n'
       "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
       "xml:lang='zh-CN'><voice name='${style.voice}'>"
-      "<prosody pitch='${signed(style.pitchPercent)}' rate='$rateText' "
+      "<prosody pitch='${signed((style.pitchPercent + userPitchPercent).clamp(-50, 50))}' rate='$rateText' "
       "volume='${signed(style.volumePercent)}'>$body</prosody>"
       '</voice></speak>';
 }
@@ -407,4 +679,41 @@ Uint8List? edgeAudioChunk(List<int> frame) {
   );
   if (!header.contains('Path:audio')) return null;
   return Uint8List.fromList(frame.sublist(2 + headerLength));
+}
+
+/// 百度备用路线的请求地址。百度翻译朗读只有一个女声音色、per/pit
+/// 参数真网实测被服务端忽略（同文回同哈希），男女近似只能靠
+/// per 传参（服务端哪天认了即生效）加语速差区分角色：男声慢一档，
+/// 多人模式落百度时男女对话不至于全同声同速。
+Uri baiduTtsUri(
+  String text, {
+  required NovelNarrationStyle style,
+  double rate = 1,
+  double userRateFactor = 1,
+}) {
+  final roleOffset = style.isMale ? -1 : 0;
+  final spd = (5 * rate * style.rateFactor * userRateFactor + roleOffset)
+      .round()
+      .clamp(3, 7);
+  final per = style.isMale ? 3 : 0;
+  return Uri.parse(
+    'https://fanyi.baidu.com/gettts?lan=zh&spd=$spd&per=$per&source=web'
+    '&text=${Uri.encodeQueryComponent(text)}',
+  );
+}
+
+/// 音色试听：合成一句示例并用壳自己的播放器播。调用方先暂停正文
+/// 播放，免得试听与朗读双声。
+Future<void> previewNovelVoice(
+  NovelNarrationStyle style, {
+  int userPitchPercent = 0,
+  double userRateFactor = 1,
+}) async {
+  final synthesizer = EdgeTtsSynthesizer()
+    ..style = style
+    ..userPitchPercent = userPitchPercent
+    ..userRateFactor = userRateFactor;
+  final audio = await synthesizer('夜色渐深，他推开门，轻声说道：我们回家吧。');
+  if (audio.isEmpty) throw StateError('试听合成失败，请检查网络后重试');
+  await _NativeBuiltinTtsPlayer().play(audio);
 }

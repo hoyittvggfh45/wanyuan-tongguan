@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:sqflite/sqflite.dart';
 
 import '../services/import_debug_log.dart';
+import '../services/shield_cdn.dart';
 import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_remote.dart';
 import 'actress_db_source.dart';
@@ -398,7 +399,16 @@ class ActressLibraryDbFallback {
   /// 播放地址取序：完整库 video_play_urls 是 rowid 表按
   /// rowid（写入序）；瘦身库 WITHOUT ROWID 无 rowid，按
   /// (vod_id, play_url) 主键序里的 play_url 序取。
-  String get _playUrlOrder => _isSlim ? 'play_url' : 'rowid';
+  /// surrit 盾 CDN 线恒沉队尾（2027-01-01 MissAV 线修复：
+  /// 瘦身库字母序让 surrit 永远排 who's 前抢首选，本地线
+  /// 免验活、用户每次先撞死线等报错才换线）：非盾线保原
+  /// 序先播，MissAV 作备选；只有 surrit 时仍取它。
+  String get _playUrlOrder =>
+      "(CASE WHEN LOWER(play_url) LIKE '%://surrit.com/%' "
+      "OR LOWER(play_url) LIKE '%://%.surrit.com/%' "
+      "OR LOWER(play_url) LIKE '%://surrit.com?%' "
+      "OR LOWER(play_url) LIKE '%://%.surrit.com?%' "
+      'THEN 1 ELSE 0 END), ${_isSlim ? 'play_url' : 'rowid'}';
 
   String get _itemColumns => _isSlim
       ? 'v.vod_id AS vodId, v.title AS title, v.pic_url AS pic, '
@@ -528,14 +538,21 @@ class ActressLibraryDbFallback {
     }
     if (tables.contains('video_play_urls')) {
       for (var i = 0; i < items.length; i++) {
-        if ((items[i]['play'] as String).isNotEmpty) continue;
+        final current = items[i]['play'] as String;
+        // play 列本身是 surrit 盾线时也要查表：表里有非盾
+        // 线就换它首选（只剩盾线则保留原样仍播 MissAV）。
+        if (current.isNotEmpty && !isMissavShieldCdnUrl(current)) continue;
         final urls = await query(
           'SELECT play_url FROM video_play_urls WHERE vod_id = ? '
           'ORDER BY $_playUrlOrder LIMIT 1',
           [items[i]['vodId']],
         );
         if (urls.isNotEmpty) {
-          items[i]['play'] = urls.first['play_url']?.toString() ?? '';
+          final first = urls.first['play_url']?.toString() ?? '';
+          if (first.isNotEmpty &&
+              (current.isEmpty || !isMissavShieldCdnUrl(first))) {
+            items[i]['play'] = first;
+          }
         }
       }
     }
@@ -1733,6 +1750,21 @@ class ActressLibraryDbFallback {
     }
     addUrl(item['play'] as String);
     addUrl(rows.first['playAlt']?.toString() ?? '');
+    // play/playAlt 列补进来的 surrit 也沉队尾（SQL 取序只
+    // 管表内行，列里那条可能排在 who's 前）：与来源标记
+    // 成对稳定分区，非盾先播、MissAV 备选、单线不变。
+    if (playUrls.length > 1) {
+      final paired = shieldCdnLast([
+        for (var i = 0; i < playUrls.length; i++)
+          (url: playUrls[i], source: playSources[i]),
+      ], (e) => e.url);
+      playUrls
+        ..clear()
+        ..addAll([for (final e in paired) e.url]);
+      playSources
+        ..clear()
+        ..addAll([for (final e in paired) e.source]);
+    }
     if (playUrls.isNotEmpty) item['play'] = playUrls.first;
 
     // 线路时效附属表（2027-01-01 详情页到期显示）：爬虫合并

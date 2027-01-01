@@ -111,7 +111,15 @@ Future<void> restoreActressDbBackup(String dbPath) async {
     } catch (_) {}
   }
   try {
-    await bak.copy(dbPath);
+    // 原子顶替：先拷临时文件再改名，不原地截断可能正被连接
+    // mmap 的当前库（截断会 SIGBUS 闪退）。
+    final staging = File('$dbPath.restore-tmp');
+    try {
+      await bak.copy(staging.path);
+      await staging.rename(dbPath);
+    } finally {
+      if (await staging.exists()) await staging.delete();
+    }
   } catch (_) {
     // 拷贝失败别把英文文件异常原文糊给用户（管理页只显示
     // 失败原因首行）：翻成中文结论，当前库未被动过。

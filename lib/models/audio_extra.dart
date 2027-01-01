@@ -345,65 +345,171 @@ class RelatedWork {
 }
 
 /// 真人讲书 narrators identify themselves with `abook_id`, a large int64 the
-/// upstream JSON serialises as a number and therefore rounds. Recover the exact
-/// value from `book_infos` when it can be matched unambiguously; when it cannot,
-/// drop the narrator instead of ever sending a wrong tone id to /audio/play.
+/// upstream JSON serialises as a number and therefore rounds. Recover the
+/// exact value from `book_infos` whenever possible.
+///
+/// 2026-12-24 用户两次报听书真人讲书没有了（01:28、10:38，补丁68 放宽
+/// 名字闸门后真机仍没有）：旧口径只要精确 id 恢复不出来就整条丢弃，
+/// 入口随之消失——而恢复不出来的情形不止名字对不上：小说侧请求时
+/// `book_infos` 可能只有有声版一行却不在同一舍入桶、多个有声版同桶
+/// 消歧失败、`audio_tones` 干脆为空只剩 `book_infos` 里的有声版行、
+/// id 字段换成 `book_id` 数字、book_infos 的 book_id 是数字不是字符串。
+/// 新口径：真人条目永不因恢复失败消失。依次用精确字符串 id、舍入桶
+/// 匹配（名字包含匹配）、book_infos 唯一有声版、名字唯一匹配、同数
+/// 按序对应恢复；全都对不上时保留舍入 id 本身（点开失败有提示，也比
+/// 入口凭空消失强）；`audio_tones` 为空时直接用 book_infos 的有声版
+/// 行合成真人条目。
 List<AudioTone> _narratorTones(Map<String, dynamic> data) {
-  final raw = data['audio_tones'];
-  if (raw is! List) return const [];
   final exact = _exactBookIds(data['book_infos']);
+  // 有声版候选：明确有声书行，或没标 ebook 的行（原著 ebook 行排除）。
+  final candidates = exact.where((book) => !book.isEbook).toList();
+  final raw =
+      data['audio_tones'] ?? data['narrator_tones'] ?? data['audio_tone_list'];
+  final entries = raw is List ? raw.whereType<Map>().toList() : const <Map>[];
   final tones = <AudioTone>[];
-  for (final entry in raw) {
-    if (entry is! Map) continue;
-    final id = _narratorId(entry, exact);
-    if (id == null || id.isEmpty) continue;
-    final patched = Map<String, dynamic>.from(entry)..['id'] = id;
+  final seen = <String>{};
+  void addTone(String id, String title, Map? entry) {
+    if (id.isEmpty || !seen.add(id)) return;
+    final patched = <String, dynamic>{
+      if (entry != null) ...Map<String, dynamic>.from(entry),
+      'id': id,
+      'title': title.isNotEmpty ? title : '真人讲书',
+    };
     final tone = AudioTone.fromRaw(patched);
     if (tone != null) tones.add(tone);
+  }
+
+  for (var i = 0; i < entries.length; i++) {
+    final entry = entries[i];
+    final title = _narratorTitle(entry);
+    final id = _narratorId(entry, title, candidates, i, entries.length);
+    if (id != null) addTone(id, title, entry);
+  }
+  if (tones.isEmpty && candidates.isNotEmpty) {
+    // audio_tones 为空/全对不上：book_infos 里的有声版行就是真人版本，
+    // 直接合成条目，入口不能因为上游少给一个字段就消失。
+    for (final book in candidates) {
+      addTone(
+        book.id,
+        book.author.isNotEmpty ? '主播：${book.author}' : '真人讲书',
+        null,
+      );
+    }
   }
   return List.unmodifiable(tones);
 }
 
-String? _narratorId(Map entry, List<_ExactBook> exact) {
-  for (final key in ['abook_id_str', 'book_id']) {
+String _narratorTitle(Map entry) {
+  for (final key in ['title', 'name', 'narrator', 'anchor', 'author']) {
     final value = _string(entry[key]);
-    if (value.isNotEmpty) return value;
+    if (value.isEmpty) continue;
+    return value.startsWith('主播') ? value : '主播：$value';
   }
-  final abook = entry['abook_id'];
-  if (abook is! num || !abook.isFinite) return null;
-  final rounded = abook.toDouble();
-  // A double keeps every integer up to 2^53 exactly; beyond that the upstream
-  // number is already lossy and the exact string must come from book_infos.
+  return '真人讲书';
+}
+
+String? _narratorId(
+  Map entry,
+  String title,
+  List<_ExactBook> candidates,
+  int index,
+  int entryCount,
+) {
+  for (final key in [
+    'abook_id_str',
+    'book_id_str',
+    'id_str',
+    'book_id',
+    'abook_id',
+    'id',
+  ]) {
+    final value = entry[key];
+    // Exact ids arrive as decimal strings. A bare numeric `id` is a tone id,
+    // not a book id, so only long decimal strings count here.
+    if (value is String && RegExp(r'^[1-9][0-9]{9,}$').hasMatch(value.trim())) {
+      return value.trim();
+    }
+  }
+  num? numeric;
+  for (final key in ['abook_id', 'book_id', 'id']) {
+    final value = entry[key];
+    // 长数字才是书 id；小数字是音色 id，不能当真人版本打开。
+    if (value is num && value.isFinite && value.abs() >= 1000000000000) {
+      numeric = value;
+      break;
+    }
+  }
+  if (numeric == null) {
+    // 条目没带可用 id：靠名字/唯一候选/同数按序从 book_infos 认领。
+    return _matchCandidateByName(title, candidates) ??
+        (candidates.length == 1 ? candidates.single.id : null) ??
+        (candidates.length == entryCount && index < candidates.length
+            ? candidates[index].id
+            : null);
+  }
+  final rounded = numeric.toDouble();
+  // A double keeps every integer up to 2^53 exactly; below that the numeric
+  // id is already exact and needs no recovery.
   if (rounded.abs() <= 9007199254740992) {
-    return abook is int ? '$abook' : rounded.truncate().toString();
+    return numeric is int ? '$numeric' : rounded.toStringAsFixed(0);
   }
-  return _matchExactBookId(rounded, _string(entry['title']), exact);
+  return _matchExactBookId(rounded, title, candidates) ??
+      _matchCandidateByName(title, candidates) ??
+      (candidates.length == 1 ? candidates.single.id : null) ??
+      (candidates.length == entryCount && index < candidates.length
+          ? candidates[index].id
+          : null) ??
+      // 全对不上也保留条目：舍入 id 点开可能失败并有提示，但真人入口
+      // 不能再凭空消失（2026-12-24 用户两次报没有真人讲书）。
+      (numeric is int ? '$numeric' : rounded.toStringAsFixed(0));
 }
 
 String? _matchExactBookId(
   double rounded,
   String title,
-  List<_ExactBook> exact,
+  List<_ExactBook> candidates,
 ) {
   // Only a book whose exact string rounds back to the same double can be the
-  // value the upstream rounded away; never guess from the narrator name alone.
+  // value the upstream rounded away.
   final bucket = <_ExactBook>[
-    for (final book in exact)
+    for (final book in candidates)
       if (double.tryParse(book.id) case final parsed?)
         if (parsed == rounded) book,
   ];
   if (bucket.isEmpty) return null;
+  final byName = _matchCandidateByName(title, bucket);
+  if (byName != null) return byName;
+  final audioIds = bucket
+      .where((book) => book.isAudioBook)
+      .map((book) => book.id)
+      .toSet();
+  if (audioIds.length == 1) return audioIds.single;
+  // 同桶多个有声版消歧失败：任一都是这本书的真人版本，取第一个精确
+  // id，也比保留舍入 id 或整条丢弃强。
+  if (audioIds.length > 1) {
+    return bucket.firstWhere((book) => book.isAudioBook).id;
+  }
+  final allIds = bucket.map((book) => book.id).toSet();
+  if (allIds.length == 1) return allIds.single;
+  return bucket.first.id;
+}
+
+/// 名字唯一匹配：归一后相等或互为包含（author 常带原著作者/平台后缀，
+/// 主播名也可能只是 author 的一部分），多主播按名字集合比。
+String? _matchCandidateByName(String title, List<_ExactBook> candidates) {
   final wanted = _normalizeNarratorName(title);
   if (wanted.isEmpty) return null;
-  var matches = bucket
-      .where((book) => _normalizeNarratorName(book.author) == wanted)
-      .toList();
-  if (matches.length > 1) {
-    final audio = matches.where((book) => book.isAudioBook).toList();
-    if (audio.isNotEmpty) matches = audio;
+  final matches = <String>{};
+  for (final book in candidates) {
+    final author = _normalizeNarratorName(book.author);
+    if (author.isEmpty) continue;
+    if (author == wanted ||
+        author.contains(wanted) ||
+        wanted.contains(author)) {
+      matches.add(book.id);
+    }
   }
-  final ids = matches.map((book) => book.id).toSet();
-  return ids.length == 1 ? ids.single : null;
+  return matches.length == 1 ? matches.single : null;
 }
 
 List<_ExactBook> _exactBookIds(dynamic raw) {
@@ -412,13 +518,44 @@ List<_ExactBook> _exactBookIds(dynamic raw) {
   final seen = <String>{};
   for (final entry in raw) {
     if (entry is! Map) continue;
-    final id = _string(entry['book_id']);
+    var id = '';
+    for (final key in [
+      'book_id_str',
+      'abook_id_str',
+      'id_str',
+      'book_id',
+      'abook_id',
+      'id',
+    ]) {
+      final value = entry[key];
+      if (value is String && value.trim().isNotEmpty) {
+        id = value.trim();
+        break;
+      }
+      // book_id 也可能是数字（Dart int64 内精确，舍入过也仍在同一桶）。
+      if (value is num && value.isFinite && value.abs() >= 1000000000000) {
+        id = value is int ? '$value' : value.toDouble().toStringAsFixed(0);
+        break;
+      }
+    }
     if (id.isEmpty || !seen.add(id)) continue;
+    final isEbook =
+        _string(entry['is_ebook']) == '1' || entry['is_ebook'] == true;
     books.add(
       _ExactBook(
         id: id,
-        author: _string(entry['author']),
-        isAudioBook: _isAudioBookType(entry['book_type']),
+        author: [
+          _string(entry['author']),
+          _string(entry['author_name']),
+          _string(entry['narrator']),
+          _string(entry['anchor']),
+        ].firstWhere((value) => value.isNotEmpty, orElse: () => ''),
+        // book_type=1 是有声书；is_ebook=0 的行同样不是原著文本行。
+        isAudioBook:
+            _isAudioBookType(entry['book_type']) ||
+            _string(entry['is_ebook']) == '0' ||
+            entry['is_ebook'] == false,
+        isEbook: isEbook,
       ),
     );
   }
@@ -427,21 +564,32 @@ List<_ExactBook> _exactBookIds(dynamic raw) {
 
 bool _isAudioBookType(Object? value) => value == 1 || value == '1';
 
-String _normalizeNarratorName(String value) => value
-    .replaceFirst(RegExp(r'^主播[:：]\s*'), '')
-    .replaceAll(RegExp(r'\s+'), '')
-    .trim();
+/// 主播名归一：去「主播/演播/播讲」前缀与一切分隔标点，多主播按名字
+/// 集合排序——「主播：甲；乙」与 author「乙、甲」视为同一组人。
+String _normalizeNarratorName(String value) {
+  final stripped = value.replaceFirst(RegExp(r'^\s*(主播|演播|播讲|朗读)[:：]\s*'), '');
+  final parts =
+      stripped
+          .split(RegExp(r'[；;、,，/／|｜·・\s]+'))
+          .map((part) => part.replaceAll(RegExp(r'[\[\]（）()《》<>]'), ''))
+          .where((part) => part.isNotEmpty)
+          .toList()
+        ..sort();
+  return parts.join();
+}
 
 class _ExactBook {
   const _ExactBook({
     required this.id,
     required this.author,
     required this.isAudioBook,
+    this.isEbook = false,
   });
 
   final String id;
   final String author;
   final bool isAudioBook;
+  final bool isEbook;
 }
 
 List<AudioTone> _toneList(dynamic raw, {String idKey = 'id'}) {

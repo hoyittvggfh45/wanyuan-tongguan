@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/ds_server_plugin.dart';
 import '../services/file_text_picker.dart';
 import '../services/live_api.dart';
 import '../services/live_catchup.dart';
 import '../services/live_drm.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../services/live_epg.dart';
 import '../services/live_platform.dart';
 import '../services/live_settings.dart';
@@ -17,6 +20,7 @@ import '../services/live_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
+import '../services/screen_awake.dart';
 import '../services/player_display_preferences.dart';
 import '../services/whos_live_bridge.dart';
 import '../source_picker_sheet.dart';
@@ -36,7 +40,7 @@ import '../widgets/xp/xp_window_kit.dart';
 /// 上一频道/播放暂停/下一频道，底栏倍速/线路/静音/铺满/刷新/
 /// 全屏；点画面显隐触控层、双击播放暂停、上下滑切频道，
 /// 3 秒无操作自动隐藏，暂停时常显）/
-/// 下半面板：80 高瘦信息行（左预览槽 + 正在/即将两行 + 56 宽
+/// 下半面板：60 高瘦信息行（左预览槽 + 正在/即将两行 + 52 宽
 /// 切源钮）+ 分组/频道/线路三列同滚胶囊网格；导入「+」悬浮在
 /// 线路列最后一条线路下方右侧（独立层，列表滚动不动它）。
 /// 换源不走横向 chips，走信息行切源钮
@@ -48,6 +52,9 @@ import '../widgets/xp/xp_window_kit.dart';
 /// 收藏与睡眠定时是最小本地版：收藏走 SharedPreferences
 ///（live_store.dart），睡眠定时走纯 Dart 计时器
 ///（live_sleep_timer.dart），都不依赖账号。
+/// 记忆播放（2026-12-27 用户令）：上次选的直播源/分组/
+/// 频道/线路落盘（live_store.dart 的 LiveLastSelection），
+/// 下次进直播区自动恢复选中并起播；自动回落不写记忆。
 class LivePage extends StatefulWidget {
   const LivePage({super.key});
 
@@ -115,6 +122,14 @@ class _LivePageState extends State<LivePage> {
   void _subscriptionsChanged() {
     if (!mounted) return;
     setState(() => _subscriptions = LiveSubscriptionStore.instance.items);
+    // 服务后来起来/地址变更/快照补上时自愈重载：停在
+    // 空黑页等多久都不出频道是 IPTV 黑屏定根之一。
+    if (!_loading &&
+        _channels.isEmpty &&
+        _allChannels.isEmpty &&
+        _subscriptionFor(_source.id) != null) {
+      unawaited(_loadSource(_source));
+    }
   }
 
   /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
@@ -157,6 +172,27 @@ class _LivePageState extends State<LivePage> {
   int _apiNextPage = 2;
   ({String group, List<LiveChannel> channels})? _lastGood;
   int _index = 0;
+
+  /// 记忆播放（2026-12-27 用户令上次打开的直播源下次自动
+  /// 记忆）：[_lastSelection] 是落盘的上次选择镜像（进页读到、
+  /// 用户真选源/分组/频道/线路时更新并落盘）；[_restoreTarget]
+  /// 是本次进页/重载待恢复的那一份，频道表到手后对频道、
+  /// 起播即消费。自动回落（默认源/本地清单兜底、关 18 切源、
+  /// 删源回落）起播不写记忆，用户没选过的源不许顶掉他上次
+  /// 选的源；只有当前源正是记着的源时，自动起播才顺带把
+  /// 实际播的频道/分组/线路补进记忆。
+  LiveLastSelection? _lastSelection;
+  LiveLastSelection? _restoreTarget;
+
+  /// 恢复分组为空被自动切到别的分组起播时，本次自动起播
+  /// 不补写记忆（记着的分组只是暂时没频道，不许被别的
+  /// 分组顶掉）；消费一次即清。
+  bool _suppressAutoplayRemember = false;
+
+  /// 频道三列网格滚动：恢复到靠后的频道时滚到选中行可见；
+  /// 切源/切分组回顶部（与无 controller 时的观感一致）。
+  final ScrollController _gridScroll = ScrollController();
+
   bool _loading = false;
   String? _error;
   int _loadGeneration = 0;
@@ -182,6 +218,7 @@ class _LivePageState extends State<LivePage> {
   bool _controlsVisible = true;
   Timer? _controlsHideTimer;
   bool _playing = false;
+  final String _screenAwakeOwner = ScreenAwake.owner('live-inline');
 
   /// 倍速/静音/铺满：切频道新建播放器时带过去，不重置。
   double _rate = 1;
@@ -237,10 +274,14 @@ class _LivePageState extends State<LivePage> {
     // 睡眠定时默认时长：设置里配了默认档，进直播自动起算
     //（计时器已在跑时不重置，见 live_settings.dart）。
     unawaited(applyLiveSleepDefault());
-    // 默认源立即启动，订阅列表就绪后只合并进源列表
+    // 记忆播放：先读上次选择再决定首源（读 prefs 很快，
+    // 不挡首屏观感），记着的源还在（内置表/订阅表查得到）
+    // 就直接恢复它并对频道起播；没记过/源已不在才走默认源
+    // 立即启动的原路。订阅列表就绪后只合并进源列表
     // （_pickSource 读 _subscriptions），不再挡首屏。订阅
     // 机件首次 load 时顺带把老单槽导入迁成一条订阅。
     _sourceLoadStarted = true;
+    unawaited(_bootstrapInitialSource());
     // 直播源内置常驻：先抽随包 27 源（不依赖站点库/市场安装），
     // 抽完若当前只是原生兜底源（哔哩哔哩）切到内置默认源。
     unawaited(() async {
@@ -250,7 +291,10 @@ class _LivePageState extends State<LivePage> {
       await LiveSources.ensureBuiltinLoaded(force: true);
       if (!mounted) return;
       if (_source.id == 'bilibili' &&
-          LiveSources.defaultSource.id != 'bilibili') {
+          LiveSources.defaultSource.id != 'bilibili' &&
+          _lastSelection?.sourceId != 'bilibili') {
+        // 用户上次选的正是哔哩哔哩时不许抽齐后把他顶回
+        // 默认源（记忆播放）；没记过才走原兜底切换。
         unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
       } else if (_channels.isEmpty) {
         // 当前源可能是导入合集前站点库组装的同 id 源，导入
@@ -263,21 +307,130 @@ class _LivePageState extends State<LivePage> {
             !identical(builtinSameId, _source) &&
             LiveSources.assetBuiltin.any((s) => s.id == _source.id)) {
           unawaited(_loadSource(builtinSameId, autoFallback: true));
-        } else if (!_loading) {
+        } else if (!_loading && _initialSourceDecided) {
           unawaited(_loadSource(_source, autoFallback: true));
         }
       }
     }());
-    unawaited(_loadSource(_source, autoFallback: true));
     LiveSubscriptionStore.instance.load().then((subs) {
       if (!mounted) return;
       setState(() => _subscriptions = subs);
       // 当前正在看的源是订阅源且当时还没数据时，顺手补拉一次。
-      if (_subscriptionFor(_source.id) != null &&
+      if (_initialSourceDecided &&
+          _subscriptionFor(_source.id) != null &&
           _channels.isEmpty &&
           !_loading) {
         unawaited(_loadSource(_source));
       }
+    });
+  }
+
+  /// 首源是否已定（记忆读完并已起载）：内置抽取/订阅就绪
+  /// 的自愈重载要等它，免得记忆还没读到就先把默认源起播、
+  /// 又把记着的源顶掉。
+  bool _initialSourceDecided = false;
+
+  /// 进页首源：读上次选择，记着的源查得到就恢复它（分组/
+  /// 频道/线路在频道表到手时对，见 _consumeRestoreIndex），
+  /// 查不到（源已删/表已换）或没记过走默认源。恢复载入带
+  /// autoFallback：记着的源这次不通时回落本地清单先出画，
+  /// 记忆不被回落顶掉，下次进页仍先试记着的源。
+  Future<void> _bootstrapInitialSource() async {
+    final last = await _store.loadLastSelection();
+    if (!mounted) return;
+    // 记忆读到前用户已自己选了源/频道（_remember 已写
+    // 镜像）：以用户刚选的为准，不再拿旧记忆顶掉他。
+    if (_lastSelection != null) {
+      _initialSourceDecided = true;
+      return;
+    }
+    _lastSelection = last;
+    LiveSource? remembered;
+    if (last != null) {
+      remembered = LiveSources.byId(last.sourceId);
+      if (remembered == null) {
+        // 订阅源要等订阅表读完才组得出源对象；读盘很快，
+        // 且只在记着的是导入源时才等这一程。
+        final subs = await LiveSubscriptionStore.instance.load();
+        if (!mounted) return;
+        if (_lastSelection != last) {
+          _initialSourceDecided = true;
+          return;
+        }
+        setState(() => _subscriptions = subs);
+        final sub = _subscriptionFor(last.sourceId);
+        if (sub != null) remembered = liveSourceForSubscription(sub);
+      }
+    }
+    _initialSourceDecided = true;
+    if (remembered != null && last != null) {
+      _restoreTarget = last;
+      unawaited(_loadSource(remembered, autoFallback: true));
+    } else {
+      unawaited(_loadSource(_source, autoFallback: true));
+    }
+  }
+
+  /// 写记忆：更新镜像并落盘。只在用户真选源/分组/频道/
+  /// 线路（及记着的源自动起播补频道）时调，自动回落不调。
+  void _remember(LiveLastSelection selection) {
+    _lastSelection = selection;
+    unawaited(_store.saveLastSelection(selection));
+  }
+
+  /// 记当前起播的频道（含源/分组/线路）；收藏视图里记
+  /// 频道自己的源与分组，见 LiveLastSelection.forPlayback。
+  void _rememberChannel(LiveChannel channel, int route) {
+    _remember(
+      LiveLastSelection.forPlayback(
+        sourceId: _source.id,
+        groupId: _group == _favouritesId ? '' : _group,
+        channel: channel,
+        route: route,
+        fromFavourites: _group == _favouritesId,
+      ),
+    );
+  }
+
+  /// 自动起播（切源/切分组/恢复后第一条或对上的那条）补
+  /// 记忆：仅当当前源正是记着的源才写——默认源首开、回落
+  /// 本地清单、关 18 切源这类用户没选的起播不顶掉记忆。
+  void _rememberAutoplay(LiveChannel channel, int route) {
+    if (_suppressAutoplayRemember) {
+      _suppressAutoplayRemember = false;
+      return;
+    }
+    if (_lastSelection?.sourceId != _source.id) return;
+    _rememberChannel(channel, route);
+  }
+
+  /// 频道表到手时消费待恢复选择：源对上才对频道，对上回
+  /// (下标, 线路)，对不上/没待恢复回 null（调用方起播
+  /// 第一条）。消费后清掉，同一份记忆不在后续切分组时
+  /// 反复把用户拽回旧频道。记着的频道这次不在表里（主播
+  /// 下播/频道下架）时压住本次自动起播补写：先播第一条
+  /// 出画，记忆仍留着那个频道，下次它回来还能恢复；用户
+  /// 自己再选频道/分组/源才覆盖。只记了源没记频道时不压，
+  /// 自动起播的第一条顺带补进记忆。
+  ({int index, int route})? _consumeRestoreIndex(List<LiveChannel> channels) {
+    final target = _restoreTarget;
+    if (target == null || target.sourceId != _source.id) return null;
+    _restoreTarget = null;
+    final index = target.matchIndex(channels);
+    if (index < 0) {
+      if (target.hasChannel) _suppressAutoplayRemember = true;
+      return null;
+    }
+    return (index: index, route: target.route);
+  }
+
+  /// 网格滚到某行（恢复选中频道可见）或回顶部（切源/分组）。
+  /// 行高 42＝格高 38＋上下 padding 各 2，与 _grid 同口径。
+  void _scrollGridToRow(int row) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_gridScroll.hasClients) return;
+      final max = _gridScroll.position.maxScrollExtent;
+      _gridScroll.jumpTo((row * 42.0).clamp(0.0, max));
     });
   }
 
@@ -321,7 +474,9 @@ class _LivePageState extends State<LivePage> {
       // 「直播源没了」状态等用户重进页面。
       setState(() {});
       if (_source.id == 'bilibili' &&
-          LiveSources.defaultSource.id != 'bilibili') {
+          LiveSources.defaultSource.id != 'bilibili' &&
+          _lastSelection?.sourceId != 'bilibili') {
+        // 记着的源正是哔哩哔哩时开 18 不擅自切走（记忆播放）。
         unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
       }
       return;
@@ -368,7 +523,11 @@ class _LivePageState extends State<LivePage> {
     if (sameId != null && !identical(sameId, _source)) {
       unawaited(_loadSource(sameId, autoFallback: fallback));
     } else if (_source.id == 'bilibili' &&
-        LiveSources.defaultSource.id != 'bilibili') {
+        LiveSources.defaultSource.id != 'bilibili' &&
+        _lastSelection?.sourceId != 'bilibili') {
+      // 记着的源正是哔哩哔哩时切回页自愈只重载它本身，
+      // 不切默认源（记忆播放）；落到下面 _channels.isEmpty
+      // 分支重载当前源。
       unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
     } else if (_channels.isEmpty) {
       unawaited(_loadSource(_source, autoFallback: fallback));
@@ -396,6 +555,8 @@ class _LivePageState extends State<LivePage> {
     }
     _epgTick?.cancel();
     _controlsHideTimer?.cancel();
+    _gridScroll.dispose();
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _teardownPlayer();
     super.dispose();
   }
@@ -496,6 +657,9 @@ class _LivePageState extends State<LivePage> {
       );
       if (!mounted) return;
       setState(() => _importError = null);
+      // 导入成功自动切到新源即用户选了它：记为上次源，
+      // 频道到手自动起播时再补频道（_rememberAutoplay）。
+      _remember(LiveLastSelection(sourceId: sub.sourceId));
       unawaited(_loadSource(liveSourceForSubscription(sub)));
     } catch (error) {
       if (mounted) setState(() => _importError = _importErrorText(error));
@@ -541,6 +705,9 @@ class _LivePageState extends State<LivePage> {
       final sub = await LiveSubscriptionStore.instance.addRemote(url);
       if (!mounted) return;
       setState(() => _importError = null);
+      // 导入成功自动切到新源即用户选了它：记为上次源，
+      // 频道到手自动起播时再补频道（_rememberAutoplay）。
+      _remember(LiveLastSelection(sourceId: sub.sourceId));
       unawaited(_loadSource(liveSourceForSubscription(sub)));
     } catch (error) {
       if (mounted) setState(() => _importError = _importErrorText(error));
@@ -579,7 +746,45 @@ class _LivePageState extends State<LivePage> {
   /// 不挡播放与列表，到手后 setState 补显示。
   void _syncEpgForSource(LiveSource source) {
     final loader = liveEpgLoaderForTest;
-    final url = source.epg.trim();
+    var url = source.epg.trim();
+    // epg-tool 服务消费端：源没带节目单地址时回落本机
+    // EPG 服务 XMLTV（市场装完写 prefs live_epg_url=
+    // http://127.0.0.1:5678/t.xml）。
+    if (url.isEmpty) {
+      unawaited(
+        // 先拉起 epg-tool 再读地址：autoStart 失败/服务中途
+        // 死掉/自动换口后，节目单不指死端口。
+        DsServerPluginStore.instance
+            .ensureRunning('epg-tool')
+            .then((_) => SharedPreferences.getInstance())
+            .then((prefs) {
+              final local = (prefs.getString('live_epg_url') ?? '').trim();
+              if (local.isEmpty || !mounted || _source.id != source.id) return;
+              if (_epgUrl == local) return;
+              _epgUrl = local;
+              unawaited(
+                _loadEpgGuide(
+                  LiveSource(
+                    id: source.id,
+                    name: source.name,
+                    description: source.description,
+                    protocol: source.protocol,
+                    endpoints: source.endpoints,
+                    script: source.script,
+                    headers: source.headers,
+                    epg: local,
+                    proxies: source.proxies,
+                    group: source.group,
+                    adult: source.adult,
+                    builtin: source.builtin,
+                    enabled: source.enabled,
+                  ),
+                  liveEpgLoaderForTest,
+                ),
+              );
+            }),
+      );
+    }
     if (loader == null && url == _epgUrl) return;
     _epgUrl = url;
     _epgGuide = null;
@@ -634,6 +839,16 @@ class _LivePageState extends State<LivePage> {
     LiveSource source, {
     bool autoFallback = false,
   }) async {
+    // 重载记着的源（切回页自愈/同 id 内置换载/订阅补拉/
+    // 回落正好落回记着的源）时重新武装频道恢复，不许重载
+    // 把正在记的频道重置回第一条。用户新选的源在选源处已
+    // 先写源级记忆（无频道），不会误武装旧频道。
+    if (_restoreTarget == null &&
+        _lastSelection?.sourceId == source.id &&
+        (_lastSelection?.hasChannel ?? false)) {
+      _restoreTarget = _lastSelection;
+    }
+    if (_restoreTarget == null) _scrollGridToRow(0);
     _syncEpgForSource(source);
     final generation = ++_loadGeneration;
     _teardownPlayer();
@@ -668,11 +883,45 @@ class _LivePageState extends State<LivePage> {
       }
       if (source.protocol == LiveProtocol.list) {
         var sub = _subscriptionFor(source.id);
-        if (sub != null && sub.isUrl && sub.content.trim().isEmpty) {
-          // 市场装的远程直播源只登记地址，首次打开现拉频道表。
+        final isLocalIptv =
+            sub != null &&
+            (sub.id.contains('iptv') ||
+                sub.url.contains('127.0.0.1') && sub.url.contains('iptv') ||
+                sub.id == 'musetv_iptv_service');
+        if (isLocalIptv) {
+          // IPTV 黑屏定根：直播页此前从不拉起 iptv 服务，
+          // 快照被清/服务没起就空黑页。进页先拉起已装
+          // iptv 服务（id 包含认），成功后地址已同步，
+          // 再重拉频道表（本机拉取便宜，频道 URL 端口
+          // 跟实际口走）。
+          try {
+            final servers = await DsServerPluginStore.instance.installed();
+            for (final info in servers.values) {
+              if (info.id.toLowerCase().contains('iptv')) {
+                await DsServerPluginStore.instance.ensureRunning(info.id);
+              }
+            }
+          } catch (_) {}
+          sub = _subscriptionFor(source.id) ?? sub;
+        }
+        if (sub != null &&
+            sub.isUrl &&
+            (sub.content.trim().isEmpty || isLocalIptv)) {
+          // 市场装的远程直播源只登记地址，首次打开现拉频道表；
+          // 本机 iptv 每次进页重拉。失败不静默吞成空黑页：
+          // 有旧快照用旧的，没有就落错误卡带重试。
           try {
             sub = await LiveSubscriptionStore.instance.refreshRemote(sub);
-          } catch (_) {}
+          } catch (e) {
+            if ((sub?.content.trim().isEmpty ?? true) && !autoFallback) {
+              if (!mounted || generation != _loadGeneration) return;
+              setState(() {
+                _loading = false;
+                _error = '直播源拉取失败：$e';
+              });
+              return;
+            }
+          }
         }
         final channels = sub != null
             ? LiveSubscriptionStore.instance.channelsFor(sub)
@@ -681,14 +930,25 @@ class _LivePageState extends State<LivePage> {
                 LiveSources.loadBuiltinListChannels(source),
               );
         if (!mounted || generation != _loadGeneration) return;
+        // 记忆恢复：记着的频道在表里就起播它（线路一并），
+        // 靠后时先把分页展开到它所在页、网格滚到选中行；
+        // 对不上起播第一条（记忆保留，见 _consumeRestoreIndex）。
+        final restore = _consumeRestoreIndex(channels);
+        final startIndex = restore?.index ?? 0;
         setState(() {
           _allChannels = channels;
-          _page = 1;
+          _page = startIndex ~/ _pageSize + 1;
           _loading = false;
         });
         _applyPage();
         if (channels.isNotEmpty) {
-          unawaited(_loadInline(0));
+          final route = (restore?.route ?? 0).clamp(
+            0,
+            channels[startIndex].urls.length - 1,
+          );
+          unawaited(_loadInline(startIndex, route: route));
+          _rememberAutoplay(channels[startIndex], route);
+          _scrollGridToRow(startIndex);
         } else if (autoFallback) {
           _maybeFallbackToLocalBuiltin(source);
         }
@@ -711,6 +971,13 @@ class _LivePageState extends State<LivePage> {
 
   Future<void> _loadPlatforms({int? generation, String keepGroup = ''}) async {
     final source = _source;
+    // 错误卡重试直达这里（不经 _loadSource）：同样重新
+    // 武装记着的频道恢复，口径与 _loadSource 一致。
+    if (_restoreTarget == null &&
+        _lastSelection?.sourceId == source.id &&
+        (_lastSelection?.hasChannel ?? false)) {
+      _restoreTarget = _lastSelection;
+    }
     final gen = generation ?? ++_loadGeneration;
     setState(() {
       _loading = true;
@@ -746,10 +1013,31 @@ class _LivePageState extends State<LivePage> {
         _platforms = platforms;
         _loading = false;
       });
+      // 分组选取：重试保留的分组优先；其次记着的分组（按
+      // 分类 id 对，收藏起播记的是分组名、按名也对）；都
+      // 没有才落第一分组。记着的分组已不在表里时落第一
+      // 分组出画，频道记忆不被顶掉（_consumeRestoreIndex
+      // 对不上压住补写）。
+      final restoreGroup = _restoreTarget?.sourceId == source.id
+          ? _restoreTarget!.groupId
+          : '';
       final target =
           keepGroup.isNotEmpty &&
               platforms.any((platform) => platform.id == keepGroup)
           ? keepGroup
+          : restoreGroup.isNotEmpty &&
+                platforms.any(
+                  (platform) =>
+                      platform.id == restoreGroup ||
+                      platform.name == restoreGroup,
+                )
+          ? platforms
+                .firstWhere(
+                  (platform) =>
+                      platform.id == restoreGroup ||
+                      platform.name == restoreGroup,
+                )
+                .id
           : platforms.first.id;
       await _loadChannels(target);
       // 首屏（第一页频道）已经出来，厂牌聚合这时才异步补进分组栏：
@@ -837,6 +1125,7 @@ class _LivePageState extends State<LivePage> {
     String id, {
     bool append = false,
     bool autoSwitch = true,
+    bool userPicked = false,
   }) async {
     final source = _source;
     if (id == _favouritesId) {
@@ -862,7 +1151,28 @@ class _LivePageState extends State<LivePage> {
     final platform = _platforms.where((entry) => entry.id == id).firstOrNull;
     if (platform == null) return;
     if (append && !_hasMore) return;
-    if (!append && id == _group) return;
+    if (!append && id == _group) {
+      // 点的正是当前分组、但记忆不在这个源/分组（自动切
+      // 过来的）：用户明确选了它，记当前分组+正在播频道。
+      if (userPicked &&
+          (_lastSelection?.sourceId != source.id ||
+              _lastSelection?.groupId != id)) {
+        final channel = _channel;
+        if (channel != null) {
+          _rememberChannel(channel, _route);
+        } else {
+          _remember(LiveLastSelection(sourceId: source.id, groupId: id));
+        }
+      }
+      return;
+    }
+    if (userPicked && !append) {
+      // 用户真点了分组：先记源+分组（频道到手自动起播再
+      // 补），待恢复的旧频道作废——他已经离开那个频道了。
+      _restoreTarget = null;
+      _remember(LiveLastSelection(sourceId: source.id, groupId: id));
+      _scrollGridToRow(0);
+    }
     if (!append) _lastGood = (group: _group, channels: _channels);
     final gen = _loadGeneration;
     setState(() {
@@ -910,9 +1220,23 @@ class _LivePageState extends State<LivePage> {
           : await _guardedStep('拉频道', fetchPingtaiChannels(source, platform));
       if (!mounted || gen != _loadGeneration) return;
       if (!append && channels.isEmpty && autoSwitch) {
+        // 记着的分组这次没频道被自动切走：记忆保留原分组/
+        // 频道，不被自动切到的分组顶掉（下次它有频道了
+        // 还能恢复；用户自己选才覆盖）。
+        if (_restoreTarget?.sourceId == source.id) {
+          if (_restoreTarget!.hasChannel) {
+            _suppressAutoplayRemember = true;
+          }
+          _restoreTarget = null;
+        }
         if (await _switchToNonEmptyPlatform(id)) return;
       }
       if (!append) _lastGood = (group: id, channels: channels);
+      // 记忆恢复（非续载）：记着的频道在表里起播它+记着
+      // 的线路，靠后先展开分页；对不上起播第一条、记忆
+      // 保留（见 _consumeRestoreIndex）。
+      final restore = append ? null : _consumeRestoreIndex(channels);
+      final startIndex = restore?.index ?? 0;
       setState(() {
         if (append && (isWhosLib || source.protocol == LiveProtocol.api)) {
           // 续载：新一页追加到已加载表尾，不重置 _page（滚动位置不变）；
@@ -925,7 +1249,7 @@ class _LivePageState extends State<LivePage> {
           ];
         } else {
           _allChannels = channels;
-          _page = 1;
+          _page = startIndex ~/ _pageSize + 1;
         }
         if (isWhosLib) _whosLibHasMore = channels.length >= whosLibPageSize;
         if (source.protocol == LiveProtocol.api) {
@@ -941,10 +1265,26 @@ class _LivePageState extends State<LivePage> {
         _loading = false;
       });
       _applyPage();
-      if (!append && channels.isNotEmpty) unawaited(_loadInline(0));
+      if (!append && channels.isNotEmpty) {
+        final route = (restore?.route ?? 0).clamp(
+          0,
+          channels[startIndex].urls.length - 1,
+        );
+        unawaited(_loadInline(startIndex, route: route));
+        _rememberAutoplay(channels[startIndex], route);
+        _scrollGridToRow(startIndex);
+      }
     } catch (error) {
       if (!mounted || gen != _loadGeneration) return;
       if (!append && autoSwitch && (_lastGood?.channels.isEmpty ?? true)) {
+        // 同空分组自动切：记着的分组拉取失败被切走，记忆
+        // 保留不被自动切到的分组顶掉。
+        if (_restoreTarget?.sourceId == source.id) {
+          if (_restoreTarget!.hasChannel) {
+            _suppressAutoplayRemember = true;
+          }
+          _restoreTarget = null;
+        }
         if (await _switchToNonEmptyPlatform(id)) return;
       }
       final restore = _lastGood;
@@ -1047,7 +1387,20 @@ class _LivePageState extends State<LivePage> {
     if (picked == null || !mounted) return;
     final source = sources.where((item) => item.id == picked).firstOrNull;
     if (source != null && source.id != _source.id) {
+      // 用户真选了源：立即记为上次源（频道到手自动起播
+      // 再补频道），选完马上退出下次也恢复这个源。
+      _restoreTarget = null;
+      _remember(LiveLastSelection(sourceId: source.id));
       unawaited(_loadSource(source));
+    } else if (source != null && _lastSelection?.sourceId != source.id) {
+      // 点的正是当前源、但它不是记着的源（自动回落落到
+      // 这里）：用户明确选了它，记当前源+正在播的频道。
+      final channel = _channel;
+      if (channel != null) {
+        _rememberChannel(channel, _route);
+      } else {
+        _remember(LiveLastSelection(sourceId: source.id));
+      }
     }
   }
 
@@ -1057,6 +1410,11 @@ class _LivePageState extends State<LivePage> {
   Future<bool> _deleteImportedSource(SourcePickerEntry entry) async {
     final sub = _subscriptionFor(entry.id);
     if (sub == null) return false;
+    // 记着的正是被删的源：清记忆，下次进页走默认源，
+    // 不恢复一个已不存在的源。回落默认源起播不写记忆。
+    if (_lastSelection?.sourceId == entry.id) _lastSelection = null;
+    if (_restoreTarget?.sourceId == entry.id) _restoreTarget = null;
+    unawaited(_store.clearLastSelectionIfSource(entry.id));
     if (_source.id == entry.id) {
       unawaited(_loadSource(LiveSources.defaultSource, autoFallback: true));
     }
@@ -1066,6 +1424,11 @@ class _LivePageState extends State<LivePage> {
 
   void _selectChannel(int index) {
     if (index < 0 || index >= _channels.length) return;
+    // 用户真选了频道（点格/上下滑/触控上下频道都走这里）：
+    // 记源+分组+频道+线路，下次进直播区恢复这个频道起播。
+    // 换频道线路回 0、同频道重选沿用当前线路，与 _loadInline
+    // 的取线口径一致。
+    _rememberChannel(_channels[index], index == _index ? _route : 0);
     unawaited(_loadInline(index));
   }
 
@@ -1073,6 +1436,8 @@ class _LivePageState extends State<LivePage> {
   /// _loadChannel(keepRoute) 同一条取址逻辑：urls[route] 起播）。
   void _selectRoute(int route) {
     if (route == _route) return;
+    final channel = _channel;
+    if (channel != null) _rememberChannel(channel, route);
     unawaited(_loadInline(_index, route: route));
   }
 
@@ -1207,6 +1572,9 @@ class _LivePageState extends State<LivePage> {
     }
     final index = _channels.indexWhere((entry) => entry.key == channel.key);
     if (index < 0) return;
+    // 回看也是用户选了这个频道：记频道本身（不记回看
+    // 地址，下次恢复播直播点）。
+    _rememberChannel(channel, index == _index ? _route : 0);
     unawaited(_loadInline(index, overrideUrl: url));
     ScaffoldMessenger.of(
       context,
@@ -1227,6 +1595,11 @@ class _LivePageState extends State<LivePage> {
           source: _source,
           startRoute: _route,
           shuajuLive: shuajuLive,
+          // 全屏里换频道/线路同样写记忆，分组 id 带过去
+          // 才能恢复到同一分组（收藏视图传空、按频道自
+          // 己的源与分组记）。
+          groupId: _group == _favouritesId ? '' : _group,
+          fromFavourites: _group == _favouritesId,
         ),
       ),
     );
@@ -1286,6 +1659,12 @@ class _LivePageState extends State<LivePage> {
     _triedRoutes.add(_route);
     final next = nextUntriedRoute(_route, channel.urls.length, _triedRoutes);
     if (next == null) return false;
+    // 自动切到的活线路顺带更新记忆线路（仅当前源正是
+    // 记着的源时，口径同 _rememberAutoplay）：下次恢复
+    // 直接走活线，不再先撞死线。回落源的自动切线不写。
+    if (_lastSelection?.sourceId == _source.id) {
+      _rememberChannel(channel, next);
+    }
     unawaited(_loadInline(_index, route: next, autoRouteSwitch: true));
     return true;
   }
@@ -1403,6 +1782,7 @@ class _LivePageState extends State<LivePage> {
       player.playWhenReadyStream.listen((playing) {
         if (_isCurrentPlayer(generation, player) && mounted) {
           setState(() => _playing = playing);
+          unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
           // 暂停时触控层常显，恢复播放后重新计隐藏时。
           if (playing) {
             _scheduleControlsHide();
@@ -1625,21 +2005,40 @@ class _LivePageState extends State<LivePage> {
         child: SafeArea(
           top: true,
           bottom: false,
-          child: Column(
-            children: [
+          child: LayoutBuilder(
+            builder: (context, constraints) {
               // 舞台比例跟画面走：竖屏流加高舞台放大画面
               //（旧口径恒 16:9，竖屏流只占中间一小条，
               // 用户 2026-12-15 截图「直播是这么点大」）。
-              AspectRatio(
-                aspectRatio: liveStageAspectRatio(
-                  (_player != null && _player!.videoWidth > 0)
-                      ? _player!.displayAspectRatio
-                      : 0,
-                ),
-                child: _videoArea(),
-              ),
-              Expanded(child: _panel()),
-            ],
+              // 但舞台封顶保底下方面板（2026-12-27 用户追加：
+              // 站点/刷剧/正在播放/预览那一行框框往上缩一点、
+              // 下面频道也缩小一点，现在看不见频道列表）：
+              // 竖屏流 0.85 比例在矮视口（壳内顶栏+底栏夹着）
+              // 把信息行与频道列挤到只剩一两行。给面板留
+              // 视口高 45%（240–330 夹住，含 60 信息行后
+              // 频道列至少约四行可见可滚），舞台只吃剩下的，
+              // 画面在舞台内完整显示留黑边不裁不压。
+              final aspect = liveStageAspectRatio(
+                (_player != null && _player!.videoWidth > 0)
+                    ? _player!.displayAspectRatio
+                    : 0,
+              );
+              final reserve = (constraints.maxHeight * 0.45).clamp(
+                240.0,
+                330.0,
+              );
+              final natural = constraints.maxWidth / aspect;
+              final cap = constraints.maxHeight - reserve;
+              final stageHeight = natural < cap
+                  ? natural
+                  : (cap < 140 ? 140.0 : cap);
+              return Column(
+                children: [
+                  SizedBox(height: stageHeight, child: _videoArea()),
+                  Expanded(child: _panel()),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -2047,9 +2446,9 @@ class _LivePageState extends State<LivePage> {
     ],
   );
 
-  /// 播放区下方瘦信息行（魔蚁定版版式）：整行钉死 80 高，左槽
+  /// 播放区下方瘦信息行（魔蚁定版版式）：整行钉死 60 高，左槽
   /// 实时预览帧（频道号只作小角标叠在帧一角）、中卡「正在播放 /
-  /// 即将播放」两行小字、右端 56 宽切源小方钮（点开现有选源
+  /// 即将播放」两行小字、右端 52 宽切源小方钮（点开现有选源
   /// 弹窗，弹窗样子用法不动）。
   /// 节目名口径：当前源带节目单（epg）且对得上台时，两行优先
   /// 显示真节目名（nowNext 按 tvg-id 优先、显示名兜底）；没有
@@ -2083,32 +2482,32 @@ class _LivePageState extends State<LivePage> {
         ? _channels[_index + 1].title
         : '暂无节目信息';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
       child: SizedBox(
-        height: 80,
+        height: 60,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(flex: 20, child: _infoPreviewSlot(channel, number)),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Expanded(
               flex: 75,
               child: Material(
                 key: const ValueKey('live-epg-card'),
                 color: moyiDarkCardFill,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   side: BorderSide(color: moyiDarkCardBorder),
                 ),
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   onTap: channel == null || !matched
                       ? null
                       : () => _showProgrammeSheet(channel),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                      horizontal: 10,
+                      vertical: 4,
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2121,10 +2520,10 @@ class _LivePageState extends State<LivePage> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 13,
+                            fontSize: 12,
                           ),
                         ),
-                        Divider(color: moyiDarkCardBorder, height: 8),
+                        Divider(color: moyiDarkCardBorder, height: 4),
                         Text(
                           '即将播放：$next',
                           key: const ValueKey('live-epg-next'),
@@ -2132,7 +2531,7 @@ class _LivePageState extends State<LivePage> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 13,
+                            fontSize: 12,
                           ),
                         ),
                       ],
@@ -2141,24 +2540,24 @@ class _LivePageState extends State<LivePage> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             // 刷剧直播与站点平铺一排（用户 2026-12-18 23:15
             // 截图令：不好看，刷剧看看能不能和站点平铺一排）：
-            // 两钮同宽 60、与信息行同高 80、同卡面同圆角，
+            // 两钮同宽 52、与信息行同高 60、同卡面同圆角，
             // 图标同尺寸、文字同基线对齐，不再站点下方小钮。
             _infoActionButton(
               cardKey: const ValueKey('live-shuaju-card'),
               buttonKey: const ValueKey('live-shuaju-button'),
               icon: Icons.swipe_vertical_rounded,
               label: '刷剧直播',
-              labelFontSize: 11,
+              labelFontSize: 10,
               onTap: _channels.isEmpty
                   ? null
                   : () => unawaited(_openFullscreen(shuajuLive: true)),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             // 切源钮：信息行右侧电视图标钮（线路列上方那个），
-            // 与刷剧直播同宽 60、与行同高 80；图标下加「站点」
+            // 与刷剧直播同宽 52、与行同高 60；图标下加「站点」
             // 两字（2026-12-14 用户补令：站点加在这个图标上，
             // 不是悬浮 + 按钮）。
             _infoActionButton(
@@ -2166,7 +2565,7 @@ class _LivePageState extends State<LivePage> {
               buttonKey: const ValueKey('live-source-button'),
               icon: Icons.tv_rounded,
               label: '站点',
-              labelFontSize: 13,
+              labelFontSize: 12,
               onTap: _pickSource,
             ),
           ],
@@ -2175,8 +2574,8 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
-  /// 信息行右侧动作钮（刷剧直播/站点共用）：同宽 60、随行
-  /// 拉满 80 高、同卡面圆角边框，图标 24 + 文字居中对齐，
+  /// 信息行右侧动作钮（刷剧直播/站点共用）：同宽 52、随行
+  /// 拉满 60 高、同卡面圆角边框，图标 20 + 文字居中对齐，
   /// 两钮平铺一排版式完全一致，只差图标与字数（四字标签
   /// 字号略小防溢出，基线仍对齐）。
   Widget _infoActionButton({
@@ -2188,23 +2587,23 @@ class _LivePageState extends State<LivePage> {
     required VoidCallback? onTap,
   }) {
     return SizedBox(
-      width: 60,
+      width: 52,
       child: Material(
         key: cardKey,
         color: moyiDarkCardFill,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           side: BorderSide(color: moyiDarkCardBorder),
         ),
         child: InkWell(
           key: buttonKey,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           onTap: onTap,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, color: Colors.white, size: 24),
-              const SizedBox(height: 4),
+              Icon(icon, color: Colors.white, size: 20),
+              const SizedBox(height: 2),
               Text(
                 label,
                 maxLines: 1,
@@ -2236,7 +2635,7 @@ class _LivePageState extends State<LivePage> {
       key: const ValueKey('live-info-preview'),
       decoration: BoxDecoration(
         color: Colors.black,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -2264,7 +2663,7 @@ class _LivePageState extends State<LivePage> {
                   children: [
                     const Text(
                       '实时预览',
-                      style: TextStyle(color: Color(0xFF8B8F99), fontSize: 10),
+                      style: TextStyle(color: Color(0xFF8B8F99), fontSize: 9),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -2274,7 +2673,7 @@ class _LivePageState extends State<LivePage> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Color(0xFF8B8F99),
-                        fontSize: 10,
+                        fontSize: 9,
                       ),
                     ),
                   ],
@@ -2306,7 +2705,7 @@ class _LivePageState extends State<LivePage> {
                   number,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 11,
+                    fontSize: 10,
                     fontWeight: FontWeight.bold,
                     fontFeatures: [FontFeature.tabularFigures()],
                   ),
@@ -2323,13 +2722,13 @@ class _LivePageState extends State<LivePage> {
     // 令整行删除（钮和那节空白一起收掉，手动刷新方法随之删除），
     // 网格直接顶到信息行下方、上移补位。
     // 「+」钉在当前频道最后一条线路格下沿之下的右侧（用户令
-    // 「放到线路下面」）：线路格底边自网格顶部量 = 顶 padding 4
-    // + 行高 54 × (线路数 − 1) + 行上 padding 3 + 格高 48，即
-    // 54 × 线路数 + 1，再留 5 间隔 → top = 54 × 线路数 + 6。
-    // 只有一条线路时正落在「线路1」那一行下方（top 60），与令
+    // 「放到线路下面」）：线路格底边自网格顶部量 = 顶 padding 2
+    // + 行高 42 × (线路数 − 1) + 行上 padding 2 + 格高 38，即
+    // 42 × 线路数，再留 4 间隔 → top = 42 × 线路数 + 4。
+    // 只有一条线路时正落在「线路1」那一行下方（top 46），与令
     // 一致；多条线路时跟到最后一条线路下方，不压任何线路格；
     // 它正下方的线路列格位必然是空的（线路只占前线路数行）。
-    // 独立层，列表滚动不动它；无线路（未选频道）时 top 6 贴网格
+    // 独立层，列表滚动不动它；无线路（未选频道）时 top 4 贴网格
     // 右上角，那里同样没有线路格。
     final lineCount = _channel?.urls.length ?? 0;
     return Stack(
@@ -2337,7 +2736,7 @@ class _LivePageState extends State<LivePage> {
         Positioned.fill(child: _channelPane()),
         Positioned(
           right: 12,
-          top: 54.0 * lineCount + 6,
+          top: 42.0 * lineCount + 4,
           child: _importButton(),
         ),
       ],
@@ -2358,9 +2757,9 @@ class _LivePageState extends State<LivePage> {
         customBorder: const CircleBorder(),
         onTap: () => unawaited(_showImportMenu()),
         child: SizedBox(
-          width: 48,
-          height: 48,
-          child: Icon(Icons.add, color: moyiOnAccentNow),
+          width: 40,
+          height: 40,
+          child: Icon(Icons.add, color: moyiOnAccentNow, size: 22),
         ),
       ),
     );
@@ -2401,7 +2800,8 @@ class _LivePageState extends State<LivePage> {
 
   /// 三列胶囊（魔蚁定版版式）：分组 / 频道 / 线路三列同排、同一
   /// 个 ListView 一起滚、占满全宽（flex 25 / 44 / 26，按修仙版
-  /// 页面宽度适配），格高 48、圆角 10；行数取三列最长，短的列
+  /// 页面宽度适配），格高 38、圆角 8（2026-12-27 用户追加
+  /// 频道显示缩小一点）；行数取三列最长，短的列
   /// 空着。选中格底走主题令牌渐变、字走 onAccent 深色
   /// （黄底黄字看不见，2026-12-14 用户截图定根）。
   /// 频道列随同一个 ListView 上下滑动；
@@ -2430,20 +2830,21 @@ class _LivePageState extends State<LivePage> {
       },
       child: ListView.builder(
         key: const ValueKey('live-channel-list'),
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        controller: _gridScroll,
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
         itemCount: rows,
         itemBuilder: (context, index) {
           return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
+            padding: const EdgeInsets.symmetric(vertical: 2),
             child: Row(
               children: [
                 Expanded(flex: 25, child: _groupCell(entries, index)),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Expanded(
                   flex: 44,
                   child: _channelCell(visible, current, index),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Expanded(
                   flex: 26,
                   child: _lineCell(index, lineCount, multiRoute),
@@ -2458,14 +2859,14 @@ class _LivePageState extends State<LivePage> {
 
   Widget _gridCell({required bool selected, required Widget child}) =>
       Container(
-        height: 48,
+        height: 38,
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 4),
         decoration: BoxDecoration(
           gradient: selected ? moyiSelectedGradient : null,
           color: selected ? null : moyiDarkCardFill,
           border: selected ? null : Border.all(color: moyiDarkCardBorder),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
         ),
         child: child,
       );
@@ -2475,7 +2876,7 @@ class _LivePageState extends State<LivePage> {
   // 黄底黄字看不见）。moyiGold 与 accent 同源，压选中底
   // 必然同色，禁止再用。
   TextStyle _gridCellText(bool selected) => TextStyle(
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
     color: selected ? moyiOnAccentNow : moyiBodyOnDark,
   );
@@ -2484,7 +2885,7 @@ class _LivePageState extends State<LivePage> {
     List<({String id, String name, int count})> entries,
     int index,
   ) {
-    if (index >= entries.length) return const SizedBox(height: 48);
+    if (index >= entries.length) return const SizedBox(height: 38);
     final entry = entries[index];
     final selected = entry.id == _group;
     final label = entry.id == _favouritesId && entry.count > 0
@@ -2492,7 +2893,7 @@ class _LivePageState extends State<LivePage> {
         : entry.name;
     return InkWell(
       key: ValueKey('live-group-${entry.id}'),
-      onTap: () => unawaited(_loadChannels(entry.id)),
+      onTap: () => unawaited(_loadChannels(entry.id, userPicked: true)),
       child: _gridCell(
         selected: selected,
         child: Text(
@@ -2511,7 +2912,7 @@ class _LivePageState extends State<LivePage> {
     LiveChannel? current,
     int index,
   ) {
-    if (index >= visible.length) return const SizedBox(height: 48);
+    if (index >= visible.length) return const SizedBox(height: 38);
     final channel = visible[index];
     final selected = identical(channel, current);
     final favourite = _store.isFavourite(channel.key);
@@ -2535,7 +2936,7 @@ class _LivePageState extends State<LivePage> {
             if (favourite) ...[
               Icon(
                 Icons.star_rounded,
-                size: 13,
+                size: 11,
                 // 选中格黄底上金星同色看不见，随字走 onAccent。
                 color: selected ? moyiOnAccentNow : moyiGold,
               ),
@@ -2574,7 +2975,7 @@ class _LivePageState extends State<LivePage> {
   /// 线路格：与分组/频道同款胶囊。api 型源的线路走接口解析、
   /// 切线重播没有意义，只展示不挂点按（key 也不挂，魔蚁同口径）。
   Widget _lineCell(int index, int lineCount, bool multiRoute) {
-    if (index >= lineCount) return const SizedBox(height: 48);
+    if (index >= lineCount) return const SizedBox(height: 38);
     final selected = multiRoute && index == _route;
     final cell = _gridCell(
       selected: selected,

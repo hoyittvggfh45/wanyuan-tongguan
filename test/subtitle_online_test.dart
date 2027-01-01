@@ -224,13 +224,17 @@ The.Wandering.Earth.2.2023.1080p.BluRay.x264</a></div>
       expect(detail.first.id, '111');
     });
 
-    test('JavSub 搜索解析', () {
+    test('JavSub 搜索解析按番号核对', () {
+      // 番号真出现在链接周边才收，别片条目丢弃（2026-12-24
+      // 用户令拿番号核对字幕）。
       final results = parseJavsubSearch(
-        '<a href="/subtitles/abc123">x</a><a href="/subtitle/def">y</a>',
+        '<div><a href="/subtitles/abc123">SSIS-001 中文字幕</a></div>'
+        '<div><a href="/subtitle/def">OTHER-999 字幕</a></div>',
         'SSIS-001',
       );
-      expect(results, hasLength(2));
+      expect(results, hasLength(1));
       expect(results.first.site, SubtitleSite.javsub);
+      expect(results.first.id, '/subtitles/abc123');
     });
 
     test('挑最佳：番号简体猫源优先英文 AVSub', () {

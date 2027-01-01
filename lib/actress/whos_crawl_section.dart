@@ -47,6 +47,12 @@ class _WhosCrawlSectionState extends State<WhosCrawlSection> {
 
   @override
   Widget build(BuildContext context) {
+    // who's/8k 壳内一键爬取入口隐藏（2026-12-31 批准
+    // 演员库插件化批1：不进插件、入口隐藏）。只藏入口，
+    // 爬取服务/窗口代码保留（服务端管线不受影响），
+    // 过渡期演员库其余功能照常。
+    return const SizedBox.shrink();
+    // ignore: dead_code
     final colors = Theme.of(context).colorScheme;
     final textStyle = Theme.of(context).textTheme;
     return Padding(

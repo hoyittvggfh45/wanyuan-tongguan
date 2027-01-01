@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Display
 import android.view.KeyEvent
+import com.hongmeng.hotpatch.VpmModuleHost
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterShellArgs
@@ -196,8 +197,17 @@ class MainActivity : FlutterActivity() {
         // 仓库热更新桥（fqapp/hot_patch）：补丁落盘/启动确认/回滚，
         // 见 HotPatch.kt 与 lib/services/hot_update.dart。
         flutterEngine.plugins.add(HotPatchPlugin())
-        // 热更新补丁包 dex 入口插件（Kotlin/Java 新通道代码）。
-        HotPatchStore.loadDexPlugins(this, flutterEngine)
+        // 热更新补丁包 dex 入口插件先注册（Kotlin/Java 新
+        // 通道代码，含 VPM 模块宿主）：补丁 dex 类子优先
+        // 加载，宿主修复随补丁生效，不被包内同源旧类遮蔽。
+        val dexVpmHost = HotPatchStore.loadDexPlugins(this, flutterEngine)
+        // VPM UI 模块宿主兜底：无补丁 dex/旧 dex 无宿主时
+        // 才注册包内一份。双注册会分脑（view factory 先者
+        // 生效、channel 后者覆盖、静态状态不共享），不许
+        // 两份同场（2026-12-24 唱KTV 同错复盘）。
+        if (!dexVpmHost) {
+            flutterEngine.plugins.add(VpmModuleHost())
+        }
         // 壳加密加固桥（fqapp/hardening）：密钥分片/完整性自检/
         // 软检测，见 HardeningPlugin.kt。只记录降级不硬杀。
         flutterEngine.plugins.add(HardeningPlugin())

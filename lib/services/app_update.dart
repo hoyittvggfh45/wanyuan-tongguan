@@ -416,6 +416,52 @@ class AppUpdateBridge {
     }
   }
 
+  /// apk 应用查包/拉起/卸载（MuseTV apk 条目 aigw/zhipu-gw，
+  /// 2026-12-24 审计：pkg 字段被丢、已装假记账、市场内打
+  /// 不开）。走热补丁 dex 通道 fqapp/hotpatch_dex 的
+  /// packageInstalled/launchPackage/uninstallPackage，
+  /// 旧 dex 无此口时回 null/false 明示，不假报。
+  static const _dexChannel = MethodChannel('fqapp/hotpatch_dex');
+
+  /// 真装才记账：包在系统里回版本号，不在/查不了回 null。
+  Future<String?> packageInstalledVersion(String pkg) async {
+    if (pkg.isEmpty) return null;
+    try {
+      final version = await _dexChannel.invokeMethod<String>(
+        'packageInstalled',
+        {'pkg': pkg},
+      );
+      return (version == null || version.isEmpty) ? null : version;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> launchPackage(String pkg) async {
+    if (pkg.isEmpty) return false;
+    try {
+      return await _dexChannel.invokeMethod<bool>('launchPackage', {
+            'pkg': pkg,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 调系统卸载确认页；true 只代表卸载页打开了。
+  Future<bool> uninstallPackage(String pkg) async {
+    if (pkg.isEmpty) return false;
+    try {
+      return await _dexChannel.invokeMethod<bool>('uninstallPackage', {
+            'pkg': pkg,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> openUrl(String url) async {
     try {
       final ok = await _channel.invokeMethod<bool>('openUrl', {'url': url});

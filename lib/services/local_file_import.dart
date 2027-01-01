@@ -3,13 +3,20 @@ import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:path_provider/path_provider.dart';
+
+import '../hiker/haikuo_codec.dart';
+import '../hiker/haikuo_program.dart' show HaikuoFormatException;
 import '../hiker/haikuo_store.dart';
 import 'file_text_picker.dart';
 import 'ds_binary_plugin.dart';
+import 'vpm_module.dart';
 import 'hope_plugin.dart';
 import 'js_spider_package.dart';
 import 'source_registry.dart';
+import 'jar_bridge.dart';
 import 'js_shun_runtime.dart';
+import 'lx_music_source.dart';
 
 /// 本地文件批量导入：统一入口的服务层（站源管理页“批量导入本地文件”
 /// 按钮背后）。一次多选 py/json/html/js，逐个按扩展名 + 内容嗅探
@@ -21,6 +28,32 @@ import 'js_shun_runtime.dart';
 /// 同一组判定复述，不直接引页面文件，避免服务层反向依赖页面；
 /// 单测里用 videoPagePlayableSites 对同一批条目做一致性校验，
 /// 判定漂移会被测试抓住。
+/// 本地批量导入可选扩展名（统一口径，站源管理与切站弹窗共用）：
+/// .vpm 是模块包（唱KTV 等），按内容嗅探装进 VpmModuleStore，
+/// 不进站源登记表（2026-12-23 用户令「要支持导入格式vpm文件」）。
+/// .bin 一并放行：电报/文件管理器常把 .vpm 改名成 .bin
+/// （2026-12-23 22:17 用户截图 MusicK-v0.3.46.bin 导入失败），
+/// 选完仍按内容验包，不是模块包照样中文报错。
+const kLocalImportExtensions = [
+  'py',
+  'json',
+  'html',
+  'htm',
+  'js',
+  'xbpq',
+  'zip',
+  'jar',
+  'vpm',
+  'bin',
+];
+
+/// 安卓文件选择器按 MIME 筛：.vpm 不在系统 MIME 表里，只给扩展名
+/// 会被 file_selector 丢弃、文件灰掉选不中（同 .db 的坑）。补
+/// octet-stream（电报/文件管理器给 .vpm 的实际类型）与 zip
+/// （.vpm 本体是 zip，部分管理器按 zip 标），选完仍按内容验包，
+/// 错文件照样中文报错，不会把错包当模块装上。
+const kLocalImportMimeTypes = ['application/octet-stream', 'application/zip'];
+
 String zoneLabelForEntry(SourceEntry entry) {
   final videoKind =
       entry.kind == SourceKind.customMaccms ||
@@ -123,7 +156,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
   }
 
   if (decoded is Map) {
-    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName'])) {
+    if (hasAnyKey(decoded, ['bookSourceUrl', 'bookSourceName']) ||
+        decoded['sourceFormat'] == 'native') {
       return LocalJsonKind.legado;
     }
     // 包一层的 `{code:200, data:[...]}`：种类由 data 里决定。
@@ -133,6 +167,13 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
       if (inner != null) return inner;
     }
     if (decoded['sites'] is List) return LocalJsonKind.tvbox;
+    // hgsrc 源记录（{id, name, base, channels, raw}）与
+    // HGhubX 规则（{manifest, code}）：走海阔/HGhubX 导入链。
+    if ((decoded['raw'] is String &&
+            (decoded['raw'] as String).contains('module.exports')) ||
+        (decoded['manifest'] is Map && decoded['code'] is String)) {
+      return LocalJsonKind.hiker;
+    }
     if (_looksLikeHikerRule(decoded)) return LocalJsonKind.hiker;
     if (hasAnyKey(decoded, [
       'base',
@@ -162,7 +203,8 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
     for (final item in decoded) {
       if (item is! Map) continue;
       maps++;
-      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName'])) {
+      if (hasAnyKey(item, ['bookSourceUrl', 'bookSourceName']) ||
+          item['sourceFormat'] == 'native') {
         sawLegado = true;
       }
       if (hasAnyKey(item, ['api', 'key'])) sawTvbox = true;
@@ -184,6 +226,10 @@ LocalJsonKind? sniffJsonKind(dynamic decoded) {
 enum LocalImportKind {
   py,
   js,
+
+  /// 洛雪（LX）音源脚本（.js 形态，给音乐模块解析播放地址，
+  /// 不是 JS 蜘蛛站；2026-12-23 用户上传 ikun 音源令适配）。
+  lxMusicSource,
   jsonLegado,
   jsonTvbox,
   jsonXbpq,
@@ -203,14 +249,15 @@ LocalImportKind classifyLocalImportFile(String name, String text) {
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
   final trimmed = text.trimLeft();
   if (ext == 'py') return LocalImportKind.py;
+  // LX 音源先于 JS 蜘蛛认：同为 .js，误登记成站打不开。
+  if (looksLikeLxMusicSource(text)) return LocalImportKind.lxMusicSource;
   if (ext == 'js') return LocalImportKind.js;
   if (ext == 'html' || ext == 'htm') return LocalImportKind.html;
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     // 大 JSON 先按特征串嗅探，不整份 jsonDecode：海阔规则包动辄
     // 几 MB，主线程整份解码再解析一遍是导入闪退的一环
     // （2026-12-22 反馈）。特征明确才走捷径，含糊的照旧整份解码。
-    if (trimmed.length > 512 * 1024 &&
-        !trimmed.contains('bookSourceUrl')) {
+    if (trimmed.length > 512 * 1024 && !trimmed.contains('bookSourceUrl')) {
       final head = trimmed.length > 65536
           ? trimmed.substring(0, 65536)
           : trimmed;
@@ -381,6 +428,28 @@ class LocalFileImportService {
           );
           continue;
         }
+        // vpm 音乐模块（MusicBox）按内容认、先于文本判型：
+        // 装进 VpmModuleStore，装完在插件市场/底栏多媒体组
+        // 点开（2026-12-23 用户令适配这种音乐模块）。
+        if (looksLikeVpm(file.bytes!)) {
+          final info = await VpmModuleStore.instance.installBytes(file.bytes!);
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                (
+                  name: info.name,
+                  zone: info.isEngineOnly
+                      ? '引擎模块，已加载登记站源，去模块区打开'
+                      : '模块，去插件市场或底栏打开',
+                ),
+              ],
+              siteIds: ['vpm_module:${info.id}'],
+            ),
+          );
+          continue;
+        }
         // DS 二进制插件 zip（多聚短剧/阅听等）按内容认：装进
         // DsBinaryPluginStore，市场已装列表点打开播放。
         if (looksLikeDsBinaryZip(file.bytes!)) {
@@ -418,9 +487,61 @@ class LocalFileImportService {
           );
           continue;
         }
+        // 本地 .jar：落盘 imported_jars、枚举可实例化 Spider
+        // 类逐个登记（此前只认网址导入，本地 jar 文件导不了）。
+        if (file.name.toLowerCase().endsWith('.jar')) {
+          final entries = await importLocalJarBytes(file.bytes!, file.name);
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                for (final entry in entries)
+                  (name: entry.name, zone: zoneLabelForEntry(entry)),
+              ],
+              siteIds: [for (final entry in entries) entry.id],
+            ),
+          );
+          continue;
+        }
+        // zip 整包源（hghubx/hgsrc 源包、海阔规则包）：包内逐条
+        // JSON 认源批量登记。此前 zip 只在海阔小程序区能导，
+        // 主导入口把 zip 当文本解码必然失败。只认得出
+        // HGhubX/hgsrc 源时才走这条，其余 zip 照旧落文本判型
+        // 报错，不把 TVBox 配置包误登记成链接条目。
+        if (file.bytes!.length > 4 &&
+            file.bytes![0] == 0x50 &&
+            file.bytes![1] == 0x4B) {
+          final zipResult = await _importHghubxZip(file.name, file.bytes!);
+          if (zipResult != null) {
+            results.add(zipResult);
+            continue;
+          }
+        }
         final text = decodePickedText(file.bytes!);
         final kind = classifyLocalImportFile(file.name, text);
         final base = _fileBase(file.name);
+        if (kind == LocalImportKind.lxMusicSource) {
+          final info = await LxMusicSourceStore.instance.install(
+            text,
+            fileName: file.name,
+          );
+          final sources = info.sources.join('/');
+          results.add(
+            LocalImportFileResult(
+              fileName: file.name,
+              ok: true,
+              sites: [
+                (
+                  name: info.name,
+                  zone: '洛雪音源${sources.isEmpty ? '' : '（$sources）'}，音乐模块内使用',
+                ),
+              ],
+              siteIds: ['lx_music_source:${info.name}'],
+            ),
+          );
+          continue;
+        }
         if (kind == LocalImportKind.jsonHiker) {
           results.add(await _importHikerRule(file.name, text));
           continue;
@@ -614,6 +735,48 @@ class LocalFileImportService {
     return batch;
   }
 
+  /// zip 整包源批量登记：包内认得出 HGhubX/hgsrc 源才导入
+  /// （逐条落海阔仓库、影视区出现条目），认不出回 null 交回
+  /// 文本判型。包内服务端件（server.js/package.json/
+  /// tvbox.local.json 等）由 codec 跳过，不登记假站。
+  Future<LocalImportFileResult?> _importHghubxZip(
+    String fileName,
+    List<int> bytes,
+  ) async {
+    final dropped = <String>[];
+    final List<dynamic> programs;
+    try {
+      programs = HaikuoCodec.parseBytes(
+        bytes,
+        origin: '文件：$fileName',
+        dropped: dropped,
+      );
+    } on HaikuoFormatException {
+      return null;
+    }
+    final hgCount = programs.where((p) => p.ruleType == 'hghubX').length;
+    if (hgCount == 0) return null;
+    final result = await HaikuoStore().importBytes(
+      bytes,
+      origin: '文件：$fileName',
+    );
+    final imported = [
+      ...result.added,
+      ...result.updated,
+    ].where((p) => p.ruleType == 'hghubX').toList();
+    if (imported.isEmpty) {
+      throw StateError('压缩包里没有识别到可用的 HGhubX 源');
+    }
+    return LocalImportFileResult(
+      fileName: fileName,
+      ok: true,
+      sites: [
+        for (final program in imported) (name: program.name, zone: '影视区'),
+      ],
+      siteIds: [for (final program in imported) 'hiker:${program.id}'],
+    );
+  }
+
   /// 海阔小程序规则文件（2026-12-06 加）：走海阔自己的导入链——与
   /// 站源管理里的「导入海阔规则」同一条（同名默认替换、规则落海阔
   /// 仓库、影视区插件区出现条目），这里只是把它接进统一的批量导入
@@ -698,6 +861,9 @@ class LocalFileImportService {
         throw StateError('海阔规则文件应走海阔导入链，不进站源登记表');
       case LocalImportKind.html:
         return [await registry.addHtmlImport(base, text, fileBaseName: base)];
+      case LocalImportKind.lxMusicSource:
+        // LX 音源不进站源登记表，由 importPickedFiles 分支落盘。
+        throw StateError('洛雪音源脚本应走音源仓，不进站源登记表');
     }
   }
 
@@ -708,4 +874,46 @@ class LocalFileImportService {
     final dot = base.lastIndexOf('.');
     return dot > 0 ? base.substring(0, dot) : base;
   }
+}
+
+/// 本地 .jar 文件导入：字节落盘到应用目录 imported_jars/
+/// md5 命名的 .jar（与市场 jar 包同一落盘口径），枚举包内可实例化
+/// Spider 类逐个登记成 jar 站。外部打开与批量导入共用。
+Future<List<SourceEntry>> importLocalJarBytes(
+  List<int> bytes,
+  String fileName,
+) async {
+  if (!JarBridge.supported) {
+    throw StateError('jar 桥仅支持 Android，当前平台无法导入 jar 站点');
+  }
+  final md5 = JarBridge.md5Hex(bytes);
+  final directory = await getApplicationSupportDirectory();
+  final dir = Directory('${directory.path}/imported_jars');
+  if (!await dir.exists()) await dir.create(recursive: true);
+  final target = File('${dir.path}/$md5.jar');
+  if (!await target.exists()) {
+    await target.writeAsBytes(bytes);
+  }
+  final classes = await JarBridge.enumerate(target.path);
+  final instantiable = [
+    for (final candidate in classes)
+      if (candidate.instantiable) candidate,
+  ];
+  if (instantiable.isEmpty) {
+    throw StateError('jar 里没有可实例化的 Spider 类，无法登记站点');
+  }
+  final entries = <SourceEntry>[];
+  for (final candidate in instantiable) {
+    entries.add(
+      await SourceRegistry.instance.addJarImportFromFile(
+        candidate.simpleName,
+        target.path,
+        candidate.className,
+        md5,
+        '',
+        configId: 'local_$md5',
+      ),
+    );
+  }
+  return entries;
 }

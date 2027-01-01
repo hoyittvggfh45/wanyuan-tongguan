@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -26,6 +27,8 @@ import 'import_failure_record.dart';
 import 'builtin_core_mode.dart';
 import 'builtin_dr3_sanzhanheyi.dart';
 import 'builtin_shun_audio.dart';
+import 'builtin_native_book_sources.dart';
+import 'native_book_source.dart';
 import 'builtin_site_modules.dart';
 import 'site_library.dart';
 import 'sql_text_stream.dart' show importFailureZh;
@@ -40,6 +43,7 @@ import 'source_detect.dart';
 import 'legado_content.dart';
 import 'plugin_content_client.dart';
 import 'plugin_manager.dart';
+import 'rss_subscription.dart';
 import 'tvbox_config.dart';
 import 'xbpq_content.dart';
 
@@ -481,6 +485,7 @@ bool isMidnightJarBuiltin(SourceEntry entry) {
       md5: youtubeJarMd5,
     ),
     'one' => (configId: oneJarId, asset: oneJarAsset, md5: oneJarMd5),
+    'pan' => (configId: panJarId, asset: panJarAsset, md5: panJarMd5),
     _ => (configId: id, asset: 'assets/jars/$id.jar', md5: ''),
   };
 }
@@ -789,8 +794,19 @@ class SourceRegistry {
 
   List<SourceEntry> get cloudDriveEntries => List.unmodifiable(_cloudEntries);
 
+  /// 网盘登录集合变更信号（2027-01-01 用户真机：账号管理
+  /// 115 已登录、多媒体仍报「还没有登录任何网盘」）：站表
+  /// 此前整表替换不通知，IndexedStack 保活的多媒体页
+  /// initState 时读到空表就永远停在空态。集合真变才递增，
+  /// 保活页订阅后重读重刮。
+  final ValueNotifier<int> cloudDriveEntriesVersion = ValueNotifier<int>(0);
+
   void setCloudDriveEntries(List<SourceEntry> entries) {
+    final before = _cloudEntries.map((e) => e.id).join(',');
     _cloudEntries = List.unmodifiable(entries);
+    if (before != entries.map((e) => e.id).join(',')) {
+      cloudDriveEntriesVersion.value++;
+    }
   }
 
   Set<String> _disabledBuiltin = {};
@@ -966,6 +982,19 @@ class SourceRegistry {
     // 播种登记听书区常驻，不导入也有。
     try {
       await _ensureBuiltinShunAudio();
+    } catch (_) {}
+    // native 书源内置（2026-12-23 用户上传两包令内置+自动
+    // 分流）：58 源内嵌本体逐源登记内置区，text/comic/audio
+    // 自动进小说/漫画/听书区。
+    try {
+      await _ensureBuiltinNativeBookSources();
+    } catch (_) {}
+    // 唱KTV 合并内置（2026-12-23 用户令模块+pan jar 一起
+    // 用合并内置、在线数据库也要）：pan jar 内置资产登记
+    // FeimaoKtv 蜘蛛站进内置区，与唱KTV vpm 模块共用
+    // files/song.db 在线曲库，不导入也有。
+    try {
+      await _ensureBuiltinPanKtvJarSite();
     } catch (_) {}
     _registerCustomSites();
     await _autoClassifyMixedPy();
@@ -1171,6 +1200,161 @@ class SourceRegistry {
     if (changed) await _persist();
   }
 
+  /// native 书源内置播种：内嵌 58 源逐源落盘登记内置区
+  /// 常驻，contentType 按源 type 自动分流（小说/漫画/听书），
+  /// 18+ 组打 isAdult 认门控。包哈希戳对上且行齐跳过；
+  /// 手动导入同名同址 native 行摘掉去重，内置顶替。
+  Future<void> _ensureBuiltinNativeBookSources() async {
+    final seeded = _custom
+        .where(
+          (e) =>
+              e.id.startsWith(builtinNativeBookIdPrefix) &&
+              e.extra['builtinNativeHash'] == builtinNativeBookSha256,
+        )
+        .length;
+    if (seeded >= builtinNativeBookCount) return;
+    final sources = builtinNativeBookSources();
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_legado');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final entries = <SourceEntry>[];
+    for (final raw in sources) {
+      if (!isNativeBookSource(raw)) continue;
+      final name = '${raw['name']}';
+      final url = '${raw['url']}';
+      final digest = sha256
+          .convert(utf8.encode('$name|$url'))
+          .toString()
+          .substring(0, 16);
+      final id = '$builtinNativeBookIdPrefix$digest';
+      final file = File('${dir.path}/$id.json');
+      final text = jsonEncode(raw);
+      var fileChanged = true;
+      try {
+        fileChanged = !await file.exists() || await file.readAsString() != text;
+      } catch (_) {}
+      if (fileChanged) await file.writeAsString(text);
+      entries.add(
+        SourceEntry(
+          id: id,
+          name: name,
+          kind: SourceKind.legadoImport,
+          address: url,
+          detail: 'native书源 · 内置',
+          extra: {
+            'path': file.path,
+            'contentType': nativeBookContentTypeKey(raw),
+            'nativeBook': true,
+            'builtin': true,
+            'siteZone': 'builtin',
+            'isAdult': nativeBookIsAdult(raw),
+            'hasExplore': true,
+            'builtinNativeHash': builtinNativeBookSha256,
+          },
+        ),
+      );
+    }
+    if (entries.isEmpty) return;
+    final wantedKeys = {for (final e in entries) '${e.name}|${e.address}'};
+    final next = <SourceEntry>[];
+    for (final row in _custom) {
+      if (row.id.startsWith(builtinNativeBookIdPrefix)) continue;
+      if (row.kind == SourceKind.legadoImport &&
+          row.extra['nativeBook'] == true &&
+          row.extra['builtin'] != true &&
+          wantedKeys.contains('${row.name}|${row.address}')) {
+        continue;
+      }
+      next.add(row);
+    }
+    _custom = [...next, ...entries];
+    for (final entry in entries) {
+      _deletedBuiltin.remove(entry.id);
+      _deletedSeeds.remove(entry.id);
+      _disabledBuiltin.remove(entry.id);
+    }
+    await _persist();
+  }
+
+  /// 唱KTV 手动装/卸后即时对账 pan jar 站行：卸载墓碑
+  /// 在就摘站行、不在就恢复登记，站表当场增减不重启。
+  Future<void> syncBuiltinPanKtvJarSite() async {
+    await load();
+    await _ensureBuiltinPanKtvJarSite();
+    _registerCustomSites();
+  }
+
+  /// 内置唱KTV 是否已被用户卸载：墓碑文件与
+  /// VpmModuleStore._builtinKtvUninstalledMarker 同一落点
+  /// （appSupport/vpm_modules/.builtin_ktv_uninstalled），
+  /// 卸载时记、手动再装时清。
+  Future<bool> _builtinKtvUninstalled() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      return await File(
+        '${support.path}/vpm_modules/.builtin_ktv_uninstalled',
+      ).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 唱KTV 合并内置的 pan jar 站播种：登记一条内置区
+  /// jarImport 行（FeimaoKtv 蜘蛛，pan jar 资产落盘走
+  /// JarBridge 内置 jar 路），与唱KTV vpm 模块共用
+  /// files/song.db 在线曲库。contentType 记 video（蜘蛛
+  /// 回 vod 列表），不记 music 免被音乐全删清理误摘——
+  /// 音乐例外只开 vpm 模块与本 KTV 站。已登记且指纹
+  /// 一致不重复落盘；用户开关状态保留。用户卸掉唱KTV
+  /// 模块后（墓碑在）站行连同一起摘、不再播种复活，
+  /// 免得模块卸了内置区还留同名「唱KTV」站看着卸不掉
+  /// （用户 2026-12-24 00:34 报「ktv也卸载不了」）。
+  Future<void> _ensureBuiltinPanKtvJarSite() async {
+    if (await _builtinKtvUninstalled()) {
+      if (_custom.any((e) => e.id == panKtvSiteId)) {
+        _custom = [
+          for (final row in _custom)
+            if (row.id != panKtvSiteId) row,
+        ];
+        await _persist();
+      }
+      return;
+    }
+    final existing = _custom.where((e) => e.id == panKtvSiteId).toList();
+    if (existing.length == 1 &&
+        existing.single.extra['md5'] == panJarMd5 &&
+        existing.single.extra['className'] == panKtvSpiderClass) {
+      return;
+    }
+    final enabled = existing.isEmpty ? true : existing.single.enabled;
+    _custom = [
+      for (final row in _custom)
+        if (row.id != panKtvSiteId) row,
+      SourceEntry(
+        id: panKtvSiteId,
+        name: '唱KTV',
+        kind: SourceKind.jarImport,
+        address: panJarAsset,
+        detail: '内置 jar · $panKtvSpiderClass',
+        enabled: enabled,
+        extra: {
+          'configId': panJarId,
+          'className': panKtvSpiderClass,
+          'jarUrl': 'asset:$panJarAsset',
+          'md5': panJarMd5,
+          'ext': '',
+          'contentType': 'video',
+          'builtin': true,
+          'siteZone': 'builtin',
+          'isAdult': false,
+        },
+      ),
+    ];
+    _deletedBuiltin.remove(panKtvSiteId);
+    _deletedSeeds.remove(panKtvSiteId);
+    await _persist();
+  }
+
   /// 2026-12-06 用户令：tdtg（TG短剧）整套下线。
   ///
   /// 内置源不再随包，老版本已经写进持久化的那条 pyImport 条目在这里
@@ -1302,6 +1486,7 @@ class SourceRegistry {
       if (entry.kind != SourceKind.legadoImport ||
           entry.extra['sqlManaged'] == true ||
           entry.extra['typeManual'] == true ||
+          entry.extra['nativeBook'] == true ||
           entry.extra['legadoTypeVersion'] == legadoTypeDetectVersion) {
         next.add(entry);
         continue;
@@ -2220,6 +2405,15 @@ class SourceRegistry {
     JsSpiderForm? form,
     String interfaceUrl = '',
     String md5 = '',
+
+    /// 市场源包登记带 pluginId（源检测自动删对账，py 同口径；
+    /// 此前 js 行不带，自动删对不上账）。
+    Map<String, dynamic> extra = const {},
+
+    /// _lib/worker 依赖文件（文件名→源码）：随源落盘到
+    /// imported_js/<id>_lib/，运行时注入模块注册表解析
+    /// 相对 import 与 ctx.lib（央视频 worker 同路）。
+    Map<String, String> libFiles = const {},
   }) async {
     await load();
     final text = source.trim();
@@ -2234,6 +2428,17 @@ class SourceRegistry {
     if (!await dir.exists()) await dir.create(recursive: true);
     final file = File('${dir.path}/$id.js');
     await file.writeAsString(text);
+    var libDirPath = '';
+    if (libFiles.isNotEmpty) {
+      final libDir = Directory('${dir.path}/${id}_lib');
+      await libDir.create(recursive: true);
+      for (final e in libFiles.entries) {
+        final base = e.key.split('/').last;
+        if (base.isEmpty || base.contains('..')) continue;
+        await File('${libDir.path}/$base').writeAsString(e.value);
+      }
+      libDirPath = libDir.path;
+    }
     final label = switch (effectiveForm) {
       JsSpiderForm.catvodServer => '路由型 js 接口',
       JsSpiderForm.xptv => 'XPTV 单站蜘蛛',
@@ -2241,6 +2446,8 @@ class SourceRegistry {
       JsSpiderForm.classic => 'JS 蜘蛛',
       JsSpiderForm.websiteBundle => '网页应用包',
       JsSpiderForm.shunAudio => '听书插件包',
+      JsSpiderForm.drRule => 'dr2/ds 规则源',
+      JsSpiderForm.catRule => 'cat 形态源',
       JsSpiderForm.unknown => 'JS 源码',
     };
     var detail = '$label · 已导入';
@@ -2254,7 +2461,9 @@ class SourceRegistry {
     }
     // dr3 源自报站名优先于空名/文件名：上传文件名常是乱码串，
     // 且短剧分区判定靠站名含「短剧」，拿文件名登记就进错区。
-    final dr3Title = effectiveForm == JsSpiderForm.dr3
+    final dr3Title =
+        effectiveForm == JsSpiderForm.dr3 ||
+            effectiveForm == JsSpiderForm.drRule
         ? (analyzed?.title ?? extractDr3SpiderTitle(text))
         : '';
     final trimmedName = name.trim();
@@ -2282,6 +2491,8 @@ class SourceRegistry {
         if (importZone != null) 'importZone': importZone.key,
         'jsForm': effectiveForm.name,
         'siteKey': siteKey,
+        if (libDirPath.isNotEmpty) 'libDir': libDirPath,
+        ...extra,
         if (interfaceUrl.isNotEmpty) 'interfaceUrl': interfaceUrl,
         if (md5.isNotEmpty) 'md5': md5,
       },
@@ -2291,6 +2502,84 @@ class SourceRegistry {
     await _persist();
     _triggerCategoryExtraction(entry.id);
     return entry;
+  }
+
+  /// vpm 引擎模块 registerSource 登记真进站源列表
+  /// （dr引擎/猫源引擎，2026-12-24 审计：此前只记日志存
+  /// map 无消费端）。同 moduleId+api 重复注册覆盖旧行；
+  /// 打开走 JsSiteContentClient 的 vpmEngine 分支经宿主
+  /// engineCall 调模块 CrawlerEngine.create 的 Spider。
+  Future<SourceEntry> addVpmEngineSource({
+    required String moduleId,
+    required String instanceId,
+    required String name,
+    required String api,
+    String extension = '',
+  }) async {
+    await load();
+    SourceEntry? existing;
+    for (final entry in _custom) {
+      if (entry.extra['vpmEngineModuleId'] == moduleId &&
+          entry.extra['vpmEngineApi'] == api) {
+        existing = entry;
+        break;
+      }
+    }
+    final id = existing?.id ?? _nextImportId();
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_js');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final file = File('${dir.path}/$id.js');
+    if (!await file.exists()) {
+      await file.writeAsString('// vpm engine source $moduleId $api');
+    }
+    final entry = SourceEntry(
+      id: id,
+      name: name.trim().isEmpty ? api : name.trim(),
+      kind: SourceKind.jsImport,
+      address: '$id.js',
+      detail: '引擎模块源 · 已登记',
+      enabled: existing?.enabled ?? true,
+      extra: {
+        'path': file.path,
+        'contentType': ContentType.video.key,
+        'jsForm': JsSpiderForm.classic.name,
+        'siteKey': instanceId,
+        'vpmEngineModuleId': moduleId,
+        'vpmEngineApi': api,
+        'ext': extension,
+        'pluginId': moduleId,
+      },
+    );
+    _custom = [
+      for (final old in _custom)
+        if (old.id != id) old,
+      entry,
+    ];
+    _registerCustomSites();
+    await _persist();
+    return entry;
+  }
+
+  /// vpm 引擎 removeSource：按 moduleId+instanceId/api 摘行。
+  Future<void> removeVpmEngineSource(String moduleId, String instanceId) async {
+    await load();
+    final removed = <String>[];
+    _custom = [
+      for (final entry in _custom)
+        if (entry.extra['vpmEngineModuleId'] == moduleId &&
+            (entry.extra['siteKey'] == instanceId ||
+                entry.extra['vpmEngineApi'] == instanceId))
+          () {
+            removed.add(entry.id);
+            return null;
+          }()
+        else
+          entry,
+    ].whereType<SourceEntry>().toList();
+    if (removed.isEmpty) return;
+    _registerCustomSites();
+    await _persist();
   }
 
   /// 市场单站行身份（B8）：extra 带 pluginId+marketStationId
@@ -2979,6 +3268,36 @@ class SourceRegistry {
     final dir = Directory('${directory.path}/imported_legado');
     if (!await dir.exists()) await dir.create(recursive: true);
     for (final raw in raws) {
+      // native 书源（sourceFormat=native）：按 type 自动分流
+      // 小说/漫画/听书，显式选型才覆盖；音乐源照删不登记。
+      if (isNativeBookSource(raw)) {
+        final name = '${raw['name']}';
+        if (name.contains('音乐')) continue;
+        final type = contentType == ContentType.mixed
+            ? ContentTypeLabel.fromKey(nativeBookContentTypeKey(raw))
+            : contentType;
+        final id = _nextImportId('${entries.length}');
+        final file = File('${dir.path}/$id.json');
+        await file.writeAsString(jsonEncode(raw));
+        entries.add(
+          SourceEntry(
+            id: id,
+            name: name,
+            kind: SourceKind.legadoImport,
+            address: '${raw['url']}',
+            detail: 'native书源 · 已导入',
+            extra: {
+              'path': file.path,
+              'contentType': type.key,
+              if (importZone != null) 'importZone': importZone.key,
+              'nativeBook': true,
+              'isAdult': nativeBookIsAdult(raw),
+              'hasExplore': true,
+            },
+          ),
+        );
+        continue;
+      }
       final source = LegadoSource(raw);
       if (source.name.isEmpty || source.url.isEmpty) continue;
       final type = contentType == ContentType.mixed
@@ -3855,6 +4174,11 @@ class SourceRegistry {
   }
 
   Future<DramaSiteContentClient?> _clientForRaw(String siteId) async {
+    if (isRssSiteId(siteId)) {
+      // RSS 订阅站（内置预置 + 用户自加）：扩展区站点列表同路。
+      final sub = await RssSubscriptionStore.instance.bySiteId(siteId);
+      return sub == null ? null : RssSiteContentClient(sub);
+    }
     if (siteId.startsWith(hikerSiteIdPrefix)) {
       // 海阔规则站（三期零回落）：任何形态的规则都适配成壳站点
       // 客户端，与普通站走同一条浏览/详情/搜索路；只有规则
@@ -4013,6 +4337,9 @@ class SourceRegistry {
           // ext 给 dr3 init(ctx, ext)。
           registryId: custom.id,
           ext: custom.extra['ext'] as String? ?? '',
+          libDir: custom.extra['libDir'] as String? ?? '',
+          vpmEngineModuleId: custom.extra['vpmEngineModuleId'] as String? ?? '',
+          vpmEngineApi: custom.extra['vpmEngineApi'] as String? ?? '',
         );
       }
       if (custom.kind == SourceKind.legadoImport) {
@@ -4022,6 +4349,9 @@ class SourceRegistry {
         if (!await file.exists()) return dramaSiteContentClient(siteId);
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) return null;
+        if (custom.extra['nativeBook'] == true || isNativeBookSource(decoded)) {
+          return NativeBookSourceClient(siteId, decoded);
+        }
         return LegadoContentClient(siteId, LegadoSource(decoded));
       }
       if (custom.kind == SourceKind.xbpqImport) {

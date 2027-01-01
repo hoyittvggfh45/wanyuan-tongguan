@@ -217,6 +217,164 @@ Future<DbCodeEntry?> dbEntryForCode(String code) async {
   }
 }
 
+/// 双线路组装（2026-12-30 用户令：播放链接和磁力都要有）：
+/// 播放链接去重保序在前（优先播），磁力只收 magnet: 去重
+/// 保序保留（边下边播/115），两类互不冒充。
+({List<String> playUrls, List<String> magnetUrls}) assembleDualLines(
+  Iterable<String> playUrls,
+  Iterable<String> magnetUrls,
+) {
+  final play = <String>[];
+  final seenPlay = <String>{};
+  for (final url in playUrls) {
+    final u = url.trim();
+    if (u.isNotEmpty &&
+        !u.toLowerCase().startsWith('magnet:') &&
+        seenPlay.add(u)) {
+      play.add(u);
+    }
+  }
+  final magnets = <String>[];
+  final seenMagnet = <String>{};
+  for (final url in magnetUrls) {
+    final u = url.trim();
+    if (u.toLowerCase().startsWith('magnet:') && seenMagnet.add(u)) {
+      magnets.add(u);
+    }
+  }
+  return (playUrls: play, magnetUrls: magnets);
+}
+
+/// 双线路状态文案：缺哪类明说缺哪类，不编造。
+String dualLineSummary({
+  required int playCount,
+  required int magnetCount,
+  required bool settled,
+}) {
+  final play = playCount > 0
+      ? '播放链接 $playCount 条（优先播放）'
+      : (settled ? '暂未补到播放链接' : '播放链接补全中');
+  final magnet = magnetCount > 0
+      ? '磁力 $magnetCount 条（边下边播/115）'
+      : (settled ? '暂未补到磁力' : '磁力补全中');
+  return '$play · $magnet';
+}
+
+/// 番号在库内 vod_id 的候选形（小写原形/下划线转横杠/
+/// 序号前缀补形），单查与批量查共用同一口径。
+List<String> dbCodeCandidates(String code) {
+  final upper = code.trim().toUpperCase();
+  if (upper.isEmpty) return const [];
+  return (<String>{
+    upper.toLowerCase(),
+    upper.toLowerCase().replaceAll('_', '-'),
+    avCodeBareForm(upper)?.toLowerCase() ?? '',
+  }..remove('')).toList();
+}
+
+/// 批量按番号查库内封面（2026年度榜卡片用）：一次开库查
+/// 全部番号，键回大写番号、值库内 pic_url 原样，查不到/
+/// 无封面的番号不入表，调用方走补全源兜底。失败回空表。
+Future<Map<String, String>> dbCoversForCodes(Iterable<String> codes) async {
+  final wanted = <String, List<String>>{};
+  for (final code in codes) {
+    final upper = code.trim().toUpperCase();
+    if (upper.isNotEmpty) wanted[upper] = dbCodeCandidates(upper);
+  }
+  if (wanted.isEmpty) return const {};
+  try {
+    final dbPath = await actressWorkingDbPath();
+    if (!await File(dbPath).exists()) return const {};
+    final db = await openDatabase(
+      dbPath,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final tables = {
+        for (final row in await db.query(
+          'sqlite_master',
+          columns: ['name'],
+          where: 'type = ?',
+          whereArgs: ['table'],
+        ))
+          (row['name'] as String?) ?? '',
+      };
+      if (!tables.contains('videos')) return const {};
+      final byCandidate = <String, String>{};
+      for (final e in wanted.entries) {
+        for (final c in e.value) {
+          byCandidate[c] = e.key;
+        }
+      }
+      final candidates = byCandidate.keys.toList();
+      final marks = List.filled(candidates.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT vod_id, pic_url FROM videos '
+        'WHERE vod_id IN ($marks) '
+        "AND pic_url IS NOT NULL AND TRIM(pic_url) <> '' "
+        'ORDER BY length(pic_url) DESC',
+        candidates,
+      );
+      final out = <String, String>{};
+      for (final row in rows) {
+        final code = byCandidate[((row['vod_id'] as String?) ?? '').trim()];
+        final cover = ((row['pic_url'] as String?) ?? '').trim();
+        if (code != null && cover.isNotEmpty) {
+          out.putIfAbsent(code, () => cover);
+        }
+      }
+      return out;
+    } finally {
+      await db.close();
+    }
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// 按番号前缀各取一张库内代表作封面（厂牌/前缀榜标识图
+/// 用）：键回大写前缀，取不到不入表。
+Future<Map<String, String>> dbCoversForPrefixes(
+  Iterable<String> prefixes,
+) async {
+  final wanted = {
+    for (final p in prefixes)
+      if (p.trim().isNotEmpty) p.trim().toUpperCase(),
+  };
+  if (wanted.isEmpty) return const {};
+  try {
+    final dbPath = await actressWorkingDbPath();
+    if (!await File(dbPath).exists()) return const {};
+    final db = await openDatabase(
+      dbPath,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final out = <String, String>{};
+      for (final prefix in wanted) {
+        final rows = await db.rawQuery(
+          'SELECT pic_url FROM videos '
+          'WHERE vod_id LIKE ? '
+          "AND pic_url IS NOT NULL AND TRIM(pic_url) <> '' "
+          'ORDER BY length(pic_url) DESC LIMIT 1',
+          ['${prefix.toLowerCase()}-%'],
+        );
+        if (rows.isNotEmpty) {
+          final cover = ((rows.first['pic_url'] as String?) ?? '').trim();
+          if (cover.isNotEmpty) out[prefix] = cover;
+        }
+      }
+      return out;
+    } finally {
+      await db.close();
+    }
+  } catch (_) {
+    return const {};
+  }
+}
+
 /// 详情页智能匹配区：自包含，详情页只插一行即可。
 /// 找不到元数据（或资源缺失）时不占位置。
 /// 详情页演员匹配入口（详情页头区演员行与 [CodeMetaSection] 共用）：
@@ -238,11 +396,7 @@ Future<CodeMeta?> loadCodeMetaForDrama({
       sourceId: sourceId,
     );
     if (code.isEmpty && remark.trim().isNotEmpty) {
-      code = JavCodeMeta.resolveCode(
-        id: '',
-        title: remark,
-        sourceId: sourceId,
-      );
+      code = JavCodeMeta.resolveCode(id: '', title: remark, sourceId: sourceId);
     }
     // 元数据是增强项：资产/库读取卡住时不许无限挡住调用方后续链
     // （影视补全、挂载详情标题链都等在本口后面）。4 秒拿不到就按
@@ -410,11 +564,7 @@ class _CodeMetaSectionState extends State<CodeMetaSection> {
 /// 演员行：小头像（真照片，没有时回落名字首字圆圈）+ 只显示名字
 ///（2026-11-24 用户令：主演/配角去掉）。
 class _ActorRow extends StatelessWidget {
-  const _ActorRow({
-    super.key,
-    required this.name,
-    required this.avatarUrl,
-  });
+  const _ActorRow({super.key, required this.name, required this.avatarUrl});
 
   final String name;
   final String avatarUrl;

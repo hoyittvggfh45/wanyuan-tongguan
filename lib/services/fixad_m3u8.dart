@@ -21,14 +21,28 @@ class FixAdPreference {
 
   static const String enabledKey = 'm3u8FixAd';
 
+  /// 智能去广告强度（鲸落式五级流水，2026-12-30 移植）：
+  /// 0 保守（只删广告标记段）/ 1 标准（五级全跑，默认）/
+  /// 2 强力（放宽主导占比与短块阈值）。误杀先降档，再关总开关。
+  static const String strengthKey = 'm3u8FixAdStrength';
+
   static final ValueNotifier<bool> enabledListenable = ValueNotifier<bool>(
     true,
   );
+
+  static final ValueNotifier<int> strengthListenable = ValueNotifier<int>(1);
+
+  static AdCleanStrength get strength => switch (strengthListenable.value) {
+    0 => AdCleanStrength.conservative,
+    2 => AdCleanStrength.aggressive,
+    _ => AdCleanStrength.standard,
+  };
 
   static Future<bool> load() async {
     final prefs = await SharedPreferences.getInstance();
     final value = prefs.getBool(enabledKey) ?? true;
     enabledListenable.value = value;
+    strengthListenable.value = (prefs.getInt(strengthKey) ?? 1).clamp(0, 2);
     return value;
   }
 
@@ -36,6 +50,12 @@ class FixAdPreference {
     enabledListenable.value = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(enabledKey, enabled);
+  }
+
+  static Future<void> setStrength(int value) async {
+    strengthListenable.value = value.clamp(0, 2);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(strengthKey, strengthListenable.value);
   }
 }
 
@@ -183,7 +203,9 @@ class FixAdService {
       return;
     }
 
-    final key = '$url\n${jsonEncode(headers)}';
+    await FixAdPreference.load();
+    final key =
+        '$url\n${jsonEncode(headers)}\n${FixAdPreference.strengthListenable.value}';
     final hit = _cache[key];
     if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
       await _writeM3u8(
@@ -304,6 +326,7 @@ class FixAdService {
       url,
       headers,
       fetch: _fetch,
+      strength: FixAdPreference.strength,
     ).timeout(_processTimeout);
     if (result.text.isEmpty || !result.text.contains('#EXTM3U')) {
       throw StateError('fixad result invalid');
@@ -457,7 +480,9 @@ class FixAdService {
     Map<String, String> headers, {
     Duration budget = const Duration(seconds: 25),
   }) async {
-    final key = '$url\n${jsonEncode(headers)}';
+    await FixAdPreference.load();
+    final key =
+        '$url\n${jsonEncode(headers)}\n${FixAdPreference.strengthListenable.value}';
     final hit = _cache[key];
     if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
       return;

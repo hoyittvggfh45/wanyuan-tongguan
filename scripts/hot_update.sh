@@ -69,6 +69,15 @@ echo "基线 versionCode=$base_code 补丁$patch flavor=$flavor Flutter $flutter
 if [ "$cmd" = "pack-bundle" ]; then
   out="build/hotpatch/$flavor-$base_code-$patch"
   mkdir -p "$out"
+  # dex 热更新与原热更新合并（2026-12-23 用户令）：暂存目录没带
+  # dex 时现编入口 dex 并入同一 bundle（dex/classes.dex），
+  # 原生通道件随补丁走不再等整包。HOTPATCH_NO_DEX=1 逃生
+  # （给 dex 加载机制之前的旧基线发包时用）。
+  if [ "${HOTPATCH_NO_DEX:-}" != "1" ] \
+      && ! ls "$bundle_dir"/dex/*.dex >/dev/null 2>&1; then
+    mkdir -p "$bundle_dir/dex"
+    scripts/build_hotpatch_dex.sh "$bundle_dir/dex/classes.dex"
+  fi
   python3 - "$bundle_dir" "$out" "$flavor" "$base_code" "$patch" "$flutter_version" <<'PYEOF'
 import hashlib, json, os, sys, zipfile
 src, out, flavor, base, patch, flutter = sys.argv[1:7]

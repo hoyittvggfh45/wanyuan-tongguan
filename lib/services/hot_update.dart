@@ -42,6 +42,31 @@ import 'package:http/http.dart' as http;
 import '../security/hardening.dart';
 import 'hot_asset_override.dart';
 import 'app_log.dart';
+import 'listening_session.dart';
+
+/// 清补丁 dex 的 dex-opt 旧 oat 缓存（2026-12-24 用户
+/// 10:19 截图 MusicK「本版还没有音乐模块宿主」、10:20
+/// 「ktv也坏的」）：每包 dex 都叫 classes.dex、共用
+/// filesDir/hotpatch/dex-opt，旧 oat 与新 dex 对不上时
+/// DexClassLoader 整份拒开，Entry（含 VpmModuleHost）
+/// 没注册，唱KTV/MusicK 一起报宿主缺失——09:16 KTV
+/// 还能打开、吃 72 重启后宿主没了就是这条。154 整包
+/// 的 HotPatch.kt 改不了（补丁带不了包内 Kotlin），
+/// Dart 在新补丁落盘后、重启前清掉 dex-opt，重启时
+/// dex 重新优化加载，宿主回来。bundleDirPath 为原生
+/// status 下发的 …/hotpatch/bundle-* 目录。
+Future<bool> clearHotPatchDexOptAt(String bundleDirPath) async {
+  if (bundleDirPath.isEmpty) return false;
+  try {
+    final optDir = Directory('${Directory(bundleDirPath).parent.path}/dex-opt');
+    if (await optDir.exists()) {
+      await optDir.delete(recursive: true);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 /// 热补丁通道恒鉴权版：测试版转私有后走鉴权版热更新
 /// （用户 2026-12-16 令），公开清单不再有 test 条目。
@@ -236,6 +261,17 @@ bool hotPatchNewer(int aTarget, int aPatch, int bTarget, int bPatch) =>
 /// 黑名单键：目标版:补丁号（跨基线同补丁号不误杀）。
 String hotPatchBlacklistKey(int targetVersionCode, int patch) =>
     '$targetVersionCode:$patch';
+
+/// jsDelivr 清单/信号地址加 5 分钟桶 cache-buster：jsDelivr
+/// @main 边缘缓存能滞后数小时（2026-12-24 实测 raw 已补丁78、
+/// jsDelivr 还停补丁73，raw 不通的用户吃不到市场去重/端口/
+/// 唱KTV dex 三件修复，群反馈原样还在）。带查询串绕过边缘
+/// 旧缓存，5 分钟一桶不把 CDN 打穿；其余镜像不加。
+String hotPatchCacheBustUrl(String url, DateTime now) {
+  if (!url.contains('cdn.jsdelivr.net')) return url;
+  final bucket = now.millisecondsSinceEpoch ~/ (5 * 60 * 1000);
+  return url.contains('?') ? '$url&v=$bucket' : '$url?v=$bucket';
+}
 
 /// 非 Android 时的网关：恒不可用，全链静默。
 class UnavailableHotUpdateGateway implements HotUpdateGateway {
@@ -505,6 +541,41 @@ bool hotPatchBundlePathAllowed(String path) {
   }
   if (parts.length == 2 && parts[0] == 'exec') return true;
   return false;
+}
+
+/// 补丁瘦身继承口径（2026-12-24 用户令「补丁不要那么大」
+/// +「前面的补丁打进去了后面就不要合了」）：新补丁包只带
+/// 本批真正变了的件，前面补丁已打进去且没变的 native 核心/
+/// dex/资产不再重复合进包，落盘时从现行 bundle 原样继承。
+/// 只继承 native/*.so、dex/*.dex、assets/** 三类持久件；
+/// libapp 每批必带新件不继承，exec 工具不继承（聚多星
+/// 已删，旧包的 exec/juduoxing 不许借继承复活），python
+/// 不继承（删改频繁，带了才生效）。旧包资产双份
+/// assets/assets/X 归一成单份 assets/X 继承，与新包单份
+/// 口径一致；新包已带的同路径以新件为准不继承旧件。
+/// 返回 归一后路径 -> 现行 bundle 内相对路径。
+Map<String, String> hotPatchCarryOverPaths(
+  Iterable<String> previousPaths,
+  Set<String> newPaths,
+) {
+  final out = <String, String>{};
+  for (final raw in previousPaths) {
+    var path = raw.replaceAll('\\', '/');
+    while (path.startsWith('assets/assets/')) {
+      path = path.substring('assets/'.length);
+    }
+    if (!hotPatchBundlePathAllowed(path)) continue;
+    final parts = path.split('/');
+    final inherit =
+        (parts.length == 2 && parts[0] == 'native') ||
+        (parts.length == 2 && parts[0] == 'dex') ||
+        (parts.length >= 2 && parts[0] == 'assets');
+    if (!inherit) continue;
+    if (newPaths.contains(path)) continue;
+    // 同一归一路径旧包有双份时先到先得，内容本就一致。
+    out.putIfAbsent(path, () => raw.replaceAll('\\', '/'));
+  }
+  return out;
 }
 
 /// 清单条目签名原文（与 scripts/sign_hotpatch_entry.mjs
@@ -851,7 +922,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       signalUrls.map((url) async {
         try {
           final r = await _client
-              .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
+              .get(
+                Uri.parse(hotPatchCacheBustUrl(url, DateTime.now())),
+                headers: const {'Cache-Control': 'no-cache'},
+              )
               .timeout(const Duration(seconds: 15));
           if (r.statusCode != 200) return;
           final decoded = jsonDecode(utf8.decode(r.bodyBytes));
@@ -1066,7 +1140,10 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       unawaited(() async {
         try {
           final response = await _client
-              .get(Uri.parse(url), headers: const {'Cache-Control': 'no-cache'})
+              .get(
+                Uri.parse(hotPatchCacheBustUrl(url, DateTime.now())),
+                headers: const {'Cache-Control': 'no-cache'},
+              )
               .timeout(const Duration(seconds: 30));
           if (response.statusCode == 404) {
             notFounds++;
@@ -1187,7 +1264,7 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         // ELF/dex 魔数，清单外文件不落盘；原生原子落盘到
         // filesDir/hotpatch/bundle-*/ 并写 active.json。
         final bundleDir = Directory('${dir.path}/bundle');
-        await _extractBundle(plainFile, entry, bundleDir);
+        final bundleFiles = await _extractBundle(plainFile, entry, bundleDir);
         ok = await _channel.invokeMethod<bool>(
           'installBundle',
           <String, Object?>{
@@ -1200,7 +1277,9 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
             'flavor': entry.flavor,
             'sha256': entry.encrypted ? entry.plainSha256 : entry.sha256,
             'path': bundleDir.path,
-            'files': entry.files.map((f) => f.path).toList(),
+            // 新件 + 从现行 bundle 继承的未变持久件（瘦身口径，
+            // 见 hotPatchCarryOverPaths），原生按全清单落盘。
+            'files': bundleFiles,
             'permissions': entry.permissions,
           },
         );
@@ -1217,6 +1296,18 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
         });
       }
       if (ok != true) throw StateError('补丁落盘被原生拒绝');
+      if (entry.isBundle) {
+        // 带 dex 的补丁落盘后清 dex-opt 旧 oat，重启时
+        // Entry/VpmModuleHost 不被旧缓存拒开（见
+        // clearHotPatchDexOptAt）。清失败不挡补丁。
+        try {
+          final after = await _readStatus(refresh: true);
+          final bundleDir = after['bundleDir'];
+          if (bundleDir is String) {
+            await clearHotPatchDexOptAt(bundleDir);
+          }
+        } catch (_) {}
+      }
       _pending = null;
       _status = null;
     } finally {
@@ -1225,8 +1316,11 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
   }
 
   /// 解补丁包 zip 并逐文件验：只落清单内文件，路径白名单
-  /// 与签名清单双闸；.so 验 arm64 ELF，.dex 验魔数。
-  Future<void> _extractBundle(
+  /// 与签名清单双闸；.so 验 arm64 ELF，.dex 验魔数。清单外
+  /// 的未变持久件（native/dex/assets）从现行 bundle 继承
+  /// 拷贝，发布侧因此不用每批重复合入（补丁瘦身）。返回
+  /// 落盘全清单（新件在前、继承件在后）。
+  Future<List<String>> _extractBundle(
     File zipFile,
     HotPatchEntry entry,
     Directory outDir,
@@ -1267,6 +1361,52 @@ class RepoHotUpdateGateway implements HotUpdateGateway {
       await target.parent.create(recursive: true);
       await target.writeAsBytes(bytes, flush: true);
     }
+    final landed = entry.files.map((f) => f.path).toList();
+    // 继承未变持久件：现行 bundle 由原生 status 登记在
+    // HotAssetOverride.dir（…/bundle-*/assets），父目录即
+    // 现行 bundle 根。继承件当初落盘时已逐件验过签名清单，
+    // 这里再验存在/非空与 .so/.dex 魔数，坏件不继承、
+    // 也不挡新补丁落盘（缺件时各读点回落包内）。
+    final overrideDir = HotAssetOverride.dir;
+    if (overrideDir != null && overrideDir.isNotEmpty) {
+      final prevRoot = Directory(overrideDir).parent;
+      if (await prevRoot.exists() && prevRoot.path != outDir.path) {
+        final prevPaths = <String>[];
+        await for (final entity in prevRoot.list(recursive: true)) {
+          if (entity is File) {
+            prevPaths.add(
+              entity.path
+                  .substring(prevRoot.path.length + 1)
+                  .replaceAll('\\', '/'),
+            );
+          }
+        }
+        final carry = hotPatchCarryOverPaths(prevPaths, landed.toSet());
+        for (final e in carry.entries) {
+          try {
+            final src = File('${prevRoot.path}/${e.value}');
+            final bytes = await src.readAsBytes();
+            if (bytes.isEmpty) continue;
+            if (e.key.endsWith('.so') && !isArm64ElfHead(bytes)) continue;
+            if (e.key.endsWith('.dex') &&
+                !(bytes.length > 4 &&
+                    bytes[0] == 0x64 &&
+                    bytes[1] == 0x65 &&
+                    bytes[2] == 0x78 &&
+                    bytes[3] == 0x0A)) {
+              continue;
+            }
+            final target = File('${outDir.path}/${e.key}');
+            await target.parent.create(recursive: true);
+            await target.writeAsBytes(bytes, flush: true);
+            landed.add(e.key);
+          } catch (_) {
+            // 单件继承失败不挡整包，新件照常落盘。
+          }
+        }
+      }
+    }
+    return landed;
   }
 
   Future<void> _downloadTo(
@@ -1445,6 +1585,15 @@ class HotUpdateService {
   );
 
   Future<void>? _inFlight;
+  bool _inFlightManual = false;
+
+  /// 用户主动点检查/进软件更新页后欠一次重启弹窗：听书延后
+  /// 只挡自动查下弹，挡不住手动（2026-12-27 用户截图当前
+  /// 补丁86、仓库最新88、听书胶囊在播，页面却写已是最新
+  /// 不下载不弹窗——手动查走到下载前被听书闸整轮延后，
+  /// 延后态又伪装成 upToDate）。弹窗真正弹出后清掉。
+  bool _manualPromptRequested = false;
+  bool get manualPromptRequested => _manualPromptRequested;
   DateTime? _lastAutoCheck;
   Timer? _retryTimer;
   int _failStreak = 0;
@@ -1521,6 +1670,15 @@ class HotUpdateService {
   /// 启动/回前台自动检查：不可用或未到节流点直接返回。
   Future<void> checkAutomatically({bool force = false}) {
     if (!_gateway.isAvailable) return Future.value();
+    // 听书真正在播（或刚停 2 分钟内）不查不下补丁
+    // （2026-12-24 自动重启）：19MB bundle 后台下载+解包的
+    // 内存/IO 峰值叠加预览解码会把进程推过查杀线，杀后
+    // 前台服务拉起像自动重启。暂停久了的会话不再挡
+    // （2026-12-29 群反馈 92 起不自动更新定根：暂停会话
+    // active 恒真把自动查下弹窗无限期挡住）。手动不受此限。
+    if (ListeningSession.instance.blocksHotUpdateAt(_now())) {
+      return Future.value();
+    }
     final last = _lastAutoCheck;
     final minGap = force ? lifecycleCheckInterval : autoCheckInterval;
     if (last != null && _now().difference(last) < minGap) {
@@ -1534,6 +1692,7 @@ class HotUpdateService {
   /// 触发完整检查+后台下载（不等 3 分钟定时、不等回前台）。
   Future<void> pollPushSignal() async {
     if (!_gateway.isAvailable || _inFlight != null) return;
+    if (ListeningSession.instance.blocksHotUpdateAt(_now())) return;
     final signal = await _gateway.pollPushSignal();
     if (signal == null) return;
     final knownPatch = state.value.nextPatch ?? state.value.currentPatch ?? 0;
@@ -1556,34 +1715,73 @@ class HotUpdateService {
     }
   }
 
-  /// 手动检查（设置/关于页「检查热更新」/进软件更新页自动查）：
-  /// 不受节流，且清掉已弹标记——查到待重启补丁必弹窗提示重启。
-  Future<HotUpdateState> checkManually() async {
+  /// 手动检查（点「检查更新」/进软件更新页）：不受节流、不受
+  /// 听书延后闸，且清掉已弹标记——查到新补丁真下载、下载完
+  /// 真弹窗提示重启，听书在播也不挡（用户主动要更新）。
+  /// 首页启动那次程序化调用传 userInitiated:false，仍走自动
+  /// 口径（听书中延后、不强弹），不冒充用户手动。
+  Future<HotUpdateState> checkManually({bool userInitiated = true}) async {
     _promptedPatch = null;
+    if (userInitiated) _manualPromptRequested = true;
     if (!_gateway.isAvailable) {
+      _manualPromptRequested = false;
       state.value = state.value.copyWith(
         phase: HotUpdatePhase.unavailable,
         message: '本平台不支持热更新',
       );
       return state.value;
     }
-    await _checkAndDownload(bypassReadySkip: true);
+    await _checkAndDownload(bypassReadySkip: true, manual: userInitiated);
+    if (state.value.phase != HotUpdatePhase.restartRequired) {
+      // 没查到待重启补丁就不欠弹窗（已最新/失败各自明示）。
+      _manualPromptRequested = false;
+    } else if (userInitiated) {
+      // 下载完真弹：呈现器状态监听多半已触发，这里再催一次
+      // 兜住已下载就绪、状态没再变的情形（听书中也弹）。
+      HotUpdatePresenter.instance.tryPrompt(force: true);
+    }
     return state.value;
   }
 
-  Future<void> _checkAndDownload({bool bypassReadySkip = false}) {
+  Future<void> _checkAndDownload({
+    bool bypassReadySkip = false,
+    bool manual = false,
+  }) async {
     // 单飞：启动与回前台撞上只跑一轮，同补丁防并发重复拉。
-    return _inFlight ??= _run(
-      bypassReadySkip: bypassReadySkip,
-    ).whenComplete(() => _inFlight = null);
+    final inFlight = _inFlight;
+    if (inFlight != null) {
+      // 手动撞上在途的自动轮次不能搭便车：那轮可能正被听书
+      // 闸延后，搭上就等于手动也被延后。等它结束再真跑一轮
+      // 手动（已下载就绪时 _run 内部判重不重下）。
+      if (!manual || _inFlightManual) return inFlight;
+      await inFlight;
+      return _checkAndDownload(bypassReadySkip: true, manual: true);
+    }
+    _inFlightManual = manual;
+    return _inFlight = _run(bypassReadySkip: bypassReadySkip, manual: manual)
+        .whenComplete(() {
+          _inFlight = null;
+          _inFlightManual = false;
+        });
   }
 
-  Future<void> _run({bool bypassReadySkip = false}) async {
+  Future<void> _run({bool bypassReadySkip = false, bool manual = false}) async {
     // 已下载就绪且仓库没有更新的：切换界面/回前台/定时查
     // 直接保持待重启状态，绝不重新进入下载（同补丁防重下）。
-    // 跨基线按（目标版号,补丁号）比。
+    // 跨基线按（目标版号,补丁号）比。但就绪跳过不能无限期：
+    // 旧口径 latestPatch 是上次查到的旧号，待重启期间仓库
+    // 又上了更新补丁、信号轮询又被听书闸/网络挡住时，定时
+    // 查恒跳过、永远发现不了新号（2026-12-29 群反馈 92
+    // 已下载等重启、93 上了还是停在旧号同链）。距上次真查
+    // 超过 30 分钟就重查清单，已下载同号由下方落盘比对
+    // 挡住不重下。
     final cur = state.value;
+    final lastChecked = cur.lastCheckedAt;
+    final readySkipFresh =
+        lastChecked != null &&
+        _now().difference(lastChecked) < const Duration(minutes: 30);
     if (!bypassReadySkip &&
+        readySkipFresh &&
         cur.phase == HotUpdatePhase.restartRequired &&
         cur.nextPatch != null &&
         (cur.latestPatch == null ||
@@ -1687,6 +1885,24 @@ class HotUpdateService {
         );
         return;
       }
+      // 已启动的自动检查在听书开始后才走到下载：入口那道
+      // active 闸拦不住在途轮次，下载 19MB 前再核一次，会话
+      // 在场就整轮延后（不记失败、不吃节流，停下后呈现器
+      // 补查）。手动检查不延后：用户点了就真下载。
+      if (!manual &&
+          ListeningSession.instance.blocksHotUpdateAt(_now())) {
+        _lastAutoCheck = null;
+        state.value = state.value.copyWith(
+          phase: HotUpdatePhase.upToDate,
+          currentPatch: current,
+          currentTargetVersionCode: currentTarget.targetVersionCode,
+          currentTargetVersion: currentTarget.targetVersion,
+          latestPatch: latest ?? current,
+          latestTargetVersionCode: latestTarget,
+          message: '听书中，补丁下载延后',
+        );
+        return;
+      }
       var lastPercent = -1;
       await _gateway.download(
         onInstalling: (stage) {
@@ -1760,8 +1976,18 @@ class HotUpdateService {
   /// 补丁本进程弹一次，用户选稍后就下次打开自动生效；新补丁
   /// 再弹。导航没就绪/上下文已卸载时不记已弹，呈现器会重试，
   /// 不许把提示悄悄丢掉。返回是否已发起重启。
-  Future<bool> promptRestartIfNeeded(BuildContext context) async {
+  Future<bool> promptRestartIfNeeded(
+    BuildContext context, {
+    bool force = false,
+  }) async {
     if (!needsRestartPrompt || !context.mounted) return false;
+    // 自动弹窗听书会话在场绝不弹重启框打断（更不许误触立即
+    // 重启）；用户手动检查欠的弹窗 force 放行，真弹。
+    if (!force &&
+        !_manualPromptRequested &&
+        ListeningSession.instance.blocksHotUpdateAt(_now())) {
+      return false;
+    }
     final patch = state.value.nextPatch;
     _promptShowing = true;
     bool? choice;
@@ -1800,6 +2026,7 @@ class HotUpdateService {
     }
     // 弹窗真正显示并拿到选择才记已弹；异常/被系统收走下轮再弹。
     if (choice == null) return false;
+    _manualPromptRequested = false;
     _promptedPatch = hotPatchBlacklistKey(
       state.value.nextTargetVersionCode,
       patch ?? -1,
@@ -1843,6 +2070,7 @@ class HotUpdatePresenter with WidgetsBindingObserver {
     }
     _listening = true;
     HotUpdateService.instance.state.addListener(_onState);
+    ListeningSession.instance.addListener(_onListeningChanged);
     WidgetsBinding.instance.addObserver(this);
     // 软件一直开着也要自动更新：前台定时查（服务里 10 分钟
     // 节流），补丁上架后不用等冷启动/切后台，下载完自动弹窗。
@@ -1885,10 +2113,31 @@ class HotUpdatePresenter with WidgetsBindingObserver {
   }
 
   void _onState() {
-    if (HotUpdateService.instance.needsRestartPrompt) _tryPrompt();
+    if (HotUpdateService.instance.needsRestartPrompt) {
+      _tryPrompt(force: HotUpdateService.instance.manualPromptRequested);
+    }
   }
 
-  void _tryPrompt() {
+  /// 听书会话结束后补上被延后的补丁检查与重启弹窗。
+  void _onListeningChanged() {
+    if (ListeningSession.instance.blocksHotUpdateAt(DateTime.now())) {
+      return;
+    }
+    unawaited(HotUpdateService.instance.pollPushSignal());
+    unawaited(HotUpdateService.instance.checkAutomatically(force: true));
+    _tryPrompt();
+  }
+
+  /// 手动检查下载完催弹入口（听书中也弹）；自动路径 force
+  /// 为 false，听书在场照旧延后、停下后补弹。
+  void tryPrompt({bool force = false}) => _tryPrompt(force: force);
+
+  void _tryPrompt({bool force = false}) {
+    if (!force &&
+        !HotUpdateService.instance.manualPromptRequested &&
+        ListeningSession.instance.blocksHotUpdateAt(DateTime.now())) {
+      return;
+    }
     if (!HotUpdateService.instance.needsRestartPrompt) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     // 在后台不弹窗（弹了用户也看不见还记成已弹），回前台再弹。
@@ -1910,7 +2159,9 @@ class HotUpdatePresenter with WidgetsBindingObserver {
         _tryPrompt();
         return;
       }
-      unawaited(HotUpdateService.instance.promptRestartIfNeeded(ctx));
+      unawaited(
+        HotUpdateService.instance.promptRestartIfNeeded(ctx, force: force),
+      );
     });
   }
 }

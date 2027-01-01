@@ -1,3 +1,4 @@
+import 'dart:math' show pow;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
@@ -513,6 +514,23 @@ ThemeMode themeModeFromName(String? name) {
 /// 图标）。主色金（金光 / 金丹）与深蓝紫（夜空 / 仙山，取自启动图标背景
 /// #323464），辅色青绿（灵气）与天蓝（蓝天 / 图标）。浅色走浅蓝白雾气底，
 /// 深色用深蓝紫底 + 亮金字线。墨水屏纯黑白逻辑不动。
+/// 压在强调色上的字色：按相对亮度在纯白 / 近黑里选对比更高的一档。
+/// 此前 onPrimary/onSecondary/onTertiary 写死白字，亮金/冰青/钻蓝等
+/// 亮强调色上白字对比只有约 2:1（群反馈「前景色与背景色搭配有问题」）。
+Color onColorFor(Color bg) {
+  double lum(Color c) {
+    double f(double v) =>
+        v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4).toDouble();
+    // Color.r/g/b are 0..1 doubles in current Flutter.
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+  }
+
+  final l = lum(bg);
+  final whiteContrast = 1.05 / (l + 0.05);
+  final blackContrast = (l + 0.05) / 0.05;
+  return whiteContrast >= blackContrast ? Colors.white : Colors.black;
+}
+
 class AppTheme {
   /// 金：浅色主色（按钮 / 选中态 / 进度条 / 高亮）。
   static const Color accent = Color(0xFF9C7C1C);
@@ -663,7 +681,15 @@ class AppTheme {
     // 整套色板（紫红 / 中国红）恒按深色字面走：浅色外观下选了也一样，
     // 否则浅色主题的深字压红底会被底色吞掉（用户令「字体要看得见」）。
     final bgPalette = background?.palette;
-    final isDark = bgPalette?.dark ?? brightness == Brightness.dark;
+    // 普通背景预设（暖纸/炭黑等无整套色板）也要按预设自身亮度定字面：
+    // 此前只换画布不换字色，先选深色预设再切浅色外观（或反之）就会
+    // 深字压深底 / 白字压浅底，主题与字体配色不协调。
+    BackgroundPreset? plainPreset;
+    for (final preset in backgroundPresets) {
+      if (preset.id == background?.id) plainPreset = preset;
+    }
+    final isDark =
+        bgPalette?.dark ?? plainPreset?.dark ?? brightness == Brightness.dark;
     // 皮肤：配色 + 形状 / 排版各一套参数（见 app_skin.dart）。默认仙侠，
     // 与历史主题逐值相同；霓虹那套配色、圆角、顶栏对齐、底栏形态都不同。
     final skinPalette = AppSkinPalette(skin, dark: isDark);
@@ -704,19 +730,19 @@ class AppTheme {
         (oled ? const Color(0xFF2E2E34) : skinPalette.line);
 
     final scheme = ColorScheme(
-      brightness: bgPalette == null
-          ? brightness
-          : (bgPalette.dark ? Brightness.dark : Brightness.light),
+      brightness: isDark ? Brightness.dark : Brightness.light,
       primary: primary,
-      onPrimary: bgPalette?.onAccent ?? Colors.white,
-      primaryContainer: skinPalette.primaryContainer,
-      onPrimaryContainer: skinPalette.onPrimaryContainer,
-      secondary: skinPalette.secondary,
-      onSecondary: Colors.white,
-      secondaryContainer: skinPalette.secondaryContainer,
-      onSecondaryContainer: skinPalette.onSecondaryContainer,
-      tertiary: skinPalette.tertiary,
-      onTertiary: Colors.white,
+      onPrimary: bgPalette?.onAccent ?? onColorFor(primary),
+      // 整套色板时容器/辅色也走色板，不再混皮肤的金/青绿容器色。
+      primaryContainer: bgPalette?.surfaceHigh ?? skinPalette.primaryContainer,
+      onPrimaryContainer: bgPalette?.ink ?? skinPalette.onPrimaryContainer,
+      secondary: bgPalette?.selected ?? skinPalette.secondary,
+      onSecondary: onColorFor(bgPalette?.selected ?? skinPalette.secondary),
+      secondaryContainer:
+          bgPalette?.surface ?? skinPalette.secondaryContainer,
+      onSecondaryContainer: bgPalette?.ink ?? skinPalette.onSecondaryContainer,
+      tertiary: bgPalette?.accent ?? skinPalette.tertiary,
+      onTertiary: onColorFor(bgPalette?.accent ?? skinPalette.tertiary),
       surface: surface,
       onSurface: ink,
       surfaceContainerLowest:
@@ -876,17 +902,14 @@ class AppTheme {
           TextStyle(fontSize: 14, color: ink),
         ),
       ),
-      // 整套色板下默认字色/图标色钉成色板 ink，未写颜色的控件不漏旧字色。
-      textTheme: bgPalette == null
-          ? null
-          : (bgPalette.dark
-                    ? Typography.material2021().white
-                    : Typography.material2021().black)
-                .apply(
-              bodyColor: ink,
-              displayColor: ink,
-            ),
-      iconTheme: bgPalette == null ? null : IconThemeData(color: ink),
+      // 默认字色/图标色恒钉成当前 ink：未写颜色的控件跟随主题字面，
+      // 不漏框架默认黑/白与背景打架。
+      textTheme:
+          (isDark
+                  ? Typography.material2021().white
+                  : Typography.material2021().black)
+              .apply(bodyColor: ink, displayColor: ink),
+      iconTheme: IconThemeData(color: ink),
     );
   }
 }

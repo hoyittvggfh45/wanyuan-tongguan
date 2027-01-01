@@ -739,6 +739,16 @@ class LiveSources {
       group: '内置片库',
       adult: true,
     ),
+    // 青橙直播（2026-12-27 用户令逆向聚合资源、直播进直播区）：
+    // Dart 原生 api 源（live_qingcheng.dart），分类/房间动态拉
+    // 青橙后端、nplayFlv 解密出 FLV 直链，adult 认 18 门控。
+    LiveSource(
+      id: 'qingcheng_live',
+      name: '青橙直播',
+      description: '主播直播 · 分类房间 · 实时开播',
+      protocol: LiveProtocol.api,
+      adult: true,
+    ),
     // 半糖直播（2026-12-20 用户令内置到直播区要能播放）：py 源
     // 本体内嵌（builtin_bantang_live.dart），走 LiveProtocol.api
     // 分发到 live_bantang.dart（分类公开房/收费房、房间列表、

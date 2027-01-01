@@ -9,10 +9,18 @@ import '../widgets/series_detail/moyi_detail_theme.dart';
 /// 站源错误态直接打开本站验证，完成后收获 cookie 回流
 /// 引擎并自动重试）。
 class SiteVerifyPage extends StatefulWidget {
-  const SiteVerifyPage({super.key, required this.title, required this.url});
+  const SiteVerifyPage({
+    super.key,
+    required this.title,
+    required this.url,
+    this.hint = '',
+  });
 
   final String title;
   final String url;
+
+  /// 顶部说明（登录类传登录口径；空走人机验证默认文案）。
+  final String hint;
 
   @override
   State<SiteVerifyPage> createState() => _SiteVerifyPageState();
@@ -43,13 +51,21 @@ class _SiteVerifyPageState extends State<SiteVerifyPage> {
   Future<void> _finish() async {
     if (_finishing) return;
     _finishing = true;
-    // 收获 WebView cookie 回流引擎（cf_clearance 等）。
+    // 收获 WebView cookie 回流引擎（cf_clearance / 登录态等），
+    // UA 一并存（cf_clearance 与 UA 绑定，回流须同 UA）。
     try {
       final uri = Uri.parse(widget.url);
       final cookies = await WebViewCookieManager().getCookies(domain: uri);
       await SiteCookieStore.save(uri.host, {
         for (final cookie in cookies) cookie.name: cookie.value,
       });
+      final ua = await _controller?.runJavaScriptReturningResult(
+        'navigator.userAgent',
+      );
+      final uaText = ua?.toString().replaceAll('"', '').trim() ?? '';
+      if (uaText.isNotEmpty) {
+        await SiteCookieStore.saveUserAgent(uri.host, uaText);
+      }
     } catch (_) {}
     if (mounted) Navigator.pop(context, true);
   }
@@ -91,7 +107,9 @@ class _SiteVerifyPageState extends State<SiteVerifyPage> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                     child: Text(
-                      '在下面完成本站的人机验证，完成后点右上角「完成验证」，回到站源自动重试。',
+                      widget.hint.isNotEmpty
+                          ? widget.hint
+                          : '在下面完成本站的人机验证，完成后点右上角「完成验证」，回到站源自动重试。',
                       style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
                     ),
                   ),

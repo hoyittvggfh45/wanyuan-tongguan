@@ -33,7 +33,7 @@ class _FakeEval {
     final opMatch = RegExp(r'ex\["(\w+)"\]').firstMatch(script);
     final op = opMatch?.group(1) ?? '';
     ops.add(op);
-    final inputMatch = RegExp(r'fn\((\{.*?\})\)').firstMatch(script);
+    final inputMatch = RegExp(r'fn\((\{.*?\}), host\)').firstMatch(script);
     inputs.add(
       inputMatch == null
           ? <String, dynamic>{}

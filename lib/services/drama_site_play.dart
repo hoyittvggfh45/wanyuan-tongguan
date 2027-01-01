@@ -21,6 +21,7 @@ import '../pages/reader_page.dart';
 import '../pages/search_page.dart';
 import '../pages/series_detail_page.dart';
 import '../pages/site_browse_page.dart';
+import '../pages/site_verify_page.dart';
 import 'site_id_utils.dart';
 import 'bluray_iso.dart';
 import 'drama_playback.dart';
@@ -31,8 +32,11 @@ import 'drama_sites.dart';
 import 'engine_reading_store.dart';
 import 'hgtv_content.dart';
 import 'hongguo_danmaku.dart';
+import 'hope_plugin.dart';
+import 'site_cookie_store.dart';
 import 'hongguo_seasons.dart';
 import 'library_store.dart';
+import 'listening_session.dart';
 import 'midnight_gate.dart';
 import 'play_route_save.dart';
 import 'player_history.dart';
@@ -154,6 +158,55 @@ Future<DramaPlaySource> mapSitePlaySource(
   DramaSiteContentClient client,
   DramaPlaySource source,
 ) => _proxyIfNeeded(client, source);
+
+/// Hope 站取流撞登录/CF 错时的浏览器登录重试（2026-12-27
+/// 用户报 91Porn 无法播放定根：近 14 天影片站方游客锁死，
+/// 模块抛登录错指去不存在的「我的›模組›浏览器验证」，壳里
+/// 没接 account 登录，点哪部近期片都播不了）。打开 manifest
+/// authUrl 登录页，收获 cookie+UA 经 account setCookies 回流
+/// 模块后重试一次；非 Hope 站/非登录错/无 authUrl 原样抛。
+bool _hopeLoginInFlight = false;
+
+Future<DramaPlaySource> playSourceWithHopeLoginRetry(
+  BuildContext context,
+  DramaSiteContentClient client,
+  DramaSiteEpisode episode,
+) async {
+  try {
+    return await client.playSource(episode);
+  } catch (error) {
+    if (client is! HopeContentClient ||
+        !HopeContentClient.isLoginOrChallengeError(error) ||
+        _hopeLoginInFlight ||
+        !context.mounted) {
+      rethrow;
+    }
+    final authUrl = await client.authUrl();
+    if (authUrl.isEmpty || !context.mounted) rethrow;
+    _hopeLoginInFlight = true;
+    try {
+      final done = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SiteVerifyPage(
+            title: '本站登录',
+            url: authUrl,
+            hint: '本站近期影片需登录观看。在下面登录本站账号，'
+                '完成后点右上角「完成验证」，回来自动重试播放。',
+          ),
+        ),
+      );
+      if (done != true) rethrow;
+      final host = Uri.parse(authUrl).host;
+      final cookie = await SiteCookieStore.cookieHeaderFor(host);
+      final ua = await SiteCookieStore.userAgentFor(host);
+      await client.applyBrowserLogin(cookie, ua);
+    } finally {
+      _hopeLoginInFlight = false;
+    }
+    return client.playSource(episode);
+  }
+}
 
 /// 胶片带预览取流：详情 → 第一集 → playerContent，与详情页同一条链
 /// （含 DramaPlaySourceCache 与头信息代理），不另起取流。folder 卡
@@ -398,6 +451,17 @@ List<SourceEntry> engineSwitchCandidates(
   ];
 }
 
+/// 换源目标形态：换源面已按品类筛候选（小说/漫画/听书），打开时把
+/// 形态信号一并传下去。旧口径不传，混合源首章是 http 章节页时判成
+/// video 进视频内核，阅读器与听书入口一起消失（2026-12-30 用户报
+/// 换了其他书源就不能听书朗读）。
+PlayUrlKind? engineSwitchPreferKind(Set<ContentType> types) {
+  if (types.contains(ContentType.novel)) return PlayUrlKind.novel;
+  if (types.contains(ContentType.comic)) return PlayUrlKind.pics;
+  if (types.contains(ContentType.audio)) return PlayUrlKind.audio;
+  return null;
+}
+
 class _SwitchHit {
   const _SwitchHit({
     required this.siteId,
@@ -416,6 +480,7 @@ Future<void> showEngineSourceSwitch(
   required int currentIndex,
   required String currentSiteId,
   Set<ContentType> types = const {ContentType.mixed},
+  bool autoListen = false,
 }) async {
   await MidnightGate.ensureLoaded();
   if (!context.mounted) return;
@@ -517,6 +582,8 @@ Future<void> showEngineSourceSwitch(
     title: picked.item.title,
     cover: picked.item.cover,
     startIndex: currentIndex,
+    preferKind: engineSwitchPreferKind(types),
+    autoListen: autoListen,
   );
 }
 
@@ -976,7 +1043,8 @@ Future<void> _openDramaSitePlayback(
       siteId: siteId,
       seriesId: seriesId,
       videoId: episode.videoId,
-      loader: () => client.playSource(episode),
+      // Hope 站登录锁（91Porn 近期片）弹站方登录页回流重试。
+      loader: () => playSourceWithHopeLoginRetry(context, client, episode),
     );
     if (raw.url.isEmpty) throw StateError('取流回空址');
     final source = await _proxyIfNeeded(client, raw);
@@ -1061,7 +1129,11 @@ Future<void> _openDramaSitePlayback(
         switch (registeredType) {
           RegisteredPlayType.novel => PlayUrlKind.novel,
           RegisteredPlayType.comic => PlayUrlKind.pics,
-          _ => null,
+          _ => switch (engineReadingKindOf(siteId)) {
+            'novel' => PlayUrlKind.novel,
+            'comic' => PlayUrlKind.pics,
+            _ => null,
+          },
         };
     Future<({PlayUrlKind kind, DramaPlaySource source})?> fromPage(
       String pageUrl,
@@ -1183,7 +1255,12 @@ Future<void> _openDramaSitePlayback(
         RegisteredPlayType.audio => PlayUrlKind.audio,
         null => null,
       } ??
-      (engineReadingKindOf(siteId) == 'audio' ? PlayUrlKind.audio : null);
+      switch (engineReadingKindOf(siteId)) {
+        'novel' => PlayUrlKind.novel,
+        'comic' => PlayUrlKind.pics,
+        'audio' => PlayUrlKind.audio,
+        _ => null,
+      };
 
   // 书架入口的续播点（2026-12-08 用户报「书架保存的视频打开不能马上定位播放」）。
   //
@@ -1323,6 +1400,8 @@ Future<void> _openDramaSitePlayback(
               currentIndex: index,
               currentSiteId: siteId,
               types: {ContentType.novel, ContentType.mixed},
+              // 正在听这本书时换源，换过去继续朗读，不让听书断在换源上。
+              autoListen: ListeningSession.instance.matchesBook(engineBookId),
             ),
           ),
         ),
@@ -1997,7 +2076,9 @@ Future<void> _openDramaSiteItem(
             siteId: siteId,
             seriesId: item.id,
             videoId: itemId,
-            loader: () => client.playSource(episode),
+            // Hope 站登录锁（91Porn 近期片）弹站方登录页回流重试。
+            loader: () =>
+                playSourceWithHopeLoginRetry(context, client, episode),
           );
           if (raw.url.isEmpty) throw StateError('取流回空址');
           final source = await _proxyIfNeeded(client, raw);

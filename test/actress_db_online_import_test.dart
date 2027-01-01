@@ -63,6 +63,7 @@ class _FakeDispatch extends UnifiedImportDispatch {
     required bool deleteAfter,
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
+    String origin = 'import',
   }) async {
     calls++;
     lastPath = path;

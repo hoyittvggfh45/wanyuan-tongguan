@@ -5,6 +5,8 @@
 //   flutter test test/hgtv_live_probe_test.dart --run-skipped
 // 失败只代表当次出口/站方状态，不代表签名算法本身坏了；
 // 报错信息里会写清卡在哪一步。
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -79,6 +81,7 @@ Future<void> _verifyPlayable(String url, Map<String, String> headers) async {
 }
 
 void main() {
+  HttpOverrides.global = null;
   test(
     '红果真链路：目录→详情→取流→首分片',
     () async {

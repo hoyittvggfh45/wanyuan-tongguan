@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'catlib_runtime.dart';
+
 class JsRuntimeStatus {
   const JsRuntimeStatus({required this.available, this.detail = ''});
 
@@ -160,10 +162,7 @@ class JsBridge {
 
   static Future<JsRuntimeStatus> _probe() async {
     if (!Platform.isAndroid && !debugProbeOnNonAndroid) {
-      return const JsRuntimeStatus(
-        available: false,
-        detail: 'JS 桥仅支持 Android',
-      );
+      return const JsRuntimeStatus(available: false, detail: 'JS 桥仅支持 Android');
     }
     try {
       final raw = await _channel.invokeMethod<String>('status');
@@ -211,19 +210,22 @@ class JsBridge {
   static Future<void> ensureReady() async {
     final status = await JsBridge.status();
     if (!status.available) {
-      throw StateError(
-        'JS 运行时未就绪：当前安装包未包含 QuickJS 桥。${status.detail}',
-      );
+      throw StateError('JS 运行时未就绪：当前安装包未包含 QuickJS 桥。${status.detail}');
     }
   }
 
   static Future<dynamic> evalRaw(String script, {int timeoutMs = 30000}) async {
     await ensureReady();
+    // catlib 真消费：assets://cheerio 引用且 catlib 已装
+    // 时注入模块注册表（见 catlib_runtime.dart）。
+    script = await injectCatLibIfNeeded(script);
     try {
-      final raw = await _channel.invokeMethod<String>('eval', {
-        'script': script,
-        'timeoutMs': timeoutMs,
-      }).timeout(Duration(seconds: timeoutMs ~/ 1000 + 10));
+      final raw = await _channel
+          .invokeMethod<String>('eval', {
+            'script': script,
+            'timeoutMs': timeoutMs,
+          })
+          .timeout(Duration(seconds: timeoutMs ~/ 1000 + 10));
       final decoded = jsonDecode(raw ?? '{}');
       if (decoded is! Map<String, dynamic>) {
         throw StateError('JS 引擎返回格式错误');
@@ -250,6 +252,7 @@ class JsBridge {
     int timeoutMs = 30000,
   }) async {
     await ensureReady();
+    script = await injectCatLibIfNeeded(script);
     final driver = buildJsDriverScript(
       script: script,
       operation: operation,
@@ -262,10 +265,12 @@ class JsBridge {
       params: params,
     );
     try {
-      final raw = await _channel.invokeMethod<String>('eval', {
-        'script': driver,
-        'timeoutMs': timeoutMs,
-      }).timeout(Duration(seconds: timeoutMs ~/ 1000 + 10));
+      final raw = await _channel
+          .invokeMethod<String>('eval', {
+            'script': driver,
+            'timeoutMs': timeoutMs,
+          })
+          .timeout(Duration(seconds: timeoutMs ~/ 1000 + 10));
       return parseJsEvalResult(raw ?? '{}');
     } on PlatformException catch (error) {
       throw StateError('JS 蜘蛛执行失败：${error.message ?? error.code}');

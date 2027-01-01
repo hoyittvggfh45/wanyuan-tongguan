@@ -1,3 +1,4 @@
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -270,10 +271,14 @@ void main() {
                         ),
                       ],
                     ),
-                    'video2' =>
-                      _FakeFilmClient(title: '空站作品', emptyCatalog: true),
-                    'video3' =>
-                      _FakeFilmClient(title: '失败站作品', throwCatalog: true),
+                    'video2' => _FakeFilmClient(
+                      title: '空站作品',
+                      emptyCatalog: true,
+                    ),
+                    'video3' => _FakeFilmClient(
+                      title: '失败站作品',
+                      throwCatalog: true,
+                    ),
                     _ => _FakeFilmClient(title: '补齐的推荐作品'),
                   },
                 ),
@@ -346,6 +351,128 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    // 2026-12-27 用户截图首页点播区推荐「正在刷新内容」卡住：
+    // 慢站/挂站不许挡住已取到的推荐，整轮到点必须停转圈。
+    testWidgets('慢站挂住不挡快站推荐先上屏', (tester) async {
+      await setPhoneSurface(tester);
+      final sites = <({String id, String name, String kind})>[
+        (id: 'slow', name: '挂住的站', kind: 'video'),
+        (id: 'fast', name: '快站', kind: 'video'),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                HomeFilmZone(
+                  gridWidth: 328,
+                  sites: sites,
+                  stationTimeout: const Duration(milliseconds: 300),
+                  overallTimeout: const Duration(milliseconds: 600),
+                  clientForSite: (id) => id == 'slow'
+                      ? _FakeFilmClient(title: '慢站作品', hangCatalog: true)
+                      : _FakeFilmClient(title: '快站作品'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      // 慢站还没回来（也没超时），快站作品已经上屏、不再转圈。
+      expect(find.text('快站作品'), findsOneWidget);
+      expect(find.text('正在刷新内容'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(find.text('快站作品'), findsOneWidget);
+      expect(find.textContaining('1 个站取不到'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('全站挂住整轮到点停转圈摆重试', (tester) async {
+      await setPhoneSurface(tester);
+      final sites = <({String id, String name, String kind})>[
+        (id: 'slow1', name: '挂站1', kind: 'video'),
+        (id: 'slow2', name: '挂站2', kind: 'video'),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                HomeFilmZone(
+                  gridWidth: 328,
+                  sites: sites,
+                  stationTimeout: const Duration(milliseconds: 300),
+                  overallTimeout: const Duration(milliseconds: 600),
+                  clientForSite: (id) =>
+                      _FakeFilmClient(title: '挂站作品', hangCatalog: true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('正在刷新内容'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump();
+      expect(find.text('正在刷新内容'), findsNothing);
+      expect(find.text('推荐点播暂时取不到，稍后再试一次。'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('换一批新站全挂保留旧推荐不打回转圈', (tester) async {
+      await setPhoneSurface(tester);
+      final sites = <({String id, String name, String kind})>[
+        for (var i = 1; i <= 6; i++)
+          (id: 'video$i', name: '测试视频站$i', kind: 'video'),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                HomeFilmZone(
+                  gridWidth: 328,
+                  sites: sites,
+                  stationTimeout: const Duration(milliseconds: 300),
+                  overallTimeout: const Duration(milliseconds: 600),
+                  clientForSite: (id) => int.parse(id.substring(5)) <= 3
+                      ? _FakeFilmClient(
+                          title: '',
+                          items: [
+                            for (var i = 1; i <= 3; i++)
+                              DramaSiteItem(
+                                id: '$id-$i',
+                                title: '旧作品$id-$i',
+                                cover: '',
+                              ),
+                          ],
+                        )
+                      : _FakeFilmClient(title: '新作品', hangCatalog: true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('旧作品video1-1'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('film-zone-next-batch')));
+      await tester.pump(const Duration(milliseconds: 100));
+      // 新一批还没回来：旧推荐照常摆，不整区转圈。
+      expect(find.text('旧作品video1-1'), findsOneWidget);
+      expect(find.text('正在刷新内容'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump();
+      // 新一批全挂：旧推荐保留，只记失败数。
+      expect(find.text('旧作品video1-1'), findsOneWidget);
+      expect(find.textContaining('个站取不到'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('全回空时显示暂无内容，不说取不到', (tester) async {
       await setPhoneSurface(tester);
       final sites = <({String id, String name, String kind})>[
@@ -381,6 +508,7 @@ class _FakeFilmClient extends DramaSiteContentClient {
     required this.title,
     this.throwCatalog = false,
     this.emptyCatalog = false,
+    this.hangCatalog = false,
     this.items,
   });
 
@@ -395,6 +523,9 @@ class _FakeFilmClient extends DramaSiteContentClient {
   /// catalog 回空列表：模拟核心正常回空的站（不记失败）。
   final bool emptyCatalog;
 
+  /// catalog 永不返回：模拟挂住的慢站（靠预算超时跳过）。
+  final bool hangCatalog;
+
   @override
   Future<List<DramaSiteCategory>> categories() async => const [
     DramaSiteCategory('all', '全部'),
@@ -402,6 +533,7 @@ class _FakeFilmClient extends DramaSiteContentClient {
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
+    if (hangCatalog) return Completer<DramaSiteCatalogPage>().future;
     if (throwCatalog) throw StateError('模拟取数失败');
     if (emptyCatalog) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);

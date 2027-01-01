@@ -150,7 +150,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
     await _run('正在打开系统分享…', () async {
       final result = await share_plus.Share.shareXFiles(
         [share_plus.XFile(file.path)],
-        subject: '万源同观全量备份',
+        subject: '鸿蒙视界全量备份',
         text: '',
       );
       if (!mounted) return;

@@ -401,6 +401,64 @@ abstract final class HaikuoCodec {
         return;
       }
     }
+    // hgsrc 源记录（2026-12-26 用户上传 hghubx 整包更新）：一条源
+    // 一个 JSON，形态 {id, name, base, first, channels, raw}，raw
+    // 是 module.exports 方法集（home/tags/category/search/detail/
+    // playback，方法收 (input, host)）。与 {manifest, code} 同为
+    // HGhubX 宿主契约，合成 manifest 形态落同一条运行链：base 与
+    // channels 进 manifest，客户端据此给 host.info 与分类，不用
+    // 先跑 tags 才知道分类。name 与 id 同为反域名写法时显示名剥
+    // 首段（com.zaka.huangguo → zaka.huangguo），与包内
+    // tvbox.local.json 的短名口径一致；id 全名保留在 manifest。
+    final hgRaw = map['raw'];
+    if (hgRaw is String &&
+        hgRaw.contains('module.exports') &&
+        (map['channels'] is List || map['base'] is String)) {
+      final sourceId = _firstText(map, const ['id']) ?? '';
+      final fullName = _firstText(map, const ['name', 'title']) ?? sourceId;
+      if (fullName.isNotEmpty) {
+        var displayName = fullName;
+        if (displayName == sourceId && displayName.contains('.')) {
+          displayName = displayName.substring(displayName.indexOf('.') + 1);
+        }
+        final base = _firstText(map, const ['base']) ?? '';
+        final synthesized = <String, dynamic>{
+          'manifest': <String, dynamic>{
+            'id': sourceId,
+            'name': displayName,
+            'version': '',
+            'apiVersion': 'hgsrc',
+            'base': base,
+            'first': map['first'],
+            'channels': map['channels'] ?? const [],
+            'capabilities': <String, dynamic>{
+              'home': true,
+              'search': true,
+              'catalog': true,
+              'detail': true,
+              'playback': true,
+            },
+          },
+          'code': hgRaw,
+        };
+        final raw = jsonEncode(synthesized);
+        out.add(
+          HaikuoProgram(
+            id: HaikuoProgram.makeId(displayName, raw),
+            name: displayName,
+            script: hgRaw,
+            url: base,
+            host: base,
+            kind: HaikuoKind.script,
+            origin: origin,
+            rawJson: raw,
+            importedAt: DateTime.now(),
+            ruleType: 'hghubX',
+          ),
+        );
+        return;
+      }
+    }
     final name = _firstText(map, const [
       'name',
       'title',
@@ -430,6 +488,15 @@ abstract final class HaikuoCodec {
       'body',
       'src',
     ], minLength: 6);
+    // 服务端包里的 package.json（name + main:"server.js"）不是
+    // 小程序：main/content/src 这类字段只写了个文件名时不算脚本
+    // 主体，否则整包导入会多出一条跑不起来的假规则。
+    final scriptBody =
+        (script != null &&
+            script.length < 64 &&
+            RegExp(r'^[\w./-]+\.(js|json|txt)$').hasMatch(script))
+        ? null
+        : script;
     final url = _firstText(map, const [
       'url',
       'link',
@@ -453,7 +520,7 @@ abstract final class HaikuoCodec {
     ]);
     final entries = _countEntries(map);
 
-    if (name != null && script != null) {
+    if (name != null && scriptBody != null) {
       final icon = _firstText(map, const [
         'icon',
         'img',
@@ -491,7 +558,7 @@ abstract final class HaikuoCodec {
           version: version,
           icon: icon ?? '',
           description: description,
-          script: script,
+          script: scriptBody,
           url: url ?? '',
           host: host ?? '',
           kind: isRule ? HaikuoKind.rule : HaikuoKind.script,
@@ -506,6 +573,17 @@ abstract final class HaikuoCodec {
       return;
     }
 
+    // 服务端包自带的 tvbox.local.json：sites 全指向本机服务
+    // （127.0.0.1:3000），壳里没有那个服务，登记进来全是死站；
+    // 源本体已由 hgsrc 记录逐条登记，这类回环 api 条目直接跳过。
+    if (url != null && map.containsKey('api') && map.containsKey('key')) {
+      final apiHost = Uri.tryParse(url)?.host ?? '';
+      if (apiHost == '127.0.0.1' ||
+          apiHost == 'localhost' ||
+          apiHost == '::1') {
+        return;
+      }
+    }
     // 纯包裹（只有 name + data/sites 之类）要继续往里钻，别把它当成一个小程序。
     final looksLikeRule =
         url != null ||

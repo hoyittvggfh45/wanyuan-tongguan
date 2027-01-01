@@ -60,6 +60,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
   /// 智能去广告（FIXAD）开关的页面态：与播放器菜单写同一个 Pref
   /// （m3u8FixAd，默认开），进页加载落盘值。
   bool _fixAdEnabled = false;
+  int _fixAdStrength = 1;
 
   /// Device-pool size reported by `/health`; null until the first answer.
   int? _devices;
@@ -85,13 +86,22 @@ class _ApiServicePageState extends State<ApiServicePage> {
   Future<void> _loadFixAdState() async {
     await FixAdPreference.load();
     if (!mounted) return;
-    setState(() => _fixAdEnabled = FixAdPreference.enabledListenable.value);
+    setState(() {
+      _fixAdEnabled = FixAdPreference.enabledListenable.value;
+      _fixAdStrength = FixAdPreference.strengthListenable.value;
+    });
   }
 
   Future<void> _toggleFixAd(bool value) async {
     await FixAdPreference.setEnabled(value);
     if (!mounted) return;
     setState(() => _fixAdEnabled = value);
+  }
+
+  Future<void> _setFixAdStrength(int value) async {
+    await FixAdPreference.setStrength(value);
+    if (!mounted) return;
+    setState(() => _fixAdStrength = value);
   }
 
   Future<void> _loadNetResilienceState() async {
@@ -657,6 +667,32 @@ class _ApiServicePageState extends State<ApiServicePage> {
                     onChanged: _proxyEnabled
                         ? (value) => unawaited(_toggleFixAd(value))
                         : (_) {},
+                  ),
+                ),
+                // 鲸落式智能去广告强度：保守只删广告标记段，标准
+                // 五级全跑，强力放宽阈值；误杀先降档再关总开关。
+                Opacity(
+                  opacity: _proxyEnabled && _fixAdEnabled ? 1 : 0.45,
+                  child: Row(
+                    children: [
+                      const Text('去广告强度'),
+                      const SizedBox(width: 12),
+                      for (final (value, label) in const [
+                        (0, '保守'),
+                        (1, '标准'),
+                        (2, '强力'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(label),
+                            selected: _fixAdStrength == value,
+                            onSelected: _proxyEnabled && _fixAdEnabled
+                                ? (_) => unawaited(_setFixAdStrength(value))
+                                : null,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 Text(

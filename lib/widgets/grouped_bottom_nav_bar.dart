@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/bottom_nav_prefs.dart';
 import 'colorful_nav_icon.dart';
 import 'editable_bottom_nav_bar.dart';
+import 'module_builtin_icons.dart';
 
 /// 鸿蒙影视实验版分组底栏（2026-12-14 用户定版）：
 /// 主底栏 首页 | 多媒体 | 短剧（中间） | 阅读 | 我的。
@@ -86,6 +88,7 @@ class GroupedBottomNavBar extends StatefulWidget {
     this.navState = BottomNavState.defaults,
     this.moduleTabs = const {},
     this.onSelectModule,
+    this.onLongPressModule,
   });
 
   /// 底栏偏好（隐藏集）：首页/阅读等按钮隐藏必须生效
@@ -102,12 +105,21 @@ class GroupedBottomNavBar extends StatefulWidget {
   /// 缺省退回普通 onSelect('drama')。
   final ValueChanged<bool>? onSelectDrama;
 
-  /// 已装 DS 模块钮（组 id → 钮序，2026-12-23 用户令模块
+  /// 已装 DS/vpm 模块钮（组 id → 钮序，2026-12-23 用户令模块
   /// 装了在导航栏新增、短剧进短剧区/多媒体组、阅听进阅读
-  /// 组）：摆在组内页签尾部，点按回调模块 id 开模块页，
-  /// 不切底栏页签。没装的模块不在表里、不占位。
+  /// 组；2026-12-24 续令安装也要和页签一起显示、卸载连
+  /// 页签一起卸载）：组内底栏一排均分全显，装好当场
+  /// 首屏可见，不再排尾部被横滑挤出屏外找不着；点按
+  /// 回调模块 id 开模块，vpm 内嵌核心
+  /// 模块区、DS 推页，不切底栏页签。没装/已卸的模块不在
+  /// 表里、不占位，装卸靠 installedRevision 即时增减。
   final Map<String, List<BottomNavModuleTab>> moduleTabs;
   final ValueChanged<String>? onSelectModule;
+
+  /// 模块钮长按（2026-12-31 用户令「底部导航vpm插件支持
+  /// 长按卸载」）：回调模块 id，壳层只对 vpm 插件弹卸载
+  /// 确认；内置原生页签不挂长按、长按不卸载。
+  final ValueChanged<String>? onLongPressModule;
 
   @override
   State<GroupedBottomNavBar> createState() => _GroupedBottomNavBarState();
@@ -209,34 +221,64 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
                     ),
                 ],
               )
-            : Row(
-                key: ValueKey('grouped_nav_group_bar_${group.id}'),
-                children: [
-                  Expanded(child: _returnSlot()),
-                  for (final id in bottomNavGroupShownTabIds(
-                    widget.navState,
-                    group,
-                  ))
-                    Expanded(
-                      child: _slot(
-                        id,
-                        label:
-                            group.labelOverrides[id] ??
-                            bottomNavTabDef(id).label,
-                        inGroup: true,
-                      ),
-                    ),
-                  for (final module
-                      in widget.moduleTabs[group.id] ??
-                          const <BottomNavModuleTab>[])
-                    Expanded(child: _moduleSlot(group, module)),
-                ],
-              ),
+            : _groupBar(group),
       ),
     );
   }
 
-  Widget _slot(String id, {String? label, bool inGroup = false}) {
+  /// 组内底栏：模块钮加进来后多媒体组一排 9 槽（返回+五
+  /// 页签+多聚短剧/唱KTV/MusicK）。此前每槽至少 66 宽、
+  /// 装不下横向滑动，MusicK 排在最右被滑出屏幕外，用户
+  /// 装了也看不见、以为导航里没有（2026-12-24 00:30
+  /// 视频）。改一排均分全显：槽宽随数量收（图标恒 26
+  /// 大小一致，只收选中容器宽与标签字号），实在太窄
+  /// （每槽不足 36）才横滑兜底。
+  Widget _groupBar(BottomNavGroup group) {
+    final tabs = bottomNavGroupShownTabIds(widget.navState, group);
+    final modules = widget.moduleTabs[group.id] ?? const <BottomNavModuleTab>[];
+    final count = 1 + tabs.length + modules.length;
+    return LayoutBuilder(
+      key: ValueKey('grouped_nav_group_bar_${group.id}'),
+      builder: (context, constraints) {
+        final fitWidth = constraints.maxWidth / count;
+        final slotWidth = fitWidth >= 36 ? fitWidth : 66.0;
+        final children = <Widget>[
+          _returnSlot(slotWidth: slotWidth),
+          for (final id in tabs)
+            _slot(
+              id,
+              label: group.labelOverrides[id] ?? bottomNavTabDef(id).label,
+              inGroup: true,
+              slotWidth: slotWidth,
+            ),
+          for (final module in modules)
+            _moduleSlot(group, module, slotWidth: slotWidth),
+        ];
+        if (fitWidth >= 36) {
+          return Row(
+            children: [for (final child in children) Expanded(child: child)],
+          );
+        }
+        return SingleChildScrollView(
+          key: const Key('grouped_nav_group_scroll'),
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final child in children)
+                SizedBox(width: slotWidth, child: child),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _slot(
+    String id, {
+    String? label,
+    bool inGroup = false,
+    double slotWidth = 66,
+  }) {
     final def = bottomNavTabDef(id);
     final selected = id == widget.selectedId;
     final color = selected ? widget.selectedColor : widget.unselectedColor;
@@ -249,7 +291,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            width: slotWidth >= 56 ? 54 : slotWidth - 2,
+            height: 32,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
@@ -261,8 +305,10 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           const SizedBox(height: 2),
           Text(
             label ?? def.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: slotWidth < 46 ? 9 : 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: color,
             ),
@@ -274,16 +320,28 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
 
   /// 组内模块钮：已装 DS 模块（多聚短剧/聚多星/多聚阅听）
   /// 在所属分组底栏尾部新增，点开模块页，底栏形态不变。
-  Widget _moduleSlot(BottomNavGroup group, BottomNavModuleTab module) {
+  Widget _moduleSlot(
+    BottomNavGroup group,
+    BottomNavModuleTab module, {
+    double slotWidth = 66,
+  }) {
     return InkWell(
       key: Key('grouped_nav_module_${module.id}'),
       onTap: () => widget.onSelectModule?.call(module.id),
+      onLongPress: widget.onLongPressModule == null
+          ? null
+          : () => widget.onLongPressModule!.call(module.id),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-            child: ColorfulNavIcon(id: _moduleIconId(group, module), size: 26),
+            width: slotWidth >= 56 ? 54 : slotWidth - 2,
+            height: 32,
+            alignment: Alignment.center,
+            // 模块图标美化：优先模块自带图标（26 圆角裁切 +
+            // 投影，与页签图标同尺寸同占位），没有/坏图回落
+            // 同套彩色立体通用图标，不再细线图标混排。
+            child: _moduleIcon(group, module),
           ),
           const SizedBox(height: 2),
           Text(
@@ -291,7 +349,7 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: slotWidth < 46 ? 9 : 11,
               fontWeight: FontWeight.w500,
               color: widget.unselectedColor,
             ),
@@ -301,22 +359,88 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
     );
   }
 
-  /// 模块钮彩色图标选型（补丁123 口径移植）：阅读组书本、
-  /// 音乐类音符、其余影视场记板，与原生页签同套彩色立体。
+  /// 模块钮图标：落盘真图标优先；已装存量没落盘图标的
+  /// （多聚包清单没写 icon 字段）用内嵌真图标；再没有回落
+  /// 同套彩色立体通用图标。用户 2026-12-30 令「模块安装
+  /// 后图标要与原生导航栏里面的图标大小一样」：原生图标
+  /// 26 框内底形只占 40/48（视觉约 21.7），模块图此前
+  /// 铺满 26 看着大一圈；现容器仍 26 占位、图按同一
+  /// 40/48 占比内缩居中，视觉宽高与原生一致不大不小。
+  Widget _moduleIcon(BottomNavGroup group, BottomNavModuleTab module) {
+    final builtin = kBuiltinModuleIcons[module.id];
+    if (module.iconPath.isEmpty && builtin == null) {
+      return ColorfulNavIcon(id: _moduleIconId(group, module), size: 26);
+    }
+    const visual = 26 * 40 / 48;
+    return SizedBox(
+      key: Key('grouped_nav_module_icon_${module.id}'),
+      width: 26,
+      height: 26,
+      child: Center(
+        child: Container(
+          width: visual,
+          height: visual,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(7 * 40 / 48),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(7 * 40 / 48),
+            child: module.iconPath.isNotEmpty
+                ? Image.file(
+                    File(module.iconPath),
+                    width: visual,
+                    height: visual,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => builtin != null
+                        ? Image.memory(
+                            builtin,
+                            width: visual,
+                            height: visual,
+                            fit: BoxFit.cover,
+                          )
+                        : ColorfulNavIcon(
+                            id: _moduleIconId(group, module),
+                            size: 26,
+                          ),
+                  )
+                : Image.memory(
+                    builtin!,
+                    width: visual,
+                    height: visual,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => ColorfulNavIcon(
+                      id: _moduleIconId(group, module),
+                      size: 26,
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
   String _moduleIconId(BottomNavGroup group, BottomNavModuleTab module) {
-    if (group.id == 'reading') return 'module_reading';
-    final label = module.label;
-    if (label.contains('音乐') ||
-        label.toLowerCase().contains('music')) {
+    final text = '${module.id} ${module.label}'.toLowerCase();
+    if (text.contains('music') ||
+        text.contains('ktv') ||
+        module.label.contains('音乐') ||
+        module.label.contains('唱K')) {
       return 'module_music';
     }
-    return 'module_media';
+    return group.id == 'reading' ? 'module_reading' : 'module_media';
   }
 
   /// 组内底栏首槽：返回按钮图标（用户 2026-12-14 18:22 令
   /// 「底部导航栏第一个返回选择页签改返回按钮图标」），
   /// 点按回主底栏（当前页面不动），小字只留「返回」。
-  Widget _returnSlot() {
+  Widget _returnSlot({double slotWidth = 66}) {
     return InkWell(
       key: const Key('grouped_nav_return'),
       onTap: _backToMain,
@@ -327,14 +451,17 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+              padding: EdgeInsets.symmetric(
+                horizontal: slotWidth < 46 ? 2 : 14,
+                vertical: 3,
+              ),
               child: const ColorfulNavIcon(id: 'return', size: 26),
             ),
             const SizedBox(height: 2),
             Text(
               '返回',
               style: TextStyle(
-                fontSize: 11,
+                fontSize: slotWidth < 46 ? 9 : 11,
                 fontWeight: FontWeight.w500,
                 color: widget.unselectedColor,
               ),
@@ -355,7 +482,9 @@ class _GroupedBottomNavBarState extends State<GroupedBottomNavBar> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            width: 54,
+            height: 32,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: selected ? widget.indicatorColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),

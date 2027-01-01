@@ -515,15 +515,17 @@ class _RankBadge extends StatelessWidget {
     final Color? background;
     final Color? foreground;
     switch (rank) {
+      // 前三金/银/铜底白字对比 2.4–3.7:1 看不清，改深字
+      // （5.7–8.8:1，2026-12-25 群反馈榜单栏白底白字扫同类）。
       case 1:
         background = const Color(0xFFD4A017);
-        foreground = Colors.white;
+        foreground = Colors.black;
       case 2:
         background = const Color(0xFF9AA0A6);
-        foreground = Colors.white;
+        foreground = Colors.black;
       case 3:
         background = const Color(0xFFB07A4F);
-        foreground = Colors.white;
+        foreground = Colors.black;
       default:
         background = onCover ? const Color(0x99000000) : null;
         foreground = onCover ? Colors.white : null;

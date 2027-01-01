@@ -79,9 +79,11 @@ void main() {
     );
     expect(entry.isDsBinary, isTrue);
     expect(entry.isIdj, isFalse);
-    expect(entry.installable, isTrue);
+    // 市场清理（2026-12-24 17:57 只留站点+MusicK）：DS 模块市场不列不可装。
+    expect(entry.isMarketPurged, isTrue);
+    expect(entry.installable, isFalse);
     expect(entry.dsId, 'duojudrama');
-    expect(entry.matchesMarketCategory('短剧'), isTrue);
+    expect(entry.matchesMarketCategory('短剧'), isFalse);
   });
 
   test('装卸落盘往返', () async {
@@ -105,5 +107,65 @@ void main() {
     expect((await store.installed()).keys, contains('duojuyuetting'));
     await store.uninstall('duojuyuetting');
     expect(await store.installed(), isEmpty);
+  });
+
+  test('聚多星已删除：市场不列不可装、拒装、已装扫除', () async {
+    const entry = MarketPluginEntry(
+      pluginId: 'com.fanren.plugin.ds.juduoxing',
+      name: '聚多星',
+      version: '0.7.3',
+      url: 'packages/juduoxing-v0.7.3.zip',
+      format: 'ds-binary',
+      sha256: '',
+      size: 1,
+      stations: 1,
+      category: '短剧',
+      updatedAt: '2026-12-23',
+    );
+    expect(entry.isRemovedJuduoxing, isTrue);
+    expect(entry.installable, isFalse);
+    expect(entry.matchesMarketCategory('全部插件'), isFalse);
+    expect(entry.matchesMarketCategory('短剧'), isFalse);
+    expect(isRemovedJuduoxing('juduoxing', '聚多星', '聚多星'), isTrue);
+    expect(isRemovedJuduoxing('duojudrama', '多聚短剧', '多聚短剧'), isFalse);
+
+    final root = await Directory.systemTemp.createTemp('ds_juduoxing_test');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final store = DsBinaryPluginStore(rootOverride: root);
+    final bytes = _zip({
+      'plugin.json': utf8.encode(
+        jsonEncode({
+          'runtime': 'binary',
+          'name': '聚多星',
+          'title': '聚多星',
+          'version': '0.7.3',
+          'binaries': {'android': 'juduoxing-安卓'},
+          'healthCheck': {'port': 2577},
+        }),
+      ),
+      'juduoxing-安卓': _elf(183),
+    });
+    await expectLater(
+      store.installBytes(bytes),
+      throwsA(isA<FormatException>()),
+    );
+    // 存量已装落盘：installed() 扫到即删、不进已装表。
+    final dir = Directory('${root.path}/juduoxing');
+    await dir.create(recursive: true);
+    await File('${dir.path}/plugin-info.json').writeAsString(
+      jsonEncode({
+        'id': 'juduoxing',
+        'name': '聚多星',
+        'title': '聚多星',
+        'version': '0.7.3',
+        'desc': '',
+        'port': 2577,
+        'binaryName': 'juduoxing-安卓',
+      }),
+    );
+    expect(await store.installed(), isEmpty);
+    expect(await dir.exists(), isFalse);
   });
 }

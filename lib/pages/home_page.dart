@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../actress/whos_crawl_launcher.dart';
 import '../actress/whos_local_library.dart' show WhosLocalWork;
 
 import 'dart:math' as math;
@@ -12,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cloud_drive/cloud_multimedia_body.dart';
 import '../cloud_drive/cloud_offline_panel.dart';
 import '../hiker/hiker_sites.dart';
+import '../services/rss_subscription.dart';
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
@@ -64,6 +64,9 @@ import '../widgets/home/home_shelf.dart';
 import '../widgets/home_shuffle_rail.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
+import '../services/music_mini_player.dart';
+import '../services/vpm_module.dart';
+import '../widgets/music_mini_player_host.dart';
 import '../widgets/home/pinned_sliver_header.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'adult_novels_page.dart';
@@ -579,6 +582,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (id == null) return null;
     return SourceRegistry.instance.customById(id)?.name ??
         hikerSiteNameSync(id) ??
+        rssSiteNameSync(id) ??
         dramaSiteById(id).name;
   }
 
@@ -756,7 +760,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     final currentId = _readingSiteIdOf(zone);
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entries,
       selectedId: currentId ?? readingZoneMergedSiteId,
       builtinEmptyHint: loadFailureHint,
@@ -965,7 +968,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entriesWithHiker,
       selectedId: _filmSiteId,
       builtinEmptyHint: loadFailureHint,
@@ -1187,17 +1189,42 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 进度换书，所以页面自己订阅盒子的变更。
   Listenable? _historyListenable;
 
+  /// 是否还有已装 vpm 模块（还没扫过先按有，扫完纠正）：
+  /// 最后一个卸掉顶部「模块」页签连同一起消失，不留空
+  /// 页签（用户 2026-12-24 00:32 令「卸载就要连页签
+  /// 一起卸载」）；再装任一 vpm 页签回来。
+  bool _hasVpmModules =
+      VpmModuleStore.instance.hasInstalledModules.value ?? true;
+
+  /// 核心模块区宿主实例：正式版无锁首页，或实验版锁「推荐」
+  /// 的首页页签（tabId=home）。现行真机 UI 是后者——此前
+  /// 内嵌请求与模块区渲染都只认无锁实例，锁推荐首页把请求
+  /// 吞掉、切回首页又被锁区对位打回推荐，点唱KTV 永远打
+  /// 不开（用户 2026-12-24 00:30 视频）。其余锁区页（影视/
+  /// 小说/漫画/听书）不接模块区。
+  bool get _isModuleAreaHost =>
+      widget.lockedZoneLabel == null || widget.tabId == 'home';
+
   /// 锁区对位：把共享 homeProvider 切到本区（底栏分区页切回时
   /// didUpdateWidget 再对位，内容/顶部站点分类恒为本区）。
+  /// 首页页签正内嵌模块时不对位，免得点唱KTV/MusicK 切回
+  /// 首页的同一帧被打回「推荐」。
   void _alignLockedZone() {
     final label = widget.lockedZoneLabel;
     if (label == null || !widget.active) return;
+    if (widget.tabId == 'home' &&
+        MusicMiniPlayerController.instance.inline) {
+      return;
+    }
     final index = homeCategories.indexWhere((c) => c.label == label);
     if (index < 0) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.active) {
-        ref.read(homeProvider.notifier).selectTab(index);
+      if (!mounted || !widget.active) return;
+      if (widget.tabId == 'home' &&
+        MusicMiniPlayerController.instance.inline) {
+        return;
       }
+      ref.read(homeProvider.notifier).selectTab(index);
     });
   }
 
@@ -1226,6 +1253,25 @@ class _HomePageState extends ConsumerState<HomePage> {
     super.initState();
     _alignLockedZone();
     _scroll.addListener(_onScroll);
+    // 所有 vpm 模块内嵌打开请求（市场/底栏/迷你条）：选中
+    // 顶部核心模块区，模块在内容区展开不跳转页面。锁区页不接。
+    _lastInlineTabRequest = MusicMiniPlayerController.instance.inlineTabRequest;
+    MusicMiniPlayerController.instance.addListener(_onInlineTabRequest);
+    VpmModuleStore.instance.hasInstalledModules.addListener(
+      _onVpmModulesPresenceChanged,
+    );
+    // 首页懒构建时内嵌请求可能先到（底栏点唱KTV 才切回
+    // 首页建页）：请求计数已被上面记成已处理，不补选模块
+    // 档就永远停在推荐。已内嵌则建页后补选一次。
+    if (_isModuleAreaHost && MusicMiniPlayerController.instance.inline) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !MusicMiniPlayerController.instance.inline) return;
+        final moduleIndex = homeCategories.indexWhere(
+          (c) => c.label == coreModuleHomeCategoryLabel,
+        );
+        if (moduleIndex >= 0) _homeTabs.select(moduleIndex);
+      });
+    }
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -1289,7 +1335,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       // 整包不用安装走热更新（2026-12-21 用户令）：先查热更新，
       // 补丁目标版覆盖最新整包即内容已热更下发，不弹下载安装
       // 弹窗，重启提示走热更新自己的弹窗；未覆盖才弹整包安装。
-      final hotState = await HotUpdateService.instance.checkManually();
+      final hotState = await HotUpdateService.instance.checkManually(
+        userInitiated: false,
+      );
       if (!mounted) return;
       if (wholePackageUpdateRoute(
             current: pending.current,
@@ -1355,6 +1403,10 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   void dispose() {
+    MusicMiniPlayerController.instance.removeListener(_onInlineTabRequest);
+    VpmModuleStore.instance.hasInstalledModules.removeListener(
+      _onVpmModulesPresenceChanged,
+    );
     _loadMoreTimer?.cancel();
     _historyListenable?.removeListener(_onLocalDataChanged);
     HomeContinuePreferences.instance.dismissedId.removeListener(
@@ -1365,6 +1417,39 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 外部传入的控制器归壳层所有，这里不能释放。
     if (widget.scrollController == null) _scroll.dispose();
     super.dispose();
+  }
+
+  int _lastInlineTabRequest = 0;
+
+  void _onVpmModulesPresenceChanged() {
+    final has = VpmModuleStore.instance.hasInstalledModules.value;
+    if (has == null || has == _hasVpmModules) return;
+    if (!has) {
+      // 最后一个 vpm 已卸载：关掉残留保活视图/迷你条，
+      // 正停在模块档就回推荐档，顶部页签随 setState 摘掉。
+      unawaited(MusicMiniPlayerController.instance.closeModule());
+      final moduleIndex = homeCategories.indexWhere(
+        (c) => c.label == coreModuleHomeCategoryLabel,
+      );
+      if (ref.read(homeProvider).tabIndex == moduleIndex) {
+        _homeTabs.select(0);
+      }
+    }
+    if (mounted) setState(() => _hasVpmModules = has);
+  }
+
+  void _onInlineTabRequest() {
+    final request = MusicMiniPlayerController.instance.inlineTabRequest;
+    if (request == _lastInlineTabRequest) return;
+    _lastInlineTabRequest = request;
+    if (!mounted || !_isModuleAreaHost) return;
+    // 内嵌请求即有模块要打开：presence 还没扫到也先把
+    // 顶部「模块」页签摆回来，不吞打开请求。
+    if (!_hasVpmModules) setState(() => _hasVpmModules = true);
+    final moduleIndex = homeCategories.indexWhere(
+      (c) => c.label == coreModuleHomeCategoryLabel,
+    );
+    if (moduleIndex >= 0) _homeTabs.select(moduleIndex);
   }
 
   void _onScroll() {
@@ -1434,7 +1519,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 2026-10-24 用户决定回退服务端 11 项方案——服务端表没有「短剧/漫剧」，
   /// 跨媒介入口只能本地给；点击身份由 `homeProvider` 的 `usesLocalTabs`
   /// 本地表驱动，与这里的下标一一对应。
-  List<HomeCategory> _categoriesOf(HomeState state) => homeCategories;
+  List<HomeCategory> _categoriesOf(HomeState state) =>
+      visibleHomeCategories(hasVpmModules: _hasVpmModules);
 
   /// 实验版首页不用顶部头像行（用户 2026-12-14 20:43 令整行删除）；
   /// 各区锁区页的头像切站行保留，正式版零变化。
@@ -1443,6 +1529,18 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    // 核心模块区进出（用户 2026-12-23 21:20 令 vpm 当做
+    // 核心模块区域）：切走模块档内嵌收起成迷你条保活
+    // 不停播；市场/底栏/迷你条请求内嵌打开时自动选中
+    // 顶部「模块」档。
+    ref.listen(homeProvider.select((s) => s.tabIndex), (prev, next) {
+      final moduleIndex = homeCategories.indexWhere(
+        (c) => c.label == coreModuleHomeCategoryLabel,
+      );
+      if (prev == moduleIndex && next != moduleIndex) {
+        MusicMiniPlayerController.instance.leaveInline();
+      }
+    });
     final state = ref.watch(homeProvider);
     final palette = HomePalette.of(context);
     final categories = _categoriesOf(state);
@@ -1839,7 +1937,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     final picked = await showSiteGridDialog(
       context: context,
-      onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
       sites: entries,
       selectedId: _dramaSiteId,
       initialZone: landing?.zone ?? zoneFor(_dramaSiteId),
@@ -2411,6 +2508,26 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (target < 0 || target >= homeCategories.length) {
       return const SizedBox.shrink();
     }
+    // 核心模块区预览不复用缓存 sliver（内嵌 PlatformView 不能
+    // 两处同挂），横滑进来先显占位，落定后内嵌展开。
+    if (homeCategories[target].label == coreModuleHomeCategoryLabel) {
+      return MoyiPageBackground(
+        child: CustomScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: SizedBox(height: _previewContentTop(textScale)),
+            ),
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text('模块', style: TextStyle(color: Colors.white)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final body = _previewBodies[target];
     return MoyiPageBackground(
       child: CustomScrollView(
@@ -2446,6 +2563,21 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
     // 「管理」按钮与未登录空态进入）。主体自带内部滚动（网格），
     // 用 SliverFillRemaining 给它剩余视口高度，不套娃滚动。
+    // 核心模块区：不画书城流，内容区直接内嵌 vpm 模块
+    // （进模块不跳转页面）；宿主实例含锁「推荐」的首页
+    // 页签，其余锁区页不内嵌。
+    if (_isModuleAreaHost &&
+        _hasVpmModules &&
+        state.tabIndex >= 0 &&
+        state.tabIndex < homeCategories.length &&
+        homeCategories[state.tabIndex].label == coreModuleHomeCategoryLabel) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: CoreModuleAreaView(onLeaveTab: () => _homeTabs.select(0)),
+        ),
+      ];
+    }
     if (state.tabIndex >= 0 &&
         state.tabIndex < homeCategories.length &&
         homeCategories[state.tabIndex].label == panHomeCategoryLabel) {

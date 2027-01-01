@@ -5,13 +5,21 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter/foundation.dart';
 
+import '../../services/app_update.dart';
 import '../../services/app_variant.dart';
+import '../../services/midnight_gate.dart';
+import '../../services/system_engine_plugin.dart';
 import '../../services/bottom_nav_prefs.dart';
 import '../../services/core_library_binary.dart';
 import '../../services/core_library_manager.dart';
 import '../../services/core_market.dart';
 import '../../pages/ds_plugin_page.dart';
+import '../../services/music_mini_player.dart';
+import '../../services/file_text_picker.dart';
 import '../../services/fxp/plugin_market_store.dart';
+import '../../services/local_file_import.dart' show kLocalImportMimeTypes;
+import '../../services/actress_plugin_host.dart';
+import '../../services/vpm_module.dart';
 import '../bottom_nav_style_selector.dart';
 import '../series_detail/moyi_detail_theme.dart';
 import '../xp/xp_window_kit.dart';
@@ -150,6 +158,9 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   @override
   void initState() {
     super.initState();
+    // 成人门切换即时过滤市场三面（演员库插件显隐）。
+    MidnightGate.activated.addListener(_onAdultGateChanged);
+    unawaited(MidnightGate.ensureLoaded());
     unawaited(_load());
     unawaited(_core.refreshState());
     unawaited(BottomNavPrefs.instance.load());
@@ -162,8 +173,13 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     });
   }
 
+  void _onAdultGateChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    MidnightGate.activated.removeListener(_onAdultGateChanged);
     _search.dispose();
     super.dispose();
   }
@@ -257,11 +273,17 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     // 新增 idj 与 enc 插件区，条目按类型归位见 entry.zone）。
     final names = <String>{'全部插件', if (!kShellOnly) '内核', 'idj', 'enc'};
     for (final entry in _entries.where((e) => e.installable)) {
+      // 成人门关：成人条目连分类都不露（模块区不因演员
+      // 库插件单独出现，批1三面过滤）。
+      if (entry.isAdultEntry && !MidnightGate.activated.value) continue;
       if (entry.zone.isEmpty) continue;
       names.add(entry.zone);
       // Hope 新插件单开专区（2026-12-15 用户令「新的插件要
       // 分类」）：与内容分类双归属，专区集中找新插件，
       // 影视/短剧/小说/漫画/直播里也照常出现。
+      // MuseTV 只作来源双归属专区，条目本体按角色进
+      // 系统引擎/工具/听书/短剧等对应分类，不全堆一类。
+      if (entry.isMuseTv) names.add(kMuseTvMarketCategory);
       if (entry.isHope) names.add(kMarketHopeCategory);
       if (entry.isCrawlerTool) names.add(kMarketCrawlerToolCategory);
     }
@@ -270,12 +292,21 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       kMarketHopeCategory,
       kMarketCrawlerToolCategory,
       '内核',
+      '模块',
       '影视',
       '短剧',
       '直播',
       '听书',
       '小说',
       '漫画',
+      '阅读',
+      '网盘',
+      '音乐',
+      '成人',
+      '系统引擎',
+      '系统运行时',
+      '工具',
+      kMuseTvMarketCategory,
       'idj',
       'enc',
     ];
@@ -297,6 +328,8 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       _entries.where((entry) {
         // 市场只列能真正装进本版的站点插件，别的分类不混进来。
         if (!entry.installable) return false;
+        // 成人条目（hentai-node）未开成人门控不显示。
+        if (entry.isAdultEntry && !MidnightGate.activated.value) return false;
         if (!entry.matchesMarketCategory(_category)) return false;
         if (keyword.isEmpty) return true;
         return entry.name.toLowerCase().contains(keyword) ||
@@ -361,11 +394,38 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
 
   Future<void> _uninstall(MarketPluginEntry entry) async {
     if (_busyId.isNotEmpty || _bulkBusy) return;
+    // 演员库插件卸载默认保留数据（批1）：选项弹窗写明
+    // 保留约148MB库，另给删缓存/删全部（自导入二次确认）。
+    if (entry.isActressPluginEntry) {
+      final option = await showActressUninstallDialog(
+        context,
+        name: entry.name,
+        version: entry.version,
+        selfImportedDb: await actressDbIsSelfImported(),
+      );
+      if (option == null || !mounted) return;
+      setState(() => _busyId = entry.pluginId);
+      final outcome = await _store.uninstall(entry);
+      if (outcome.ok) await applyActressUninstallDataOption(option);
+      if (!mounted) return;
+      setState(() => _busyId = '');
+      await _load();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(outcome.message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => _XpConfirmDialog(
         title: '卸载插件',
-        message: '确定卸载「${entry.name}」？它带进来的站点会一起移除。',
+        message: entry.isDsBinary || entry.isDsServer || entry.isVpm
+            ? '确定卸载「${entry.name}」？模块文件会删除，导航栏里的模块入口一起移除。'
+            : '确定卸载「${entry.name}」？它带进来的站点会一起移除。',
         confirmText: '卸载',
       ),
     );
@@ -400,6 +460,10 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
         .where(
           (entry) =>
               entry.installable &&
+              // apk 应用要逐个过系统安装器，不进一键批量。
+              !entry.isApk &&
+              // 系统引擎要逐个确认装，不进一键批量。
+              !entry.isDsEngine &&
               (!_isInstalled(entry) ||
                   marketHasUpdate(entry, _installed[entry.pluginId])),
         )
@@ -501,9 +565,17 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
   Widget build(BuildContext context) {
     final visible = _visible;
     final installedEntries = sortMarketEntries(
-      // 音乐全删：存量已装的音乐插件不在已装列表露脸、不计数。
+      // 音乐全删：存量已装的音乐站源不在已装列表露脸、不
+      // 计数。市场清理（2026-12-24 17:57 用户令只留站点
+      // 与 MusicK）：已装的非站点模块也不在市场已装块
+      // 露脸，其打开/卸载走底栏与模块区。
       _entries.where(
-        (entry) => _isInstalled(entry) && !entry.isMusicEntry,
+        (entry) =>
+            _isInstalled(entry) &&
+            !entry.isMusicEntry &&
+            !entry.isMarketPurged &&
+            // 成人门关：已装成人条目也不在市场露脸。
+            !(entry.isAdultEntry && !MidnightGate.activated.value),
       ),
       installed: _installed,
     );
@@ -557,7 +629,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         ),
                         TextButton(
                           onPressed: _installFromLink,
-                          child: const Text('订阅导入插件'),
+                          child: const Text('导入插件'),
                         ),
                       ],
                     ),
@@ -1254,7 +1326,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 padding: EdgeInsets.zero,
-                tooltip: '订阅导入插件',
+                tooltip: '导入插件（链接 / 本地 .vpm）',
                 onPressed: _installFromLink,
                 icon: Icon(Icons.add, size: 20, color: moyiMutedNow),
               ),
@@ -1518,6 +1590,38 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
+                else if (supported &&
+                    installed &&
+                    marketOpenActionFor(entry) != MarketOpenAction.none)
+                  // 新增模块（DS 二进制/vpm 音乐）已装后卡片摆双钮：
+                  // 打开（有更新时先更新）+ 卸载。此前单钮只显「打开」，
+                  // 卸载被顶掉、只能去已安装展开列表里找（2026-12-23
+                  // 用户截图问「新增的模块不支持卸载吗」），后端卸载
+                  // 本就齐全（停后端/关模块+删落盘+摘账），只缺入口。
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      XpSilverButton(
+                        label: hasUpdate ? '更新' : '打开',
+                        width: 46,
+                        height: 24,
+                        fontSize: 11,
+                        enabled: !_bulkBusy,
+                        onTap: hasUpdate
+                            ? () => unawaited(_install(entry))
+                            : () => unawaited(_openEntry(entry)),
+                      ),
+                      const SizedBox(width: 4),
+                      XpSilverButton(
+                        label: '卸载',
+                        width: 46,
+                        height: 24,
+                        fontSize: 11,
+                        enabled: !_bulkBusy,
+                        onTap: () => unawaited(_uninstall(entry)),
+                      ),
+                    ],
+                  )
                 else
                   XpSilverButton(
                     label: !supported
@@ -1525,7 +1629,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? '更新'
                         : installed
-                        ? (entry.isDsBinary ? '打开' : '卸载')
+                        ? '卸载'
                         : '安装',
                     width: 52,
                     height: 24,
@@ -1538,9 +1642,7 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                         : hasUpdate
                         ? () => unawaited(_install(entry))
                         : installed
-                        ? (entry.isDsBinary
-                              ? () => _openDsPlugin(entry)
-                              : () => unawaited(_uninstall(entry)))
+                        ? () => unawaited(_uninstall(entry))
                         : () => unawaited(_install(entry)),
                   ),
               ],
@@ -1551,11 +1653,88 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     );
   }
 
-  void _openDsPlugin(MarketPluginEntry entry) {
-    Navigator.of(context).push(
+  /// 卡片/已装列表打开统一分发（2026-12-24 审计定根：
+  /// ds-server 误走 vpm；apk/runtime/engine 没打开钮）。
+  Future<void> _openEntry(MarketPluginEntry entry) async {
+    switch (marketOpenActionFor(entry)) {
+      case MarketOpenAction.vpm:
+        await _openVpmModule(entry);
+      case MarketOpenAction.dsPlugin:
+        await _openDsPlugin(entry);
+      case MarketOpenAction.apk:
+        final ok = await AppUpdateBridge.instance.launchPackage(entry.pkg);
+        if (!mounted) return;
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                entry.pkg.isEmpty
+                    ? '这个应用条目没带包名，调不起来'
+                    : '「${entry.name}」还没装到系统里，点安装装完再打开',
+              ),
+            ),
+          );
+        }
+      case MarketOpenAction.info:
+        await _showRuntimeEngineInfo(entry);
+      case MarketOpenAction.none:
+        break;
+    }
+  }
+
+  Future<void> _showRuntimeEngineInfo(MarketPluginEntry entry) async {
+    var message = entry.desc;
+    if (entry.isDsEngine) {
+      final info = (await SystemEngineStore.instance
+          .installed())[entry.pluginId.split('.').last];
+      message = info?.honestNote ?? '引擎还没装好，重新安装后再看';
+    } else if (entry.isDsRuntime) {
+      final id = entry.pluginId.split('.').last;
+      message = id == 'proot'
+          ? 'proot 运行时已装（libtalloc.so.2 链接名、'
+                'LD_LIBRARY_PATH、PROOT_LOADER 已修）；'
+                '本壳暂无 Linux 沙盒界面，此运行时未适配打开，不假报能用'
+          : id == 'python'
+          ? 'python 运行时已装：musl 加载器 + pyRuntime.pythonBin '
+                '口径，python 服务包可直接引用'
+          : '运行时已装，服务包打开时自动引用；缺失时打开服务会自动补装';
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _XpConfirmDialog(
+        title: entry.name,
+        message: message,
+        confirmText: '知道了',
+        hideCancel: true,
+      ),
+    );
+  }
+
+  Future<void> _openVpmModule(MarketPluginEntry entry) async {
+    final moduleId = await _store.vpmModuleIdFor(entry);
+    if (!mounted) return;
+    if (moduleId == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('模块还没装好，重新安装后再打开')));
+      return;
+    }
+    // 所有 vpm 模块不跳转页面（用户 2026-12-23 21:15 令）：
+    // 市场点打开切到首页顶部音乐页签内嵌展开，相当于页签。
+    MusicMiniPlayerController.instance.requestInlineTab(moduleId, entry.name);
+  }
+
+  Future<void> _openDsPlugin(MarketPluginEntry entry) async {
+    final moduleId = await _store.dsModuleIdFor(entry) ?? entry.dsId;
+    if (!mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            DsPluginPage(pluginId: entry.dsId, title: entry.name),
+        builder: (_) => DsPluginPage(
+          pluginId: moduleId,
+          title: entry.name,
+          isServer: entry.isDsServer,
+        ),
       ),
     );
   }
@@ -1652,10 +1831,11 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
                           ),
                         ),
                       ],
-                      if (entry.isDsBinary) ...[
+                      if (marketOpenActionFor(entry) !=
+                          MarketOpenAction.none) ...[
                         const SizedBox(width: 8),
                         GestureDetector(
-                          onTap: () => _openDsPlugin(entry),
+                          onTap: () => unawaited(_openEntry(entry)),
                           child: const Text(
                             '打开',
                             style: TextStyle(
@@ -1685,7 +1865,57 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
     );
   }
 
+  /// 市场「+」导入：订阅链接或本地 .vpm 模块文件二选一
+  /// （2026-12-23 用户令「要支持导入格式vpm文件」）。本地路
+  /// 选文件按内容验包装进 VpmModuleStore，装完底栏多媒体组
+  /// 出模块钮、市场已装列表可打开/卸载；.vpm 不在安卓 MIME
+  /// 表里，选择器须带 octet-stream/zip 才选得中。
   Future<void> _installFromLink() async {
+    final route = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => XpDialogHost(
+        child: XpWindowFrame(
+          maxWidth: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const XpTitleBar(title: '导入插件'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    XpSilverButton(
+                      label: '本地导入 .vpm 模块文件',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop('vpm'),
+                    ),
+                    const SizedBox(height: 10),
+                    XpSilverButton(
+                      label: '粘贴订阅 / 插件链接导入',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop('link'),
+                    ),
+                    const SizedBox(height: 10),
+                    XpSilverButton(
+                      label: '取消',
+                      width: 280,
+                      onTap: () => Navigator.of(dialogContext).pop(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || route == null) return;
+    if (route == 'vpm') {
+      await _importLocalVpm();
+      return;
+    }
     final controller = TextEditingController();
     final url = await showDialog<String>(
       context: context,
@@ -1703,6 +1933,44 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       ),
     );
     if (outcome.ok) await _load();
+  }
+
+  Future<void> _importLocalVpm() async {
+    List<PickedTextFile> picked;
+    try {
+      picked = await pickTextFiles(
+        label: 'vpm 模块文件',
+        // .bin：电报常把 .vpm 改名成 .bin，按内容验包。
+        extensions: const ['vpm', 'zip', 'bin'],
+        mimeTypes: kLocalImportMimeTypes,
+      );
+    } catch (e) {
+      if (mounted) _toast('选文件失败：$e');
+      return;
+    }
+    if (picked.isEmpty || !mounted) return;
+    var ok = 0;
+    final failures = <String>[];
+    for (final file in picked) {
+      try {
+        if (file.bytes == null) {
+          throw StateError(file.error ?? '读取文件失败');
+        }
+        if (!looksLikeVpm(file.bytes!)) {
+          throw const FormatException(
+            '不是 .vpm 模块包（缺 manifest.json 或 classes.dex）',
+          );
+        }
+        final info = await VpmModuleStore.instance.installBytes(file.bytes!);
+        ok++;
+        failures.add('已导入模块「${info.name}」v${info.version}');
+      } catch (e) {
+        failures.add('${file.name} 导入失败：$e');
+      }
+    }
+    if (!mounted) return;
+    _toast(failures.join('；'));
+    if (ok > 0) await _load();
   }
 }
 

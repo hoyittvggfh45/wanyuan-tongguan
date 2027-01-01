@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../auth/tg_group_auth.dart';
 import '../services/fxp/plugin_market_store.dart';
+import '../services/listening_session.dart';
 import '../services/site_library.dart';
 import 'actress_db_import.dart';
 import 'actress_db_remote.dart';
@@ -145,8 +146,10 @@ class ActressDbOnlineAutoLoad {
   static String _lastCheckedVersion = '';
   static DateTime? _lastFailedAt;
 
-  /// 在线版判定：官方瘦身库版号恒带 slim3（如
-  /// 20261215slim3lyt3suren）。
+  /// 在线版判定（旧口径兼容）：官方瘦身库版号恒带 slim3。
+  /// 批1起主判定走激活记录 origin（见
+  /// [ActressDbActivation.isOnlineManaged]），本函数只
+  /// 留作旧记录/测试兼容，手动 slim3 不再靠它顶替。
   static bool isOnlineManagedVersion(String version) =>
       version.contains('slim3');
 
@@ -212,6 +215,15 @@ class ActressDbOnlineAutoLoad {
     required DateTime Function() now,
     required Future<ActressDbAccessMode> Function() modeLoader,
   }) async {
+    // 听书会话在场不自动下 145MB 整包（三报仍重启）：进演员
+    // 库触发的自动更新若与听书重叠，下载+解包+激活的峰值
+    // 足以把进程推过查杀线；下次进演员库再查，手动导入不受限。
+    if (!force && ListeningSession.instance.active) {
+      return const ActressDbOnlineAutoResult(
+        ActressDbOnlineAutoOutcome.busy,
+        message: '听书中，在线数据库更新延后',
+      );
+    }
     // 双路：远程读取模式不自动加载整包（手动在线导入仍可用）。
     if (!(await modeLoader()).allowsAutoLoad) {
       return const ActressDbOnlineAutoResult(
@@ -222,7 +234,10 @@ class ActressDbOnlineAutoLoad {
     final status = await source.status();
     final currentVersion = status.activation?.libraryVersion ?? '';
     final hasLibrary = status.hasUsableLibrary;
-    if (hasLibrary && !isOnlineManagedVersion(currentVersion)) {
+    // origin 判据（批1）：自导入（含手动 slim3）不覆盖；
+    // 在线导入记 origin=online，旧在线记录靠 slim3 兼容。
+    if (hasLibrary &&
+        !(status.activation?.isOnlineManaged ?? false)) {
       return ActressDbOnlineAutoResult(
         ActressDbOnlineAutoOutcome.customKept,
         version: currentVersion,
@@ -383,7 +398,18 @@ class ActressDbMarketImport {
   /// 速前缀重试（只在还没吐出任何字节时换下一路，半截流
   /// 失败直接整单失败）。状态码不对直接中文失败。
   static Stream<List<int>> _httpChunks(Uri uri) async* {
+    // 库只能走 app（2026-12-23 用户令）：整包先带绑定凭证向
+    // 服务端要私有仓临时签名直链，拿到就下那条；拿不到（未
+    // 绑定/服务端未配）过渡期回落索引公开地址，公开仓整包
+    // 撤下后签名链是唯一路。
+    String? signedUrl;
+    if (uri.path.endsWith('actress_db.exe')) {
+      try {
+        signedUrl = await TgGroupAuth.instance.dbFileUrl('actress_db.exe');
+      } catch (_) {}
+    }
     final candidates = <String>[
+      if (signedUrl != null) signedUrl,
       uri.toString(),
       for (final proxy in kPluginMarketProxies) '$proxy$uri',
     ];
@@ -572,6 +598,9 @@ class ActressDbMarketImport {
         path: payloadFile.path,
         sourceName: sourceName,
         deleteAfter: true,
+        // 在线通用链激活记 origin=online，自动更新只认它
+        // 与旧 slim3 记录；手动导入同槽记 import 不顶替。
+        origin: 'online',
         onProgress: (progress) {
           onProgress(
             ImportJobProgress(

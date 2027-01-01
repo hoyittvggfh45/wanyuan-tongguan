@@ -2,11 +2,13 @@ part of '../reader_page.dart';
 
 /// Opening the listening player and mapping the page to a playback position.
 extension _ReaderPageListeningLaunch on _ReaderPageState {
-  /// 默认引擎是不是「系统朗读」。
+  /// 默认引擎是不是「朗读小说」（非作品音频）。
   ///
   /// 阅读页的**每个**起播入口都先过这一条，再看要不要开作品音频：圆钮听书、
-  /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书没有服务端
-  /// 音频，无论偏好如何都固定系统朗读。
+  /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书/其他书源
+  /// 没有服务端音频，固定走朗读——但界面统一进原生听书页整章合成播放，
+  /// 不再进「系统朗读」简陋页（2026-12-30 用户截图要求与原生一样界面
+  /// 能播放）；只有设置里手动选了系统引擎的人才保留旧页。
   bool get _defaultListenEngineIsSystem =>
       widget.localOnly ||
       AudioPreferences.instance.listenEngine.value == ListenEngine.system;
@@ -90,6 +92,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       }
       final content = _chapterContent;
       final chapter = _chapter;
+      if (SystemTtsBook.plainText(content, chapter.title).trim().isEmpty) {
+        _showMessage('本章没有取到可朗读的正文，换一章或换个书源再试');
+        return;
+      }
       var offset = 0;
       if (textId != null) {
         final body = replacement.bodyBlocks(chapter.title);
@@ -128,7 +134,25 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       // 留着菜单起播等于朗读开始了文字页却不跟随，要手动翻页找朗读处。
       // 胶囊在工具条里，点正文中央随时能再打开。
       _setControlsVisible(false);
-      await AudioPlaybackScope.startSystemTts(context, book);
+      if (await manualSystemTtsEngineSelected()) {
+        if (!mounted || chapterId != _chapter.itemId) return;
+        await AudioPlaybackScope.startSystemTts(context, book);
+      } else {
+        // 其他书源/朗读小说统一进原生听书界面：整章合成喂播放器，
+        // 起点按本页段落的字符比例折算（startFraction）。
+        if (!mounted || chapterId != _chapter.itemId) return;
+        final textLength = SystemTtsBook.plainText(
+          content,
+          chapter.title,
+        ).length;
+        await openNovelTtsListening(
+          context,
+          book,
+          startFraction: offset > 0 && textLength > 0
+              ? (offset / textLength).clamp(0.0, 1.0)
+              : null,
+        );
+      }
     } catch (e) {
       if (mounted) _showMessage(SystemTts.errorMessage(e));
     } finally {
@@ -441,7 +465,7 @@ class _ListeningSourceSheet extends StatelessWidget {
         context,
         icon: LucideIcons.mic,
         title: '朗读小说',
-        subtitle: '任何书源都能朗读；没装系统 TTS 引擎时用自带在线朗读',
+        subtitle: '任何书源都能朗读；原生听书界面，自带在线音色合成',
         value: 2,
       ),
     ],

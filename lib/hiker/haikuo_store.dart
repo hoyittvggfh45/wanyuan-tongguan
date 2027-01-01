@@ -30,6 +30,12 @@ class HaikuoStore {
   final Directory? _rootOverride;
   final http.Client? _httpClient;
 
+  /// 注入的取数客户端（测试假传输/统一代理配置）：批量口令导入的
+  /// 云取回须与仓库同一客户端，不许另建一条绕过配置的路
+  /// （2026-12-30 云口令导入核查：批量链自建 client，单条链走仓库
+  /// client，两条路行为不一致）。
+  http.Client? get httpClient => _httpClient;
+
   /// 本会话最近一次读到/写下的全量条目（同步快照）。
   ///
   /// 剪贴板护栏三（已导入不重复弹）要在弹窗前同步判断，不能为
@@ -926,7 +932,8 @@ class HaikuoStore {
               'Accept': 'application/json, text/plain, */*',
             },
           )
-          .timeout(const Duration(seconds: 30));
+          // 云口令大载荷取回慢（pasteme 129KB 级），60 秒与批量链同口径。
+          .timeout(const Duration(seconds: 60));
       if (response.statusCode != 200) {
         throw HaikuoFormatException('下载失败：HTTP ${response.statusCode}');
       }

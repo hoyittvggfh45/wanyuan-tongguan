@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/audio_extra.dart';
@@ -29,9 +30,11 @@ import '../services/chapter_cache_store.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/fair_memory.dart';
 import '../services/library_store.dart';
+import '../services/listening_restore.dart';
 import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';
+import '../services/scene_ambience.dart';
 import '../services/playback_format.dart';
 import '../services/reader_preferences.dart';
 import '../services/shelf_store.dart';
@@ -136,6 +139,15 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
+  /// 注入 [sourceLoader] 的取流超时。默认 30 秒（取地址往返足够）；
+  /// 其他书源听书要先整章合成音频，调用方放宽到合成够用的时长，
+  /// 不让长章合成被 30 秒掐死报取流失败。
+  final Duration sourceLoadTimeout;
+
+  /// 小说听书音色定制（多人/男声女声/语速/音调/试听），打开声音
+  /// 设置时现读偏好组装。番茄智能朗读不传，面板保持原样。
+  final Future<VoiceCustomization> Function()? voiceCustomizationLoader;
+
   const AudioPage({
     super.key,
     required this.bookId,
@@ -162,6 +174,8 @@ class AudioPage extends StatefulWidget {
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
+    this.sourceLoadTimeout = const Duration(seconds: 30),
+    this.voiceCustomizationLoader,
   });
 
   @override
@@ -566,11 +580,72 @@ class _AudioPageState extends State<AudioPage> {
 
   Future<void> _showVoices() async {
     if (c._switchingVersion) return;
+    VoiceCustomization? customization;
+    final loader = c.request.voiceCustomizationLoader;
+    if (loader != null) {
+      try {
+        final loaded = await loader();
+        customization = VoiceCustomization(
+          multiVoice: loaded.multiVoice,
+          maleId: loaded.maleId,
+          femaleId: loaded.femaleId,
+          rateFactor: loaded.rateFactor,
+          pitchPercent: loaded.pitchPercent,
+          onChanged:
+              ({
+                bool? multiVoice,
+                String? maleId,
+                String? femaleId,
+                double? rateFactor,
+                int? pitchPercent,
+              }) async {
+                await loaded.onChanged(
+                  multiVoice: multiVoice,
+                  maleId: maleId,
+                  femaleId: femaleId,
+                  rateFactor: rateFactor,
+                  pitchPercent: pitchPercent,
+                );
+                // 参数变了整章合成就变了：原地重载本章听新音色，
+                // 不等下一章才生效。
+                if (!mounted || c._closed) return;
+                await c._openChapter(
+                  c._index,
+                  position: c._player?.position ?? c._position.value,
+                  toneId: c._toneId,
+                  autoplay: c._wantPlay,
+                  completed: c._completed,
+                );
+              },
+          onPreview: (voiceId) async {
+            // 试听前先暂停正文，免得双声；试听完不自动续播，
+            // 用户点播放继续。
+            if (c._wantPlay) await c._togglePlayback();
+            await loaded.onPreview(voiceId);
+          },
+          sceneEnabled: loaded.sceneEnabled,
+          sceneIntensity: loaded.sceneIntensity,
+          sceneManualId: loaded.sceneManualId,
+          onSceneChanged: loaded.onSceneChanged,
+          offlinePacks: loaded.offlinePacks,
+          onDownloadPack: loaded.onDownloadPack,
+          onDeletePack: loaded.onDeletePack,
+          // 重构时别丢：当前场景/下载进度/实际路线明示全靠这三路。
+          sceneCurrentLabel: loaded.sceneCurrentLabel,
+          voicePackProgress: loaded.voicePackProgress,
+          routeLabel: loaded.routeLabel,
+        );
+      } catch (_) {
+        customization = null;
+      }
+    }
+    if (!mounted) return;
     await _showHomeStyleSheet<void>(
       (sheetContext) => VoiceSettingsSheet(
         selectedId: c._extras.tones.hasFixedTone ? c._bookId : c._toneId,
         narrators: _narratorOptions(),
         online: _onlineOptions(),
+        customization: customization,
         onSelect: (option) {
           unawaited(_applyVoiceOption(option, fromSheet: sheetContext));
         },
@@ -1863,7 +1938,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
             alignment: Alignment.centerRight,
             child: Text(
               page.scoreLabel,
-              style: TextStyle(color: palette.muted, fontSize: 12),
+              style: TextStyle(color: homeSheetMuted(palette), fontSize: 12),
             ),
           ),
         SizedBox(
@@ -1882,7 +1957,10 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
   ) {
     if (_failed) {
       return Center(
-        child: Text('暂时无法加载书评', style: TextStyle(color: palette.muted)),
+        child: Text(
+          '暂时无法加载书评',
+          style: TextStyle(color: homeSheetMuted(palette)),
+        ),
       );
     }
     if (page == null) {
@@ -1892,7 +1970,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
     }
     if (_comments.isEmpty) {
       return Center(
-        child: Text('还没有书评', style: TextStyle(color: palette.muted)),
+        child: Text('还没有书评', style: TextStyle(color: homeSheetMuted(palette))),
       );
     }
     return _commentList(palette, hasMore);
@@ -1921,7 +1999,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
               onPressed: _loadMore,
               child: Text(
                 '加载更多书评',
-                style: TextStyle(color: palette.accentText, fontSize: 13),
+                style: TextStyle(color: homeSheetAccent(palette), fontSize: 13),
               ),
             ),
     ),
@@ -1940,7 +2018,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: palette.ink,
+                  color: homeSheetInk(palette),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1948,7 +2026,7 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
             ),
             Text(
               comment.relativeTime(),
-              style: TextStyle(color: palette.muted, fontSize: 11),
+              style: TextStyle(color: homeSheetMuted(palette), fontSize: 11),
             ),
           ],
         ),
@@ -1956,7 +2034,11 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
         if (comment.text.isNotEmpty)
           Text(
             comment.text,
-            style: TextStyle(color: palette.ink, fontSize: 13, height: 1.65),
+            style: TextStyle(
+              color: homeSheetInk(palette),
+              fontSize: 13,
+              height: 1.65,
+            ),
           ),
         if (comment.imageUrls.isNotEmpty) ...[
           if (comment.text.isNotEmpty) const SizedBox(height: 8),
@@ -2081,10 +2163,16 @@ class _AudioCatalogState extends State<_AudioCatalog> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: TextField(
+            // 弹层底不跟随外观，字色与弹层底成对（浅色外观下深字压
+            // 深紫底看不见，2026-12-24 用户截图）。
+            style: TextStyle(color: homeSheetInk(palette)),
             decoration: InputDecoration(
               hintText: _hintLabel,
-              hintStyle: TextStyle(color: palette.muted),
-              prefixIcon: Icon(LucideIcons.search, color: palette.muted),
+              hintStyle: TextStyle(color: homeSheetMuted(palette)),
+              prefixIcon: Icon(
+                LucideIcons.search,
+                color: homeSheetMuted(palette),
+              ),
             ),
             onChanged: (value) {
               setState(() => _query = value.trim().toLowerCase());
@@ -2098,7 +2186,7 @@ class _AudioCatalogState extends State<_AudioCatalog> {
               ? Center(
                   child: Text(
                     _emptyLabel,
-                    style: TextStyle(color: palette.muted),
+                    style: TextStyle(color: homeSheetMuted(palette)),
                   ),
                 )
               : ListView.builder(
@@ -2116,20 +2204,33 @@ class _AudioCatalogState extends State<_AudioCatalog> {
   Widget _row(BuildContext context, int index, HomePalette palette) {
     final chapter = widget.chapters[index];
     final current = index == widget.currentIndex;
+    // 章节名/卷名/序号字色与弹层底成对，不继承页面主题（浅色外观下
+    // 继承深字压深紫底整行看不见，2026-12-24 用户截图）。
     return ListTile(
       key: ValueKey('audio-chapter-$index'),
       selected: current,
-      leading: Text('${index + 1}'),
-      title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      leading: Text(
+        '${index + 1}',
+        style: TextStyle(
+          color: current ? homeSheetAccent(palette) : homeSheetMuted(palette),
+        ),
+      ),
+      title: Text(
+        chapter.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: homeSheetInk(palette)),
+      ),
       subtitle: chapter.volumeName.isEmpty
           ? null
           : Text(
               chapter.volumeName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: homeSheetMuted(palette)),
             ),
       trailing: current
-          ? Icon(LucideIcons.audio_lines, color: palette.accentText)
+          ? Icon(LucideIcons.audio_lines, color: homeSheetAccent(palette))
           : null,
       onTap: () => Navigator.pop(context, index),
     );

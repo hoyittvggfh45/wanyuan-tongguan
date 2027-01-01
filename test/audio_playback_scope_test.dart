@@ -150,32 +150,31 @@ void main() {
     },
   );
 
-  testWidgets(
-    'leaving the listen page for a video suspends and auto-resumes',
-    (tester) async {
-      final app = await _mount(tester);
-      app.open();
-      await _flush(tester);
-      final player = app.players.single;
-      expect(player.isPlaying, isTrue);
+  testWidgets('leaving the listen page for a video suspends and auto-resumes', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final player = app.players.single;
+    expect(player.isPlaying, isTrue);
 
-      // 离开听书界面，点开一个视频（详情自动播同路）：听书只挂起。
-      app.navigator.currentState!.pop();
-      await _flush(tester);
-      final video = ControlledNativePlayer();
-      await NativePlayer.beforePlay!(video);
-      await video.play();
-      await _flush(tester);
-      expect(player.isPlaying, isFalse, reason: '视频起播时听书挂起不叠声');
+    // 离开听书界面，点开一个视频（详情自动播同路）：听书只挂起。
+    app.navigator.currentState!.pop();
+    await _flush(tester);
+    final video = ControlledNativePlayer();
+    await NativePlayer.beforePlay!(video);
+    await video.play();
+    await _flush(tester);
+    expect(player.isPlaying, isFalse, reason: '视频起播时听书挂起不叠声');
 
-      // 视频暂停/退出后听书自动续播，不用回听书界面重按播放。
-      await video.pause();
-      await _flush(tester);
-      expect(player.isPlaying, isTrue, reason: '视频停下听书自动续播');
-      expect(ListeningSession.instance.playing, isTrue);
-      await video.dispose();
-    },
-  );
+    // 视频暂停/退出后听书自动续播，不用回听书界面重按播放。
+    await video.pause();
+    await _flush(tester);
+    expect(player.isPlaying, isTrue, reason: '视频停下听书自动续播');
+    expect(ListeningSession.instance.playing, isTrue);
+    await video.dispose();
+  });
 
   testWidgets('a manual page turn keeps playback running', (tester) async {
     final app = await _mount(tester);
@@ -203,6 +202,56 @@ void main() {
     expect(ListeningSession.instance.playing, isTrue);
     expect(ListeningSession.instance.followArmed, isFalse, reason: '翻页退出跟随');
     expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
+  });
+
+  testWidgets(
+    're-entering same chapter reuses live session without second voice',
+    (tester) async {
+      // 问题一：重新进入听书界面产生两个声音一前一后。
+      // 同书同章、没带明确起点就是重新进页，必须复用正在
+      // 播的会话，不按保存进度重开一路。
+      final app = await _mount(tester);
+      app.open();
+      await _flush(tester);
+      final player = app.players.single;
+      player.emitPosition(const Duration(seconds: 37));
+      await _flush(tester);
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      expect(player.isPlaying, isTrue);
+
+      app.open(resumeSession: false);
+      await _flush(tester);
+      expect(app.players, hasLength(1), reason: '不新建第二个播放器');
+      expect(player.disposed, isFalse);
+      expect(player.isPlaying, isTrue);
+      expect(player.position, const Duration(seconds: 37));
+    },
+  );
+
+  testWidgets('resume after desktop brings listening page back to front', (
+    tester,
+  ) async {
+    // 问题一：听书时返回桌面，重新打开进首页不是听书界面。
+    // 切走时听书页是当前页、回来导航被重置到首页时，
+    // 回前台自动把听书页带回来，复用同一会话。
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final player = app.players.single;
+    expect(player.isPlaying, isTrue);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    // 模拟容器重置导航：后台期间听书页没了，只剩首页，
+    // 会话还在播（paused 态帧停摆，不 flush）。
+    app.navigator.currentState!.pop();
+    expect(player.isPlaying, isTrue);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _flush(tester);
+    expect(app.players, hasLength(1), reason: '复用同一播放器不起第二路');
+    expect(player.isPlaying, isTrue);
+    expect(find.text('书架'), findsNothing, reason: '回前台进听书界面不是首页');
   });
 }
 
@@ -255,10 +304,7 @@ class _Harness {
 
   /// 打开同一本书的阅读页：迷你栏留在原地，阅读页在 initState 里注册
   /// 「跳到播放位置」。
-  void openReader({
-    String bookId = 'book',
-    String text = '第一段。\n第二段。',
-  }) {
+  void openReader({String bookId = 'book', String text = '第一段。\n第二段。'}) {
     unawaited(
       navigator.currentState!.push<void>(
         MaterialPageRoute(
@@ -285,6 +331,7 @@ class _Harness {
     String bookId = 'book',
     int startIndex = 0,
     Duration? startPosition,
+    bool resumeSession = true,
   }) {
     unawaited(
       navigator.currentState!.push<void>(
@@ -298,6 +345,7 @@ class _Harness {
             ],
             startIndex: startIndex,
             startPosition: startPosition,
+            resumeSession: resumeSession,
             historyStore: store,
             sourceLoader: (id, {toneId}) async => sourceGate != null
                 ? await sourceGate!.future

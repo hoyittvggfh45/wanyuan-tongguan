@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/platform_channel.dart';
+import 'package:fqapp/services/inline_video_playback.dart';
 import 'package:fqapp/services/screen_awake.dart';
 
 /// 屏幕常亮账本：同一条窗口旗标被阅读页/播放页/短剧 feed 共用，
@@ -58,6 +59,23 @@ void main() {
   test('没开过就释放不会误发关旗标', () async {
     await ScreenAwake.set('a', false);
     expect(calls, isEmpty);
+  });
+
+  test('页内播放会话播放中持有常亮，暂停与销毁释放', () async {
+    final session = InlineVideoPlayback();
+    session.playing.value = true;
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, <bool>[true]);
+    expect(ScreenAwake.active, isTrue);
+    session.playing.value = false;
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, <bool>[true, false]);
+    session.playing.value = true;
+    await Future<void>.delayed(Duration.zero);
+    await session.dispose();
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, <bool>[true, false, true, false]);
+    expect(ScreenAwake.active, isFalse);
   });
 
   test('页面持有者名互不相同', () {

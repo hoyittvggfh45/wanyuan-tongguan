@@ -294,6 +294,7 @@ class ActressDbImportService {
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
     String? sourceName,
+    String origin = 'import',
   }) async {
     final outcome = await _importLocalFile(
       localPath: localPath,
@@ -301,6 +302,7 @@ class ActressDbImportService {
       onProgress: onProgress,
       isCancelled: isCancelled,
       sourceName: sourceName,
+      origin: origin,
     );
     _recordOutcome(outcome);
     return outcome;
@@ -333,6 +335,7 @@ class ActressDbImportService {
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
     String? sourceName,
+    String origin = 'import',
   }) async {
     final lower = localPath.toLowerCase();
     final isSql = lower.endsWith('.sql') || lower.endsWith('.sql.gz');
@@ -399,6 +402,7 @@ class ActressDbImportService {
         onProgress: onProgress,
         isCancelled: isCancelled,
         sourceName: sourceName,
+        origin: origin,
       );
     }
     if (routeViaGz) {
@@ -434,6 +438,7 @@ class ActressDbImportService {
     String? sourceName,
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
+    String origin = 'import',
   }) async {
     final stagingPath = '$importedPath.dbgunzip';
     final staging = File(stagingPath);
@@ -513,6 +518,7 @@ class ActressDbImportService {
         sourceName: sourceName,
         onProgress: onProgress,
         isCancelled: isCancelled,
+        origin: origin,
       );
     } finally {
       try {
@@ -528,6 +534,7 @@ class ActressDbImportService {
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
     String? sourceName,
+    String origin = 'import',
   }) async {
     final result = await _sqlImporter.importFile(
       sqlPath: sqlPath,
@@ -569,7 +576,7 @@ class ActressDbImportService {
         ),
       ];
       await _source.markActivated(
-        origin: 'import',
+        origin: origin,
         libraryVersion: info.libraryVersion,
         formatVersion: info.formatVersion,
         coreVersion: info.coreVersion,
@@ -674,6 +681,7 @@ class ActressDbImportService {
     String? sourceName,
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
+    String origin = 'import',
   }) async {
     // 每阶段都报进度（2026-12-14 126 导入卡死批）：校验/换库/
     // 登记都是大库上的慢活，不报阶段界面就冻在上一阶段文案，
@@ -814,7 +822,7 @@ class ActressDbImportService {
       sourceName ?? pickedPath.split('/').last.split('\\').last,
     );
     await _source.markActivated(
-      origin: 'import',
+      origin: origin,
       libraryVersion: info.libraryVersion,
       formatVersion: info.formatVersion,
       coreVersion: info.coreVersion,

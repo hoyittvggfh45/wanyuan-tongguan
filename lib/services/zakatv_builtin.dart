@@ -17,6 +17,21 @@ const String youtubeJarId = 'youtube';
 const String oneJarAsset = 'assets/jars/one.jar';
 const String oneJarMd5 = 'af504c50de9f88246da9b086b5893c42';
 const String oneJarId = 'one';
+
+/// pan jar（pan-v1282，用户 2026-12-23 上传令与唱KTV 模块
+/// 合并内置）：含 FeimaoKtv/FeimaoDb 等 KTV 蜘蛛与 pan 站群，
+/// 与唱KTV v3.5 vpm 同源、曲库共用 files/song.db。随包
+/// assets 内置，热补丁 bundle 带 assets/jars/pan.jar 下发；
+/// 启动校验落盘 builtin_jars/pan.jar，登记行见
+/// source_registry 的 _ensureBuiltinPanKtvJarSite。
+const String panJarAsset = 'assets/jars/pan.jar';
+/// 2026-12-23 22:06 ktv 无歌曲数据修复：jar 内 FeimaoDb
+/// 明文 mysoto 域名同长度改指壳本机代理 127.0.0.1:1899
+/// （明文禁令挡直连，见 ktv_cleartext_proxy.dart），md5 随之更新。
+const String panJarMd5 = 'a4c72757d0fa2b64df4a76ac8090c291';
+const String panJarId = 'pan';
+const String panKtvSpiderClass = 'com.github.catvod.spider.FeimaoKtv';
+const String panKtvSiteId = 'jar:pan:feimao_ktv';
 const String youtubeConfigAsset = 'assets/youtube3.json';
 const String youtubeSpiderClass = 'com.github.catvod.spider.YouTube';
 

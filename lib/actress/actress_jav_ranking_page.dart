@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../services/actress_fav_store.dart';
+import '../services/app_theme.dart' show onColorFor;
 import '../services/follow_store.dart';
 import '../services/library_store.dart';
 import '../services/shelf_store.dart';
 import 'actress_adapter_repository.dart';
+import 'actress_annual2026_page.dart';
 import 'actress_adapter_store.dart';
 import 'actress_av_style.dart';
 import 'actress_database.dart';
@@ -13,12 +15,10 @@ import 'actress_json_fallback.dart';
 import 'daily_ranking.dart';
 import 'actress_film_ranking_page.dart';
 import 'actress_models.dart';
-import 'actress_work_detail_page.dart';
-import 'actress_library_db.dart';
 import 'watch_rank.dart';
 
 /// 日本女优榜单（2026-12-20 用户录屏令「我也要建一个这样的」）：
-/// 搜索女优/番号/标题 + 八页签（女优榜/作品榜/我的收藏/我的关注/
+/// 八页签（2026-12-29 用户截图令删榜单中间搜索栏，只留演员库顶部全局搜索）（女优榜/作品榜/我的收藏/我的关注/
 /// 我的爱看/我的播放列表/推荐/数据画像）。数据全接现行在线女优库
 /// 与壳内收藏/关注/历史/书架，点卡站内详情、播放走库内真实线路，
 /// 不跳外站、不编造热度。点女优卡页内下钻（2026-12-20 用户令
@@ -37,6 +37,7 @@ const javRankingLimit = 1000;
 const javRankingPoolLimit = 3000;
 
 const javRankingTabs = [
+  '2026年',
   '女优榜',
   '作品榜',
   '我的收藏',
@@ -162,6 +163,8 @@ class JavRankingPage extends StatefulWidget {
     this.detailFallback,
     this.watchRankLoader,
     this.embedded = false,
+    this.initialTab = 1,
+    this.tabRequest = 0,
   });
 
   final AppRepository repository;
@@ -186,30 +189,58 @@ class JavRankingPage extends StatefulWidget {
   /// 常驻，下方只换榜单内容。
   final bool embedded;
 
+  /// 入口指定的子榜（2026-12-31 用户令2026榜单与女优榜单合并）：
+  /// 入口行只剩女优榜单一件，直达 0（2026年，与女优榜/作品榜并列）。
+  final int initialTab;
+
+  /// 入口点击序号：每次点入口递增，已建好的榜单页据此切子榜
+  /// 并把页签行滚回最左，2026年恒在首位可见不被横滑藏掉。
+  final int tabRequest;
+
   @override
   State<JavRankingPage> createState() => _JavRankingPageState();
 }
 
 class _JavRankingPageState extends State<JavRankingPage> {
+  // 合并后默认停2026年（女优榜单入口直达），女优榜/作品榜
+  // 在同一页签行并列切换。
   var _tab = 0;
+  var _lastTabRequest = 0;
+  final _chipsScroll = ScrollController();
   var _loading = true;
   var _persons = <ActressPerson>[];
   var _watchRank = WatchRankData();
-  final _search = TextEditingController();
 
   /// 页内下钻栈（点女优卡不跳页）：栈顶作品占下方内容区，
-  /// 顶部搜索与页签常驻不变，面包屑/系统返回逐级退回榜单。
+  /// 页签常驻不变，面包屑/系统返回逐级退回榜单。
   final _drill = <ActressPerson>[];
 
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab;
+    _lastTabRequest = widget.tabRequest;
     _load();
   }
 
   @override
+  void didUpdateWidget(JavRankingPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tabRequest != _lastTabRequest) {
+      _lastTabRequest = widget.tabRequest;
+      setState(() {
+        _tab = widget.initialTab;
+        _drill.clear();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_chipsScroll.hasClients) _chipsScroll.jumpTo(0);
+      });
+    }
+  }
+
+  @override
   void dispose() {
-    _search.dispose();
+    _chipsScroll.dispose();
     super.dispose();
   }
 
@@ -261,17 +292,9 @@ class _JavRankingPageState extends State<JavRankingPage> {
     _watchRank,
   );
 
-  List<ActressPerson> get _filtered {
-    final query = _search.text.trim().toLowerCase();
-    if (query.isEmpty) return _dailyPool;
-    return _dailyPool
-        .where(
-          (p) =>
-              p.displayName.toLowerCase().contains(query) ||
-              p.aliases.any((a) => a.toLowerCase().contains(query)),
-        )
-        .toList();
-  }
+  // 中间搜索栏已删（2026-12-29 用户令）：榜单不再自带过滤，
+  // 搜索走演员库顶部全局栏。
+  List<ActressPerson> get _filtered => _dailyPool;
 
   void _openPerson(ActressPerson person) {
     if (person.localId == 0) return;
@@ -295,52 +318,12 @@ class _JavRankingPageState extends State<JavRankingPage> {
     }
   }
 
-  void _submitSearch(String value) {
-    final query = value.trim();
-    if (query.isEmpty) return;
-    // 番号形态直接进作品详情（站内按番号匹配库内播放线路）。
-    if (RegExp(r'^[A-Za-z]{2,10}[-_ ]?\d{2,6}$').hasMatch(query)) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          settings: const RouteSettings(name: 'detail'),
-          builder: (_) => ActressWorkDetailPage.byCode(
-            code: query.toUpperCase(),
-            title: query.toUpperCase(),
-            poster: '',
-            fallback: ActressLibraryDbFallback.shared,
-            repository: widget.repository,
-          ),
-        ),
-      );
-      return;
-    }
-    setState(() {});
-  }
-
   @override
   Widget build(BuildContext context) {
     final content = Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: TextField(
-            key: const ValueKey('jav-ranking-search'),
-            controller: _search,
-            style: TextStyle(color: AvStyle.text),
-            onChanged: (_) => setState(() {}),
-            onSubmitted: _submitSearch,
-            decoration: InputDecoration(
-              hintText: '搜索女优 / 番号 / 标题',
-              hintStyle: TextStyle(color: AvStyle.dim),
-              prefixIcon: Icon(Icons.search, color: AvStyle.dim),
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-              ),
-            ),
-          ),
-        ),
         SingleChildScrollView(
+          controller: _chipsScroll,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Row(
@@ -350,7 +333,24 @@ class _JavRankingPageState extends State<JavRankingPage> {
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
                     key: ValueKey('jav-ranking-tab-$i'),
-                    label: Text(javRankingTabs[i]),
+                    // 页签栏底与字成对（同上群反馈）：未选深底
+                    // 正文色、选中强调底配 onColorFor 对比字，
+                    // 不吃主题默认（浅色外观白底配白字看不清）。
+                    backgroundColor: AvStyle.bg,
+                    selectedColor: AvStyle.accent,
+                    checkmarkColor: onColorFor(AvStyle.accent),
+                    side: BorderSide(color: AvStyle.border),
+                    label: Text(
+                      javRankingTabs[i],
+                      style: TextStyle(
+                        color: _tab == i
+                            ? onColorFor(AvStyle.accent)
+                            : AvStyle.text,
+                        fontWeight: _tab == i
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
                     selected: _tab == i,
                     onSelected: (_) => setState(() {
                       _tab = i;
@@ -380,7 +380,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   /// 面包屑：榜单页签 > 当前女优，点返回退一级回榜单，
-  /// 顶部搜索与页签全程不变（照 folder 页内下钻口径）。
+  /// 页签全程不变（照 folder 页内下钻口径）。
   Widget _breadcrumb() {
     final person = _drill.last;
     return Padding(
@@ -413,7 +413,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
   Widget _body() {
     // 页内下钻不跳页（2026-12-21 用户再令）：原榜单网格
     // Offstage 保活（状态与滚动位置不丢），上方只覆盖该
-    // 女优作品网格；顶部搜索、八页签与面包屑全程不变。
+    // 女优作品网格；八页签与面包屑全程不变。
     // 不再把整页女优详情塞进下方，避免看起来像跳新页面。
     return Stack(
       fit: StackFit.expand,
@@ -439,11 +439,17 @@ class _JavRankingPageState extends State<JavRankingPage> {
   }
 
   Widget _tabBody() {
-    if (_loading && _tab != 1) {
+    if (_loading && _tab != 2 && _tab != 0) {
       return const Center(child: CircularProgressIndicator());
     }
     switch (_tab) {
-      case 1:
+      case 0:
+        return Annual2026Page(
+          repository: widget.repository,
+          persons: _persons,
+          onOpenPerson: _openPerson,
+        );
+      case 2:
         return FilmRankingPage(
           repository: widget.repository,
           store: widget.store,
@@ -452,15 +458,15 @@ class _JavRankingPageState extends State<JavRankingPage> {
           today: widget.today,
           watchRankLoader: widget.watchRankLoader,
         );
-      case 2:
-        return _favTab();
       case 3:
-        return _followTab();
+        return _favTab();
       case 4:
-        return _historyTab(playlist: false);
+        return _followTab();
       case 5:
-        return _historyTab(playlist: true);
+        return _historyTab(playlist: false);
       case 6:
+        return _historyTab(playlist: true);
+      case 7:
         return _personGrid(
           buildActressRecommend(
             _filtered,
@@ -474,7 +480,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           ),
           emptyText: '暂无推荐（先导入女优库）',
         );
-      case 7:
+      case 8:
         return _profileTab();
       default:
         final grid = _personGrid(
@@ -543,7 +549,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
                               child: Center(
                                 child: Text(
                                   person.displayName.characters.first,
-                                  style: const TextStyle(fontSize: 28),
+                                  style: TextStyle(
+                                    fontSize: 28,
+                                    color: AvStyle.text,
+                                  ),
                                 ),
                               ),
                             )
@@ -571,8 +580,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
                           ),
                           child: Text(
                             '${index + 1}',
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              // 前三金底白字对比只有 2.4:1，
+                              // 改深字（8.8:1）；其余黑底白字。
+                              color: index < 3 ? Colors.black : Colors.white,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -633,6 +644,8 @@ class _JavRankingPageState extends State<JavRankingPage> {
         for (final fav in favs)
           ListTile(
             leading: CircleAvatar(
+              backgroundColor: AvStyle.fieldFill,
+              foregroundColor: AvStyle.text,
               backgroundImage: fav.avatarUrl.isEmpty
                   ? null
                   : NetworkImage(fav.avatarUrl),
@@ -649,7 +662,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
           ),
         for (final record in shelf)
           ListTile(
-            leading: const Icon(Icons.movie_outlined),
+            leading: Icon(Icons.movie_outlined, color: AvStyle.dim),
             title: Text(
               record.item.title,
               style: TextStyle(color: AvStyle.text),
@@ -678,7 +691,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
       children: [
         for (final target in targets)
           ListTile(
-            leading: const Icon(Icons.person_outline),
+            leading: Icon(Icons.person_outline, color: AvStyle.dim),
             title: Text(
               target.displayName,
               style: TextStyle(color: AvStyle.text),
@@ -718,7 +731,10 @@ class _JavRankingPageState extends State<JavRankingPage> {
       itemBuilder: (context, index) {
         final entry = items[index];
         return ListTile(
-          leading: Icon(playlist ? Icons.playlist_play : Icons.favorite_border),
+          leading: Icon(
+            playlist ? Icons.playlist_play : Icons.favorite_border,
+            color: AvStyle.dim,
+          ),
           title: Text(
             '${entry['title'] ?? ''}',
             style: TextStyle(color: AvStyle.text),
@@ -741,6 +757,14 @@ class _JavRankingPageState extends State<JavRankingPage> {
     );
     final totalWorks = _persons.fold<int>(0, (sum, p) => sum + p.displayWorks);
     Widget card(String label, String value) => Card(
+      // 画像卡底与字成对（2026-12-25 群反馈白底白字定根：
+      // 浅色外观主题 cardTheme 是白卡、深紫页正文是白字，
+      // MoyiPageBackground 的 copyWith 没盖 cardTheme）。
+      color: AvStyle.fieldFill,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AvStyle.border),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -754,7 +778,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(label, style: TextStyle(color: AvStyle.dim)),
+            Text(label, style: TextStyle(color: AvStyle.warm)),
           ],
         ),
       ),
@@ -778,7 +802,7 @@ class _JavRankingPageState extends State<JavRankingPage> {
         ),
         if (stats.topAuthor.isNotEmpty)
           ListTile(
-            leading: const Icon(Icons.insights_outlined),
+            leading: Icon(Icons.insights_outlined, color: AvStyle.dim),
             title: Text(
               '最爱看：${stats.topAuthor}',
               style: TextStyle(color: AvStyle.text),

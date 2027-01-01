@@ -47,6 +47,7 @@ import 'package:crypto/crypto.dart';
 import 'actress_adapter_http.dart';
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
+import 'actress_models.dart' show actressNameKey;
 
 /// API 主域名：jar 版 ZakaJavdbAmns 的 BASE_URL（已验证能
 /// 跑的路线，2026-11-27 对齐）。
@@ -645,9 +646,11 @@ bool _javdbBool(Object? value) {
 
 /// 网页通道镜像（jar 版 WEB_MIRRORS 原文顺序）。
 const javdbWebMirrors = [
+  // 2026-12-31 实测：javdb.pw 网页搜索/演员页直通，
+  // javdb.com 直连 403——pw 放首位免每查先撞死镜像。
+  'https://javdb.pw',
   'https://javdb580.com',
   'https://javdb.com',
-  'https://javdb.pw',
 ];
 
 /// 演员页有效性判定（jar 版 looksLikeActorPage 逐字移植）。
@@ -715,6 +718,54 @@ List<JavdbMovie> javdbParseActorWorksHtml(String html) {
     }
   }
   return movies;
+}
+
+/// 演员搜索页 HTML → 演员卡列表（2026-12-31 用户令「库内
+/// 没有网站上不是有吗」：2026榜女优库内没人/没头像时去
+/// JavDB 网站按名补。实测 /search?q=名字&f=actor 回
+/// actor-box 卡：/actors/{id} + title 名（简体形）+ avatar
+/// 图；API 搜索/演员列表现回 success=0（内置账号已封），
+/// 网页镜像是活路）。
+List<JavdbActor> javdbParseActorSearchHtml(String html) {
+  final actors = <JavdbActor>[];
+  final pattern = RegExp(
+    r'href="/actors/([A-Za-z0-9]+)"[^>]*title="([^"]*)"[\s\S]{0,400}?<img[^>]*src="([^"]+)"',
+  );
+  for (final match in pattern.allMatches(html)) {
+    actors.add(
+      JavdbActor(
+        id: match.group(1)!,
+        name: javdbHtmlUnescape(match.group(2)!),
+        avatarUrl: javdbWebAbs(match.group(3)!),
+      ),
+    );
+  }
+  return actors;
+}
+
+/// 演员搜索结果里认人：归一名字精确相等（简繁/假名归一同
+/// 库层口径）才认；站方搜索只回一位时也认（名字形变站方
+/// 已匹配）；多位对不上回 null，不拿近似名冒充。
+JavdbActor? javdbPickActorByName(List<JavdbActor> actors, String name) {
+  final key = actressNameKey(name);
+  for (final actor in actors) {
+    if (actressNameKey(actor.name) == key) return actor;
+  }
+  return actors.length == 1 ? actors.single : null;
+}
+
+/// 作品搜索卡里按番号精确挑封面：番号归一（大写去空白）
+/// 相等才认，MD0250-1、Blackedraw.2025.09.08 这类非标准
+/// 番号站方卡上原样带番号，同样精确对（2026-12-31 实测）。
+String javdbPickCoverByCode(List<JavdbMovie> movies, String code) {
+  final key = code.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+  for (final movie in movies) {
+    if (movie.number.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '') ==
+        key) {
+      return movie.poster;
+    }
+  }
+  return '';
 }
 
 /// 可注入取数（测试用）：给 URL 回响应文本。
@@ -967,6 +1018,45 @@ class JavdbApiClient {
       return javdbParseActorWorksHtml(html);
     }
     return const [];
+  }
+
+  /// 按名去 JavDB 网站补演员（头像/id）：网页镜像
+  /// /search?f=actor 逐个试，认人走 [javdbPickActorByName]；
+  /// 全镜像都认不到回 null，不抛错挡页面。
+  Future<JavdbActor?> searchActorByNameWeb(String name) async {
+    final path = '/search?q=${Uri.encodeQueryComponent(name)}&f=actor';
+    for (final mirror in javdbWebMirrors) {
+      try {
+        final html = await _fetchWebPage('$mirror$path', mirror);
+        final actor = javdbPickActorByName(
+          javdbParseActorSearchHtml(html),
+          name,
+        );
+        if (actor != null) return actor;
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /// 按番号去 JavDB 网站补封面：网页镜像 /search?f=all
+  /// 解卡后番号精确挑图；挑不到回空串。
+  Future<String> searchCoverByCodeWeb(String code) async {
+    final path = '/search?q=${Uri.encodeQueryComponent(code)}&f=all';
+    for (final mirror in javdbWebMirrors) {
+      try {
+        final html = await _fetchWebPage('$mirror$path', mirror);
+        final cover = javdbPickCoverByCode(
+          javdbParseActorWorksHtml(html),
+          code,
+        );
+        if (cover.isNotEmpty) return cover;
+      } catch (_) {
+        continue;
+      }
+    }
+    return '';
   }
 
   /// 网页通道取页（jar 版 webHeaders：桌面 Chrome UA +

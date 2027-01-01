@@ -328,34 +328,32 @@ MediaItem coreReadingRecommendItem(
   DramaSiteItem item,
   String siteId,
   ContentType type,
-) =>
-    MediaItem(
-      id: item.id,
-      title: item.title,
-      cover: item.cover,
-      // 封面头别丢：防盗链图床没 Referer 直接 403（听书源大面积
-      // 没封面的一环），网格卡靠 coverHeaders 带头取图。
-      coverHeaders: item.picHeaders,
-      author: '',
-      badge: '',
-      ep: item.remark,
-      kind: switch (type) {
-        ContentType.comic => 'manga',
-        ContentType.audio => 'audio',
-        ContentType.music => 'music',
-        _ => 'book',
-      },
-      seriesId: item.id,
-      source: 'engine:$siteId',
-    );
+) => MediaItem(
+  id: item.id,
+  title: item.title,
+  cover: item.cover,
+  // 封面头别丢：防盗链图床没 Referer 直接 403（听书源大面积
+  // 没封面的一环），网格卡靠 coverHeaders 带头取图。
+  coverHeaders: item.picHeaders,
+  author: '',
+  badge: '',
+  ep: item.remark,
+  kind: switch (type) {
+    ContentType.comic => 'manga',
+    ContentType.audio => 'audio',
+    ContentType.music => 'music',
+    _ => 'book',
+  },
+  seriesId: item.id,
+  source: 'engine:$siteId',
+);
 
 /// 核心站成人推荐卡：即通用版（成人页沿用此名）。
 MediaItem coreAdultRecommendItem(
   DramaSiteItem item,
   String siteId,
   ContentType type,
-) =>
-    coreReadingRecommendItem(item, siteId, type);
+) => coreReadingRecommendItem(item, siteId, type);
 
 class HomeNotifier extends Notifier<HomeState> {
   static const tabs = ['全部', '小说', '短剧', '影视', '漫剧', '漫画', '听书', '视频'];
@@ -422,9 +420,32 @@ class HomeNotifier extends Notifier<HomeState> {
   bool isPanTab(int tabIndex) =>
       panTabEnabled && usesLocalTabs && tabIndex == panTabIndex;
 
+  /// 首页核心模块区的卡片种类：没有书城流，内容区直接
+  /// 内嵌 vpm 模块（用户 2026-12-23 21:20 令 vpm 当做
+  /// 核心模块区域，所有 vpm 不分音乐/其它都进这一区）。
+  static const coreModuleKind = 'module';
+
+  /// 核心模块区在本地表里的下标：以 homeCategories 里「模块」的
+  /// 位置为准，不写死数字。
+  int get coreModuleTabIndex =>
+      homeCategories.indexWhere((c) => c.label == coreModuleHomeCategoryLabel);
+
+  /// 这一格是不是核心模块区：只认首页实例
+  /// （[coreModuleTabEnabled]）+ 本地表口径，短剧页实例
+  /// 不被模块特判抢走（同网盘档）。
+  bool isCoreModuleTab(int tabIndex) =>
+      coreModuleTabEnabled && usesLocalTabs && tabIndex == coreModuleTabIndex;
+
   ({String name, String kind, int? tabType}) identityOf(int tabIndex) {
     if (isPanTab(tabIndex)) {
       return (name: panHomeCategoryLabel, kind: panKind, tabType: null);
+    }
+    if (isCoreModuleTab(tabIndex)) {
+      return (
+        name: coreModuleHomeCategoryLabel,
+        kind: coreModuleKind,
+        tabType: null,
+      );
     }
     final server = state.tabs;
     if (!usesLocalTabs && tabIndex >= 0 && tabIndex < server.length) {
@@ -498,6 +519,10 @@ class HomeNotifier extends Notifier<HomeState> {
   /// [isPanTab] 的说明），短剧页实例保持关闭。
   final bool panTabEnabled;
 
+  /// 首页核心模块区特判开关：只有首页的 homeProvider 打开，
+  /// 短剧页实例保持关闭（同 [panTabEnabled] 口径）。
+  final bool coreModuleTabEnabled;
+
   /// 短剧区随机显示开关：只有短剧页的 dramaProvider 打开。
   ///
   /// 打开时，每批新到的卡片在落表前洗一次牌——用户每次打开短剧区
@@ -567,6 +592,7 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.panTabEnabled = false,
+    this.coreModuleTabEnabled = false,
     this.shuffleOnLoad = false,
     this.resumeFeedCache = true,
     this.sectionRefresh24h = false,
@@ -574,9 +600,12 @@ class HomeNotifier extends Notifier<HomeState> {
     int Function()? shuffleSeedSource,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        _sectionGate = sectionGate ?? SectionRefreshGate.instance,
-       _shuffleSeedSource = shuffleSeedSource, // ignore: prefer_initializing_formals
-       _adultRecommendationsLoader = adultRecommendationsLoader, // ignore: prefer_initializing_formals
-       _coreComicLoader = coreComicLoader, // ignore: prefer_initializing_formals
+       _shuffleSeedSource =
+           shuffleSeedSource, // ignore: prefer_initializing_formals
+       _adultRecommendationsLoader =
+           adultRecommendationsLoader, // ignore: prefer_initializing_formals
+       _coreComicLoader =
+           coreComicLoader, // ignore: prefer_initializing_formals
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
        // 测试加载器只认 `tabType`，这里补一层适配，多余的下标参数丢弃。
@@ -695,7 +724,7 @@ class HomeNotifier extends Notifier<HomeState> {
     if (shuffleOnLoad) _shuffleRandom = _newShuffleRandom();
     // 网盘档不拉书城流：内容区直接画网盘页主体，这里只置空闲态
     // （无条目、无区块、不报错、没有下一页）。
-    if (isPanTab(tabIndex)) {
+    if (isPanTab(tabIndex) || isCoreModuleTab(tabIndex)) {
       feed.loaded = true;
       feed.hasMore = false;
       state = state.copyWith(
@@ -1071,8 +1100,9 @@ class HomeNotifier extends Notifier<HomeState> {
   }
 
   Future<_FetchedFeed> _loadInitial(int tabIndex) async {
-    // 网盘档兜底（loadMore 等路径万一走到这里）：回空页，不搜「网盘」。
-    if (isPanTab(tabIndex)) {
+    // 网盘/核心模块区兜底（loadMore 等路径万一走到这里）：
+    // 回空页，不搜「网盘」/「模块」。
+    if (isPanTab(tabIndex) || isCoreModuleTab(tabIndex)) {
       return const _FetchedFeed(
         items: [],
         nextOffset: null,
@@ -1220,9 +1250,7 @@ class HomeNotifier extends Notifier<HomeState> {
         }
       }
 
-      final groups = await Future.wait(
-        siteIds.map(fetch),
-      ).timeout(
+      final groups = await Future.wait(siteIds.map(fetch)).timeout(
         const Duration(seconds: 10),
         onTimeout: () => const <List<MediaItem>>[],
       );
@@ -1240,8 +1268,7 @@ class HomeNotifier extends Notifier<HomeState> {
       await SourceRegistry.instance.load();
       await MidnightGate.ensureLoaded();
       if (!MidnightGate.activated.value) return const [];
-      final sources =
-          adultRecommendSources(SourceRegistry.instance.custom);
+      final sources = adultRecommendSources(SourceRegistry.instance.custom);
       final novels = sources
           .where((entry) => entry.contentType == ContentType.novel)
           .take(4);
@@ -1264,19 +1291,16 @@ class HomeNotifier extends Notifier<HomeState> {
         }
       }
 
-      final both = await Future.wait([
-        Future.wait(novels.map(fetch)),
-        Future.wait(comics.map(fetch)),
-      ]).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => const <List<List<MediaItem>>>[[], []],
-      );
-      final novelItems = [
-        for (final items in both[0]) ...items,
-      ].take(6);
-      final comicItems = [
-        for (final items in both[1]) ...items,
-      ].take(6);
+      final both =
+          await Future.wait([
+            Future.wait(novels.map(fetch)),
+            Future.wait(comics.map(fetch)),
+          ]).timeout(
+            const Duration(seconds: 10),
+            onTimeout: () => const <List<List<MediaItem>>>[[], []],
+          );
+      final novelItems = [for (final items in both[0]) ...items].take(6);
+      final comicItems = [for (final items in both[1]) ...items].take(6);
       return [...novelItems, ...comicItems];
     } catch (_) {
       return const [];
@@ -1299,12 +1323,12 @@ class HomeNotifier extends Notifier<HomeState> {
   Future<_FetchedFeed> _loadAllInitial() async {
     // 成人推荐与小说推荐流并行取：门禁未开或取不到源时为空；整体 10 秒
     // 封顶——登记或门禁读取万一拖住，也不挡主链路出首屏。
-    final adultFuture = (_adultRecommendationsLoader?.call() ??
-            _adultRecommendations())
-        .timeout(
-      const Duration(seconds: 10),
-      onTimeout: () => const <MediaItem>[],
-    );
+    final adultFuture =
+        (_adultRecommendationsLoader?.call() ?? _adultRecommendations())
+            .timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => const <MediaItem>[],
+            );
     final recommendation = await _attempt(_loadInitial(1));
     final page = recommendation.value;
     if (page != null && (page.items.isNotEmpty || page.cells.isNotEmpty)) {
@@ -1845,6 +1869,9 @@ final homeProvider = NotifierProvider<HomeNotifier, HomeState>(
   () => HomeNotifier(
     usesLocalTabs: true,
     panTabEnabled: true,
+    // vpm 核心模块区（2026-12-23 21:20 用户令）：只首页
+    // 实例开模块区特判，内容区内嵌模块不跳转页面。
+    coreModuleTabEnabled: true,
     // 六板块 24 小时刷新节流（2026-12-14 用户令），只首页开。
     sectionRefresh24h: true,
   ),

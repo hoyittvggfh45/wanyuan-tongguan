@@ -107,7 +107,8 @@ class AudioPlaybackScope extends StatefulWidget {
   State<AudioPlaybackScope> createState() => _AudioPlaybackScopeState();
 }
 
-class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
+class _AudioPlaybackScopeState extends State<AudioPlaybackScope>
+    with WidgetsBindingObserver {
   _AudioPlaybackController? _session;
   SystemTtsPlayback? _tts;
   SystemTtsPlayback? _ttsPage;
@@ -133,11 +134,124 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   final _timelineCache = <String, SubtitleTrack>{};
   final _timelinePending = <String, Future<SubtitleTrack>>{};
 
+  bool _wasListeningPlaying = false;
+  String? _lastListeningChapter;
+  bool _dexGuardActive = false;
+
+  /// 切后台那一拍的时刻与听书页是否当前页：回前台据此把
+  /// 听书页带回来（问题一：返回桌面听着听着重新打开进首页）。
+  DateTime? _backgroundedAt;
+  bool _listeningPageWasCurrent = false;
+
   @override
   void initState() {
     super.initState();
     NativePlayer.beforePlay = _playGate;
+    WidgetsBinding.instance.addObserver(this);
+    ListeningSession.instance.addListener(_onListeningSessionChanged);
     unawaited(_loadRecent());
+  }
+
+  /// 听书起播即清图片缓存（首页封面解码图可占 48MB）：听书
+  /// 页盖住首页后那些图一时用不上，先把内存还给系统，离
+  /// 查杀线远一点；回首页图片按需重解。只在起播边沿清一次。
+  void _onListeningSessionChanged() {
+    final session = ListeningSession.instance;
+    final playing = session.playing;
+    // 起播清一次还不够：听一章十几分钟，底栏头像/列表轮换
+    // 等残余解图会把 48MB 图片缓存慢慢填回去。换章再清一
+    // 次，把内存峰值按章重置（三报听一段时间就重启）。
+    final chapterKey = '${session.bookId}|${session.chapterId}';
+    if (playing &&
+        (!_wasListeningPlaying || chapterKey != _lastListeningChapter)) {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+    if (playing) _lastListeningChapter = chapterKey;
+    _wasListeningPlaying = playing;
+    // 原生后台补丁闹钟每 15 分钟唤醒查信号（Dart 防护认不
+    // 到它）：会话在场经 dex 通道取消闹钟，结束重排。旧 dex
+    // 没这口静默失败，随本包 dex 一起下发后生效。
+    if (session.active != _dexGuardActive) {
+      _dexGuardActive = session.active;
+      unawaited(
+        const MethodChannel('fqapp/hotpatch_dex')
+            .invokeMethod<bool>('listeningGuard', {'active': _dexGuardActive})
+            .timeout(const Duration(milliseconds: 300))
+            .catchError((Object _) => false),
+      );
+    }
+  }
+
+  bool get _listeningPageCurrent {
+    if (_tts != null && !_tts!.closed && _ttsPage != null) return true;
+    for (final view in _views) {
+      if (!view.mounted) continue;
+      final route = ModalRoute.of(view.context);
+      if (route != null && route.isCurrent && route.isActive) return true;
+    }
+    return false;
+  }
+
+  /// 回前台把听书页带回来（2026-12-26 问题一）：听书时返回
+  /// 桌面、听着听着重新打开软件，旧口径停在首页，用户手动
+  /// 再进听书页容易起第二路声音一前一后各读各的。会话还
+  /// 在播就直接把现有会话的页带到前台（复用同一播放器，
+  /// 不新建会话），判定口径见
+  /// [shouldRestoreListeningPageOnResume]。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _backgroundedAt ??= DateTime.now();
+      if (_listeningPageCurrent) _listeningPageWasCurrent = true;
+      return;
+    }
+    if (state != AppLifecycleState.resumed) return;
+    final backgroundedAt = _backgroundedAt;
+    final pageWasCurrent = _listeningPageWasCurrent;
+    _backgroundedAt = null;
+    _listeningPageWasCurrent = false;
+    if (backgroundedAt == null) return;
+    final session = _session;
+    final tts = _tts;
+    final active =
+        (session != null && !session._closed) || (tts != null && !tts.closed);
+    final wantPlay =
+        (session != null &&
+            !session._closed &&
+            session._wantPlay &&
+            !session._completed) ||
+        (tts != null && !tts.closed && tts.wantPlay);
+    if (!shouldRestoreListeningPageOnResume(
+      sessionActive: active,
+      wantPlay: wantPlay,
+      pageCurrent: _listeningPageCurrent,
+      pageWasCurrent: pageWasCurrent,
+      backgrounded: DateTime.now().difference(backgroundedAt),
+    )) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final current = _session;
+      if (current != null && !current._closed && current._wantPlay) {
+        if (!_listeningPageCurrent) _openAudio(current);
+        return;
+      }
+      final currentTts = _tts;
+      if (currentTts != null && !currentTts.closed && currentTts.wantPlay) {
+        _openTts(currentTts);
+      }
+    });
+  }
+
+  /// 系统内存预警：听书在场先清图片缓存让路，不等查杀。
+  @override
+  void didHaveMemoryPressure() {
+    if (!ListeningSession.instance.active) return;
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
   }
 
   @override
@@ -163,6 +277,36 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (!mounted || recent == null || _session != null || _tts != null) return;
     _recent = recent;
     _changed();
+    // 上一进程在播状态下没了（被杀/崩溃）：标记还在且新鲜就
+    // 自动回听书页按保存进度续播，不把人丢回首页（用户
+    // 2026-12-25 二报「还是会重启返回首页」）。正常暂停/
+    // 关闭会清标记，不会误触发；恢复后短时又死靠标记里的
+    // restoredAtMs 拦住死循环，只亮胶囊。
+    final marker = await ListeningRestoreStore.instance.read();
+    if (!mounted || _session != null || _tts != null) return;
+    if (!shouldAutoRestoreListening(
+      marker,
+      recentBookId: recent.bookId,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    )) {
+      return;
+    }
+    await ListeningRestoreStore.instance.markRestored(marker!);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _session != null || _tts != null) return;
+    if (!identical(_recent, recent)) return;
+    // 冷启动刚回来网络常还没通，目录拉取失败旧口径只弹一句
+    // 就丢回首页、还被防循环标记挡 15 分钟（三报）。退避
+    // 重试三次，真失败才亮胶囊等用户点。
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(seconds: attempt * 4));
+        if (!mounted || _session != null || _tts != null) return;
+        if (!identical(_recent, recent)) return;
+      }
+      final ok = await _resumeRecent(recent, open: true, quiet: attempt < 2);
+      if (ok) return;
+    }
   }
 
   /// 挂起听书/朗读的其他媒体播放器与其停播监听：对方暂停或销毁后
@@ -174,12 +318,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (identical(_suspendingPlayer, player)) return;
     unawaited(_suspendingWatch?.cancel());
     _suspendingPlayer = player;
-    _suspendingWatch = player.playWhenReadyStream.listen(
-      (ready) {
-        if (!ready) _resumeAfterSuspendingPlayer(player);
-      },
-      onDone: () => _resumeAfterSuspendingPlayer(player),
-    );
+    _suspendingWatch = player.playWhenReadyStream.listen((ready) {
+      if (!ready) _resumeAfterSuspendingPlayer(player);
+    }, onDone: () => _resumeAfterSuspendingPlayer(player));
   }
 
   void _resumeAfterSuspendingPlayer(NativePlayer player) {
@@ -351,6 +492,21 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return true;
   }
 
+  /// 停掉没人认领的旧声音（问题一双声音）：已登记播放器全
+  /// 暂停、系统朗读引擎全停。带超时上限：通道无响应时不能
+  /// 把新会话起播拖死，停不掉也照常起播（原生跨实例互斥
+  /// 随下一整包兜底）。
+  Future<void> _stopOrphanVoices() async {
+    try {
+      await NativePlayer.pauseOthers().timeout(
+        const Duration(milliseconds: 300),
+      );
+    } catch (_) {}
+    try {
+      await SystemTts.stopOrphan().timeout(const Duration(milliseconds: 300));
+    } catch (_) {}
+  }
+
   Future<_AudioPlaybackController?> acquire(AudioPage request) {
     final next = _queue.then((_) async {
       if (!mounted) return null;
@@ -376,6 +532,19 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
               (c) => c.itemId == audioChapterId,
             );
             if (index >= 0) {
+              // 同书同章且没带明确起点（位置/段落/音色）就是
+              // 「重新进入听书界面」：直接复用正在播的会话，
+              // 不重开章节。旧口径照样 _openChapter 按保存进
+              // 度重起一路，后台那路没停干净就两个声音一前
+              // 一后各读各的（2026-12-26 问题一）。明确选了
+              // 别的章、或带起点/换音色，才走重开。
+              final sameChapterLive =
+                  index == current._index &&
+                  request.startPosition == null &&
+                  request.startParagraph == null &&
+                  (request.initialToneId == null ||
+                      request.initialToneId == current._toneId);
+              if (sameChapterLive) return current;
               unawaited(
                 current._openChapter(
                   index,
@@ -400,6 +569,12 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         }
       }
       await _closeCurrent();
+      if (!mounted) return null;
+      // 新会话起播前把没人认领的旧声音停掉：回桌面后导航/
+      // 引擎被重置时旧播放器可能还活着却不在本会话账上，
+      // 不先停就与新会话叠成两个声音（问题一）。已登记的
+      // 播放器全暂停、系统朗读引擎全停，再起新会话。
+      await _stopOrphanVoices();
       if (!mounted) return null;
       final session = _AudioPlaybackController(request);
       _session = session;
@@ -436,6 +611,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       if (!mounted || book.chapters.isEmpty) return;
       await _closeCurrent();
       await _closeTts();
+      if (!mounted) return;
+      // 同 acquire：新朗读会话起播前停掉孤儿旧声音防叠声。
+      await _stopOrphanVoices();
       if (!mounted) return;
       late final SystemTtsPlayback session;
       session = SystemTtsPlayback(
@@ -532,6 +710,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ListeningSession.instance.removeListener(_onListeningSessionChanged);
     if (identical(NativePlayer.beforePlay, _playGate)) {
       NativePlayer.beforePlay = null;
     }

@@ -10,11 +10,13 @@ import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
 import '../services/live_speed_tracker.dart';
+import '../services/live_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/player_system_ui.dart';
+import '../services/screen_awake.dart';
 import '../widgets/live_video_surface.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'live_status_panel.dart';
@@ -38,6 +40,8 @@ class LivePlayerPage extends StatefulWidget {
     required this.source,
     this.startRoute = 0,
     this.shuajuLive = false,
+    this.groupId = '',
+    this.fromFavourites = false,
   });
 
   final List<LiveChannel> channels;
@@ -54,6 +58,14 @@ class LivePlayerPage extends StatefulWidget {
   /// （内置源与成人直播都在站点选择里，没开 18 成人源不进
   /// 表、刷剧里自然也刷不到）。
   final bool shuajuLive;
+
+  /// 当前分组 id（直播页带过来）：全屏里换频道/线路写记忆
+  /// 播放时一并记，下次进直播区恢复到同一分组。浏览页直达
+  /// 全屏时为空，恢复落该源第一分组再按频道身份对。
+  final String groupId;
+
+  /// 频道表来自收藏视图：写记忆时记频道自己的源与分组。
+  final bool fromFavourites;
 
   @override
   State<LivePlayerPage> createState() => _LivePlayerPageState();
@@ -94,6 +106,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// DRM 明示文案（与内嵌页同口径）。
   static const _drmBlockedMessage = '该频道带 DRM 加密，当前播放器无法解密，暂时播不了';
   bool _playing = false;
+  final String _screenAwakeOwner = ScreenAwake.owner('live-player');
   bool _controlsVisible = true;
   Timer? _hideTimer;
   bool _panel = false;
@@ -270,6 +283,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       player.playingStream.listen((playing) {
         if (_isCurrentLoad(generation, player) && mounted) {
           setState(() => _playing = playing);
+          unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
         }
       }),
       player.bufferingStream.listen((_) {
@@ -386,8 +400,26 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _scheduleHide();
   }
 
+  /// 记忆播放：用户在全屏里真换了频道/线路才写上次选择
+  /// （与直播页同一份落盘）；进全屏的初始起播不写，免得
+  /// 自动回落的源开一次全屏就被记成上次源。
+  void _rememberPlayback(LiveChannel channel, int route) {
+    unawaited(
+      LiveStore.instance.saveLastSelection(
+        LiveLastSelection.forPlayback(
+          sourceId: _source.id,
+          groupId: widget.groupId,
+          channel: channel,
+          route: route,
+          fromFavourites: widget.fromFavourites,
+        ),
+      ),
+    );
+  }
+
   void _switchChannel(int index) {
     if (index < 0 || index >= _channels.length || index == _index) return;
+    _rememberPlayback(_channels[index], 0);
     unawaited(_loadChannel(index));
   }
 
@@ -523,6 +555,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _showControls();
     if (picked != null && picked != _route) {
       _route = picked;
+      _rememberPlayback(_channel, picked);
       unawaited(_loadChannel(_index, keepRoute: true));
     }
   }
@@ -617,6 +650,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       _sleepTimer.pausePlayback = null;
     }
     unawaited(_exitFullscreenSystemUi());
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _teardownPlayer();
     super.dispose();
   }

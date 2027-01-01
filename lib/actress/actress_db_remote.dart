@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../auth/tg_group_auth.dart';
 import '../services/fxp/plugin_market_store.dart';
 
 /// 女优库双路（2026-12-15 用户令：加载和读取远程数据库都加上）。
@@ -225,10 +226,16 @@ class ActressDbRemoteClient {
     ActressRemoteFetcher? fetcher,
     Future<Directory> Function()? cacheDirectoryProvider,
     List<Uri>? baseCandidates,
+    Future<List<int>?> Function(String relative)? authFetcher,
   }) : _fetcher = fetcher ?? _httpFetch,
        _cacheDirectoryProvider =
            cacheDirectoryProvider ?? getApplicationSupportDirectory,
-       _baseCandidates = baseCandidates ?? defaultBaseCandidates;
+       _baseCandidates = baseCandidates ?? defaultBaseCandidates,
+       _authFetcher = authFetcher ??
+           (fetcher == null
+               ? (relative) =>
+                     TgGroupAuth.instance.dbFileBytes('$remoteDir/$relative')
+               : null);
 
   static final ActressDbRemoteClient instance = ActressDbRemoteClient();
 
@@ -259,6 +266,13 @@ class ActressDbRemoteClient {
   final Future<Directory> Function() _cacheDirectoryProvider;
   final List<Uri> _baseCandidates;
 
+  /// 鉴权下发路（2026-12-23 用户令库只能走 app）：先带绑定
+  /// 凭证向服务端要分片，服务端验三关才给；拿不到（未绑定/
+  /// 服务端未配/私有仓未就绪）过渡期回落公开候选，公开仓
+  /// 分片撤下后此路是唯一路。测试注入 fetcher 时默认关。
+
+  final Future<List<int>?> Function(String relative)? _authFetcher;
+
   ActressRemoteManifest? _manifest;
   Uri? _manifestBase;
   Future<ActressRemoteManifest>? _manifestFlight;
@@ -286,6 +300,17 @@ class ActressDbRemoteClient {
 
   /// 依次试候选基址拉同一相对文件；全失败抛最后一路中文因。
   Future<(Uri, List<int>)> _fetchFromBases(String relative) async {
+    final authFetcher = _authFetcher;
+    if (authFetcher != null) {
+      try {
+        final bytes = await authFetcher(relative);
+        if (bytes != null && bytes.isNotEmpty) {
+          return (Uri.parse('auth://db-file/$relative'), bytes);
+        }
+      } catch (_) {
+        // 鉴权路拿不到回落公开候选（过渡期）。
+      }
+    }
     Object? lastError;
     final preferred = _manifestBase;
     final bases = <Uri>[

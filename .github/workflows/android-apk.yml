@@ -23,6 +23,8 @@ on:
       - 'test/**'
       - 'flutter_rust_bridge.yaml'
       - 'scripts/build_rust_backend.sh'
+      - 'android/hotpatch-dex/**'
+      - 'scripts/build_hotpatch_dex.sh'
       - 'scripts/check_jni_bindings.py'
       - 'third_party/bytevc2/**'
       - 'scripts/run_rust_host_tests.sh'
@@ -736,6 +738,17 @@ jobs:
           pathlib.Path('build/ci-artifacts/android-media-boundary.json').write_text(json.dumps(rows, indent=2))
           PY
 
+      # 热补丁 dex 与原热更新合并（2026-12-23 用户令）：入口
+      # com.hongmeng.hotpatch.Entry 编成 classes.dex 进同一
+      # artifact，发布补丁时与 libapp/native/exec 并入同一
+      # bundle.zip 的 dex/classes.dex，不再单独等整包带原生件。
+      - name: Build hotpatch dex (merged bundle)
+        run: |
+          mkdir -p build/ci-artifacts/hotpatch-dex
+          scripts/build_hotpatch_dex.sh \
+            build/ci-artifacts/hotpatch-dex/classes.dex
+          sha256sum build/ci-artifacts/hotpatch-dex/classes.dex
+
       - name: Upload ARM64 APK and verification reports
         id: artifact-arm64
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -749,6 +762,7 @@ jobs:
           compression-level: 0
           path: |
             app/build/ci-artifacts/app-arm64-v8a-release.apk
+            app/build/ci-artifacts/hotpatch-dex/classes.dex
             app/build/ci-artifacts/android-media-boundary.json
             app/build/ci-artifacts/build-info.txt
             app/build/ci-artifacts/rust-core-symbols-arm64-v8a.txt

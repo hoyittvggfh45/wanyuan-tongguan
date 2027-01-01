@@ -4780,7 +4780,7 @@ async function verifyBoundMember(env, fetchImpl, now, body) {
   const member = await checkMember(env, payload.tg_id, fetchImpl, { cachePositive: true });
   if (!member.ok) return { ok: false, reason: 'lookup_failed' };
   if (!member.inGroup) return { ok: false, reason: 'not_member' };
-  return { ok: true };
+  return { ok: true, tg_id: payload.tg_id };
 }
 async function watchReportSubmit(env, fetchImpl, now, body) {
   const gate = await verifyBoundMember(env, fetchImpl, now, body);
@@ -4796,6 +4796,88 @@ async function watchRankSubmit(env, fetchImpl, now, body) {
   const gate = await verifyBoundMember(env, fetchImpl, now, body);
   if (!gate.ok) return gate;
   return { ok: true, ...watchRankAppView(await watchBoard(env), body.limit) };
+}
+
+// 女优库只能走 app 下发（2026-12-23 用户令「不想让别人下载，
+// 只能走 app」）：库文件搬私有仓（env.DB_REPO，缺省鉴权 KV 私有
+// 仓），公开仓只留版本元数据。app 带绑定凭证 POST /api/db-file，
+// 服务端验签+绑定对账+查在群三关全过才给：分片/manifest 服务端
+// 代理回字节（小文件），整包 actress_db.exe 回私有仓 Release 资产
+// 的临时签名直链（GitHub 签名 URL 短时有效，app 立刻下，不经
+// 服务端带宽）。没凭证/未绑定/退群一律不给，仓库地址本身下不到。
+// 路径白名单钉死，只认库文件形状，防拿服务端令牌读私有仓别的文件。
+export function dbFilePathAllowed(path) {
+  return path === 'actress_db.exe' ||
+    /^actress-remote\/(manifest\.json|roster\.json\.gz|(works|actress)\/[A-Za-z0-9._-]+\.json\.gz)$/
+      .test(String(path ?? ''));
+}
+const DB_FILE_DAILY_CAP = 3000;
+const DB_EXE_DAILY_CAP = 30;
+async function dbFileResponse(env, fetchImpl, now, body) {
+  const path = String(body.path ?? '');
+  if (!dbFilePathAllowed(path)) {
+    return json({ ok: false, reason: 'bad_path' }, 400);
+  }
+  const gate = await verifyBoundMember(env, fetchImpl, now, body);
+  if (!gate.ok) return json(gate, 403);
+  const repo = env.DB_REPO || 'hoyittvggfh45/hongmeng-auth-kv';
+  const token = env.DB_GH_TOKEN || env.GH_BUILD_TOKEN;
+  if (!token) return json({ ok: false, reason: 'db_unconfigured' }, 503);
+  // 日限流防凭证被拿去整库搬空：分片一天 3000 个足够正常查，
+  // 整包一天 30 次足够更新重试，超限明示。
+  const day = checkinDay(now());
+  const rateKey = `db_file:${gate.tg_id}`;
+  let rate = { day, files: 0, exe: 0 };
+  try {
+    const parsed = JSON.parse(await safeGet(env, rateKey) || '{}');
+    if (parsed.day === day) rate = { ...rate, ...parsed };
+  } catch (_) {}
+  const isExe = path === 'actress_db.exe';
+  if (rate.files >= DB_FILE_DAILY_CAP ||
+      (isExe && rate.exe >= DB_EXE_DAILY_CAP)) {
+    return json({ ok: false, reason: 'rate_limited' }, 429);
+  }
+  const ghHeaders = {
+    authorization: `Bearer ${token}`,
+    'user-agent': 'hongmeng-db-gate',
+    'x-github-api-version': '2022-11-28',
+  };
+  if (isExe) {
+    const relRes = await fetchImpl(
+      `https://api.github.com/repos/${repo}/releases/tags/actress-db`,
+      { headers: { ...ghHeaders, accept: 'application/vnd.github+json' } });
+    if (relRes.status !== 200) {
+      return json({ ok: false, reason: 'db_unavailable' }, 502);
+    }
+    const rel = await relRes.json();
+    const asset = (rel.assets || []).find((a) => a.name === 'actress_db.exe');
+    if (!asset) return json({ ok: false, reason: 'db_unavailable' }, 502);
+    const assetRes = await fetchImpl(asset.url, {
+      headers: { ...ghHeaders, accept: 'application/octet-stream' },
+      redirect: 'manual',
+    });
+    const location = assetRes.headers?.get?.('location') || '';
+    if (!location) return json({ ok: false, reason: 'db_unavailable' }, 502);
+    rate.files += 1; rate.exe += 1;
+    await safePut(env, rateKey, JSON.stringify(rate));
+    return json({ ok: true, url: location, size: asset.size || 0 });
+  }
+  const fileRes = await fetchImpl(
+    `https://api.github.com/repos/${repo}/contents/${path}`,
+    { headers: { ...ghHeaders, accept: 'application/vnd.github.raw' } });
+  if (fileRes.status !== 200) {
+    return json({ ok: false, reason: 'db_unavailable' }, 502);
+  }
+  const bytes = await fileRes.arrayBuffer();
+  rate.files += 1;
+  await safePut(env, rateKey, JSON.stringify(rate));
+  return new Response(bytes, {
+    headers: {
+      'content-type': path.endsWith('.json')
+        ? 'application/json; charset=utf-8' : 'application/gzip',
+      'cache-control': 'no-store',
+    },
+  });
 }
 
 async function detectLogSubmit(env, fetchImpl, now, body) {
@@ -5103,6 +5185,9 @@ async function handleRequestInner(request, env, deps = {}) {
   }
   if (url.pathname === '/api/watch-rank') {
     return json(await watchRankSubmit(env, fetchImpl, now, body));
+  }
+  if (url.pathname === '/api/db-file') {
+    return dbFileResponse(env, fetchImpl, now, body);
   }
   if (url.pathname === '/api/detect-log') {
     return json(await detectLogSubmit(env, fetchImpl, now, body));

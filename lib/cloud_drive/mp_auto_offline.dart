@@ -27,6 +27,7 @@ import '../actress/actress_magnet_web_sources.dart';
 import '../actress/actress_models.dart' show avCodesMatch, canonicalAvCodeKey;
 import '../actress/javdb_api.dart';
 import '../auth/tg_group_auth.dart';
+import '../services/listening_session.dart';
 import 'auto_offline.dart';
 import 'cloud_115_offline.dart';
 import 'cloud_drive_factory.dart';
@@ -566,6 +567,51 @@ class MpAutoOfflineEngine {
           if (_isDeleted(t)) break;
           final fp = offlineLinkFingerprint(t.link);
           if (!attemptedThisRun.add('${t.id}|$fp')) break;
+          // 提交前对版校验（2027-01-01 用户报磁力链接对不
+          // 上）：哈希形态非法、或 dn 提码与任务番号串号的
+          // 磁力不交 115 建死任务，记已试明示原因换下一条。
+          final decodedLink = mpDecodeThunder(t.link);
+          final badMagnet = decodedLink.toLowerCase().startsWith('magnet:') &&
+              normalizeMagnetForOffline(decodedLink) == null;
+          if (badMagnet || magnetDnCodeMismatch(decodedLink, t.code)) {
+            final reason = badMagnet
+                ? '磁力哈希格式不对'
+                : '磁力与番号 ${t.code} 对不上（dn 是别的番号）';
+            t = markTried(t.copyWith(
+              candidateLinks: mpMergeCandidateLinks(
+                  t.candidateLinks, [t.link]),
+            )).copyWith(retries: t.retries + 1);
+            final next = t.nextUntriedLink();
+            if (next != null) {
+              t = t.copyWith(
+                link: next,
+                message: '$reason，自动换磁力再交'
+                    '（已试 ${t.triedFingerprints.length} 条，'
+                    '还剩 ${t.untriedCount} 条候选）',
+                updatedMs: _now().millisecondsSinceEpoch,
+              );
+              tasks[i] = t;
+              await persist();
+              continue;
+            }
+            t = hasMagnetSource(t)
+                ? t.copyWith(
+                    link: '',
+                    message: '$reason，已试 '
+                        '${t.triedFingerprints.length} 条磁力，'
+                        '等新磁力出现自动再试',
+                    updatedMs: _now().millisecondsSinceEpoch,
+                  )
+                : t.copyWith(
+                    status: MpTaskStatus.failed,
+                    message: '$reason，可手动重试',
+                    updatedMs: _now().millisecondsSinceEpoch,
+                  );
+            if (t.status == MpTaskStatus.failed) failed++;
+            tasks[i] = t;
+            await persist();
+            break;
+          }
           // 在途额度（D25）：只数当前离线中的任务（按任务
           // 去重，同番号只有一个任务行）；已入库/已离线的不
           // 占额度，终身累计再高也不挡新提交。
@@ -593,7 +639,15 @@ class MpAutoOfflineEngine {
             provider = p;
             final label = p == 'pan115' ? '115' : 'PikPak';
             try {
-              ok = await submit(p, mpDecodeThunder(t.link), t.title);
+              // 标题带番号：115 任务名/dn 对版番号，刮削与
+              // 轮询按名能对上（来源 dn 只有站名时全瞎）。
+              ok = await submit(
+                p,
+                mpDecodeThunder(t.link),
+                t.code.isEmpty || t.title.contains(t.code)
+                    ? t.title
+                    : '${t.code} ${t.title}',
+              );
               if (!ok) lastFailure = '$label提交失败，接口未给原因';
             } catch (e) {
               ok = false;
@@ -726,6 +780,17 @@ class MpAutoOfflineEngine {
           poll = await pollDone(t);
         } catch (_) {
           poll = 'unknown';
+        }
+        // 等待卡死超时（2027-01-01 截图整排等待中 0B）：
+        // 提交超 72 小时还没完成/失败，多半是死磁力没源，
+        // 判失败换池里下一条，不无限等。updatedMs 只在状
+        // 态迁移时更新，running 轮询不刷新它。
+        if (poll != 'done' &&
+            !poll.startsWith('failed') &&
+            t.updatedMs > 0 &&
+            _now().millisecondsSinceEpoch - t.updatedMs >
+                const Duration(hours: 72).inMilliseconds) {
+          poll = 'failed:离线等待超72小时无进展（磁力可能没源）';
         }
         if (poll == 'done') {
           var cleaned = 0;
@@ -1456,6 +1521,15 @@ class MpAutoOfflineService {
     unawaited(runOnce());
   }
 
+  /// 测试收尾停表（widget 测试泵真网盘页时 30 分钟周期
+  /// 定时器残留会被判 pending timer）。
+  void stopBackgroundForTest() {
+    _timer?.cancel();
+    _timer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
   /// 一轮跑完还有等待任务：短周期排下一轮（已有磁力 5
   /// 分钟、等磁力 15 分钟），不等 30 分钟定时；没登录网
   /// 盘时放宽到 15 分钟免空跑查新。
@@ -1516,7 +1590,10 @@ class MpAutoOfflineService {
         ];
       }(), 30),
     ];
-    final merged = await _collectMagnets(sources);
+    final merged = [
+      for (final u in await _collectMagnets(sources))
+        if (!magnetDnCodeMismatch(u, code)) u,
+    ];
     if (merged.isNotEmpty) return merged;
 
     if (movieId.isEmpty) {
@@ -1666,12 +1743,23 @@ class MpAutoOfflineService {
         for (final e in list)
           if ((pan115InfoHashOf(e.url).isNotEmpty ||
                   ed2kHashOf(e.url).isNotEmpty) &&
+              !magnetDnCodeMismatch(e.url, code) &&
               seen.add(offlineLinkFingerprint(e.url)))
             e,
     ];
   }
 
   Future<MpRunResult> runOnce() async {
+    // 听书中不跑自动化离线整轮（三报仍重启）：多源搜磁力+
+    // 云端拉任务是整轮网络峰值；5 分钟后重试，会话结束照跑。
+    if (ListeningSession.instance.active) {
+      _retryTimer?.cancel();
+      _retryTimer = Timer(
+        const Duration(minutes: 5),
+        () => unawaited(runOnce()),
+      );
+      return const MpRunResult(message: '听书中，自动化离线延后');
+    }
     if (_running) {
       // 连点订阅多张卡：本轮快照没带上新订阅，排一轮补跑，
       // 不许把后点的订阅吞掉等 30 分钟定时。
@@ -1787,7 +1875,7 @@ class MpAutoOfflineService {
               throw CloudDriveException('115未登录或登录已失效，请重新登录115');
             }
             final r = await client
-                .submitOffline(link)
+                .submitOffline(link, displayName: title)
                 .timeout(const Duration(seconds: 30));
             // 失败原因抛给引擎上屏/分类（额度并发类不烧重
             // 试），不再只回一个 false 把真因吞掉。

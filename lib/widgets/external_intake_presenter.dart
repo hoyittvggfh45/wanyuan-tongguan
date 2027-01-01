@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../pages/site_browse_page.dart';
 import '../services/external_file_intake.dart';
+import '../services/music_mini_player.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 import 'xp/xp_window_kit.dart';
 
@@ -13,6 +14,9 @@ import 'xp/xp_window_kit.dart';
 /// （进度框＋结果框，与切站弹窗导入流同款深色框面）。
 /// py 站例外（2026-12-16 用户令）：导入成功直接打开该站浏览页
 /// （站已在服务层置顶到站点列表最前），不弹结果框拦路。
+/// vpm 模块例外（2026-12-23 用户令「vpm要外部分享打开」）：
+/// 装完直接切顶部核心模块区内嵌打开该模块，不跳转页面、
+/// 不弹结果框拦路。
 ///
 /// 去重口径收在这里一处：同一个本地路径在本进程里只处理一次
 /// （冷启动时推送与兜底取可能拿到同一份），处理完通知原生侧
@@ -43,28 +47,38 @@ class ExternalIntakePresenter {
     if (payload != null) _enqueue(payload);
   }
 
-  void _enqueue(Map<String, dynamic> payload) {
+  bool _enqueue(Map<String, dynamic> payload) {
     // 去重键：本地路径优先（同一文件两路送达时路径相同）；
     // 读取失败的推送没有路径，用原名＋错误兜底成键。
     final key =
         (payload['path'] as String?) ??
         'error:${payload['name'] ?? ''}:${payload['error'] ?? ''}';
-    if (!_handledKeys.add(key)) return;
+    if (!_handledKeys.add(key)) return false;
     _queue.add(payload);
     unawaited(_drain());
+    return true;
   }
 
   Future<void> _drain() async {
     if (_draining) return;
     _draining = true;
     try {
-      while (_queue.isNotEmpty) {
-        final payload = _queue.removeAt(0);
-        try {
-          await _present(payload);
-        } finally {
-          await ExternalFileIntakeChannel.clearPendingFile();
+      while (true) {
+        while (_queue.isNotEmpty) {
+          final payload = _queue.removeAt(0);
+          try {
+            await _present(payload);
+          } finally {
+            await ExternalFileIntakeChannel.clearPendingFile(
+              path: payload['path'] as String?,
+            );
+          }
         }
+        // 冷启动多文件分享：推送可能赶在监听注册之前，原生
+        // 队列里还压着后续文件，排空后补取队首继续；取到
+        // 已处理过的（清队失败）就停，不空转。
+        final pending = await ExternalFileIntakeChannel.takePendingFile();
+        if (pending == null || !_enqueue(pending)) break;
       }
     } finally {
       _draining = false;
@@ -117,6 +131,17 @@ class ExternalIntakePresenter {
       }
     }
     if (!context.mounted) return;
+    if (result.shouldAutoOpenVpmModule) {
+      // 外部 .vpm：装完直接打开——先退回根界面（分享进来时
+      // 可能压着详情/播放页，不退会把模块区盖在下面），再切
+      // 首页顶部核心模块区内嵌展开，不推新页面。
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      MusicMiniPlayerController.instance.requestInlineTab(
+        result.openVpmModuleId!,
+        result.openVpmModuleName ?? result.fileName,
+      );
+      return;
+    }
     if (result.shouldAutoOpenSite) {
       // 外部 py 站：导完直接进该站（分类/列表），返回后站点
       // 列表里它已置顶。通用浏览页与站源管理「浏览」同页，

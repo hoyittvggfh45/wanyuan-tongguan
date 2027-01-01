@@ -203,6 +203,11 @@ void _handleChapterCompleted(
   });
   c._publishReadAlong();
   c._listenTime.stop();
+  // 听完停下（不连播）清重启恢复标记；连播空窗保留，
+  // 空窗里被杀冷启动照样回听书页续下一章。
+  if (!shouldAdvance) {
+    unawaited(ListeningRestoreStore.instance.clear());
+  }
   unawaited(c._persistProgress());
   _onChapterFinished(
     c,

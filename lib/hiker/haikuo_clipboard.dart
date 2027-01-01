@@ -546,7 +546,10 @@ Future<HaikuoBatchImportReport> importHaikuoCandidates(
       var text = candidate.text;
       var payload = parseSiteShareLongCode(text);
       if (payload == null && !looksLikeSiteShareCode(text)) {
-        final resolved = await fetchCloudShareText(text);
+        final resolved = await fetchCloudShareText(
+          text,
+          client: store.httpClient,
+        );
         if (resolved != null) {
           payload = parseSiteShareLongCode(resolved);
           if (payload == null) text = resolved;

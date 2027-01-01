@@ -10,7 +10,7 @@
 # differs per machine), while the 16 KiB page alignment required by Android
 # 15+ is pinned here so every cargo invocation produces a compliant ELF.
 [target.aarch64-linux-android]
-rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-soname,libfqapi_core.so"]
 
 [target.armv7-linux-androideabi]
-rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-soname,libfqapi_core.so"]

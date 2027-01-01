@@ -79,8 +79,10 @@ void main() {
   ActressDbRemoteClient fakeClient(
     Map<String, List<int>> files, {
     List<String>? fetched,
+    Future<List<int>?> Function(String relative)? authFetcher,
   }) {
     return ActressDbRemoteClient(
+      authFetcher: authFetcher,
       baseCandidates: [Uri.parse('https://example.test/actress-remote/')],
       cacheDirectoryProvider: () async =>
           Directory.systemTemp.createTemp('actress_remote_test'),
@@ -193,5 +195,27 @@ void main() {
     );
     expect(result.outcome, ActressDbOnlineAutoOutcome.remoteOnly);
     expect(starterCalled, isFalse);
+  });
+
+  test('库只能走 app：鉴权路优先，拿不到回落公开路', () async {
+    final files = buildRemoteFiles();
+    final publicFetched = <String>[];
+    final authClient = fakeClient(
+      files,
+      fetched: publicFetched,
+      authFetcher: (relative) async => files[relative],
+    );
+    final manifest = await authClient.manifest();
+    expect(manifest.version, '20261215slim3test');
+    expect(publicFetched, isEmpty);
+
+    final fallbackFetched = <String>[];
+    final fallbackClient = fakeClient(
+      files,
+      fetched: fallbackFetched,
+      authFetcher: (relative) async => null,
+    );
+    await fallbackClient.manifest();
+    expect(fallbackFetched, ['manifest.json']);
   });
 }

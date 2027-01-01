@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
+import '../services/listening_session.dart';
 import '../widgets/home/home_media_card.dart' show StoryCover;
 import 'actress_avatar.dart';
 import 'actress_database.dart';
@@ -217,6 +218,9 @@ class _AmateurRotatingCoverState extends State<AmateurRotatingCover> {
     if (_covers.length < 2) return;
     _timer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!mounted) return;
+      // 听书中不轮换封面：列表压在听书页下每 3 秒解新图，
+      // 图片缓存刚清完又被填回去（三报仍重启）。
+      if (ListeningSession.instance.active) return;
       setState(() => _index = _nextIndex(_index));
     });
   }

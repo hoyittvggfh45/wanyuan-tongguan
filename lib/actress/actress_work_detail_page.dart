@@ -28,11 +28,17 @@ import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
 import '../services/fixad_m3u8.dart' show FixAdService;
 import '../services/local_media_proxy.dart'
-    show LocalMediaProxy, isMissavShieldCdnUrl, missavShieldHeaders;
+    show
+        LocalMediaProxy,
+        isMissavShieldCdnUrl,
+        missavShieldHeaders,
+        shieldCdnLast;
 import '../services/native_player.dart' show NativePlayer;
 import '../services/preview_player_budget.dart';
 import '../services/play_route_save.dart';
 import '../services/player_history.dart' show PlayerHistory;
+import '../services/subtitle_online.dart'
+    show SubtitleLibrary, SubtitleWorkInfo, parseSubtitleDurationMinutes;
 import '../services/playback_resume.dart' show PlaybackResume;
 import 'actress_avatar.dart';
 import 'actress_adapter_http.dart'
@@ -82,7 +88,8 @@ import 'actress_neon.dart';
 import 'actress_online_parse.dart' show OnlineDetailInfo, OnlineVideoCard;
 import 'actress_online_sources.dart';
 import 'actress_py_lines.dart';
-import 'code_meta_section.dart' show loadCodeMetaForDrama;
+import 'code_meta_section.dart'
+    show assembleDualLines, dualLineSummary, loadCodeMetaForDrama;
 import 'whos_fallback.dart' show whosSourceId;
 import '../widgets/watch_together_entry.dart' show openWatchTogether;
 
@@ -809,7 +816,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
               metaExpiresAt: line.metaExpiresAt,
             ),
         ]);
-        final playEntries = <({String url, String source})>[
+        // surrit 盾线沉本地线队尾（补丁123 MissAV 线修复）：
+        // who's/8k 先播、MissAV 备选，单线仍播它。只排库内线。
+        final playEntries = shieldCdnLast(<({String url, String source})>[
           for (var i = 0; i < rawPlayUrls.length; i++)
             if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
               (
@@ -818,7 +827,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                   i < rawPlaySources.length ? rawPlaySources[i].toString() : '',
                 ),
               ),
-        ];
+        ], (e) => e.url);
         _lines
           ..clear()
           ..addAll([
@@ -1217,8 +1226,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       for (final row in (item['magnetUrls'] as List? ?? const []))
         if (row.toString().isNotEmpty) row.toString(),
     ];
-    if (magnets.isNotEmpty && _dbMagnets.isEmpty && mounted) {
-      setState(() => _dbMagnets = magnets);
+    if (magnets.isNotEmpty && mounted) {
+      // 双线路都要有：库内磁力与已有磁力并集，不因已有
+      // 一条就丢其余（2026-12-30 用户令）。
+      setState(() => _dbMagnets = {..._dbMagnets, ...magnets}.toList());
       unawaited(_resolveDbMagnetState());
     }
     if (_mayLike.isEmpty) {
@@ -1229,11 +1240,33 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ];
       });
     }
-    final urls = [
-      for (final row in (item['playUrls'] as List? ?? const []))
+    final rawSources = item['playSources'] as List? ?? const [];
+    final rawUrls = item['playUrls'] as List? ?? const [];
+    final dual = assembleDualLines([
+      for (final row in rawUrls)
         if (isDirectPlayUrl(_playUrlText(row))) _playUrlText(row),
-    ];
+    ], magnets);
+    // 按番号反查的库内线同口径：surrit 沉队尾（来源标记
+    // 按原下标取，降序后标签可能与线错位一格——来源名只
+    // 是显示、且 DB 层已先排过序，这里是远程旧回包兜底）。
+    final urls = shieldCdnLast(dual.playUrls, (u) => u);
     if (urls.isEmpty) return null;
+    // 库内多条播放链接全挂（首条经本线 target，其余各成
+    // 一线带来源名），不只取第一条丢掉 8k 等其余线路。
+    for (var i = 1; i < urls.length; i++) {
+      final id = 'local-code-$i';
+      if (_lines.any((line) => line.id == id)) continue;
+      final source = dbPlaySourceDisplayName(
+        i < rawSources.length ? rawSources[i].toString() : '',
+      );
+      _lines.add(
+        _Line(
+          id: id,
+          label: source.isNotEmpty ? source : '本地 · 线路${i + 1}',
+          target: ActressPlayTarget(urls[i]),
+        ),
+      );
+    }
     return ActressPlayTarget(urls.first);
   }
 
@@ -1289,8 +1322,31 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
 
   // ================= 后台补充（不挡开页） =================
 
+  /// 字幕提前入库（2026-12-24 用户令：拿数据库里面的番号
+  /// 和其他相关信息核对字幕、提前把字幕写入数据库）：开页
+  /// 先按番号+已有信息预取，补全落定后带齐女优/日期/时长/
+  /// 厂商再补一轮（首轮 miss 不挡第二轮）。只入库不挂载，
+  /// 起播时字幕层先查库秒挂；8k 内部编号无番号不搜。
+  void _prefetchSubtitle({bool ignoreMiss = false}) {
+    if (_code.isEmpty || isInternal8kCode(_code)) return;
+    unawaited(
+      SubtitleLibrary.prefetch(
+        SubtitleWorkInfo(
+          code: _code,
+          title: _title,
+          actresses: [for (final c in _cast) c.name],
+          releaseDate: _date,
+          durationMinutes: parseSubtitleDurationMinutes(_duration),
+          maker: _maker,
+        ),
+        ignoreMiss: ignoreMiss,
+      ),
+    );
+  }
+
   void _startSupplements() {
     _fillSettled = false;
+    _prefetchSubtitle();
     final fills = <Future<void>>[
       _loadCodeMeta(),
       _loadSameCodeFill(),
@@ -1335,6 +1391,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     unawaited(
       Future.wait(fills).whenComplete(() {
         if (mounted) setState(() => _fillSettled = true);
+        // 补全落定：女优/日期/时长/厂商齐了再核对预取一轮。
+        _prefetchSubtitle(ignoreMiss: true);
       }),
     );
   }
@@ -3789,6 +3847,19 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         _sourceCard(),
         const SizedBox(height: 12),
         _infoCard(),
+        const SizedBox(height: 12),
+        Text(
+          dualLineSummary(
+            playCount: _lines.length,
+            magnetCount: {
+              ..._dbMagnets,
+              for (final m in _magnets) m.url,
+            }.length,
+            settled: _fillSettled,
+          ),
+          key: const ValueKey('work-detail-dual-lines'),
+          style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+        ),
         if (_magnets.isNotEmpty || _dbMagnets.isNotEmpty) ...[
           const SizedBox(height: 18),
           _sectionTitle('磁力链接'),

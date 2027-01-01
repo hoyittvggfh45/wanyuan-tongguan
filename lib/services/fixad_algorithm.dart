@@ -1,5 +1,9 @@
 import 'dart:math' as math;
 
+import 'whalefall_ad_filter.dart';
+
+export 'whalefall_ad_filter.dart' show AdCleanStrength;
+
 /// m3u8 智能去广告算法（fixAdM3u8Ai）的 Dart 等价移植。
 ///
 /// 来源：drpy 生态 fixAdM3u8Ai，鸿蒙侧交接资产
@@ -129,6 +133,7 @@ Future<FixAdCleanResult> fixAdM3u8Ai(
 String url,
 Map<String, String> headers, {
 required FixAdFetcher fetch,
+AdCleanStrength strength = AdCleanStrength.standard,
 }) async {
 final logs = <String>[];
 var m3u8Url = url;
@@ -190,10 +195,21 @@ logs.add('fixad: 电视清单（无 ENDLIST），原样返回');
 return (text: m3u8, removedTs: 0, removedSec: 0.0, logs: logs);
 }
 var ss = s.split('\n');
-
-// 记录原长度，作为是否触发终极去广后备逻辑的凭证
-final ssOriginalLen = ss.length;
 final statOrig = _fixStat(ss);
+
+// 鲸落式智能去广告五级流水前置（2026-12-30 用户令移植替换：
+// 标记/少数派URL/EXTINF精度/帧率指纹/DISCONTINUITY短块，
+// 自写重实现见 whalefall_ad_filter.dart）；其后现行四级
+// （URL差异/时长指纹/拼接块/SSAI后备）继续跑，带头清洗与
+// 直播守卫保留。强度由设置控制，误杀可降档或关总开关。
+final whale = whalefallPurify(s, strength: strength);
+logs.addAll(whale.logs);
+if (whale.removedTs > 0) {
+ss = whale.text.split('\n').where((it) => it.trim().isNotEmpty).toList();
+}
+
+// 记录鲸落级后长度，作为是否触发终极去广后备逻辑的凭证
+final ssOriginalLen = ss.length;
 
 final urls = <String>[];
 for (var i = 0; i < ss.length && urls.length < 30; i++) {
@@ -218,7 +234,11 @@ break;
 var adUrls = <String>[];
 var tl = 0.0; // URL 差异级累计的广告秒数（后段复用为条数判定）
 
-if (!isHashNamed) {
+// 鲸落级已删到广告时标准/保守档整段跳过旧四级（URL差异级在
+// 广告块已摘除的清单上会把正片头段误判，8k截图型实测多删）；
+// 强力档全叠补漏。鲸落级没删到时旧四级照跑兜底。
+final whaleDone = whale.removedTs > 0 && strength != AdCleanStrength.aggressive;
+if (!isHashNamed && !whaleDone) {
 // 按目录基址分组，取最大组的首条为正片基准串 firststr。
 String? firststr;
 {
@@ -356,7 +376,7 @@ logs.add('----广告地址----');
 logs.add(adUrls.toString());
 var adCount = adUrls.length;
 
-if (adCount < 1) {
+if (adCount < 1 && !whaleDone) {
 logs.add('----处理时间广告----');
 ss = _durationStage(ss, logs);
 }
@@ -366,13 +386,19 @@ ss = _durationStage(ss, logs);
 // URL差异级认不出；时长整数/段数≥5时严格孤岛与SSAI尾碎片
 // 两级也认不出。补拼接块级：DISCONTINUITY切出的少数派短块、
 // 无断点时与正片主导时长不同的片头时长段、广告路径标记段。
-ss = _splicedAdStage(ss, logs);
+if (!whaleDone) ss = _splicedAdStage(ss, logs);
 
 // ：前置逻辑未剔除任何广告时触发
-if (ss.length == ssOriginalLen) {
+if (!whaleDone && ss.length == ssOriginalLen) {
 ss = _fallbackStage(ss, logs);
 }
 
+// 总安全闸（鲸落口径）：全流水删段超半数视为误杀，整单回
+// 原清单，宁可带广告播不许删掉正片。
+if (statOrig.ts > 0 && _fixStat(ss).ts < statOrig.ts * 0.5) {
+logs.add('fixad-safety: 删段过半，回原清单');
+return (text: m3u8, removedTs: 0, removedSec: 0.0, logs: logs);
+}
 final outText = ss.join('\n');
 final statNew = _fixStat(ss);
 final removedTs = math.max(0, statOrig.ts - statNew.ts);

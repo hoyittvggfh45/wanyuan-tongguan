@@ -46,6 +46,7 @@ class DramaSiteGrid extends StatefulWidget {
     this.mixedLayout = false,
     this.ruleColType = '',
     this.sectionCacheScope,
+    this.loadTimeout = const Duration(seconds: 45),
   });
 
   final String siteId;
@@ -88,6 +89,13 @@ class DramaSiteGrid extends StatefulWidget {
 
   /// 存库目标；为空时不存，避免测试与未传库的页面触到真实 Hive。
   final M3uExportDbSink? dbSink;
+
+  /// 单页取数总预算（首屏含阶梯兜底的多次尝试合计）：旧口径
+  /// 目录取数无超时、阶梯兜底最多串行试 5 个分类，每次引擎/
+  /// Hope 调用上限 60 秒，慢站能把「正在刷新内容」卡几分钟
+  /// （2026-12-27 用户截图同类扫）。到点抛超时走已有错误/
+  /// 保留旧内容兜底，不无限转圈。与阅读网格 45 秒同口径。
+  final Duration loadTimeout;
 
   @override
   State<DramaSiteGrid> createState() => _DramaSiteGridState();
@@ -423,13 +431,17 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   ) {
     final xbpq = _xbpqOf(client);
     if (xbpq != null && _filters.isNotEmpty) {
-      return xbpq.catalogFiltered(categoryId, page, _filters);
+      return xbpq
+          .catalogFiltered(categoryId, page, _filters)
+          .timeout(widget.loadTimeout);
     }
     // 海阔规则站（三期）：筛选与二级分类的选择同样回灌规则
     // 请求，与 XBPQ 站共用这套筛选行。
     final haikuo = _haikuoOf(client);
     if (haikuo != null && _filters.isNotEmpty) {
-      return haikuo.catalogFiltered(categoryId, page, _filters);
+      return haikuo
+          .catalogFiltered(categoryId, page, _filters)
+          .timeout(widget.loadTimeout);
     }
     return _catalogWithAllFallback(client, categoryId, page);
   }
@@ -442,15 +454,29 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     String categoryId,
     int page,
   ) async {
-    if (page != 1) return client.catalog(categoryId, page);
+    if (page != 1) {
+      return client.catalog(categoryId, page).timeout(widget.loadTimeout);
+    }
+    // 阶梯各段共用一份总预算：首试吃光预算就不再串行试候选，
+    // 超时如实上抛走错误/保留旧内容兜底。
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = widget.loadTimeout - watch.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     _fallbackCategoryId = null;
     DramaSiteCatalogPage? first;
     Object? firstError;
     try {
-      first = await client.catalog(categoryId, page);
+      first = await client.catalog(categoryId, page).timeout(remaining());
       if (first.items.isNotEmpty) return first;
     } catch (e) {
       firstError = e;
+    }
+    if (remaining() <= Duration.zero) {
+      if (first != null) return first;
+      throw firstError ?? TimeoutException('目录取数超时', widget.loadTimeout);
     }
     // 阶梯候选：all 空换真实分类；真实分类（父分类）空先换
     // 子分类、再换 all 首页（2026-12-23 点播截图：黄色仓库
@@ -460,7 +486,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       if (categoryId != 'all' && categoryId.isNotEmpty) 'all',
     ];
     try {
-      final categories = await client.categories();
+      final categories = await client.categories().timeout(
+        remaining() < const Duration(seconds: 15)
+            ? remaining()
+            : const Duration(seconds: 15),
+      );
       if (categoryId == 'all' || categoryId.isEmpty) {
         candidates = [
           for (final c in categories)
@@ -478,8 +508,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     }
     for (final candidate in candidates.take(4)) {
       if (candidate == categoryId) continue;
+      if (remaining() <= Duration.zero) break;
       try {
-        final retry = await client.catalog(candidate, page);
+        final retry = await client
+            .catalog(candidate, page)
+            .timeout(remaining());
         if (retry.items.isNotEmpty) {
           _fallbackCategoryId = candidate;
           return retry;
@@ -725,7 +758,13 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final cacheKey = _sectionCacheKey;
     SectionGridSnapshot? cached;
     if (cacheKey != null && _items.isEmpty) {
-      cached = await SectionRefreshGate.instance.staleGrid(cacheKey);
+      try {
+        cached = await SectionRefreshGate.instance
+            .staleGrid(cacheKey)
+            .timeout(const Duration(seconds: 10));
+      } catch (_) {
+        cached = null;
+      }
       if (!mounted || gen != _loadGen) return;
       if (cached != null && cached.items.isNotEmpty) {
         _memoryCache[cacheKey] = cached;
@@ -749,7 +788,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     if (_items.isEmpty && !keepItems) {
       setState(() => _loading = true);
     }
-    await MidnightGate.ensureLoaded();
+    try {
+      await MidnightGate.ensureLoaded().timeout(const Duration(seconds: 10));
+    } catch (_) {}
     if (!mounted || gen != _loadGen) return;
     // 站名查不到回空，不拿首站名冒充（2026-12-18 复查：首站
     // 是成人站时，未知站会被误判午夜区整页挡住）。
@@ -767,8 +808,19 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       return;
     }
-    final client =
-        widget.client ?? await SourceRegistry.instance.clientFor(widget.siteId);
+    // 取客户端封顶 30 秒：站点库冷启装载自愈能等 120 秒，
+    // 无缓存时整页陪等就是卡刷新；超时按取不到走错误/保留
+    // 旧内容兜底，点重试时装载多半已跑完。
+    DramaSiteContentClient? client = widget.client;
+    if (client == null) {
+      try {
+        client = await SourceRegistry.instance
+            .clientFor(widget.siteId)
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        client = null;
+      }
+    }
     if (!mounted || gen != _loadGen) return;
     _client = client;
     if (client == null) {
@@ -796,14 +848,15 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       return;
     }
+    final resolvedClient = client;
     setState(() {
       _gateBlocked = false;
       _loadMoreFailed = false;
       _prefetchedPage = null;
       _prefetchedForPage = 0;
       _filterGroups =
-          _xbpqOf(client)?.filterGroups(_effectiveCategoryId) ??
-          _haikuoOf(client)?.filterGroups(_effectiveCategoryId) ??
+          _xbpqOf(resolvedClient)?.filterGroups(_effectiveCategoryId) ??
+          _haikuoOf(resolvedClient)?.filterGroups(_effectiveCategoryId) ??
           <XbpqFilterGroup>[];
     });
     // 24 小时内新鲜缓存：不出网络请求（2026-12-14 用户令），
@@ -827,7 +880,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       }
     });
     try {
-      final page = await _catalog(client, _effectiveCategoryId, 1);
+      final page = await _catalog(resolvedClient, _effectiveCategoryId, 1);
       if (!mounted || gen != _loadGen) return;
       // 后台刷新回空不许把旧内容冲掉（站方瞬时空回包）：
       // 有旧内容且新页空，保留旧内容明示。

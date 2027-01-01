@@ -199,7 +199,9 @@ Future<String?> fetchCloudShareText(String text, {http.Client? client}) async {
                 'Accept': 'application/json, text/plain, */*',
               },
             )
-            .timeout(const Duration(seconds: 30));
+            // pasteme 大载荷取回慢（2026-12-30 实测 129KB 口令），30 秒在
+            // 手机网络上不够整条失败；放宽到 60 秒，失败仍重试一次。
+            .timeout(const Duration(seconds: 60));
         if (response.statusCode != 200) {
           throw HaikuoFormatException(
             '云剪贴板 6 取回失败：HTTP ${response.statusCode}',

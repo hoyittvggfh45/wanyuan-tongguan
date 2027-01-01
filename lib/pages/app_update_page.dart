@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/app_update.dart';
 import '../services/builtin_site_update.dart';
 import '../services/hot_update.dart';
+import '../services/hotpatch_dex.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/settings/settings_widgets.dart';
 
@@ -55,6 +56,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   String? _error;
   ResumableDownloader? _downloader;
   bool _downloaded = false;
+  int? _dexVersion;
 
   bool get _isAndroid {
     try {
@@ -70,6 +72,11 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     _hot.state.addListener(_onHotState);
     _builtinSites.state.addListener(_onHotState);
     _loadCurrent();
+    HotPatchDex.ping().then((version) {
+      if (mounted && version != null) {
+        setState(() => _dexVersion = version);
+      }
+    });
     // 进页自动更新：整包查新版 + 热更新查补丁并自动下载落盘，
     // 用户不用再点检查；失败各自在本页明示、可点检查更新重试。
     _check();
@@ -105,12 +112,20 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             '${hot.notes.isEmpty ? '' : '\n更新内容：${hot.notes}'}',
       HotUpdatePhase.failed =>
         hot.message.isEmpty ? '检查失败，正在自动重试换路（也可点检查更新）' : hot.message,
+      // 延后态不许伪装已是最新（2026-12-27 截图当前86、
+      // 仓库88却写已是最新）：有延后/待下载说明就照实摆，
+      // 点检查更新手动真下载。
       HotUpdatePhase.upToDate =>
-        hot.currentPatch == null
+        hot.message.isNotEmpty && hot.message != '已是最新'
+            ? '${hot.message}（当前补丁${hot.currentPatch ?? '基线'}$latestText），点检查更新立即下载'
+            : hot.currentPatch == null
             ? '已是最新（基线原码$latestText）'
             : '已是最新（当前补丁${hot.currentPatch}$latestText）',
     };
-    return '$base$checkedText';
+    final dexText = _dexVersion == null
+        ? ''
+        : '\n原生 dex 热更新 v$_dexVersion 已生效（高刷/导航栏/书架多选扫描）';
+    return '$base$dexText$checkedText';
   }
 
   String get _builtinSiteSubtitle {

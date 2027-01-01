@@ -124,6 +124,9 @@ async fn live_chain() {
                 let text = serde_json::to_string(&value).unwrap_or_default();
                 let mut vids = Vec::new();
                 collect("video_id", &value, &mut vids);
+                if vids.is_empty() {
+                    collect("vid", &value, &mut vids);
+                }
                 vids.dedup();
                 println!(
                     "[detail {series_id}] len={} video_id_count={} head={}",

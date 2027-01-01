@@ -293,7 +293,9 @@ class _KoreplayPalette {
       dark ? const Color(0xFF33353D) : const Color(0xFFDCE0E8);
 
   Color get ink => dark ? const Color(0xFFECEDF2) : const Color(0xFF14161C);
-  Color get muted => dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+  // 浅色次级字原 #6B7280 在画布 #F2F3F7 上只有 4.36:1，压深一档
+  // 到 5.2:1（2026-12-24 全主题字体检查）。
+  Color get muted => dark ? const Color(0xFF9CA3AF) : const Color(0xFF5F6673);
   Color get line => dark ? const Color(0xFF2A2C34) : const Color(0xFFE5E7EB);
 
   Color get primaryContainer =>

@@ -25,8 +25,8 @@ import '../widgets/player/display_mode_surface.dart';
 /// - 播完自动下一集（会话的完播连播；最后一集停完播态）；
 /// - 顶栏集数标题 + 右上角 `当前集/总集数`（截图里的 `1/109`），
 ///   底部片名 + `第N集 · 全M集` 副行 + 进度条 + 选集胶囊；
-/// - 返回键/系统返回退出回详情，返回值是最后停的集下标（父级按
-///   落盘历史续播内嵌播放器）。
+/// - 返回键/系统返回退出回详情，返回值是最后停的集下标；共享会话
+///   不销毁，回详情同一台播放器接着播。
 class ShuajuPage extends StatefulWidget {
   const ShuajuPage({
     super.key,
@@ -41,6 +41,8 @@ class ShuajuPage extends StatefulWidget {
     this.lineName = '',
     this.lineCount = 1,
     this.remarks = '',
+    this.sharedSession,
+    this.seriesKind = 'video',
   });
 
   /// 剧 id：历史存档与取流共用这一份（与内联播放器同一口径）。
@@ -71,6 +73,15 @@ class ShuajuPage extends StatefulWidget {
 
   /// 完结判定用的备注（站原字段）。
   final String remarks;
+
+  /// 详情页内嵌播放器交过来的同一播放会话（2026-12-30 用户令：
+  /// 正常播放与刷剧来回切换接着播不重新加载）。传了就共用这一台
+  /// 播放器：进页不重新取流、退出不销毁，只换界面外壳；切集/换线
+  /// 才经会话 activate 重载。不传（演员库等入口）照旧自建会话。
+  final InlineVideoPlayback? sharedSession;
+
+  /// 历史 kind：影视详情交接传 film，与内嵌播放器同口径。
+  final String seriesKind;
 
   @override
   State<ShuajuPage> createState() => ShuajuPageState();
@@ -105,7 +116,7 @@ class ShuajuPageState extends State<ShuajuPage> {
     author: '',
     badge: '',
     ep: '',
-    kind: 'video',
+    kind: widget.seriesKind,
   );
 
   bool get _hasPlayer => _session.hasPlayer;
@@ -143,17 +154,33 @@ class ShuajuPageState extends State<ShuajuPage> {
     unawaited(
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
     );
-    _session = InlineVideoPlayback(
-      directoryLoader: (id, tab) async => [widget.episodes],
-      contentLoader: widget.contentLoader,
-      playerFactory: widget.playerFactory,
-      historyStore: widget.historyStore,
-    );
+    _session =
+        widget.sharedSession ??
+        InlineVideoPlayback(
+          directoryLoader: (id, tab) async => [widget.episodes],
+          contentLoader: widget.contentLoader,
+          playerFactory: widget.playerFactory,
+          historyStore: widget.historyStore,
+        );
     _session.activeVid.addListener(_syncEpisodeWithSession);
     _hintTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) setState(() => _hintVisible = false);
     });
-    if (widget.episodes.isNotEmpty) {
+    // 共享会话已在播（详情页正常播放交接）：同流同集同进度直接接管，
+    // 不 activate、不重新取流、不转圈；集号以会话实际在播的为准
+    // （进页瞬间完播连播可能已推进）。会话还没起播/已报错才起播，
+    // 起播也走同一会话，回详情继续共用。
+    final sharedIndex = _session.activeEpisodeIndex;
+    if (widget.sharedSession != null &&
+        _session.hasPlayer &&
+        _session.error.value == null &&
+        sharedIndex != null &&
+        widget.episodes.isNotEmpty) {
+      _currentIndex = sharedIndex.clamp(0, widget.episodes.length - 1);
+      _started = true;
+      _starting = false;
+      _armHideTimer();
+    } else if (widget.episodes.isNotEmpty) {
       _starting = true;
       _started = true;
       unawaited(_activateCurrent());
@@ -190,7 +217,9 @@ class ShuajuPageState extends State<ShuajuPage> {
     _session.activeVid.removeListener(_syncEpisodeWithSession);
     // 退出恢复方向跟随系统（与内联播放器方向菜单「跟随系统」同一口径）。
     unawaited(SystemChrome.setPreferredOrientations([]));
-    unawaited(_session.dispose());
+    // 共享会话归详情页所有：退出刷剧不销毁播放器，回详情接着播；
+    // 自建会话照旧随页销毁。
+    if (widget.sharedSession == null) unawaited(_session.dispose());
     super.dispose();
   }
 
@@ -293,7 +322,7 @@ class ShuajuPageState extends State<ShuajuPage> {
     await _switchTo(_currentIndex);
   }
 
-  /// 退出回详情：返回值是最后停的集下标，父级按落盘历史续播内嵌播放器。
+  /// 退出回详情：返回值是最后停的集下标；共享会话不销毁接着播。
   void _exit() {
     Navigator.of(context).pop<int>(_currentIndex);
   }

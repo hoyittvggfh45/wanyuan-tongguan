@@ -90,6 +90,44 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // 书旗详情与引擎详情同款带听书钮，点开进阅读器自动朗读。
+    expect(
+      find.byKey(const ValueKey('shuqi-detail-listen-button')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('听书'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final listenReader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(listenReader.localOnly, isTrue);
+    expect(listenReader.autoListen, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ShuqiDetailPage(
+          bookId: '34078',
+          bookLoader: (_) async => {
+            'data': {
+              'bookId': '34078',
+              'name': '凡人修仙传',
+              'author': '忘语',
+              'coverUrl': '',
+            },
+          },
+          tocLoader: (_) async => {
+            'data': {
+              'path': 'h5',
+              'total': 1,
+              'chapters': [
+                {'chapterId': '2180322', 'title': '第1章 山边小村', 'isVip': false},
+              ],
+            },
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('开始阅读'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

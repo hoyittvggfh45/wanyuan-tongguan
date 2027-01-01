@@ -29,7 +29,9 @@ void main() {
   Completer<int>? initialization;
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    // 基线显式选系统引擎：没选过时默认自带在线朗读打头（见专门单测），
+    // 本文件其余用例验的是系统引擎事件链。
+    SharedPreferences.setMockInitialValues({'system_tts_engine': 'engine.a'});
     AudioPreferences.instance.resetForTest();
     ListeningSession.instance.clear();
     calls = [];
@@ -505,6 +507,54 @@ void main() {
     }
   });
 
+  testWidgets('没选过系统引擎时自带在线朗读打头不先撞静默系统引擎', (tester) async {
+    // 2026-12-30 用户报第一自带小说能听书、换其他书源不能朗读：
+    // 自带小说走服务端音频，他源走朗读；容器系统引擎静默不出声，
+    // 默认没选引擎时须自带在线朗读打头，不先 speak 系统引擎空等。
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
+    messenger.setMockMethodCallHandler(_methods, (call) async {
+      calls.add(call);
+      if (call.method == 'engines') {
+        return {
+          'engines': [
+            {'package': 'engine.a', 'label': '引擎A'},
+          ],
+          'defaultEngine': 'engine.a',
+        };
+      }
+      if (call.method == 'initialize') return 4000;
+      return null;
+    });
+    final synthesized = <String>[];
+    SystemTts.debugSetBuiltinEngine(
+      BuiltinTtsEngine(
+        synthesizer: (text) async {
+          synthesized.add(text);
+          return Uint8List.fromList([1, 2, 3]);
+        },
+        playerFactory: () => _InstantTtsPlayer(),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(
+      text: '第一句。第二句。',
+      loader: (_) async => '第二章正文。',
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(synthesized, contains('第一句。'));
+      expect(spoken(), isEmpty);
+      expect(playback.error, isNull);
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+
   testWidgets('系统引擎静默不出声看门狗自动换自带在线朗读续念', (tester) async {
     // 核心自带小说走服务端音频不用 TTS；站点小说只能走 TTS。系统
     // 引擎在容器里初始化/speak 都成功却不发 start/done/error，
@@ -545,8 +595,10 @@ void main() {
       await tester.pump();
       expect(spoken(), isNotEmpty);
       expect(synthesized, isEmpty);
-      // 系统引擎静默：6秒看门狗到期自动换自带在线朗读，不试引擎B。
-      await tester.pump(const Duration(seconds: 7));
+      // 系统引擎静默：3秒看门狗到期自动换自带在线朗读，不试引擎B。
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      await tester.pump();
       await tester.pump();
       await tester.pump();
       final inits = calls

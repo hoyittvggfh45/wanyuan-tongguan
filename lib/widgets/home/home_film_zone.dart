@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../models/media_item.dart';
 import '../../pages/video_page.dart';
-import '../../services/api_client.dart';
 import '../../services/content_filter.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
@@ -35,6 +34,8 @@ class HomeFilmZone extends StatefulWidget {
     required this.gridWidth,
     this.sites,
     this.clientForSite,
+    this.stationTimeout = const Duration(seconds: 20),
+    this.overallTimeout = const Duration(seconds: 30),
   });
 
   final double gridWidth;
@@ -45,18 +46,24 @@ class HomeFilmZone extends StatefulWidget {
   /// 注入取数客户端（页测用）：为空时按站 id 自行取客户端。
   final DramaSiteContentClient? Function(String siteId)? clientForSite;
 
+  /// 单站取数总预算（取客户端+分类+目录合计）：推荐不是用户点开
+  /// 的站，慢站直接跳过换下一窗，不等它自己的 60 秒级上限
+  /// （2026-12-27 用户截图首页点播区推荐「正在刷新内容」卡住：
+  /// 旧口径取客户端无超时可等站点库装载 120 秒、分类 35 秒加
+  /// 目录 50 秒串行、一窗最慢一站定生死、最多四窗串行续取，
+  /// 且已取到的数据要等整轮跑完才上屏，整区能转圈几分钟）。
+  final Duration stationTimeout;
+
+  /// 整轮取数总预算：到点停续取，已取到的先摆、全没取到摆
+  /// 失败重试，不无限转圈。
+  final Duration overallTimeout;
+
   @override
   State<HomeFilmZone> createState() => _HomeFilmZoneState();
 }
 
 /// 一窗取的站数：3 站拼一屏推荐，又不至于一次拉爆。
 const int _filmWindowSize = 3;
-
-/// widget 层 `.timeout()` 相对 ApiClient 预算的余量：ApiClient 的超时
-/// 是主预算（分类 30 秒、目录 45 秒），widget 的超时只当兜底——防
-/// 非核心客户端没有自己的超时一直挂起；比 ApiClient 多 5 秒，
-/// 不盖帽 ApiClient 的预算，超时的错以 ApiClient 的为准。
-const Duration _clientTimeoutMargin = Duration(seconds: 5);
 
 /// 每站最多留的卡片数：3 站 × 6 张 = 一屏 18 张。
 const int _filmItemsPerSite = 6;
@@ -101,7 +108,6 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   List<_FilmSiteItems> _sections = [];
   int _failed = 0;
   bool _loading = false;
-  bool _loaded = false;
 
   /// 取数代次：修为变化/换站表时新一轮取数自增，旧一轮回来时
   /// 代次对不上就丢弃，不拿旧窗口覆盖新池子。
@@ -154,21 +160,38 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   /// 取一站推荐：null = 该站失败（超时/报错），跳过并记入 `_failed`；
   /// 空列表的 [_FilmSiteItems] = 该站正常回空，不是失败，不记失败——
   /// 核心正常回空与核心调用超时是两回事，别把空列表算成失败。
+  /// [budget] 是这一站还剩的总预算：取客户端、分类、目录三段
+  /// 共用，不许每段各拿一份上限串行叠加。
   Future<_FilmSiteItems?> _fetchOne(
     ({String id, String name, String kind}) site,
+    Duration budget,
   ) async {
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = budget - watch.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     try {
-      final client = await _clientFor(site.id);
+      // 取客户端封顶 8 秒：站点库冷启装载能等 120 秒，推荐区
+      // 不陪等，超时按失败跳过、下一窗/重试再来。
+      final client = await _clientFor(site.id).timeout(
+        remaining() < const Duration(seconds: 8)
+            ? remaining()
+            : const Duration(seconds: 8),
+      );
       if (client == null) return null;
       // 先取真实首分类再取列表：核心站登记里只有「全部」兜底，
       // `catalog('all')` 对多数核心站是空的（mjv011 的 all 地址
       // 只回 1822 字节跳转页、avyan 回「系统提示」页）。分类
-      // 取不到就回落 'all'，行为与原来一致；超时按 ApiClient 的
-      // 分类预算 + 余量，不盖帽。
+      // 取不到就回落 'all'，行为与原来一致。分类段封顶 8 秒，
+      // 慢分类不许把目录的预算吃光。
       var categoryId = 'all';
       try {
         final categories = await client.categories().timeout(
-          ApiClient.dramaCategoriesTimeout + _clientTimeoutMargin,
+          remaining() < const Duration(seconds: 8)
+              ? remaining()
+              : const Duration(seconds: 8),
         );
         final usable = categories
             .where((c) => c.id.isNotEmpty && c.id != 'all')
@@ -179,9 +202,8 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
           categoryId = categories.first.id;
         }
       } catch (_) {}
-      final page = await client
-          .catalog(categoryId, 1)
-          .timeout(ApiClient.dramaCatalogTimeout + _clientTimeoutMargin);
+      if (remaining() <= Duration.zero) return null;
+      final page = await client.catalog(categoryId, 1).timeout(remaining());
       // 首页推荐必须视频（2026-12-12 用户令）：目录卡（女优/
       // 分类/标签 folder）不进影视区推荐，先滤再取数，
       // 不够就少推，不拿文件夹凑。
@@ -206,39 +228,70 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
       _failed = 0;
     });
     // 分窗续取：每窗 3 站并行，凑够一屏推荐（或试满站数上限/
-    // 池子取完）才停。首窗全空/全失败/只回垃圾卡时自动往后补，
-    // 不再只剩一张占位卡（2026-12-21 用户截图）。
+    // 池子取完/整轮预算到点）才停。首窗全空/全失败/只回垃圾卡
+    // 时自动往后补，不再只剩一张占位卡（2026-12-21 用户截图）。
+    // 逐站上屏（2026-12-27 卡刷新定根）：哪站先回来先摆哪站，
+    // 不等整窗更不等整轮；换一批时旧内容留着当底，新数据到
+    // 第一站才整批换掉，新一轮全失败也不把旧推荐冲没。
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = widget.overallTimeout - watch.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     final got = <_FilmSiteItems>[];
     var failed = 0;
     var tried = 0;
     var total = 0;
+    var closed = false;
     while (total < _filmMinItems &&
         tried < _filmMaxSitesPerLoad &&
-        tried < pool.length) {
+        tried < pool.length &&
+        remaining() > Duration.zero) {
       final window = [
         for (var i = 0; i < _filmWindowSize && tried + i < pool.length; i++)
           pool[(_windowStart + tried + i) % pool.length],
       ];
-      final results = await Future.wait([
-        for (final site in window) _fetchOne(site),
-      ]);
-      if (!mounted || generation != _loadGeneration) return;
       tried += window.length;
-      for (final result in results) {
-        if (result == null) {
-          failed++;
-        } else {
-          got.add(result);
-          total += result.items.length;
-        }
+      final budget = remaining() < widget.stationTimeout
+          ? remaining()
+          : widget.stationTimeout;
+      try {
+        await Future.wait([
+          for (final site in window)
+            _fetchOne(site, budget).then((result) {
+              if (closed || !mounted || generation != _loadGeneration) {
+                return;
+              }
+              if (result == null) {
+                failed++;
+              } else {
+                got.add(result);
+                total += result.items.length;
+              }
+              setState(() {
+                if (total > 0) {
+                  _sections = List.of(got);
+                }
+                _failed = failed;
+              });
+            }),
+        ]).timeout(remaining());
+      } on TimeoutException {
+        // 整轮预算到点：不等在途慢站，下面收尾摆已取到的/失败重试。
+        break;
       }
+      if (!mounted || generation != _loadGeneration) return;
     }
+    closed = true;
     if (!mounted || generation != _loadGeneration) return;
     setState(() {
-      _sections = got;
+      // 本轮取到真内容才换上屏；全空/全失败且屏上已有旧推荐
+      // （换一批）保留旧的，只记失败数。屏上本就空时照实摆
+      // 空/失败态（_sections 保持空、停转圈摆重试）。
+      if (total > 0) _sections = got;
       _failed = failed;
       _loading = false;
-      _loaded = true;
       // 换一批从本轮试过的站之后接着取，不重复摆刚试过的窗。
       _nextWindowStart = (_windowStart + tried) % pool.length;
     });
@@ -249,10 +302,9 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   void _nextWindow() {
     final pool = _pool;
     if (pool.length <= _filmWindowSize) return;
+    // 旧推荐留着当底直到新数据到站，不整区打回「正在刷新内容」。
     setState(() {
       _windowStart = _nextWindowStart;
-      _sections = [];
-      _loaded = false;
     });
     unawaited(_loadWindow());
   }
@@ -283,7 +335,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
               ),
             ),
           )
-        else if (_loading && !_loaded)
+        else if (_loading && total == 0)
           const SliverToBoxAdapter(child: HomeFeedLoading())
         else if (total == 0)
           SliverToBoxAdapter(
@@ -310,53 +362,54 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
         else ...[
           for (final section in _sections)
             if (ContentFilter.visibleSiteItems(
-              ContentFilterPreferences.instance.config.value,
-              section.items,
-              watchedIds: ContentFilterPreferences.instance.watchedIds,
-            ) case final visibleItems when visibleItems.isNotEmpty)
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  crossAxisSpacing: homeGridGap,
-                  mainAxisSpacing: 20,
-                  mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
+                  ContentFilterPreferences.instance.config.value,
+                  section.items,
+                  watchedIds: ContentFilterPreferences.instance.watchedIds,
+                )
+                case final visibleItems when visibleItems.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: homeGridGap,
+                    mainAxisSpacing: 20,
+                    mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
+                  ),
+                  delegate: SliverChildBuilderDelegate((context, index) {
+                    final item = visibleItems[index];
+                    return HomeMediaCard(
+                      item: MediaItem(
+                        id: item.id,
+                        title: item.title,
+                        cover: item.cover,
+                        author: '',
+                        badge: '',
+                        ep: item.remark,
+                        kind: 'film',
+                      ),
+                      coverWidth: cardWidth,
+                      previewId: 'site:${section.siteId}:${item.id}',
+                      previewResolver: item.isFolder
+                          ? null
+                          : () async {
+                              final source = await resolveSitePreviewSource(
+                                section.siteId,
+                                item,
+                              );
+                              return source == null
+                                  ? null
+                                  : FilmStripSource(
+                                      source.url,
+                                      keyHex: source.keyHex,
+                                    );
+                            },
+                      onTap: () =>
+                          openDramaSiteItem(context, section.siteId, item),
+                    );
+                  }, childCount: visibleItems.length),
                 ),
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final item = visibleItems[index];
-                  return HomeMediaCard(
-                    item: MediaItem(
-                      id: item.id,
-                      title: item.title,
-                      cover: item.cover,
-                      author: '',
-                      badge: '',
-                      ep: item.remark,
-                      kind: 'film',
-                    ),
-                    coverWidth: cardWidth,
-                    previewId: 'site:${section.siteId}:${item.id}',
-                    previewResolver: item.isFolder
-                        ? null
-                        : () async {
-                            final source = await resolveSitePreviewSource(
-                              section.siteId,
-                              item,
-                            );
-                            return source == null
-                                ? null
-                                : FilmStripSource(
-                                    source.url,
-                                    keyHex: source.keyHex,
-                                  );
-                          },
-                    onTap: () =>
-                        openDramaSiteItem(context, section.siteId, item),
-                  );
-                }, childCount: visibleItems.length),
               ),
-            ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),

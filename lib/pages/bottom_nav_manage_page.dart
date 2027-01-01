@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../services/app_variant.dart';
 import '../services/bottom_nav_prefs.dart';
+import '../services/ds_binary_plugin.dart';
+import '../services/ds_server_plugin.dart';
+import '../services/midnight_gate.dart';
+import '../services/module_role.dart';
+import '../services/vpm_module.dart';
 import '../widgets/bottom_nav_style_selector.dart';
 import '../widgets/colorful_nav_icon.dart';
 import '../widgets/editable_bottom_nav_bar.dart';
@@ -16,10 +21,13 @@ import 'package:fqapp/widgets/xp/xp_dialog.dart';
 /// 编辑态里拖），隐藏的页签在这里恢复，另有恢复默认布局。
 /// （门禁已删，空壳版去游戏，2026-12-10：演员库常开，无未解锁标注。）
 class BottomNavManagePage extends StatefulWidget {
-  const BottomNavManagePage({super.key, this.prefs});
+  const BottomNavManagePage({super.key, this.prefs, this.installedModules});
 
   /// 可注入（测试用）；缺省用全局单例。
   final BottomNavPrefs? prefs;
+
+  /// 可注入已装模块清单（测试用）；缺省读三家模块 store。
+  final List<({String id, String title})>? installedModules;
 
   @override
   State<BottomNavManagePage> createState() => _BottomNavManagePageState();
@@ -28,11 +36,77 @@ class BottomNavManagePage extends StatefulWidget {
 class _BottomNavManagePageState extends State<BottomNavManagePage> {
   BottomNavPrefs get _prefs => widget.prefs ?? BottomNavPrefs.instance;
 
+  /// 底栏会摆钮的已装模块（唱KTV/EPG/iPTV 等），逐个可隐藏。
+  List<({String id, String title})> _modules = const [];
+
   @override
   void initState() {
     super.initState();
     _prefs.addListener(_onPrefsChanged);
     unawaited(_prefs.load());
+    unawaited(_loadModules());
+  }
+
+  Future<void> _loadModules() async {
+    try {
+      final items = widget.installedModules ?? await _readInstalledModules();
+      // 只列底栏真会摆钮的：演员库插件不摆、系统引擎不占栏。
+      final shown = <({String id, String title})>[
+        for (final item in items)
+          if (!isActressPluginModuleId(item.id) &&
+              bottomNavModuleGroupFor(item.id, item.title).isNotEmpty)
+            item,
+      ]..sort((a, b) => a.title.compareTo(b.title));
+      if (mounted) setState(() => _modules = shown);
+    } catch (_) {
+      // 模块清单读不出只不摆这一节，不挡页签管理。
+    }
+  }
+
+  Future<List<({String id, String title})>> _readInstalledModules() async {
+    final ds = await DsBinaryPluginStore.instance.installed();
+    final server = await DsServerPluginStore.instance.installed();
+    final vpm = await VpmModuleStore.instance.installed();
+    return [
+      for (final info in ds.values) (id: info.id, title: info.title),
+      for (final info in server.values)
+        if (!info.adult || MidnightGate.activated.value)
+          (id: info.id, title: info.name),
+      for (final info in vpm.values)
+        if (!info.isAdultModule || MidnightGate.activated.value)
+          (id: info.id, title: info.name),
+    ];
+  }
+
+  Widget _moduleRow(({String id, String title}) module) {
+    final hidden = _prefs.isModuleHidden(module.id);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  module.title.trim().isEmpty ? module.id : module.title,
+                  style: const TextStyle(fontSize: 15, color: Colors.white),
+                ),
+                Text(
+                  hidden ? '已隐藏，只藏底栏入口' : '显示在底部导航栏',
+                  style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: !hidden,
+            onChanged: (show) =>
+                unawaited(_prefs.setModuleHidden(module.id, !show)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -204,6 +278,12 @@ class _BottomNavManagePageState extends State<BottomNavManagePage> {
                   _tabRow(bottomNavTabDef(id), hidden: true),
             ],
           ),
+          if (_modules.isNotEmpty) ...[
+            _sectionTitle('底栏模块按钮'),
+            SettingsGroupCard(
+              children: [for (final module in _modules) _moduleRow(module)],
+            ),
+          ],
           if (kHmysUi) ...[
             _sectionTitle('主底栏按钮'),
             SettingsGroupCard(

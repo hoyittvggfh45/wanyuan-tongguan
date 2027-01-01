@@ -54,6 +54,14 @@ class _AudioPlaybackController extends ChangeNotifier
   Timer? _backgroundRetryTimer;
   int _backgroundRetryCount = 0;
 
+  /// 缓冲卡死检测（锁屏黑屏听着听着就停止）：息屏后网络休眠/连接
+  /// 半开/原生加密流读阻塞时，ExoPlayer 停在 buffering 不报错，
+  /// 位置不再前进，非自愿暂停看门狗又把 buffering 排除在外，于是
+  /// 无声停住永不恢复。心跳里记位置连续不动的拍数，满 6 拍
+  /// （30 秒）判定卡死，清取流缓存重开本章续播。
+  Duration? _stallPosition;
+  int _stallTicks = 0;
+
   /// 自动连播目标章与已重试次数（上游 autonext_retry / _discardNextAudio
   /// 行为）：连播打开下一章失败时先丢弃预取的过期取流缓存再退避重开，
   /// 不直接判死停播；手动切章接管即清掉。
@@ -243,6 +251,7 @@ class _AudioPlaybackController extends ChangeNotifier
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _bookId = request.bookId;
+    ListeningSession.instance.begin(_bookId);
     _title = request.title;
     _cover = request.cover;
     _coverHeaders = request.coverHeaders;
@@ -367,8 +376,8 @@ class _AudioPlaybackController extends ChangeNotifier
 
   void _mergeToneVoices(AudioExtras loaded, Map<String, AudioVoice> byId) {
     // Real tone names beat the CSV fallback's placeholder labels. 真人讲书
-    // narrators only arrive here; their ids were resolved exactly by
-    // AudioToneSet.fromPayload, which drops any unresolved narrator.
+    // narrators only arrive here; AudioToneSet.fromPayload recovers their
+    // exact ids from book_infos and never drops a narrator entry.
     final tones = _uniqueTones([
       ...loaded.tones.ttsTones,
       ...loaded.tones.narratorTones,
@@ -393,6 +402,9 @@ class _AudioPlaybackController extends ChangeNotifier
     }
   }
 
+  int _extrasRetryGeneration = -1;
+  Timer? _extrasRetryTimer;
+
   Future<void> _publishExtras(
     Future<AudioExtras> extras, [
     int? generation,
@@ -412,6 +424,47 @@ class _AudioPlaybackController extends ChangeNotifier
     _update(() {
       _extras = loaded;
       _voices = List.unmodifiable(byId.values);
+    });
+    _retryExtrasIfNarratorMissing(loaded, generation);
+  }
+
+  /// 真人讲书只靠 extras.tones.narratorTones 出入口；extras 三路并行
+  /// 任一路慢过 10 秒超时、或 tones 一路瞬时失败，整份 extras 就空了，
+  /// 智能朗读还能靠详情 CSV 兜底显示、真人入口却整场消失且永不重试
+  /// （2026-12-24 用户两次报真人讲书没有修复回来）。真人为空时延迟
+  /// 单独重拉一次 tones，拉到就合并发布，不动已显示的详情/相关。
+  void _retryExtrasIfNarratorMissing(AudioExtras loaded, int? generation) {
+    if (_offline || loaded.tones.narratorTones.isNotEmpty) return;
+    final gen = generation ?? _settingsGeneration;
+    if (_extrasRetryGeneration == gen) return;
+    _extrasRetryGeneration = gen;
+    final bookId = _bookId;
+    _extrasRetryTimer?.cancel();
+    _extrasRetryTimer = Timer(const Duration(milliseconds: 1500), () async {
+      if (_closed || gen != _settingsGeneration || bookId != _bookId) return;
+      AudioToneSet tones;
+      try {
+        tones = await ApiClient.instance
+            .bookTones(bookId)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {
+        return;
+      }
+      if (_closed || gen != _settingsGeneration || bookId != _bookId) return;
+      if (tones.narratorTones.isEmpty && tones.ttsTones.isEmpty) return;
+      final merged = AudioExtras(
+        tones: tones,
+        related: _extras.related,
+        detail: _extras.detail,
+      );
+      final byId = <String, AudioVoice>{
+        for (final voice in _voices) voice.id: voice,
+      };
+      _mergeToneVoices(merged, byId);
+      _update(() {
+        _extras = merged;
+        _voices = List.unmodifiable(byId.values);
+      });
     });
   }
 
@@ -695,6 +748,8 @@ class _AudioPlaybackController extends ChangeNotifier
     final generation = ++_generation;
     ++_seekGeneration;
     _saveTimer?.cancel();
+    _stallPosition = null;
+    _stallTicks = 0;
     _listenTime.stop();
     if (persistCurrent) unawaited(_persistProgress());
     final released = _releasePlayer();
@@ -803,7 +858,8 @@ class _AudioPlaybackController extends ChangeNotifier
       await released;
       if (!_current(generation)) return;
       final player = candidate =
-          request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
+          request.playerFactory?.call() ??
+          NativePlayer(audioOnly: true, listening: true);
       _player = player;
       await player.create(source.url, source.keyHex);
       if (!_current(generation, player)) {
@@ -922,6 +978,36 @@ class _AudioPlaybackController extends ChangeNotifier
             !player.buffering) {
           unawaited(_play(player, _generation));
         }
+        // 缓冲卡死自愈（锁屏黑屏听着听着就停止）：buffering 中或
+        // 声称在播、位置却连续 30 秒不动，是连接半开/原生读阻塞，
+        // 不会自己好、也不会报错。清取流缓存按当前位重开本章，
+        // 走与后台断流同一条退避重试路，保活不断。真暂停/挂起/
+        // 加载/出错/章末都不进这里；位置一动就清零重数。
+        final stallEligible =
+            _wantPlay &&
+            !_suspendedForOtherMedia &&
+            !_completed &&
+            !_loading &&
+            _error == null &&
+            player.isCreated &&
+            (player.buffering || player.playing);
+        if (!stallEligible) {
+          _stallPosition = null;
+          _stallTicks = 0;
+        } else {
+          final pos = player.position;
+          final last = _stallPosition;
+          if (last == null ||
+              pos > last + const Duration(seconds: 1) ||
+              pos < last) {
+            _stallPosition = pos;
+            _stallTicks = 0;
+          } else if (++_stallTicks >= 6) {
+            _stallPosition = null;
+            _stallTicks = 0;
+            _scheduleBackgroundRetry(pos);
+          }
+        }
       });
       _syncListenClock();
     } catch (error) {
@@ -952,7 +1038,7 @@ class _AudioPlaybackController extends ChangeNotifier
       return loader(
         itemId,
         toneId: _toneId,
-      ).timeout(const Duration(seconds: 30));
+      ).timeout(request.sourceLoadTimeout);
     }
     final cacheKey = '$itemId|$_toneId';
     final cached = _audioSourceCache[cacheKey];
@@ -1247,6 +1333,18 @@ class _AudioPlaybackController extends ChangeNotifier
         // Notifier-only: the 5Hz tick rebuilds the progress row, not the page.
         _position.value = _boundedPosition(position, _duration);
         _publishReadAlong();
+        // 场景音效逐句跟随：当前字幕句号+播放比例报混音器，
+        // 播到哪句切哪类环境声、拟声句叠一次性音效。无时间线
+        // 登记的书（番茄原生等）混音器内直接跳过。
+        if (_index >= 0 && _index < _chapters.length) {
+          SceneAmbienceMixer.instance.syncScenePosition(
+            _chapters[_index].itemId,
+            cueIndex: _subtitles.indexAt(_position.value),
+            fraction: _duration.inMilliseconds > 0
+                ? _position.value.inMilliseconds / _duration.inMilliseconds
+                : 0,
+          );
+        }
         // 片尾跳过：进入尾部区间就按「本章播完」处理，复用同一条完成路径，
         // 用 _skipOutroFired 挡住重复触发。
         if (!_completed &&
@@ -1328,6 +1426,12 @@ class _AudioPlaybackController extends ChangeNotifier
     if (player == null || index == null || !_hasPlayed) {
       return Future<void>.value();
     }
+    // 在播心跳落重启恢复标记（与进度同拍）：进程被杀后冷
+    // 启动靠它自动回听书页续播，不再丢回首页。暂停/关闭/
+    // 出错/听完都清标记，正常停下不触发自动恢复。
+    if (_wantPlay && player.playing && !_completed) {
+      unawaited(ListeningRestoreStore.instance.markPlaying(_bookId));
+    }
     final duration = player.duration > Duration.zero
         ? player.duration
         : _duration;
@@ -1387,6 +1491,38 @@ class _AudioPlaybackController extends ChangeNotifier
     return _releases;
   }
 
+  /// 后台断流/缓冲卡死共用的自愈重开：清可能已过期的取流缓存，
+  /// 退避后按 [position] 重开本章；保活全程报播放中钉住唤醒锁。
+  /// 不设次数上限、退避封顶 60 秒——锁屏断网几分钟回来还要能
+  /// 自己续上，用户暂停/关闭会清 wantPlay 并取消定时器。
+  void _scheduleBackgroundRetry(Duration position) {
+    if (_closed ||
+        !_wantPlay ||
+        _completed ||
+        _index < 0 ||
+        _index >= _chapters.length) {
+      return;
+    }
+    _backgroundRetryCount++;
+    final retryIndex = _index;
+    _audioSourceCache.remove('${_chapters[retryIndex].itemId}|$_toneId');
+    _update(() {
+      _loading = true;
+      _error = null;
+    });
+    _syncForeground();
+    _backgroundRetryTimer?.cancel();
+    final backoffSeconds = _backgroundRetryCount * 5 > 60
+        ? 60
+        : _backgroundRetryCount * 5;
+    _backgroundRetryTimer = Timer(Duration(seconds: backoffSeconds), () {
+      if (_closed || !_wantPlay) return;
+      unawaited(
+        _openChapter(retryIndex, position: position, persistCurrent: false),
+      );
+    });
+  }
+
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
     // 自动连播失败自愈（上游 autonext_retry）：下一章多半命中预取时
@@ -1401,7 +1537,11 @@ class _AudioPlaybackController extends ChangeNotifier
         _index < _chapters.length) {
       _autoNextAttempts++;
       final retryIndex = _index;
-      for (var i = retryIndex; i < _chapters.length && i <= retryIndex + 2; i++) {
+      for (
+        var i = retryIndex;
+        i < _chapters.length && i <= retryIndex + 2;
+        i++
+      ) {
         _audioSourceCache.remove('${_chapters[i].itemId}|$_toneId');
       }
       _update(() {
@@ -1423,40 +1563,21 @@ class _AudioPlaybackController extends ChangeNotifier
     // 后台瞬时断流自愈：息屏后网络/CPU 休眠常让播放器报一次 IO 错误，
     // 旧逻辑直接判死、停前台服务、释放播放器，用户回来只见自动停播。
     // 后台且用户还想听时保留保活服务，按退避重开本章续播（清掉可能已
-    // 过期的取流缓存）；前台错误照旧上屏，不掩盖真问题。
+    // 过期的取流缓存）；前台错误照旧上屏，不掩盖真问题。重试不设
+    // 次数上限：锁屏一久网络可能断几分钟，旧口径 5 次耗尽就停服务
+    // 清意图，正是「听着听着就停止」；退避封顶 60 秒一直重试到
+    // 网络回来或用户自己暂停/关闭。
     if (!_appActive &&
         _wantPlay &&
         !_completed &&
         AudioPreferences.instance.backgroundPlayback.value &&
-        _backgroundRetryCount < 5 &&
         _index >= 0 &&
         _index < _chapters.length) {
-      _backgroundRetryCount++;
-      final retryIndex = _index;
-      final retryPosition = _position.value;
-      _audioSourceCache.remove('${_chapters[retryIndex].itemId}|$_toneId');
-      _update(() {
-        _loading = true;
-        _error = null;
-      });
-      _syncForeground();
-      _backgroundRetryTimer?.cancel();
-      _backgroundRetryTimer = Timer(
-        Duration(seconds: 5 * _backgroundRetryCount),
-        () {
-          if (_closed || !_wantPlay) return;
-          unawaited(
-            _openChapter(
-              retryIndex,
-              position: retryPosition,
-              persistCurrent: false,
-            ),
-          );
-        },
-      );
+      _scheduleBackgroundRetry(_position.value);
       return;
     }
     ListeningSession.instance.clear();
+    unawaited(ListeningRestoreStore.instance.clear());
     unawaited(NativePlayer.stopListenForeground());
     ++_generation;
     _saveTimer?.cancel();
@@ -1492,6 +1613,8 @@ class _AudioPlaybackController extends ChangeNotifier
     await player.play();
     if (!_current(generation, player)) return;
     if (!_wantPlay) await player.pause();
+    // 场景音效跟随听书起播（开关/场景判定在混音器内）。
+    unawaited(SceneAmbienceMixer.instance.syncPlaying(_wantPlay));
     if (!_current(generation, player)) return;
     _syncListenClock();
     _syncForeground();
@@ -1499,6 +1622,8 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   Future<void> _pause(NativePlayer player, int generation) async {
+    unawaited(SceneAmbienceMixer.instance.syncPlaying(false));
+    unawaited(ListeningRestoreStore.instance.clear());
     _cancelAdvanceCountdown(this);
     _publishListeningSession(playing: false);
     try {
@@ -1702,6 +1827,7 @@ class _AudioPlaybackController extends ChangeNotifier
       autoplay: _wantPlay,
     );
     _update(() => _wantPlay = false);
+    unawaited(ListeningRestoreStore.instance.clear());
     _publishListeningSession(playing: false);
     final suspendedGeneration = ++_generation;
     ++_seekGeneration;
@@ -1839,6 +1965,7 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    unawaited(SceneAmbienceMixer.instance.stop());
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
     ++_generation;
@@ -1846,6 +1973,7 @@ class _AudioPlaybackController extends ChangeNotifier
     ++_settingsGeneration;
     _saveTimer?.cancel();
     _backgroundRetryTimer?.cancel();
+    _extrasRetryTimer?.cancel();
     _autoNextRetryTimer?.cancel();
     _sleepTimer?.cancel();
     _sleepTimerTick?.cancel();
@@ -1860,6 +1988,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _hideAudioCapsule();
     NativePlayer.clearRemoteCommandHandler();
     ListeningSession.instance.clear();
+    unawaited(ListeningRestoreStore.instance.clear());
     final saved = _persistProgress().catchError((Object _) {});
     final released = _releasePlayer();
     notifyListeners();

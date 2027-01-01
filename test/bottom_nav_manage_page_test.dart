@@ -138,4 +138,37 @@ void main() {
     expect(prefs.state.hidden, isEmpty);
     expect(prefs.visibleIds, kBottomNavDefaultOrder);
   });
+
+  testWidgets('底栏模块按钮开关：关掉落盘隐藏、再开恢复', (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final prefs = await seededPrefs(<String, Object>{});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BottomNavManagePage(
+          prefs: prefs,
+          installedModules: const [
+            (id: 'org.local.ktv', title: '唱KTV'),
+            (id: 'epg', title: 'EPG'),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('底栏模块按钮'), findsOneWidget);
+    expect(find.text('唱KTV'), findsOneWidget);
+    expect(find.byType(Switch), findsNWidgets(2));
+    // 列表按标题序：EPG 在前、唱KTV 在后，关第二个。
+    await tester.tap(find.byType(Switch).last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(prefs.isModuleHidden('org.local.ktv'), isTrue);
+    expect(find.text('已隐藏，只藏底栏入口'), findsOneWidget);
+    await tester.tap(find.byType(Switch).last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(prefs.isModuleHidden('org.local.ktv'), isFalse);
+  });
 }
