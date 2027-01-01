@@ -211,7 +211,14 @@ class DbHomeCategory {
 }
 
 /// 截图分类集（原序，中文字幕已在框架里不重复）。
+/// 「成人AI短剧」置首（2027-01-01 用户令演员库首页新增
+/// 成人AI短剧分类）：91三级合并带入主分类 AI成人短剧
+/// （2621部），点开严格按主分类 AI成人短剧 筛作品，
+/// 不带标签关键词扩围（免得 AI漫剧/带AI标签的普通作品
+/// 混进来）；旧库没有该主分类时不摆（dbHomeCategoryRow
+/// 证据口径），不崩不摆空类。
 const kDbHomeCategories = <DbHomeCategory>[
+  DbHomeCategory('成人AI短剧', ['AI成人短剧'], []),
   DbHomeCategory('成人影片', ['有码', '无码', '日本有码', '日本无码', '有码中文字幕', '无码中文字幕'], []),
   DbHomeCategory(
     '国产精品',

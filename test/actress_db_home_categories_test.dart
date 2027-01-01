@@ -9,6 +9,7 @@ void main() {
   group('数据库首页分类集', () {
     test('截图分类原序，中文字幕框架已有不重复', () {
       expect(kDbHomeCategories.map((c) => c.name).toList(), [
+        '成人AI短剧',
         '成人影片',
         '国产精品',
         '无码专区',
@@ -57,6 +58,30 @@ void main() {
       expect(dbHomeCategoryOf('dbcat:角色扮演')!.tagKeywords,
           contains('角色扮演'));
       expect(dbHomeCategoryOf('dbcat:不存在'), isNull);
+    });
+
+    test('成人AI短剧：库里有AI成人短剧主分类才摆，严格按主分类筛', () {
+      // 旧库无该主分类：入口隐藏，不摆空类。
+      expect(
+        dbHomeCategoryRow(const [(name: '日本有码', count: 100)])
+            .map((c) => c.id),
+        isNot(contains('dbcat:成人AI短剧')),
+      );
+      // 91三级合并后的库：入口置首摆出。
+      final row = dbHomeCategoryRow(const [
+        (name: '日本有码', count: 100),
+        (name: 'AI成人短剧', count: 2621),
+        (name: 'AI漫剧', count: 146),
+      ]);
+      expect(row.first.id, 'dbcat:成人AI短剧');
+      expect(row.first.name, '成人AI短剧');
+      // 筛选口径：只认主分类 AI成人短剧，不带标签扩围，
+      // AI漫剧不混进来。
+      final cat = dbHomeCategoryOf('dbcat:成人AI短剧')!;
+      expect(cat.categoryNames, ['AI成人短剧']);
+      expect(cat.tagKeywords, isEmpty);
+      expect(hsckDbCategoryMatches('成人AI短剧', 'AI成人短剧'), isTrue);
+      expect(hsckDbCategoryMatches('成人AI短剧', 'AI漫剧'), isFalse);
     });
 
     test('挂载段对账认数据库分类证据名，不混类', () {
