@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../auth/tg_group_auth.dart';
 import '../services/fxp/plugin_market_store.dart';
+import '../services/import_debug_log.dart';
 import '../services/listening_session.dart';
 import '../services/site_library.dart';
 import 'actress_db_import.dart';
@@ -616,9 +617,25 @@ class ActressDbMarketImport {
       return outcome;
     } on _DbJobCancelled {
       return const ImportJobOutcome(ok: false, error: '下载已取消，现有数据库没变');
-    } on FormatException catch (e) {
+    } on FormatException catch (e, stack) {
+      // 管理页失败文案说详细原因已存 import_debug.log，
+      // 本路必须真写（2027-01-01 full 包偏移错校验失败
+      // 没写日志，用户发回的是 12-18 旧日志）。
+      await ImportDebugLog.record(
+        stage: '在线数据库导入校验',
+        error: e,
+        stack: stack,
+        detail: 'source=$sourceName uri=$sourceUri '
+            'expectedSize=$expectedSize expectedSha256=$expectedSha256',
+      );
       return ImportJobOutcome(ok: false, error: e.message);
-    } catch (_) {
+    } catch (e, stack) {
+      await ImportDebugLog.record(
+        stage: '在线数据库导入',
+        error: e,
+        stack: stack,
+        detail: 'source=$sourceName uri=$sourceUri',
+      );
       return const ImportJobOutcome(ok: false, error: '下载或导入失败，现有数据库没变，可以稍后重试');
     } finally {
       // 临时件一律清：半截下载、整包、（分发没删掉时的）载荷。
@@ -715,8 +732,14 @@ class ActressDbMarketImport {
         await out.close();
       }
       hashInput.close();
-      if (hashSink.digest.toString() != ref.sha256) {
-        throw const FormatException('数据库文件校验没通过，现有数据库没变');
+      final actualSha = hashSink.digest.toString();
+      if (actualSha != ref.sha256) {
+        throw FormatException(
+          '数据库文件校验没通过，现有数据库没变',
+          'payload offset=${ref.offset} length=${ref.length} '
+          'headerSha256=${ref.sha256} actualSha256=$actualSha '
+          'packageLength=$fileLength',
+        );
       }
     } finally {
       await raf.close();
