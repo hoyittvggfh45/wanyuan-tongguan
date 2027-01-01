@@ -853,7 +853,8 @@ class _LivePageState extends State<LivePage> {
     if (_restoreTarget == null) _scrollGridToRow(0);
     _syncEpgForSource(source);
     final generation = ++_loadGeneration;
-    _teardownPlayer();
+    await _teardownPlayer();
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
       _source = source;
       _loading = true;
@@ -1689,7 +1690,8 @@ class _LivePageState extends State<LivePage> {
     final effectiveRoute = overrideUrl != null
         ? _route
         : (route ?? (target == _index ? _route : 0));
-    _teardownPlayer();
+    await _teardownPlayer();
+    if (!mounted || generation != _playerGeneration) return;
     setState(() {
       _index = target;
       _route = effectiveRoute.clamp(0, channel.urls.length - 1);
@@ -1860,7 +1862,12 @@ class _LivePageState extends State<LivePage> {
     schedule(const Duration(milliseconds: 1200));
   }
 
-  void _teardownPlayer() {
+  /// 拆旧播放器并等它彻底释放：首次进直播时多路自愈重载
+  /// 并发建播，旧播放器 dispose 未完新播放器就 play，两边
+  /// 抢音频焦点，旧的释放时放弃焦点把新的压成无声（画面
+  /// 在播）——切一次站点重建播放器就恢复，正是这个竞态。
+  /// 起播路径必须 await 本方法再建新播放器，与切源后一致。
+  Future<void> _teardownPlayer() async {
     _disarmBufferWatchdog();
     _audioAssuranceTimer?.cancel();
     _audioAssuranceTimer = null;
@@ -1870,7 +1877,7 @@ class _LivePageState extends State<LivePage> {
     _subs = [];
     final player = _player;
     _player = null;
-    if (player != null) unawaited(player.dispose());
+    if (player != null) await player.dispose();
   }
 
   Future<void> _showSleepTimer() async {
