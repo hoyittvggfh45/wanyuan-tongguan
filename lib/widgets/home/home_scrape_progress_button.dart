@@ -23,63 +23,76 @@ class HomeScrapeProgressButton extends StatelessWidget {
     return ValueListenableBuilder<PanScrapeProgressSnapshot>(
       valueListenable: PanScrapeAutoBootstrap.progressListenable,
       builder: (context, snapshot, _) {
-        final aggregate = snapshot.aggregate;
-        final active = snapshot.active;
-        final fraction = aggregate.scrapeTotal > 0
-            ? (aggregate.scrapeDone / aggregate.scrapeTotal).clamp(0.0, 1.0)
-            : null;
-        if (onlyWhenActive && !active) return const SizedBox.shrink();
-        return Tooltip(
-          message: '刮削进度',
-          child: GestureDetector(
-            key: const Key('home_brand_scrape_progress'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => unawaited(_showProgress(context)),
-            child: Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white.withValues(alpha: 0.12),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
-              ),
-              child: active
-                  ? Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        SizedBox(
-                          width: 26,
-                          height: 26,
-                          // 不定值才真旋转；定值弧静止不动，
-                          // 用户要的是刮削时圆圈转，百分比照显。
-                          child: CircularProgressIndicator(
-                            value: null,
-                            strokeWidth: 2.5,
-                            color: Colors.white,
-                            backgroundColor: Colors.white.withValues(
-                              alpha: 0.25,
-                            ),
-                          ),
-                        ),
-                        if (!aggregate.discovering && fraction != null)
-                          Text(
-                            '${(fraction * 100).round()}',
-                            style: const TextStyle(
-                              fontSize: 9,
-                              height: 1,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                      ],
-                    )
-                  : const Icon(
-                      Icons.cloud_download_outlined,
-                      size: 19,
-                      color: Colors.white,
+        return ValueListenableBuilder<({int done, int total})?>(
+          valueListenable: PanScrapeAutoBootstrap.pageScrapeProgress,
+          builder: (context, page, _) {
+            final aggregate = snapshot.aggregate;
+            // 页内补刮也算在刮：后台队列没开时圆圈照样转
+            // （2027-01-01 用户令右上角圆圈在转），百分比
+            // 优先页内计数，其次队列聚合。
+            final active = snapshot.active || page != null;
+            final fraction = page != null && page.total > 0
+                ? (page.done / page.total).clamp(0.0, 1.0)
+                : aggregate.scrapeTotal > 0
+                ? (aggregate.scrapeDone / aggregate.scrapeTotal).clamp(0.0, 1.0)
+                : null;
+            if (onlyWhenActive && !active) return const SizedBox.shrink();
+            return Tooltip(
+              message: '刮削进度',
+              child: GestureDetector(
+                key: const Key('home_brand_scrape_progress'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => unawaited(_showProgress(context)),
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
                     ),
-            ),
-          ),
+                  ),
+                  child: active
+                      ? Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            SizedBox(
+                              width: 26,
+                              height: 26,
+                              // 不定值才真旋转；定值弧静止不动，
+                              // 用户要的是刮削时圆圈转，百分比照显。
+                              child: CircularProgressIndicator(
+                                value: null,
+                                strokeWidth: 2.5,
+                                color: Colors.white,
+                                backgroundColor: Colors.white.withValues(
+                                  alpha: 0.25,
+                                ),
+                              ),
+                            ),
+                            if (fraction != null &&
+                                (page != null || !aggregate.discovering))
+                              Text(
+                                '${(fraction * 100).round()}',
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  height: 1,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                          ],
+                        )
+                      : const Icon(
+                          Icons.cloud_download_outlined,
+                          size: 19,
+                          color: Colors.white,
+                        ),
+                ),
+              ),
+            );
+          },
         );
       },
     );

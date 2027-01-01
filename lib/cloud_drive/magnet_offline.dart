@@ -99,6 +99,55 @@ class MagnetOfflineSubmitter {
   }
 }
 
+/// 磁力 infohash 是否合法形态：40 位十六进制或 32 位
+/// base32（A-Z2-7）。样本 D212…346 合法；截断/串位/混入
+/// 非法字符的哈希交 115 只会建死任务，提交前先拦。
+bool magnetHashIsValid(String hash) =>
+    RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(hash) ||
+    RegExp(r'^[A-Za-z2-7]{32}$').hasMatch(hash);
+
+/// 磁力 dn 显示名（百分号解码后）；没带 dn 回空。来源站
+/// 常见 dn=[javlist.me] 只有站名没番号，115 任务名就只
+/// 剩站名，刮削/轮询按名对不上番号（2027-01-01 用户
+/// 截图等待任务整排 [javlist.me]）。
+String magnetDisplayNameOf(String url) {
+  final m = RegExp(r'[?&]dn=([^&]+)').firstMatch(url.trim());
+  if (m == null) return '';
+  var name = m.group(1)!;
+  try {
+    name = Uri.decodeQueryComponent(name);
+  } catch (_) {}
+  return name.trim();
+}
+
+/// 磁力 dn 里提到的番号与目标番号对不对版：dn 能提码且
+/// 与目标归一键不同 = 串号磁力（搜 A 番号捞回 B 番号的
+/// 链），不许提交。dn 提不出码（只有站名/标题）不判串
+/// 号——来源按番号检索的链仍可用，提交时 dn 改写成番号
+/// 标题对版。
+bool magnetDnCodeMismatch(String url, String code) {
+  if (code.trim().isEmpty) return false;
+  final dn = magnetDisplayNameOf(url);
+  if (dn.isEmpty) return false;
+  final extracted = pan115ExtractCode(dn);
+  if (extracted == null) return false;
+  return pan115CodeKeyOf(extracted) != pan115CodeKeyOf(code);
+}
+
+/// 提交前磁力校验（2027-01-01 用户令与网页原始磁力格式
+/// 一致）：哈希验真，非法回 null（调用方明示失败换下一
+/// 条，不交死任务）；合法磁力逐字原样回——哈希大小写、
+/// dn（含 [javlist.me] 方括号）、tr 参数与编码全保留网
+/// 页源站原样，不改写、不重编码，与网页上复制的磁力一
+/// 字不差再交 115。非磁力链接原样回。
+String? normalizeMagnetForOffline(String url, {String displayName = ''}) {
+  final trimmed = url.trim();
+  if (!trimmed.toLowerCase().startsWith('magnet:')) return trimmed;
+  final hash = pan115InfoHashOf(trimmed);
+  if (!magnetHashIsValid(hash)) return null;
+  return trimmed;
+}
+
 /// ED2K 文件链接解析：`ed2k://|file|<名>|<大小>|<32位哈希>|`
 /// 后可带 `h=...|sources,...|` 等扩展段、末尾 `|/`。认不出
 /// （名/大小/哈希缺一）回 null，不许把残链假提交。

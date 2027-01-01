@@ -43,6 +43,7 @@ import 'package:http/http.dart' as http;
 
 import 'cloud_drive_types.dart';
 import 'cloud_m115_crypto.dart';
+import 'magnet_offline.dart' show normalizeMagnetForOffline;
 import '../actress/actress_models.dart' show actressCodeAlnumKey;
 
 /// 离线任务一条（任务列表宽容解析后的形状）。
@@ -744,9 +745,24 @@ class Pan115OfflineClient {
   /// 加密路，已有夹具测试覆盖）；测试注入替身验载荷。
   Future<Pan115SubmitResult> submitOffline(
     String url, {
+    String displayName = '',
     String Function(List<int> data) encrypt = m115RsaEncrypt,
   }) async {
-    final payload = pan115SubmitPayloadOf(url, await _resolveWpPathId());
+    // 提交前校验（2027-01-01 磁力对不上定根+用户令与网
+    // 页格式一致）：哈希非法形态不交死任务、直接明示；
+    // 合法磁力逐字原样提交（哈希大小写/dn/tr 不改写）。
+    // displayName 保留入参兼容调用方，不再改写 dn。
+    final normalized =
+        normalizeMagnetForOffline(url, displayName: displayName);
+    if (normalized == null) {
+      return const Pan115SubmitResult(
+        ok: false,
+        message: '磁力链接无效：infohash 格式不对',
+        errorCode: 'invalid_magnet',
+      );
+    }
+    final payload =
+        pan115SubmitPayloadOf(normalized, await _resolveWpPathId());
     final encrypted = encrypt(utf8.encode(payload));
     final bytes = await _send(
       'POST',

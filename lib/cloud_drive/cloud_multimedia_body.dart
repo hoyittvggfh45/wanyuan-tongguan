@@ -250,10 +250,34 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   static String _providerIdOf(SourceEntry entry) =>
       entry.id.startsWith('cloud:') ? entry.id.substring(6) : entry.id;
 
+  /// 登录集合变更（账号管理页登录/退出、启动刷新晚到）：
+  /// 本页在 IndexedStack 里保活不重建，必须订阅站表信号
+  /// 重读，否则账号页已登录、多媒体永远报没登录
+  /// （2027-01-01 用户真机）。测试注入 driveEntries 时不订。
+  void _onCloudEntriesChanged() {
+    if (!mounted) return;
+    final changed = _syncDrives();
+    if (!changed) return;
+    setState(() {});
+    if (_drives.isNotEmpty) {
+      unawaited(_load());
+      unawaited(_loadWall());
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _syncDrives();
+    if (widget.driveEntries == null) {
+      SourceRegistry.instance.cloudDriveEntriesVersion.addListener(
+        _onCloudEntriesChanged,
+      );
+      // 首开主动按凭证库刷新站表：启动尾链的 refresh 是
+      // unawaited 且排在长对账后，本页先开就读到空表；
+      // 刷新落表后由上面的信号补 load/组墙/喂队列。
+      if (!_fakePipeline) unawaited(CloudDriveStations.refresh());
+    }
     if (!_fakePipeline) MpAutoOfflineService.instance.startBackground();
     unawaited(_loadTmdbConfig());
     if (widget.scrapeSettings == null && !_fakePipeline) {
@@ -293,6 +317,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       queue.progress.addListener(_onQueueProgress);
       await _reloadVirtualDisposed();
       queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
+      // 开关开着却没在刮（同集保活/重启）时催发现轮，
+      // 不等登录差分（2027-01-01 启动了也刮不出）。
+      queue.kickDiscovery();
       if (mounted) setState(() {});
     } catch (_) {
       // 后台队列是补数设施，装配失败静默、页面照常浏览。
@@ -371,6 +398,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       _wallData = null;
       // 登录集合变了同步给后台队列：新登录起发现轮、退出清队。
       _autoQueue?.onLoggedInProviders(entries.map(_providerIdOf).toSet());
+      _autoQueue?.kickDiscovery();
     }
     return changed;
   }
@@ -378,6 +406,11 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   @override
   void dispose() {
     _generation++;
+    if (widget.driveEntries == null) {
+      SourceRegistry.instance.cloudDriveEntriesVersion.removeListener(
+        _onCloudEntriesChanged,
+      );
+    }
     _autoQueue?.disposalVersion.removeListener(_onDisposalChanged);
     _autoQueue?.organizeVersion.removeListener(_onDisposalChanged);
     _autoQueue?.progress.removeListener(_onQueueProgress);
@@ -602,18 +635,38 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     if (candidates.isEmpty) return;
     final service = _service;
     var next = 0;
+    var done = 0;
+    // 右上角刮削圆圈认页内补刮（2027-01-01 用户令）：
+    // 开刮即报 0/总数、逐条推进、刮完清掉圆圈消失。
+    PanScrapeAutoBootstrap.pageScrapeProgress.value = (
+      done: 0,
+      total: candidates.length,
+    );
     Future<void> worker() async {
       while (mounted && generation == _generation) {
         if (next >= candidates.length) return;
         final entry = candidates[next++];
         await _scrapeOne(service, entry, force: false);
+        done++;
+        if (generation == _generation) {
+          PanScrapeAutoBootstrap.pageScrapeProgress.value = (
+            done: done,
+            total: candidates.length,
+          );
+        }
         if (!mounted || generation != _generation) return;
       }
     }
 
-    await Future.wait([
-      for (var i = 0; i < _scrapeSettings.concurrency; i++) worker(),
-    ]);
+    try {
+      await Future.wait([
+        for (var i = 0; i < _scrapeSettings.concurrency; i++) worker(),
+      ]);
+    } finally {
+      if (generation == _generation) {
+        PanScrapeAutoBootstrap.pageScrapeProgress.value = null;
+      }
+    }
   }
 
   Future<void> _scrapeOne(
@@ -1155,14 +1208,22 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.cloud_off_outlined, size: 48),
+            const Icon(
+              Icons.cloud_off_outlined,
+              size: 48,
+              color: Colors.white70,
+            ),
             const SizedBox(height: 12),
-            const Text('还没有登录任何网盘', style: TextStyle(fontSize: 16)),
+            const Text(
+              '还没有登录任何网盘',
+              style: TextStyle(fontSize: 16, color: Colors.white),
+            ),
             const SizedBox(height: 8),
             const Text(
               '请到「设置 → 网盘」登录 115 / 夸克 / 阿里 / 百度 / 移动云盘，'
               '刮削到的视频会在这里按分类显示',
               textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70),
             ),
           ],
         ),
@@ -1185,14 +1246,40 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.movie_outlined, size: 48),
+              const Icon(Icons.movie_outlined, size: 48, color: Colors.white70),
               const SizedBox(height: 12),
-              const Text('还没有刮削成果', style: TextStyle(fontSize: 16)),
+              const Text(
+                '还没有刮削成果',
+                style: TextStyle(fontSize: 16, color: Colors.white),
+              ),
               const SizedBox(height: 8),
               const Text(
                 '在「设置 → 网盘刮削设置」打开启动刮削后，'
                 '后台刮到的影片会自动出现在这里，按分类分组显示',
                 textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70),
+              ),
+              const SizedBox(height: 8),
+              // 刮削状态实况（2027-01-01 启动了也刮不出）：
+              // 开关/发现/已刮计数当场可见，不再只剩一句
+              // 去设置打开，用户能分清没启动还是没发现。
+              ValueListenableBuilder<PanScrapeProgressSnapshot>(
+                valueListenable: PanScrapeAutoBootstrap.progressListenable,
+                builder: (context, snapshot, _) {
+                  final a = snapshot.aggregate;
+                  final text = !_scrapeSettings.autoScrape
+                      ? '刮削开关未打开'
+                      : a.discovering
+                      ? '正在发现网盘视频，已发现 ${a.discovered} 条'
+                      : a.scrapeTotal > 0
+                      ? '已刮 ${a.scrapeDone}/${a.scrapeTotal}，刮完自动上墙'
+                      : '刮削已启动，正在准备发现网盘视频';
+                  return Text(
+                    text,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70),
+                  );
+                },
               ),
             ],
           ),

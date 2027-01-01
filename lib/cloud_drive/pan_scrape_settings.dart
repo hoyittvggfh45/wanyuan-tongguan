@@ -323,13 +323,22 @@ class PanScrapeSettings {
           json['realMoveEnabled'] as bool? ?? defaults.realMoveEnabled,
       autoOrganize: json['autoOrganize'] as bool? ?? defaults.autoOrganize,
       tgNotifyGroup: json['tgNotifyGroup'] as bool? ?? defaults.tgNotifyGroup,
-      // 老存档没有选盘键：读出厂全选；存过空集就是一家都
-      // 不刮，不能把空集误读成全选。未知 id 过滤掉。
+      // 老存档没有选盘键：读出厂全选。存过空集原本是一家
+      // 都不刮，但刮削开关开着＋选盘空集＝整链静默不刮、
+      // 用户只看到「启动了也刮不出」（2027-01-01 真机）：
+      // 开关开着时空集自愈为全选，关着时空集原样保留。
+      // 未知 id 过滤掉。
       enabledDriveIds: json['enabledDriveIds'] is List
-          ? setOf(
-              json['enabledDriveIds'],
-              const <String>{},
-            ).intersection(panScrapeAllDriveIds)
+          ? (setOf(
+                      json['enabledDriveIds'],
+                      const <String>{},
+                    ).intersection(panScrapeAllDriveIds).isEmpty &&
+                    migratedAutoScrape
+                ? defaults.enabledDriveIds
+                : setOf(
+                    json['enabledDriveIds'],
+                    const <String>{},
+                  ).intersection(panScrapeAllDriveIds))
           : defaults.enabledDriveIds,
       // 老存档没有并发键（此前没暴露档位）：读出厂默认档，
       // 多线程提升对存量用户直接生效；存过档位的按存档走。
