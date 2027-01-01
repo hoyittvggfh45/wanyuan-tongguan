@@ -52,6 +52,22 @@ const siteLibraryDefaultCoreVersion = '2026.11.27';
 /// ext 直带上限：超过这个长度的 ext 落盘成文件，条目里只留路径。
 const siteLibraryExtInlineLimit = 4096;
 
+/// 内置站点代码热修（2027-01-01 全量实测 614 站后）：站点库
+/// 带签名不能直接改库，落盘时对已知失效域名做等价替换。
+/// MissAV 库内候选 missav123.nl/missav.ws/missav.ai 实测
+/// 500/重置/403，演员库现行域名 missav.live 补进候选表
+/// 首位（原候选保留兜底）。其余打不开多为服务端 5xx、
+/// 被盾 403、超时重置，代码侧无等价域名可换，不硬改。
+String applyBuiltinStationCodeFix(String siteId, String codeText) {
+  if (siteId == 'seed_missav' && !codeText.contains('missav.live')) {
+    return codeText.replaceFirst(
+      '"https://www.missav123.nl",',
+      '"https://missav.live",\n"https://www.missav123.nl",',
+    );
+  }
+  return codeText;
+}
+
 /// 计算整库内容哈希（与生成器口径钉死）：
 /// parts ＝ 每站 `S|{site_id}|{kind}|{name}` ＋ 每代码行
 /// `C|{site_id}|{code_sha256}` ＋ 每资产 `A|{asset_id}|{md5}`
@@ -1822,9 +1838,13 @@ class SiteLibraryService {
       className = _nullableText(codeRow['class_name']);
       jarAssetId = _nullableText(codeRow['jar_asset_id']);
       ext = _nullableText(codeRow['ext']);
-      final codeText = _nullableText(codeRow['code_text']);
+      final rawCodeText = _nullableText(codeRow['code_text']);
+      final codeText = rawCodeText == null
+          ? null
+          : applyBuiltinStationCodeFix(siteId, rawCodeText);
+      final codeFixed = codeText != rawCodeText;
       final hashKey = (codeSha256 != null && codeSha256.isNotEmpty)
-          ? codeSha256
+          ? (codeFixed ? '$codeSha256-fix1' : codeSha256)
           : siteId;
       if (codeText != null) {
         final codeDir = Directory('${dir.path}/code/$hashKey');
@@ -1847,10 +1867,11 @@ class SiteLibraryService {
             // （2026-12-16 分片D定根）。
             var reusable = false;
             if (await target.exists() && await target.length() > 0) {
-              reusable =
-                  codeSha256 == null ||
-                  codeSha256.isEmpty ||
-                  await _streamedSha256(target) == codeSha256;
+              reusable = codeFixed
+                  ? await target.readAsString() == codeText
+                  : codeSha256 == null ||
+                        codeSha256.isEmpty ||
+                        await _streamedSha256(target) == codeSha256;
             }
             if (!reusable) {
               await codeDir.create(recursive: true);
