@@ -80,7 +80,7 @@ env:
   # 重装（数据随卸载清除，装前导出备份）。RELEASE_* 四件 Secret
   # 须换新钥材料，RELEASE_V2_* 已退役。鉴权核心
   # assets/auth/core_v3.bin 按新钥指纹派生，旧核心已摘除。
-  RELEASE_SIGNER_SHA256: '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c'
+  RELEASE_SIGNER_SHA256: '1c362b1b0d57048902c003f7c40a1b2dbc5f96b6b85a440b7edd77014bb4ba01'
   FQAPP_USE_MAVEN_MIRRORS: 'false'
   # 测试版身份（2026-12-15 用户令测试版整树覆盖鉴权版）：新仓
   # hongmeng-yingshi 自动出测试版（独立包名 com.hongmeng.yingshi、
