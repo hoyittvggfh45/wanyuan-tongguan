@@ -100,10 +100,21 @@ spider_src="android/app/src/main/java/com/github/catvod/crawler/Spider.java"
 
 # d8 只把入口类打进 dex；android.jar/flutter.jar 作 --lib 引用不打包，
 # 运行时由基线类加载器（parent）提供。
+# vpm 通用运行时（2027-01-01 用户真机三引擎打开失败
+# Failed resolution of Lkotlin/jvm/internal/Intrinsics;，令适配
+# 所有 vpm 通用）：Kotlin 写的 vpm 只带自身 dex、默认宿主提供
+# kotlin-stdlib/协程/okhttp/okio/gson，整包 R8 后这些类不在
+# APK 可见面、补丁 dex 也不带，模块入口类解析即失败。把通用
+# 运行时 jar 一并 d8 进补丁 dex，vpm loader 父链经补丁 loader
+# 即可解析，所有 vpm 通用不只某几个包。
+runtime_jars=(android/hotpatch-dex/libs/*.jar)
+[ -f "${runtime_jars[0]}" ] || {
+  echo "缺 vpm 通用运行时 jar: android/hotpatch-dex/libs/" >&2; exit 1; }
 "$d8_bin" --release --min-api 24 \
   --lib "$android_jar" --lib "$flutter_jar" \
   --output "$work/dex" \
-  $(find "$work/classes" -name '*.class' | sort)
+  $(find "$work/classes" -name '*.class' | sort) \
+  "${runtime_jars[@]}"
 
 [ -f "$work/dex/classes.dex" ] || { echo "d8 没产出 classes.dex" >&2; exit 1; }
 cp "$work/dex/classes.dex" "$out"
@@ -147,6 +158,13 @@ for cls in (b'com/fongmi/vodplus/module/NativeLibraries',
             b'packageInstalled', b'launchPackage',
             b'uninstallPackage', b'engineCall', b'loadModule'):
     assert cls in data, 'dex 里没有 ' + cls.decode()
+# vpm 通用运行时必须真定义在 dex 里（2027-01-01 三引擎
+# Intrinsics 解析失败）：缺一对应 Kotlin vpm 打开即失败。
+for cls in (b'kotlin/jvm/internal/Intrinsics',
+            b'kotlin/Unit', b'kotlinx/coroutines/BuildersKt',
+            b'okhttp3/OkHttpClient', b'okio/Buffer',
+            b'com/google/gson/Gson'):
+    assert cls in data, 'dex 里没有 vpm 运行时 ' + cls.decode()
 print(f'hotpatch dex {path} {len(data)} B '
       f'sha256 {hashlib.sha256(data).hexdigest()}')
 PY
