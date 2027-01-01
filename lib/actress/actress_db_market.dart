@@ -398,49 +398,55 @@ class ActressDbMarketImport {
   /// bodyBytes 会把整包驻留两份）。直连失败按市场同一组加
   /// 速前缀重试（只在还没吐出任何字节时换下一路，半截流
   /// 失败直接整单失败）。状态码不对直接中文失败。
-  static Stream<List<int>> _httpChunks(Uri uri) async* {
-    // 库只能走 app（2026-12-23 用户令）：整包先带绑定凭证向
-    // 服务端要私有仓临时签名直链，拿到就下那条；拿不到（未
-    // 绑定/服务端未配）过渡期回落索引公开地址，公开仓整包
-    // 撤下后签名链是唯一路。
+  /// 下载候选路：签名直链优先，其后索引公开地址与加速
+  /// 前缀。任一路下载内容与索引登记 size/sha 对不上（签名
+  /// 链指向旧包、加速路缓存旧包）或中途断流，整路作废换
+  /// 下一路重下，不再一错到底（2027-01-02 用户反馈在线库
+  /// 无法导入：签名链旧包 sha 不符直接整单失败）。
+  static Future<List<String>> _candidateUrls(Uri uri) async {
     String? signedUrl;
     if (uri.path.endsWith('actress_db.exe')) {
       try {
         signedUrl = await TgGroupAuth.instance.dbFileUrl('actress_db.exe');
       } catch (_) {}
     }
-    final candidates = <String>[
+    return <String>[
       if (signedUrl != null) signedUrl,
       uri.toString(),
       for (final proxy in kPluginMarketProxies) '$proxy$uri',
     ];
+  }
+
+  static Stream<List<int>> _httpChunksFrom(String candidate) async* {
+    final client = http.Client();
+    try {
+      final response = await client.send(
+        http.Request('GET', Uri.parse(candidate)),
+      );
+      if (response.statusCode != 200) {
+        throw FormatException(
+          '数据库包下载失败（HTTP ${response.statusCode}），现有数据库没变',
+        );
+      }
+      yield* response.stream;
+    } finally {
+      client.close();
+    }
+  }
+
+  static Stream<List<int>> _httpChunks(Uri uri) async* {
     Object? lastError;
-    for (final candidate in candidates) {
-      final client = http.Client();
+    for (final candidate in await _candidateUrls(uri)) {
       var yielded = false;
       try {
-        final response = await client.send(
-          http.Request('GET', Uri.parse(candidate)),
-        );
-        if (response.statusCode != 200) {
-          lastError = FormatException(
-            '数据库包下载失败（HTTP ${response.statusCode}），现有数据库没变',
-          );
-          continue;
-        }
-        await for (final chunk in response.stream) {
+        await for (final chunk in _httpChunksFrom(candidate)) {
           yielded = true;
           yield chunk;
         }
         return;
       } catch (e) {
-        // 已经吐过字节的流失败：整单作废，不换路重下（消费
-        // 方已按错序写入，换路只会把文件写坏、靠哈希兜底
-        // 也是白下一遍）。
         if (yielded) rethrow;
         lastError = e;
-      } finally {
-        client.close();
       }
     }
     throw lastError ?? const FormatException('数据库包下载失败，现有数据库没变');
@@ -496,7 +502,8 @@ class ActressDbMarketImport {
         expectedSha256: entry.sha256,
         expectedSize: entry.size,
         dispatch: effectiveDispatch,
-        chunkFetcher: chunkFetcher ?? _httpChunks,
+        chunkFetcher: chunkFetcher,
+        useCandidateRetry: chunkFetcher == null,
         workDirectoryProvider:
             workDirectoryProvider ?? getApplicationSupportDirectory,
         onProgress: onProgress,
@@ -511,7 +518,8 @@ class ActressDbMarketImport {
     required String expectedSha256,
     required int expectedSize,
     required UnifiedImportDispatch dispatch,
-    required DbPackageChunkFetcher chunkFetcher,
+    required DbPackageChunkFetcher? chunkFetcher,
+    bool useCandidateRetry = false,
     required Future<Directory> Function() workDirectoryProvider,
     required void Function(ImportJobProgress) onProgress,
     required bool Function() isCancelled,
@@ -533,47 +541,75 @@ class ActressDbMarketImport {
     }
     try {
       // ---- 1) 流式下载（边下边算 sha256，下完即验） ----
-      onProgress(
-        const ImportJobProgress(
-          kind: 'download',
-          phaseLabel: '正在下载数据库',
-          statements: 0,
-          fraction: 0,
-        ),
-      );
-      final total = expectedSize;
-      var received = 0;
-      final hashSink = _Sha256DigestSink();
-      final hashInput = sha256.startChunkedConversion(hashSink);
-      final out = await partFile.openWrite();
-      try {
-        await for (final chunk in chunkFetcher(
-          sourceUri,
-        ).timeout(const Duration(seconds: 120))) {
-          if (isCancelled()) throw const _DbJobCancelled();
-          out.add(chunk);
-          hashInput.add(chunk);
-          received += chunk.length;
-          onProgress(
-            ImportJobProgress(
-              kind: 'download',
-              phaseLabel: '正在下载数据库',
-              statements: received,
-              fraction: total > 0 ? (received / total * 0.8).clamp(0, 0.8) : 0,
-            ),
-          );
+      // 默认下载路逐候选重试：某路内容与登记 size/sha 不符
+      // 或断流，换下一路重下；注入的测试 fetcher 只跑一遍。
+      final candidates = useCandidateRetry
+          ? await _candidateUrls(sourceUri)
+          : const <String>[''];
+      Object? lastDownloadError;
+      var downloaded = false;
+      for (final candidate in candidates) {
+        onProgress(
+          const ImportJobProgress(
+            kind: 'download',
+            phaseLabel: '正在下载数据库',
+            statements: 0,
+            fraction: 0,
+          ),
+        );
+        final total = expectedSize;
+        var received = 0;
+        final hashSink = _Sha256DigestSink();
+        final hashInput = sha256.startChunkedConversion(hashSink);
+        final out = await partFile.openWrite();
+        try {
+          final stream = useCandidateRetry
+              ? _httpChunksFrom(candidate)
+              : chunkFetcher!(sourceUri);
+          await for (final chunk in stream.timeout(
+            const Duration(seconds: 120),
+          )) {
+            if (isCancelled()) throw const _DbJobCancelled();
+            out.add(chunk);
+            hashInput.add(chunk);
+            received += chunk.length;
+            onProgress(
+              ImportJobProgress(
+                kind: 'download',
+                phaseLabel: '正在下载数据库',
+                statements: received,
+                fraction: total > 0 ? (received / total * 0.8).clamp(0, 0.8) : 0,
+              ),
+            );
+          }
+        } catch (e) {
+          if (e is _DbJobCancelled) rethrow;
+          lastDownloadError = e;
+          continue;
+        } finally {
+          await out.close();
         }
-      } finally {
-        await out.close();
+        if (isCancelled()) throw const _DbJobCancelled();
+        hashInput.close();
+        final digest = hashSink.digest.toString();
+        if (total > 0 && received != total) {
+          lastDownloadError = const FormatException(
+            '数据库包没下完整，现有数据库没变，可以稍后重试',
+          );
+          continue;
+        }
+        if (expectedSha256.isNotEmpty && digest != expectedSha256) {
+          lastDownloadError = const FormatException(
+            '下载内容校验没通过（和仓库登记对不上），现有数据库没变，可以稍后重试',
+          );
+          continue;
+        }
+        downloaded = true;
+        break;
       }
-      if (isCancelled()) throw const _DbJobCancelled();
-      hashInput.close();
-      final digest = hashSink.digest.toString();
-      if (total > 0 && received != total) {
-        throw const FormatException('数据库包没下完整，现有数据库没变，可以稍后重试');
-      }
-      if (expectedSha256.isNotEmpty && digest != expectedSha256) {
-        throw const FormatException('下载内容校验没通过（和仓库登记对不上），现有数据库没变，可以稍后重试');
+      if (!downloaded) {
+        throw lastDownloadError ??
+            const FormatException('数据库包下载失败，现有数据库没变');
       }
       await partFile.rename(packageFile.path);
 
