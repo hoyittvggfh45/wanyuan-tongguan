@@ -25,7 +25,7 @@ env:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     permissions:
       # Tag builds attach the unsigned IPA to the tag's Release.
