@@ -60,12 +60,12 @@ jobs:
       - name: Package the unsigned IPA
         run: |
           VER="$(grep '^version:' pubspec.yaml | sed 's/^version:[[:space:]]*//; s/+.*$//')"
-          rm -rf Payload "HuoyiJuhe-${VER}-unsigned.ipa"
+          rm -rf Payload "HongmengShijie-${VER}-unsigned.ipa"
           mkdir Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qry "HuoyiJuhe-${VER}-unsigned.ipa" Payload
-          ls -lh "HuoyiJuhe-${VER}-unsigned.ipa"
-          echo "IPA_NAME=HuoyiJuhe-${VER}-unsigned.ipa" >> "$GITHUB_ENV"
+          zip -qry "HongmengShijie-${VER}-unsigned.ipa" Payload
+          ls -lh "HongmengShijie-${VER}-unsigned.ipa"
+          echo "IPA_NAME=HongmengShijie-${VER}-unsigned.ipa" >> "$GITHUB_ENV"
 
       - name: Upload the unsigned IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -161,8 +161,11 @@ class JsBridge {
   }
 
   static Future<JsRuntimeStatus> _probe() async {
-    if (!Platform.isAndroid && !debugProbeOnNonAndroid) {
-      return const JsRuntimeStatus(available: false, detail: 'JS 桥仅支持 Android');
+    if (!Platform.isAndroid && !Platform.isIOS && !debugProbeOnNonAndroid) {
+      return const JsRuntimeStatus(
+        available: false,
+        detail: 'JS 桥仅支持 Android 与 iOS',
+      );
     }
     try {
       final raw = await _channel.invokeMethod<String>('status');

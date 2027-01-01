@@ -73,9 +73,9 @@ class PyBridge {
 
   static Future<PyRuntimeStatus> _probe() async {
     if (!Platform.isAndroid) {
-      return const PyRuntimeStatus(
+      return PyRuntimeStatus(
         available: false,
-        detail: 'Python 桥仅支持 Android',
+        detail: Platform.isIOS ? '苹果版暂不支持 py 源（iOS 无 Python 运行时）' : 'Python 桥仅支持 Android',
       );
     }
     try {

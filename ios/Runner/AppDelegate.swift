@@ -4,6 +4,7 @@ import Flutter
 import Security
 import UIKit
 import WebKit
+import JavaScriptCore
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -15,6 +16,8 @@ import WebKit
     IosFilesBridge.register(messenger: messenger)
     SystemTtsBridge.register(messenger: messenger)
     AudioSessionBridge.register(messenger: messenger)
+    JsEngineBridge.register(messenger: messenger)
+    ReaderDeviceBridge.register(messenger: messenger)
   }
 }
 
@@ -927,5 +930,1088 @@ final class AudioSessionBridge: NSObject {
       AudioSessionBridge.sink = nil
       return nil
     }
+  }
+}
+
+// MARK: - JS 规则引擎（iOS）：JavaScriptCore 实现安卓 QuickJS 同名通道
+//
+// 狸猫苹果版的路子是 Flutter 壳内嵌解释型引擎（它用 Rust QuickJS +
+// JavaScriptCore + Node + 内嵌 Python），iOS 不许跑 dex/jar，规则只能
+// 解释执行。我方海阔/js/dr 规则本来就全走 Dart prelude + 原生宿主函数
+// （setResult/request/fetch/pdfa/pdfh/pd/print），安卓侧由 QuickJS
+// nativeEval 提供，iOS 侧用系统 JavaScriptCore 提供同一契约：
+// 通道 juhe/quickjs，status/eval，回包信封 {ok,result|error} JSON 串。
+// py/jar/vpm 在 iOS 不能执行，Dart 侧如实报不支持，不假装能装。
+final class JsEngineBridge {
+  private static let queue = DispatchQueue(
+    label: "hongmeng.js-engine", attributes: .concurrent)
+  private static let slots = DispatchSemaphore(value: 3)
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "juhe/quickjs", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "status":
+        result("{\"available\":true,\"engine\":\"JavaScriptCore\"}")
+      case "eval":
+        let args = call.arguments as? [String: Any] ?? [:]
+        guard let script = args["script"] as? String else {
+          result(FlutterError(
+            code: "invalid_argument", message: "缺少 JS 脚本", details: nil))
+          return
+        }
+        let timeout = (args["timeoutMs"] as? NSNumber)?.intValue ?? 10000
+        queue.async {
+          slots.wait()
+          let envelope = eval(script: script, timeoutMs: timeout)
+          slots.signal()
+          DispatchQueue.main.async { result(envelope) }
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private static func envelope(ok: Bool, value: Any?, error: String?) -> String {
+    var dict: [String: Any] = ["ok": ok]
+    if ok { dict["result"] = value ?? NSNull() }
+    if let error { dict["error"] = error }
+    if let data = try? JSONSerialization.data(withJSONObject: dict),
+      let text = String(data: data, encoding: .utf8)
+    {
+      return text
+    }
+    return "{\"ok\":false,\"error\":\"JS 结果无法序列化\"}"
+  }
+
+  private static func jsonSafe(_ value: Any?) -> Any? {
+    guard let value else { return nil }
+    if value is NSNull || value is String || value is NSNumber { return value }
+    if let array = value as? [Any] { return array.map { jsonSafe($0) ?? NSNull() } }
+    if let dict = value as? [String: Any] {
+      var out: [String: Any] = [:]
+      for (k, v) in dict { out[k] = jsonSafe(v) ?? NSNull() }
+      return out
+    }
+    return String(describing: value)
+  }
+
+  private static func eval(script: String, timeoutMs: Int) -> String {
+    guard let context = JSContext() else {
+      return envelope(ok: false, value: nil, error: "JS 引擎不可用")
+    }
+    var exceptionText: String?
+    context.exceptionHandler = { _, exception in
+      exceptionText = exception?.toString() ?? "JS 执行失败"
+    }
+    var resultValue: Any?
+    var resultSet = false
+    var timers: [Int: Timer] = [:]
+    var nextTimer = 1
+
+    let setResult: @convention(block) (JSValue?) -> Void = { value in
+      resultValue = jsonSafe(value?.toObject())
+      resultSet = true
+    }
+    context.setObject(setResult, forKeyedSubscript: "setResult" as NSString)
+
+    let printFn: @convention(block) (JSValue?) -> Void = { value in
+      NSLog("[js] %@", value?.toString() ?? "")
+    }
+    context.setObject(printFn, forKeyedSubscript: "print" as NSString)
+
+    let fetchFn: @convention(block) (String) -> String? = { url in
+      httpSync(url: url, method: "GET", headers: [:], body: nil, timeoutMs: 15000)
+    }
+    context.setObject(fetchFn, forKeyedSubscript: "fetch" as NSString)
+
+    let requestFn: @convention(block) (JSValue?) -> String = { arg in
+      guard let arg else { return "" }
+      if arg.isString {
+        return httpSync(
+          url: arg.toString() ?? "", method: "GET", headers: [:],
+          body: nil, timeoutMs: 15000) ?? ""
+      }
+      let dict = arg.toDictionary() as? [String: Any] ?? [:]
+      // Hope 信封口径与安卓 hopeEnvelope 一致：回 {ok,status,headers,body,url}
+      if (dict["__hopeEnvelope"] as? NSNumber)?.intValue == 1 {
+        return hopeEnvelope(dict)
+      }
+      let url = dict["url"] as? String ?? ""
+      if url.isEmpty { return "" }
+      let method = (dict["method"] as? String ?? "GET").uppercased()
+      var headers: [String: String] = [:]
+      if let raw = dict["headers"] as? [String: Any] {
+        for (k, v) in raw { headers[k] = String(describing: v) }
+      }
+      let body = dict["body"] as? String
+      let timeout = (dict["timeoutMs"] as? NSNumber)?.intValue ?? 0
+      return httpSync(
+        url: url, method: method, headers: headers, body: body,
+        timeoutMs: timeout > 0 ? timeout : 15000) ?? ""
+    }
+    context.setObject(requestFn, forKeyedSubscript: "request" as NSString)
+
+    let pdfaFn: @convention(block) (String, String) -> String = { html, sel in
+      HtmlQuery.pdfa(html: html, selector: sel)
+    }
+    context.setObject(pdfaFn, forKeyedSubscript: "pdfa" as NSString)
+    let pdfhFn: @convention(block) (String, String) -> String = { html, sel in
+      HtmlQuery.pdfh(html: html, selector: sel)
+    }
+    context.setObject(pdfhFn, forKeyedSubscript: "pdfh" as NSString)
+    let pdFn: @convention(block) (String, String, String?) -> String = {
+      html, sel, attr in
+      HtmlQuery.pd(html: html, selector: sel, attr: attr ?? "")
+    }
+    context.setObject(pdFn, forKeyedSubscript: "pd" as NSString)
+
+    let setTimeoutFn: @convention(block) (JSValue?, Double) -> Int = { fn, ms in
+      let id = nextTimer
+      nextTimer += 1
+      let timer = Timer(timeInterval: max(0, ms) / 1000.0, repeats: false) { _ in
+        timers.removeValue(forKey: id)
+        _ = fn?.call(withArguments: [])
+      }
+      timers[id] = timer
+      RunLoop.current.add(timer, forMode: .default)
+      return id
+    }
+    context.setObject(setTimeoutFn, forKeyedSubscript: "setTimeout" as NSString)
+    let clearTimeoutFn: @convention(block) (Int) -> Void = { id in
+      timers.removeValue(forKey: id)?.invalidate()
+    }
+    context.setObject(
+      clearTimeoutFn, forKeyedSubscript: "clearTimeout" as NSString)
+
+    context.evaluateScript(prelude)
+    let value = context.evaluateScript(script)
+    if let exceptionText {
+      return envelope(ok: false, value: nil, error: exceptionText)
+    }
+    // Promise 结果：挂 then/catch 后转 runloop 等落定（微任务与定时器）。
+    var promiseSettled = true
+    var promiseValue: Any?
+    var promiseError: String?
+    if let value, value.isObject,
+      let then = value.objectForKeyedSubscript("then"), then.isObject
+    {
+      promiseSettled = false
+      let onOk: @convention(block) (JSValue?) -> Void = { v in
+        promiseValue = jsonSafe(v?.toObject())
+        promiseSettled = true
+      }
+      let onErr: @convention(block) (JSValue?) -> Void = { v in
+        promiseError = v?.toString() ?? "JS Promise 失败"
+        promiseSettled = true
+      }
+      _ = then.call(withArguments: [
+        unsafeBitCast(onOk, to: AnyObject.self),
+        unsafeBitCast(onErr, to: AnyObject.self),
+      ])
+    }
+    let deadline = Date().addingTimeInterval(
+      Double(max(1000, timeoutMs)) / 1000.0)
+    while Date() < deadline {
+      if promiseSettled && (resultSet || timers.isEmpty) { break }
+      if !promiseSettled || !timers.isEmpty {
+        RunLoop.current.run(
+          mode: .default, before: Date().addingTimeInterval(0.05))
+      } else {
+        break
+      }
+      if let exceptionText {
+        return envelope(ok: false, value: nil, error: exceptionText)
+      }
+    }
+    for timer in timers.values { timer.invalidate() }
+    if let promiseError {
+      return envelope(ok: false, value: nil, error: promiseError)
+    }
+    if !promiseSettled {
+      return envelope(ok: false, value: nil, error: "JS 执行超时")
+    }
+    if resultSet {
+      return envelope(ok: true, value: resultValue, error: nil)
+    }
+    if let promiseValue {
+      return envelope(ok: true, value: promiseValue, error: nil)
+    }
+    if let value, !value.isUndefined, !value.isNull {
+      return envelope(ok: true, value: jsonSafe(value.toObject()), error: nil)
+    }
+    return envelope(ok: true, value: nil, error: nil)
+  }
+
+  private static let prelude = """
+    var console = { log: function(){ print(Array.prototype.join.call(arguments, ' ')); },
+      info: function(){ print(Array.prototype.join.call(arguments, ' ')); },
+      warn: function(){ print(Array.prototype.join.call(arguments, ' ')); },
+      error: function(){ print(Array.prototype.join.call(arguments, ' ')); } };
+    var globalThis = this;
+    function atob(s){ var chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      s=String(s).replace(/[^A-Za-z0-9+/=]/g,''); var out='';
+      for(var i=0;i<s.length;i+=4){ var a=chars.indexOf(s[i]),b=chars.indexOf(s[i+1]),
+        c=s[i+2]==='='?-1:chars.indexOf(s[i+2]),d=s[i+3]==='='?-1:chars.indexOf(s[i+3]);
+        out+=String.fromCharCode((a<<2)|(b>>4));
+        if(c>=0) out+=String.fromCharCode(((b&15)<<4)|(c>>2));
+        if(d>=0) out+=String.fromCharCode(((c&3)<<6)|d); } return out; }
+    function btoa(s){ var chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      s=String(s); var out='';
+      for(var i=0;i<s.length;i+=3){ var a=s.charCodeAt(i),
+        b=i+1<s.length?s.charCodeAt(i+1):-1,c=i+2<s.length?s.charCodeAt(i+2):-1;
+        out+=chars[a>>2]+chars[((a&3)<<4)|(b<0?0:b>>4)];
+        out+=b<0?'=':chars[((b&15)<<2)|(c<0?0:c>>6)];
+        out+=c<0?'=':chars[c&63]; } return out; }
+    """
+
+  // MARK: 同步取页（与安卓 QuickJSBridge.fetch/requestJson 同口径）
+
+  private static func httpSync(
+    url: String, method: String, headers: [String: String],
+    body: String?, timeoutMs: Int
+  ) -> String? {
+    guard let target = URL(string: url) else { return nil }
+    var request = URLRequest(url: target)
+    request.httpMethod = method
+    request.timeoutInterval = Double(max(1000, timeoutMs)) / 1000.0
+    request.setValue(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+        + "Mobile/15E148 Safari/604.1",
+      forHTTPHeaderField: "User-Agent")
+    request.setValue("*/*", forHTTPHeaderField: "Accept")
+    for (k, v) in headers {
+      let lk = k.lowercased()
+      if ["accept-encoding", "connection", "host", "content-length"]
+        .contains(lk) { continue }
+      request.setValue(v, forHTTPHeaderField: k)
+    }
+    if method != "GET" && method != "HEAD" {
+      request.httpBody = Data((body ?? "").utf8)
+      if request.value(forHTTPHeaderField: "Content-Type") == nil {
+        request.setValue(
+          "application/octet-stream", forHTTPHeaderField: "Content-Type")
+      }
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    var output: String?
+    let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+      defer { semaphore.signal() }
+      guard let data, data.count <= 8 * 1024 * 1024 else { return }
+      let http = response as? HTTPURLResponse
+      let text = decodeBody(
+        data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+      if looksLikeCfChallenge(text, status: http?.statusCode ?? 0) {
+        output = "\u{1}CF" + text
+      } else {
+        output = text
+      }
+    }
+    task.resume()
+    _ = semaphore.wait(
+      timeout: .now() + Double(max(1000, timeoutMs)) / 1000.0 + 5)
+    return output
+  }
+
+  private static func hopeEnvelope(_ dict: [String: Any]) -> String {
+    let url = dict["url"] as? String ?? ""
+    let method = (dict["method"] as? String ?? "GET").uppercased()
+    var headers: [String: String] = [:]
+    if let raw = dict["headers"] as? [String: Any] {
+      for (k, v) in raw { headers[k] = String(describing: v) }
+    }
+    let body = dict["body"] as? String
+    let binary = (dict["binary"] as? NSNumber)?.boolValue ?? false
+    guard let target = URL(string: url) else {
+      return "{\"ok\":false,\"status\":0,\"headers\":{},\"body\":\"\",\"url\":\"\",\"blocked\":false}"
+    }
+    var request = URLRequest(url: target)
+    request.httpMethod = method
+    request.timeoutInterval = 20
+    for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+    if method != "GET" && method != "HEAD" {
+      request.httpBody = Data((body ?? "").utf8)
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    var out: [String: Any] = [
+      "ok": false, "status": 0, "headers": [String: String](),
+      "body": "", "url": url, "blocked": false,
+    ]
+    let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+      defer { semaphore.signal() }
+      guard let data else { return }
+      let http = response as? HTTPURLResponse
+      var responseHeaders: [String: String] = [:]
+      if let http {
+        for (k, v) in http.allHeaderFields {
+          responseHeaders[String(describing: k).lowercased()] =
+            String(describing: v)
+        }
+      }
+      out["ok"] = true
+      out["status"] = http?.statusCode ?? 0
+      out["headers"] = responseHeaders
+      out["url"] = http?.url?.absoluteString ?? url
+      if binary {
+        out["bodyBase64"] = data.base64EncodedString()
+      } else {
+        out["body"] = decodeBody(
+          data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+      }
+    }
+    task.resume()
+    _ = semaphore.wait(timeout: .now() + 25)
+    if let data = try? JSONSerialization.data(withJSONObject: out),
+      let text = String(data: data, encoding: .utf8)
+    {
+      return text
+    }
+    return "{\"ok\":false,\"status\":0,\"headers\":{},\"body\":\"\",\"url\":\"\",\"blocked\":false}"
+  }
+
+  private static func decodeBody(_ data: Data, contentType: String?) -> String {
+    var name: String?
+    if let contentType {
+      name = charsetOf(contentType)
+    }
+    if name == nil {
+      let head = String(
+        data: data.prefix(2048), encoding: .isoLatin1) ?? ""
+      if let range = head.range(
+        of: "charset\\s*=\\s*[\"']?([a-z0-9_\\-]+)",
+        options: [.regularExpression, .caseInsensitive])
+      {
+        let matched = String(head[range])
+        name = matched.split(separator: "=").last.map {
+          $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        }
+      }
+    }
+    if let name {
+      let lower = name.lowercased()
+      if lower == "gbk" || lower == "gb2312" || lower == "gb18030"
+        || lower == "gb_2312-80"
+      {
+        // NSGB18030StringEncoding
+        let encoding = String.Encoding(rawValue: 0x8000_0632)
+        if let text = String(data: data, encoding: encoding) { return text }
+      }
+    }
+    return String(data: data, encoding: .utf8)
+      ?? String(data: data, encoding: .isoLatin1) ?? ""
+  }
+
+  private static func charsetOf(_ contentType: String) -> String? {
+    guard
+      let range = contentType.range(
+        of: "charset\\s*=\\s*[\"']?([a-z0-9_\\-]+)",
+        options: [.regularExpression, .caseInsensitive])
+    else { return nil }
+    let matched = String(contentType[range])
+    return matched.split(separator: "=").last.map {
+      $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+    }
+  }
+
+  private static func looksLikeCfChallenge(_ body: String, status: Int) -> Bool {
+    if body.isEmpty { return false }
+    let head = String(body.prefix(4000)).lowercased()
+    if head.contains("just a moment") || head.contains("cf-chl")
+      || head.contains("__cf_chl") || head.contains("challenge-platform")
+      || head.contains("attention required")
+    {
+      return true
+    }
+    return (status == 403 || status == 429 || status == 503)
+      && head.contains("cloudflare")
+  }
+}
+
+// MARK: - pdfa/pdfh/pd：海阔 && 链选择器（jsoup 等价子集，自写）
+
+enum HtmlQuery {
+  private static let attrTails: Set<String> = [
+    "text", "html", "outerhtml", "outer", "innerhtml", "inner",
+    "href", "src", "data-src", "data-original", "data-original-src",
+    "data-echo", "data-lazy", "data-lazysrc", "data-url", "data-href",
+    "data-id", "data-vid", "data-name", "data-title", "data-pic",
+    "title", "alt", "onclick", "style", "id", "class",
+    "key", "value", "poster", "content", "datetime", "url", "pic",
+    "name", "actor", "area", "year", "lang", "type", "dir", "num",
+    "sort", "remarks", "score", "vod_id", "author", "date", "width",
+    "height", "srcset", "data-srcset",
+  ]
+  private static let knownTags: Set<String> = [
+    "html", "head", "body", "div", "span", "a", "img", "ul", "ol",
+    "li", "dl", "dt", "dd", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    "table", "tr", "td", "th", "tbody", "thead", "tfoot", "em",
+    "strong", "b", "i", "u", "s", "small", "big", "section",
+    "article", "header", "footer", "nav", "main", "aside", "video",
+    "audio", "source", "iframe", "script", "style", "form", "input",
+    "button", "select", "option", "textarea", "label", "br", "hr",
+    "figure", "figcaption", "picture", "time", "font", "center",
+    "pre", "code", "svg", "canvas",
+  ]
+
+  private static func isAttrTail(_ part: String) -> Bool {
+    let p = part.trimmingCharacters(in: .whitespaces)
+    if p.isEmpty { return false }
+    for ch in p {
+      if !(ch.isLetter || ch.isNumber || ch == "-" || ch == "_"
+        || ch == ":") { return false }
+    }
+    if p.hasSuffix(":") { return false }
+    let lower = p.lowercased()
+    if attrTails.contains(lower) { return true }
+    if lower.contains(":") { return false }
+    return !knownTags.contains(lower)
+  }
+
+  private static func splitChain(_ rule: String) -> ([String], String) {
+    let parts = rule.split(separator: "&", omittingEmptySubsequences: false)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+    // && 分隔：split("&") 会产生空段，过滤后等价。
+    let cleaned = parts.filter { !$0.isEmpty }
+    if cleaned.isEmpty { return ([], "Text") }
+    if cleaned.count == 1 { return (cleaned, "Text") }
+    if let last = cleaned.last, isAttrTail(last) {
+      return (Array(cleaned.dropLast()), last)
+    }
+    return (cleaned, "Text")
+  }
+
+  static func pdfa(html: String, selector: String) -> String {
+    let (selectors, _) = splitChain(selector)
+    let doc = HtmlParser.parse(html)
+    let elements = selectChain(doc, selectors)
+    let array = elements.map { $0.outerHtml() }
+    if let data = try? JSONSerialization.data(withJSONObject: array),
+      let text = String(data: data, encoding: .utf8)
+    {
+      return text
+    }
+    return "[]"
+  }
+
+  static func pdfh(html: String, selector: String) -> String {
+    let (selectors, attr) = splitChain(selector)
+    let doc = HtmlParser.parse(html)
+    guard let first = selectChain(doc, selectors).first else { return "" }
+    return extract(first, attr)
+  }
+
+  static func pd(html: String, selector: String, attr: String) -> String {
+    if !attr.isEmpty {
+      let (selectors, _) = splitChain(selector)
+      let doc = HtmlParser.parse(html)
+      guard let first = selectChain(doc, selectors).first else { return "" }
+      return extract(first, attr)
+    }
+    return pdfh(html: html, selector: selector)
+  }
+
+  private static func extract(_ element: HtmlNode, _ attr: String) -> String {
+    switch attr.lowercased() {
+    case "", "text": return element.textContent()
+    case "html", "outerhtml", "outer": return element.outerHtml()
+    case "innerhtml", "inner": return element.innerHtml()
+    default: return element.attrs[attr.lowercased()] ?? ""
+    }
+  }
+
+  private static func selectChain(
+    _ doc: HtmlNode, _ selectors: [String]
+  ) -> [HtmlNode] {
+    var current = [doc]
+    for selector in selectors {
+      var base = selector
+      var index = -1
+      if let eq = base.lastIndex(of: "="),
+        let n = Int(base[base.index(after: eq)...]),
+        !base.contains("[")
+      {
+        index = n
+        base = String(base[..<eq])
+      }
+      var next: [HtmlNode] = []
+      for element in current {
+        let hits = base.isEmpty ? [element] : Css.select(element, base)
+        if index >= 0 {
+          if index < hits.count { next.append(hits[index]) }
+        } else {
+          next.append(contentsOf: hits)
+        }
+      }
+      if next.isEmpty { return [] }
+      current = next
+    }
+    return current
+  }
+}
+
+final class HtmlNode {
+  var tag: String
+  var attrs: [String: String] = [:]
+  var children: [HtmlNode] = []
+  var text: String = ""
+  weak var parent: HtmlNode?
+  init(tag: String) { self.tag = tag }
+
+  func outerHtml() -> String {
+    if tag == "#text" { return escapeHtml(text) }
+    var out = "<\(tag)"
+    for (k, v) in attrs.sorted(by: { $0.key < $1.key }) {
+      out += " \(k)=\"\(escapeAttr(v))\""
+    }
+    out += ">"
+    if HtmlParser.voidTags.contains(tag) { return out }
+    out += innerHtml()
+    out += "</\(tag)>"
+    return out
+  }
+
+  func innerHtml() -> String {
+    children.map { $0.outerHtml() }.joined()
+  }
+
+  func textContent() -> String {
+    if tag == "#text" { return text }
+    if tag == "script" || tag == "style" { return "" }
+    let joined = children.map { $0.textContent() }.joined(separator: " ")
+    return joined.split(whereSeparator: { $0.isWhitespace })
+      .joined(separator: " ")
+  }
+
+  func descendants() -> [HtmlNode] {
+    var out: [HtmlNode] = []
+    for child in children where child.tag != "#text" {
+      out.append(child)
+      out.append(contentsOf: child.descendants())
+    }
+    return out
+  }
+}
+
+private func escapeHtml(_ s: String) -> String {
+  s.replacingOccurrences(of: "&", with: "&amp;")
+    .replacingOccurrences(of: "<", with: "&lt;")
+    .replacingOccurrences(of: ">", with: "&gt;")
+}
+private func escapeAttr(_ s: String) -> String {
+  escapeHtml(s).replacingOccurrences(of: "\"", with: "&quot;")
+}
+
+enum HtmlParser {
+  static let voidTags: Set<String> = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+  ]
+
+  static func parse(_ html: String) -> HtmlNode {
+    let root = HtmlNode(tag: "#root")
+    var stack: [HtmlNode] = [root]
+    let chars = Array(html)
+    var i = 0
+    func appendText(_ raw: String) {
+      let decoded = decodeEntities(raw)
+      if decoded.isEmpty { return }
+      let node = HtmlNode(tag: "#text")
+      node.text = decoded
+      node.parent = stack.last
+      stack.last?.children.append(node)
+    }
+    while i < chars.count {
+      if chars[i] == "<" {
+        // 注释 / doctype
+        if i + 3 < chars.count, chars[i + 1] == "!", chars[i + 2] == "-",
+          chars[i + 3] == "-"
+        {
+          var j = i + 4
+          while j + 2 < chars.count
+            && !(chars[j] == "-" && chars[j + 1] == "-" && chars[j + 2] == ">")
+          { j += 1 }
+          i = min(chars.count, j + 3)
+          continue
+        }
+        if i + 1 < chars.count, chars[i + 1] == "!" || chars[i + 1] == "?" {
+          var j = i + 1
+          while j < chars.count && chars[j] != ">" { j += 1 }
+          i = min(chars.count, j + 1)
+          continue
+        }
+        // 找标签结束（引号内 > 不算）
+        var j = i + 1
+        var quote: Character?
+        while j < chars.count {
+          let c = chars[j]
+          if let q = quote {
+            if c == q { quote = nil }
+          } else if c == "\"" || c == "'" {
+            quote = c
+          } else if c == ">" {
+            break
+          }
+          j += 1
+        }
+        if j >= chars.count {
+          appendText(String(chars[i...]))
+          break
+        }
+        let inside = String(chars[(i + 1)..<j])
+        i = j + 1
+        handleTag(inside, stack: &stack, chars: chars, index: &i)
+      } else {
+        var j = i
+        while j < chars.count && chars[j] != "<" { j += 1 }
+        appendText(String(chars[i..<j]))
+        i = j
+      }
+    }
+    return root
+  }
+
+  private static func handleTag(
+    _ insideRaw: String, stack: inout [HtmlNode],
+    chars: [Character], index: inout Int
+  ) {
+    var inside = insideRaw.trimmingCharacters(in: .whitespaces)
+    if inside.isEmpty { return }
+    if inside.hasPrefix("/") {
+      let name = inside.dropFirst()
+        .split(whereSeparator: { $0.isWhitespace }).first
+        .map { String($0).lowercased() } ?? ""
+      // 弹到同名开标签为止
+      if let pos = stack.lastIndex(where: { $0.tag == name }), pos > 0 {
+        stack.removeSubrange(pos...)
+      }
+      return
+    }
+    let selfClosing = inside.hasSuffix("/")
+    if selfClosing { inside = String(inside.dropLast()) }
+    // 标签名
+    var pos = inside.startIndex
+    while pos < inside.endIndex,
+      inside[pos].isLetter || inside[pos].isNumber || inside[pos] == "-"
+        || inside[pos] == ":" || inside[pos] == "_"
+    {
+      pos = inside.index(after: pos)
+    }
+    let name = String(inside[..<pos]).lowercased()
+    if name.isEmpty { return }
+    let node = HtmlNode(tag: name)
+    node.attrs = parseAttrs(String(inside[pos...]))
+    node.parent = stack.last
+    stack.last?.children.append(node)
+    if voidTags.contains(name) || selfClosing { return }
+    if name == "script" || name == "style" {
+      // 原始文本直到闭标签
+      let close = "</\(name)"
+      var j = index
+      var found = -1
+      while j + close.count <= chars.count {
+        if String(chars[j..<(j + close.count)]).lowercased() == close {
+          found = j
+          break
+        }
+        j += 1
+      }
+      if found >= 0 {
+        let raw = String(chars[index..<found])
+        if !raw.isEmpty {
+          let textNode = HtmlNode(tag: "#text")
+          textNode.text = raw
+          textNode.parent = node
+          node.children.append(textNode)
+        }
+        var k = found
+        while k < chars.count && chars[k] != ">" { k += 1 }
+        index = min(chars.count, k + 1)
+      } else {
+        index = chars.count
+      }
+      return
+    }
+    stack.append(node)
+  }
+
+  private static func parseAttrs(_ s: String) -> [String: String] {
+    var attrs: [String: String] = [:]
+    let chars = Array(s)
+    var i = 0
+    while i < chars.count {
+      while i < chars.count && chars[i].isWhitespace { i += 1 }
+      if i >= chars.count { break }
+      var j = i
+      while j < chars.count && !chars[j].isWhitespace && chars[j] != "=" {
+        j += 1
+      }
+      let name = String(chars[i..<j]).lowercased()
+      i = j
+      while i < chars.count && chars[i].isWhitespace { i += 1 }
+      var value = ""
+      if i < chars.count && chars[i] == "=" {
+        i += 1
+        while i < chars.count && chars[i].isWhitespace { i += 1 }
+        if i < chars.count && (chars[i] == "\"" || chars[i] == "'") {
+          let q = chars[i]
+          i += 1
+          var k = i
+          while k < chars.count && chars[k] != q { k += 1 }
+          value = String(chars[i..<k])
+          i = min(chars.count, k + 1)
+        } else {
+          var k = i
+          while k < chars.count && !chars[k].isWhitespace { k += 1 }
+          value = String(chars[i..<k])
+          i = k
+        }
+      }
+      if !name.isEmpty { attrs[name] = decodeEntities(value) }
+    }
+    return attrs
+  }
+
+  static func decodeEntities(_ s: String) -> String {
+    if !s.contains("&") { return s }
+    var out = s
+    let named: [(String, String)] = [
+      ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"),
+      ("&quot;", "\""), ("&apos;", "'"), ("&nbsp;", " "),
+      ("&#39;", "'"), ("&#x27;", "'"),
+    ]
+    for (from, to) in named {
+      out = out.replacingOccurrences(of: from, with: to)
+    }
+    // 数字实体 &#123; / &#x1F600;
+    var result = ""
+    var rest = Substring(out)
+    while let amp = rest.firstIndex(of: "&") {
+      result += rest[..<amp]
+      let tail = rest[amp...]
+      if let semi = tail.firstIndex(of: ";"),
+        tail.distance(from: tail.startIndex, to: semi) <= 10
+      {
+        let entity = String(tail[tail.index(after: tail.startIndex)..<semi])
+        var scalar: UInt32?
+        if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
+          scalar = UInt32(entity.dropFirst(2), radix: 16)
+        } else if entity.hasPrefix("#") {
+          scalar = UInt32(entity.dropFirst())
+        }
+        if let scalar, let unicode = UnicodeScalar(scalar) {
+          result.append(Character(unicode))
+          rest = tail[tail.index(after: semi)...]
+          continue
+        }
+      }
+      result += "&"
+      rest = tail.dropFirst()
+    }
+    result += rest
+    return result
+  }
+}
+
+enum Css {
+  static func select(_ root: HtmlNode, _ selector: String) -> [HtmlNode] {
+    var results: [HtmlNode] = []
+    for group in splitTopLevel(selector, separator: ",") {
+      results.append(contentsOf: selectGroup(root, group))
+    }
+    // 去重保序
+    var seen = Set<ObjectIdentifier>()
+    return results.filter { seen.insert(ObjectIdentifier($0)).inserted }
+  }
+
+  private static func splitTopLevel(
+    _ s: String, separator: Character
+  ) -> [String] {
+    var parts: [String] = []
+    var depth = 0
+    var current = ""
+    var quote: Character?
+    for c in s {
+      if let q = quote {
+        current.append(c)
+        if c == q { quote = nil }
+        continue
+      }
+      if c == "\"" || c == "'" { quote = c; current.append(c); continue }
+      if c == "[" || c == "(" { depth += 1 }
+      if c == "]" || c == ")" { depth -= 1 }
+      if c == separator && depth == 0 {
+        parts.append(current)
+        current = ""
+      } else {
+        current.append(c)
+      }
+    }
+    if !current.trimmingCharacters(in: .whitespaces).isEmpty {
+      parts.append(current)
+    }
+    return parts
+  }
+
+  private static func selectGroup(
+    _ root: HtmlNode, _ group: String
+  ) -> [HtmlNode] {
+    // 切分组合子：空格（后代）与 >（子代）
+    var steps: [(child: Bool, compound: String)] = []
+    var current = ""
+    var depth = 0
+    var quote: Character?
+    var pendingChild = false
+    func flush() {
+      let trimmed = current.trimmingCharacters(in: .whitespaces)
+      if !trimmed.isEmpty {
+        steps.append((pendingChild, trimmed))
+        pendingChild = false
+      }
+      current = ""
+    }
+    for c in group {
+      if let q = quote {
+        current.append(c)
+        if c == q { quote = nil }
+        continue
+      }
+      if c == "\"" || c == "'" { quote = c; current.append(c); continue }
+      if c == "[" || c == "(" { depth += 1 }
+      if c == "]" || c == ")" { depth -= 1 }
+      if depth == 0 && c == ">" {
+        flush()
+        pendingChild = true
+      } else if depth == 0 && c.isWhitespace {
+        flush()
+      } else {
+        current.append(c)
+      }
+    }
+    flush()
+    var currentNodes = [root]
+    for step in steps {
+      var next: [HtmlNode] = []
+      for node in currentNodes {
+        let pool = step.child
+          ? node.children.filter { $0.tag != "#text" }
+          : node.descendants()
+        next.append(contentsOf: pool.filter { matches($0, step.compound) })
+      }
+      // :eq/:first/:last 在整步结果上取
+      next = applyPositional(next, step.compound)
+      var seen = Set<ObjectIdentifier>()
+      currentNodes = next.filter { seen.insert(ObjectIdentifier($0)).inserted }
+      if currentNodes.isEmpty { break }
+    }
+    return currentNodes
+  }
+
+  private static func applyPositional(
+    _ nodes: [HtmlNode], _ compound: String
+  ) -> [HtmlNode] {
+    if compound.contains(":first") {
+      return nodes.first.map { [$0] } ?? []
+    }
+    if compound.contains(":last") {
+      return nodes.last.map { [$0] } ?? []
+    }
+    if let range = compound.range(
+      of: ":eq\\((\\d+)\\)", options: .regularExpression)
+    {
+      let inner = compound[range]
+        .dropFirst(4).dropLast(1)
+      if let n = Int(inner), n < nodes.count { return [nodes[n]] }
+      return []
+    }
+    return nodes
+  }
+
+  private static func matches(_ node: HtmlNode, _ compound: String) -> Bool {
+    var rest = Substring(compound)
+    // 标签名
+    if let first = rest.first, first.isLetter || first == "*" {
+      var end = rest.startIndex
+      while end < rest.endIndex,
+        rest[end].isLetter || rest[end].isNumber || rest[end] == "-"
+          || rest[end] == "_" || rest[end] == "*"
+      {
+        end = rest.index(after: end)
+      }
+      let tag = String(rest[..<end]).lowercased()
+      if tag != "*" && node.tag != tag { return false }
+      rest = rest[end...]
+    }
+    while let first = rest.first {
+      switch first {
+      case ".":
+        let (name, tail) = readName(rest.dropFirst())
+        let classes = (node.attrs["class"] ?? "")
+          .split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if !classes.contains(name) { return false }
+        rest = tail
+      case "#":
+        let (name, tail) = readName(rest.dropFirst())
+        if node.attrs["id"] != name { return false }
+        rest = tail
+      case "[":
+        guard let close = rest.firstIndex(of: "]") else { return false }
+        let inner = String(rest[rest.index(after: rest.startIndex)..<close])
+        if !matchesAttr(node, inner) { return false }
+        rest = rest[rest.index(after: close)...]
+      case ":":
+        // :eq/:first/:last 已在整步处理；:contains(text) 在此判
+        if rest.hasPrefix(":contains("),
+          let close = rest.firstIndex(of: ")")
+        {
+          let inner = String(
+            rest[rest.index(rest.startIndex, offsetBy: 10)..<close])
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+          if !node.textContent().contains(inner) { return false }
+          rest = rest[rest.index(after: close)...]
+        } else {
+          let (_, tail) = readName(rest.dropFirst())
+          rest = tail
+          if rest.first == "(",
+            let close = rest.firstIndex(of: ")")
+          {
+            rest = rest[rest.index(after: close)...]
+          }
+        }
+      default:
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func readName(
+    _ s: Substring
+  ) -> (String, Substring) {
+    var end = s.startIndex
+    while end < s.endIndex,
+      s[end].isLetter || s[end].isNumber || s[end] == "-" || s[end] == "_"
+    {
+      end = s.index(after: end)
+    }
+    return (String(s[..<end]), s[end...])
+  }
+
+  private static func matchesAttr(_ node: HtmlNode, _ inner: String) -> Bool {
+    for op in ["*=", "^=", "$=", "~=", "|=", "="] {
+      if let range = inner.range(of: op) {
+        let name = String(inner[..<range.lowerBound])
+          .trimmingCharacters(in: .whitespaces).lowercased()
+        let expected = String(inner[range.upperBound...])
+          .trimmingCharacters(in: .whitespaces)
+          .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard let actual = node.attrs[name] else { return false }
+        switch op {
+        case "=": return actual == expected
+        case "*=": return actual.contains(expected)
+        case "^=": return actual.hasPrefix(expected)
+        case "$=": return actual.hasSuffix(expected)
+        case "~=":
+          return actual.split(whereSeparator: { $0.isWhitespace })
+            .map(String.init).contains(expected)
+        case "|=": return actual == expected || actual.hasPrefix(expected + "-")
+        default: return false
+        }
+      }
+    }
+    let name = inner.trimmingCharacters(in: .whitespaces).lowercased()
+    return node.attrs[name] != nil
+  }
+}
+
+// MARK: - 阅读器设备通道（iOS）：常亮 / 亮度 / 设备信息
+
+final class ReaderDeviceBridge: NSObject, FlutterStreamHandler {
+  private static var instance: ReaderDeviceBridge?
+  private var sink: FlutterEventSink?
+  private var savedBrightness: CGFloat?
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let bridge = ReaderDeviceBridge()
+    instance = bridge
+    UIDevice.current.isBatteryMonitoringEnabled = true
+    let methods = FlutterMethodChannel(
+      name: "fqapp/reader", binaryMessenger: messenger)
+    methods.setMethodCallHandler { call, result in
+      bridge.handle(call, result: result)
+    }
+    let events = FlutterEventChannel(
+      name: "fqapp/reader/events", binaryMessenger: messenger)
+    events.setStreamHandler(bridge)
+  }
+
+  private func status(session: String?) -> [String: Any] {
+    let level = UIDevice.current.batteryLevel
+    var dict: [String: Any] = [
+      "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+      "charging": UIDevice.current.batteryState == .charging
+        || UIDevice.current.batteryState == .full,
+      "systemBrightness": Double(UIScreen.main.brightness),
+    ]
+    if level >= 0 { dict["battery"] = Int(level * 100) }
+    if let session { dict["session"] = session }
+    return dict
+  }
+
+  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
+    DispatchQueue.main.async { [self] in
+      switch call.method {
+      case "deviceInfo":
+        result([
+          "model": UIDevice.current.model,
+          "brand": "Apple",
+          "manufacturer": "Apple",
+        ])
+      case "keepScreenOn":
+        UIApplication.shared.isIdleTimerDisabled =
+          (args["on"] as? Bool) ?? false
+        result(true)
+      case "start", "setBrightness":
+        let raw = (args["brightness"] as? NSNumber)?.doubleValue ?? -1
+        if raw >= 0.02 && raw <= 1 {
+          if savedBrightness == nil {
+            savedBrightness = UIScreen.main.brightness
+          }
+          UIScreen.main.brightness = CGFloat(raw)
+        } else if let saved = savedBrightness {
+          UIScreen.main.brightness = saved
+          savedBrightness = nil
+        }
+        if call.method == "start" {
+          result(status(session: args["session"] as? String))
+        } else {
+          result(true)
+        }
+      case "setImmersive", "suspend", "stop":
+        if call.method != "setImmersive", let saved = savedBrightness {
+          UIScreen.main.brightness = saved
+          savedBrightness = nil
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  func onListen(
+    withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink
+  ) -> FlutterError? {
+    sink = events
+    events(status(session: nil))
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    return nil
   }
 }
