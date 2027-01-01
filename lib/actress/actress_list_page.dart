@@ -42,7 +42,7 @@ import 'actress_adapter_store.dart';
 import 'actress_adapter_player.dart';
 import 'actress_adapter_http.dart';
 import 'actress_roster_sources.dart';
-import 'actress_widgets.dart' show AmateurRotatingCover;
+import 'actress_widgets.dart' show AmateurRotatingCover, coverFallbackForPerson;
 
 /// 女优库浏览页：人物列表 + 搜索/性别筛选/排序 + 同步横幅。
 ///
@@ -1658,6 +1658,9 @@ class _ActressListPageState extends State<ActressListPage> {
           child: ActressAvatarImage(
             name: person?.displayName ?? item.title,
             candidates: [item.cover],
+            coverFallback: person == null
+                ? null
+                : coverFallbackForPerson(_db, person.localId),
             placeholder: Center(
               child: Text(
                 item.title.isEmpty ? '?' : item.title.characters.first,
@@ -2771,6 +2774,10 @@ class _ActressGridCard extends StatelessWidget {
                     : ActressAvatarImage(
                         name: person.displayName,
                         candidates: [person.avatarUrl],
+                        coverFallback: coverFallbackForPerson(
+                          database,
+                          person.localId,
+                        ),
                         placeholder: Center(
                           child: Text(
                             person.displayName.isEmpty

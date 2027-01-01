@@ -4325,6 +4325,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                                         )] ??
                                         '',
                                     javdbClient: _javdb,
+                                    coverFallback: _poster.trim().isEmpty
+                                        ? null
+                                        : () async => [_poster],
                                   ),
                                 ),
                               ),
@@ -5336,6 +5339,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                       sameCodeAvatarUrl:
                           _sameCodeAvatars[actressNameKey(person.name)] ?? '',
                       javdbClient: _javdb,
+                      coverFallback: _poster.trim().isEmpty
+                          ? null
+                          : () async => [_poster],
                     ),
                   ),
                   const SizedBox(height: 5),

@@ -65,6 +65,19 @@ typedef AvatarRawFetch = Future<Uint8List> Function(String url);
 /// JavDB actors 接口 / 潮流名册）。
 typedef AvatarNameMapFetch = Future<Map<String, String>> Function();
 
+/// 作品封面兜底取数：头像候选全失败后才调用，回该演员作品
+/// 封面地址（居中裁切显示）。封面不记头像成功账/黑名单，
+/// 不污染头像索引与负缓存（2027-01-01 用户令换链+封面兜底）。
+typedef AvatarCoverFallback = Future<List<String>> Function();
+
+/// 已整站死亡的头像图床（2027-01-01 实测 bcwni 系子域全连
+/// 不上，全库 7962 张）：直接判定失效跳过，不白等超时，
+/// 落到按名追加候选/作品封面兜底。
+bool isDeadAvatarHostUrl(String url) {
+  final host = Uri.tryParse(url.trim())?.host.toLowerCase() ?? '';
+  return host == 'bcwni.com' || host.endsWith('.bcwni.com');
+}
+
 /// 头像字节处理：JavDB 加密字节先解密，再验图片魔数；不是
 /// 图（盾页 HTML、坏字节、解密没对上）回 null，调用方据此
 /// 判失败换下一个候选。
@@ -323,7 +336,7 @@ class ActressAvatarResolver {
     final out = <String>[];
     void add(String raw) {
       final url = raw.trim();
-      if (!isLoadableAvatarUrl(url)) return;
+      if (!isLoadableAvatarUrl(url) || isDeadAvatarHostUrl(url)) return;
       if (bad.contains(url)) return;
       if (!out.contains(url)) out.add(url);
       final mirror = chaoliuMirrorAvatarUrl(url);
@@ -357,7 +370,7 @@ class ActressAvatarResolver {
     void add(String? raw) {
       if (raw == null) return;
       final url = raw.trim();
-      if (!isLoadableAvatarUrl(url)) return;
+      if (!isLoadableAvatarUrl(url) || isDeadAvatarHostUrl(url)) return;
       if (bad.contains(url) || exclude.contains(url)) return;
       if (!out.contains(url)) out.add(url);
       final mirror = chaoliuMirrorAvatarUrl(url);
@@ -471,6 +484,7 @@ class ActressAvatarImage extends StatefulWidget {
     this.lookup = true,
     this.resolver,
     this.fetchBytes,
+    this.coverFallback,
   });
 
   /// 女优名：成功账与按名追加候选都按它归一匹配。
@@ -493,6 +507,11 @@ class ActressAvatarImage extends StatefulWidget {
   /// 测试注入：原始字节取数。
   final AvatarRawFetch? fetchBytes;
 
+  /// 作品封面兜底：头像候选（含按名追加）全失败后才调用，
+  /// 取该演员作品封面居中裁切显示；不记头像账。为空则全
+  /// 失败出占位（旧口径）。
+  final AvatarCoverFallback? coverFallback;
+
   static final _memoryCache = <String, Uint8List>{};
   static const _memoryCacheCap = 256;
 
@@ -503,10 +522,12 @@ class ActressAvatarImage extends StatefulWidget {
 class _ActressAvatarImageState extends State<ActressAvatarImage> {
   Uint8List? _bytes;
   String _currentUrl = '';
-  List<String> _queue = const [];
+  bool _currentIsCover = false;
+  List<({String url, bool cover})> _queue = const [];
   final _tried = <String>{};
   bool _primed = false;
   bool _lookupDone = false;
+  bool _coverDone = false;
   int _run = 0;
 
   ActressAvatarResolver get _resolver =>
@@ -539,10 +560,12 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
     _run++;
     _bytes = null;
     _currentUrl = '';
+    _currentIsCover = false;
     _queue = const [];
     _tried.clear();
     _primed = false;
     _lookupDone = false;
+    _coverDone = false;
     unawaited(_pump(_run));
   }
 
@@ -554,22 +577,24 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
         urls: widget.candidates,
       );
       if (!mounted || run != _run) return;
-      _queue = [...primary];
+      _queue = [for (final url in primary) (url: url, cover: false)];
     }
     while (_queue.isNotEmpty) {
-      final url = _queue.removeAt(0);
+      final entry = _queue.removeAt(0);
+      final url = entry.url;
       if (!_tried.add(url)) continue;
       _currentUrl = url;
+      _currentIsCover = entry.cover;
       final cached = ActressAvatarImage._memoryCache[url];
       if (cached != null) {
-        _show(run, url, cached);
+        _show(run, url, cached, cover: entry.cover);
         return;
       }
-      final decoded = await _loadWithRetry(run, url);
+      final decoded = await _loadWithRetry(run, url, cover: entry.cover);
       if (!mounted || run != _run) return;
       if (decoded != null) {
         _putMemory(url, decoded);
-        _show(run, url, decoded);
+        _show(run, url, decoded, cover: entry.cover);
         return;
       }
     }
@@ -582,7 +607,32 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
         );
         if (!mounted || run != _run) return;
         if (extra.isNotEmpty) {
-          _queue = [...extra];
+          _queue = [for (final url in extra) (url: url, cover: false)];
+          unawaited(_pump(run));
+          return;
+        }
+      }
+    }
+    if (!_coverDone) {
+      _coverDone = true;
+      final fallback = widget.coverFallback;
+      if (fallback != null) {
+        List<String> covers = const [];
+        try {
+          covers = await fallback();
+        } catch (_) {
+          covers = const [];
+        }
+        if (!mounted || run != _run) return;
+        final usable = [
+          for (final url in covers)
+            if (isLoadableAvatarUrl(url.trim()) &&
+                !isDeadAvatarHostUrl(url) &&
+                !_tried.contains(url.trim()))
+              url.trim(),
+        ];
+        if (usable.isNotEmpty) {
+          _queue = [for (final url in usable) (url: url, cover: true)];
           unawaited(_pump(run));
           return;
         }
@@ -594,7 +644,7 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
   /// 取一个候选地址（见文件头失败口径）：瞬时失败同地址
   /// 再试一次（短歇 600ms）；硬失败不重试、记黑名单；瞬
   /// 时失败两次都没成只回 null 换下一个候选，不记黑名单。
-  Future<Uint8List?> _loadWithRetry(int run, String url) async {
+  Future<Uint8List?> _loadWithRetry(int run, String url, {bool cover = false}) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) {
         await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -612,7 +662,8 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
       if (decoded != null) return decoded;
       if (!mounted || run != _run) return null;
       if (_isHardAvatarFailure(error)) {
-        unawaited(_resolver.store.recordBad(url));
+        // 封面兜底失败不记头像黑名单（封面不是头像地址）。
+        if (!cover) unawaited(_resolver.store.recordBad(url));
         return null;
       }
       // 瞬时失败：循环回同地址再试一次（attempt 0 → 1）。
@@ -620,11 +671,15 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
     return null;
   }
 
-  void _show(int run, String url, Uint8List bytes) {
+  void _show(int run, String url, Uint8List bytes, {bool cover = false}) {
     if (!mounted || run != _run) return;
-    unawaited(
-      _resolver.store.recordGood(normalizeActressJsonName(widget.name), url),
-    );
+    // 封面兜底不记头像成功账：下次仍先试真头像（换链后能
+    // 自动升回真头像），不把封面钉死成头像。
+    if (!cover) {
+      unawaited(
+        _resolver.store.recordGood(normalizeActressJsonName(widget.name), url),
+      );
+    }
     setState(() => _bytes = bytes);
   }
 
@@ -644,7 +699,7 @@ class _ActressAvatarImageState extends State<ActressAvatarImage> {
     if (_bytes == null || _currentUrl.isEmpty) return;
     final url = _currentUrl;
     ActressAvatarImage._memoryCache.remove(url);
-    unawaited(_resolver.store.recordBad(url));
+    if (!_currentIsCover) unawaited(_resolver.store.recordBad(url));
     setState(() => _bytes = null);
     unawaited(_pump(_run));
   }
@@ -703,6 +758,9 @@ bool actressAvatarUrlUsable(String url) {
   if (text == 'https://c0.jdbstatic.com/images/actor_unknow.jpg') {
     return false;
   }
+  // bcwni 图床整站已死（2027-01-01 实测）：算没有头像，
+  // 不发请求白等超时，直接落下一级/封面兜底。
+  if (isDeadAvatarHostUrl(text)) return false;
   final uri = Uri.tryParse(text);
   if (uri != null &&
       uri.host == 'v.hersav.me' &&
@@ -871,6 +929,7 @@ class ActressAvatar extends StatefulWidget {
     this.remoteLoader,
     this.cache,
     this.fit = BoxFit.cover,
+    this.coverFallback,
   });
 
   final String name;
@@ -895,6 +954,10 @@ class ActressAvatar extends StatefulWidget {
   final ActressAvatarCache? cache;
   final BoxFit fit;
 
+  /// 作品封面兜底（最后一级，JavDB 也没取到才轮到）：取该
+  /// 演员作品封面居中裁切显示，不写头像缓存。
+  final AvatarCoverFallback? coverFallback;
+
   @override
   State<ActressAvatar> createState() => _ActressAvatarState();
 }
@@ -906,6 +969,7 @@ class _ActressAvatarState extends State<ActressAvatar> {
 
   Uint8List? _bytes;
   File? _file;
+  var _showingCover = false;
   var _generation = 0;
   var _resolving = false;
 
@@ -928,6 +992,7 @@ class _ActressAvatarState extends State<ActressAvatar> {
         oldWidget.avatarUrl != widget.avatarUrl) {
       _bytes = null;
       _file = null;
+      _showingCover = false;
       unawaited(_resolve());
       return;
     }
@@ -936,7 +1001,7 @@ class _ActressAvatarState extends State<ActressAvatar> {
     // 占位的单独补跑这一级。
     if (oldWidget.sameCodeAvatarUrl != widget.sameCodeAvatarUrl &&
         widget.sameCodeAvatarUrl.trim().isNotEmpty &&
-        _bytes == null &&
+        (_bytes == null || _showingCover) &&
         _file == null) {
       if (_resolving) {
         _pendingSameCode = true;
@@ -1017,7 +1082,11 @@ class _ActressAvatarState extends State<ActressAvatar> {
         );
         return;
       }
-      // 5) 首字占位（build 里 _bytes/_file 都空即占位）。
+      // 5) 作品封面兜底：真头像全链失败才取封面居中裁切
+      // 显示，不写头像缓存（换链/补头像后能升回真头像）。
+      if (await _loadCoverFallback(generation)) return;
+      if (!mounted || generation != _generation) return;
+      // 6) 首字占位（build 里 _bytes/_file 都空即占位）。
     } catch (_) {
       // 任一级出错都收尾到占位，不把异常带上屏。
     } finally {
@@ -1040,9 +1109,38 @@ class _ActressAvatarState extends State<ActressAvatar> {
     final bytes = await _loadRemote(url);
     if (!mounted || generation != _generation) return false;
     if (bytes == null) return false;
-    setState(() => _bytes = bytes);
+    setState(() {
+      _bytes = bytes;
+      _showingCover = false;
+    });
     unawaited(_cache.write(widget.name, id: widget.actorId, bytes: bytes));
     return true;
+  }
+
+  /// 封面兜底一级：逐张试封面地址（死图床跳过），取到即
+  /// 显示并标记 _showingCover（同番号真头像迟到可升级替换）。
+  Future<bool> _loadCoverFallback(int generation) async {
+    final fallback = widget.coverFallback;
+    if (fallback == null) return false;
+    List<String> covers;
+    try {
+      covers = await fallback();
+    } catch (_) {
+      return false;
+    }
+    for (final raw in covers) {
+      final url = raw.trim();
+      if (!actressAvatarUrlUsable(url)) continue;
+      final bytes = await _loadRemote(url);
+      if (!mounted || generation != _generation) return false;
+      if (bytes == null) continue;
+      setState(() {
+        _bytes = bytes;
+        _showingCover = true;
+      });
+      return true;
+    }
+    return false;
   }
 
   /// 同番号一级单独补跑（地址迟到、主链已收尾停在占位时）。

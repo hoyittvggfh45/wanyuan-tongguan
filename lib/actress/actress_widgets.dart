@@ -21,6 +21,24 @@ const _actressPlaceholderGradients = <(Color, Color)>[
   (Color(0xFF76FF03), Color(0xFF00BFA5)),
 ];
 
+/// 作品封面兜底取数（2027-01-01 用户令）：头像全链失败后
+/// 取该演员作品封面居中裁切显示。按 personId 进程缓存一份
+/// 查询（列表滚动反复进出不重复查库），只在头像失败时才
+/// 真查（回调懒执行），不卡列表滚动。
+final _coverFallbackCache = <int, Future<List<String>>>{};
+
+AvatarCoverFallback coverFallbackForPerson(
+  ActressDatabase database,
+  int personId,
+) {
+  return () => _coverFallbackCache.putIfAbsent(
+    personId,
+    () => database
+        .randomWorkCoverUrlsForPerson(personId, limit: 8)
+        .catchError((_) => <String>[]),
+  );
+}
+
 /// 人物头像：圆图；无头像/加载中/加载失败时显示渐变底 + 姓氏大字
 /// （名字首字），不用人物图标。加载走共用多地址入口
 /// （[ActressAvatarImage]）：库里地址打不开时按名换 JavDB/
@@ -103,6 +121,9 @@ class ActressAvatar extends StatelessWidget {
                 placeholder: placeholder,
                 resolver: resolver,
                 fetchBytes: fetchBytes,
+                coverFallback: database != null && personId != null
+                    ? coverFallbackForPerson(database!, personId!)
+                    : null,
               ),
       ),
     );
