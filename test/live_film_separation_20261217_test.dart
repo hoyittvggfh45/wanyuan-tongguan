@@ -48,8 +48,9 @@ void main() {
     LiveSources.sqlSources = [src('xiuguo'), src('market_film_row')];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
     expect(ids, hasLength(31));
-    expect(ids.first, 'whos_lib');
-    expect(ids[1], 'xiuguo');
+    expect(ids.first, 'qingcheng_live');
+    expect(ids.take(3).toList(),
+        ['qingcheng_live', 'bantang_live', 'xiuguo']);
     expect(ids.last, 'bilibili');
     expect(ids, isNot(contains('market_film_row')));
     expect(LiveSources.byId('xiuguo')?.endpoint, '/tmp/xiuguo.m3u');

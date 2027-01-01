@@ -1268,7 +1268,8 @@ class LiveSources {
   /// 覆盖站点库时 sqlSources 被清零/换表，旧写法直播表跟着
   /// 变、装完插件直播不见。sqlSources 只在随包抽取整表失败
   /// （assetBuiltin 为空）时作兜底供数，不与内置混排。
-  /// 顺序保持出厂序：内置片库第一、27 源居中、半糖直播与哔哩哔哩殿后（共 30 源）。
+  /// 顺序：夜色聚合、青橙直播、半糖直播三源置顶（2027-01-01
+  /// 用户令全部置顶），其后 27 源出厂序，内置片库与哔哩哔哩殿后。
   static List<LiveSource> get builtin {
     final seen = <String>{};
     final middle = <LiveSource>[];
@@ -1292,11 +1293,19 @@ class LiveSources {
       }
       if (seen.add(src.id)) middle.add(src);
     }
-    return [
-      if (_nativeBuiltin.isNotEmpty) _nativeBuiltin.first,
-      ...middle,
-      ..._nativeBuiltin.skip(1),
+    // 三源置顶：原生表前三位即夜色/青橙/半糖的相对序需要
+    // 按置顶表重排（原生表里内置片库夹在夜色与青橙之间），
+    // 其余原生源（内置片库/哔哩哔哩）殿后，中间 27 源序不变。
+    const pinnedIds = ['qingcheng_live', builtinBantangLiveId];
+    final pinned = [
+      for (final id in pinnedIds)
+        ..._nativeBuiltin.where((src) => src.id == id),
     ];
+    final restNative = [
+      for (final src in _nativeBuiltin)
+        if (!pinnedIds.contains(src.id)) src,
+    ];
+    return [...pinned, ...middle, ...restNative];
   }
 
   static LiveSource? byId(String id) {
@@ -1332,7 +1341,13 @@ class LiveSources {
   static LiveSource defaultSourceFor({bool? adultEnabled}) {
     final visible = visibleBuiltin(adultEnabled: adultEnabled);
     for (final source in visible) {
-      if (source.id != whosLibSourceId) return source;
+      // 置顶源只置顶展示、不作默认源：成人聚合源当默认，
+      // 进页即拉成人内容，默认仍落秀果（27 源首位）。
+      if (source.id != whosLibSourceId &&
+          source.id != 'qingcheng_live' &&
+          source.id != builtinBantangLiveId) {
+        return source;
+      }
     }
     return visible.isNotEmpty ? visible.first : builtin.first;
   }
