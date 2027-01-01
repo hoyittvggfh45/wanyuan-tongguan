@@ -125,6 +125,63 @@ String _statementHeadTable(String statement) {
   return match?.group(1)?.toLowerCase() ?? 'other';
 }
 
+/// 系统表名：staging 库打开时运行时自建（android_metadata）、
+/// SQLite 自动维护（sqlite_sequence）或统计表（sqlite_stat*），
+/// dump 里对它们的建表/写入/删除语句整类跳过——执行必与
+/// staging 现有系统表冲突、拖死整份导入，且都不是用户数据。
+const _systemTableNames = {
+  'android_metadata',
+  'sqlite_sequence',
+  'sqlite_stat1',
+  'sqlite_stat4',
+};
+
+/// 语句是否作用于系统表（CREATE/DROP/ALTER TABLE、CREATE
+/// INDEX ON、INSERT/UPDATE/DELETE INTO/表名命中系统表）。
+bool isSystemTableStatement(String statement) {
+  final match = RegExp(
+    r'''^\s*(?:CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)|DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)|ALTER\s+TABLE|INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?["'\[\`]?\s*([A-Za-z_][A-Za-z0-9_]*)''',
+    caseSensitive: false,
+  ).firstMatch(statement);
+  final name = match?.group(1)?.toLowerCase();
+  if (name != null && _systemTableNames.contains(name)) return true;
+  // CREATE INDEX idx ON <系统表>：索引名不是系统表、目标表才是。
+  final onMatch = RegExp(
+    r'''^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["'\[\`]?\s*[A-Za-z_][A-Za-z0-9_]*["'\]\`]?\s+ON\s+["'\[\`]?\s*([A-Za-z_][A-Za-z0-9_]*)''',
+    caseSensitive: false,
+  ).firstMatch(statement);
+  final onName = onMatch?.group(1)?.toLowerCase();
+  return onName != null && _systemTableNames.contains(onName);
+}
+
+/// DDL 幂等化：CREATE TABLE/INDEX/TRIGGER/VIEW 补
+/// IF NOT EXISTS，DROP 补 IF EXISTS——dump 里重复建表/
+/// 建索引（合并导出、二次导入）不再因 already exists
+/// 炸整单；非 DDL 语句原样返回。
+String idempotentDdlStatement(String statement) {
+  final create = RegExp(
+    r'^(\s*CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\s+)(?!IF\s+NOT\s+EXISTS\b)',
+    caseSensitive: false,
+  );
+  if (create.hasMatch(statement)) {
+    return statement.replaceFirstMapped(
+      create,
+      (m) => '${m.group(1)}IF NOT EXISTS ',
+    );
+  }
+  final drop = RegExp(
+    r'^(\s*DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\s+)(?!IF\s+EXISTS\b)',
+    caseSensitive: false,
+  );
+  if (drop.hasMatch(statement)) {
+    return statement.replaceFirstMapped(
+      drop,
+      (m) => '${m.group(1)}IF EXISTS ',
+    );
+  }
+  return statement;
+}
+
 /// SQL 语句切分器：流式喂行，按分号切语句。
 ///
 /// 只认单引号字符串里的分号（`'a;b'` 不切、`''` 是转义不是串尾），
@@ -429,6 +486,15 @@ class ActressSqlImporter {
             // 导入拖死；统计数据不是用户数据，不执行、不计数。
             continue;
           }
+          if (isSystemTableStatement(statement)) {
+            // 系统表语句整类过滤：staging 库由 sqflite 打开、
+            // 自带 android_metadata，dump 里的 CREATE TABLE
+            // android_metadata 无容错执行必炸整单（2027-01-01
+            // whos女优库.sql 真机日志）；sqlite_sequence 由
+            // AUTOINCREMENT 自动维护、sqlite_stat* 是统计表，
+            // 这些都不是用户数据，不执行、不计数。
+            continue;
+          }
           if (head == 'INSERT') {
             pendingInserts.add(statement);
             pendingBytes += utf8.encode(statement).length;
@@ -439,7 +505,7 @@ class ActressSqlImporter {
             }
           } else {
             await flushInserts();
-            await executor.execute(statement);
+            await executor.execute(idempotentDdlStatement(statement));
             statements++;
           }
         }
@@ -461,11 +527,12 @@ class ActressSqlImporter {
         final head = _statementHead(tail);
         if (head != 'BEGIN' &&
             head != 'COMMIT' &&
-            !_isStatisticsStatement(tail, head)) {
+            !_isStatisticsStatement(tail, head) &&
+            !isSystemTableStatement(tail)) {
           if (head == 'INSERT') {
             pendingInserts.add(tail);
           } else {
-            await executor.execute(tail);
+            await executor.execute(idempotentDdlStatement(tail));
             statements++;
           }
         }
