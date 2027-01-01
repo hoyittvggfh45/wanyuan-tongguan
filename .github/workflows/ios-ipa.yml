@@ -1,10 +1,16 @@
 name: iOS IPA (unsigned)
 
-# First iOS build for this repo (round 43): produces an UNSIGNED .ipa that
-# the user side-loads with their own signing tool (AltStore / TrollStore /
-# a paid certificate). No Apple developer secrets are used or needed.
+# Produces an UNSIGNED .ipa that the user side-loads with their own signing
+# tool (AltStore / TrollStore / a paid certificate). No Apple developer
+# secrets are used or needed.
+#
+# 双版本发布（旁支 2027-01-01）：与 android-apk.yml 同口径，打 v* tag 时
+# 自动构建，并把未签名 IPA 挂到该 tag 的 Release，与签名 APK 同版发布。
+# 手动触发仍只产 artifact，不发布。
 on:
   workflow_dispatch:
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -21,6 +27,9 @@ jobs:
   ipa:
     runs-on: macos-15
     timeout-minutes: 90
+    permissions:
+      # Tag builds attach the unsigned IPA to the tag's Release.
+      contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
@@ -41,7 +50,13 @@ jobs:
         run: bash scripts/build_rust_ios.sh
 
       - name: Resolve Dart package dependencies
-        run: flutter pub get --enforce-lockfile
+        run: |
+          # IOS.md 口径：关 Swift Package Manager，与 Podfile/锁文件保持一致。
+          flutter config --no-enable-swift-package-manager
+          flutter pub get --enforce-lockfile
+
+      - name: Install iOS pods (media_kit playback frameworks)
+        run: (cd ios && pod install)
 
       - name: Build the iOS app without code signing
         run: flutter build ios --release --no-codesign
@@ -60,16 +75,49 @@ jobs:
       - name: Package the unsigned IPA
         run: |
           VER="$(grep '^version:' pubspec.yaml | sed 's/^version:[[:space:]]*//; s/+.*$//')"
-          rm -rf Payload "HuoyiJuhe-${VER}-unsigned.ipa"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VER" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pubspec version $VER" >&2
+            exit 1
+          fi
+          IPA_NAME="hmfq-v${VER}-ios-unsigned.ipa"
+          rm -rf Payload "$IPA_NAME"
           mkdir Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qry "HuoyiJuhe-${VER}-unsigned.ipa" Payload
-          ls -lh "HuoyiJuhe-${VER}-unsigned.ipa"
-          echo "IPA_NAME=HuoyiJuhe-${VER}-unsigned.ipa" >> "$GITHUB_ENV"
+          zip -qry "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
 
       - name: Upload the unsigned IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-ipa-unsigned-${{ github.sha }}
-          path: ${{ env.IPA_NAME }}
+          path: |
+            ${{ env.IPA_NAME }}
+            ${{ env.IPA_NAME }}.sha256
           if-no-files-found: error
+
+      # 双版本发布：tag 构建把未签名 IPA 挂到同一 Release（安卓签名 APK
+      # 由 android-apk.yml 并行发布）。只上传/覆盖同名 IPA 资产，不删
+      # APK、不改 Release 说明；Release 还不存在时先建，安卓流程随后
+      # 会补齐标题与更新说明。两边同时建 Release 时重试几次。
+      - name: Publish the unsigned IPA to the tag's Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" --clobber \
+                "$IPA_NAME" "$IPA_NAME.sha256" && exit 0
+            else
+              gh release create "$GITHUB_REF_NAME" \
+                --title "鸿蒙视界 $GITHUB_REF_NAME" \
+                --notes "安卓签名 APK 与苹果未签名 IPA 同版发布。苹果包未签名，需自签安装（免费 Apple ID 7 天有效），见 IOS.md。" \
+                "$IPA_NAME" "$IPA_NAME.sha256" && exit 0
+            fi
+            echo "release publish attempt $attempt failed; retrying"
+            sleep 15
+          done
+          echo "::error::Could not publish IPA to release $GITHUB_REF_NAME" >&2
+          exit 1

@@ -805,7 +805,7 @@ jobs:
             for asset in $(gh release view "$GITHUB_REF_NAME" \
                 --json assets --jq '.assets[].name'); do
               case "$asset" in
-                "$apk_name"|"$apk_name.sha256"|"build-info.txt") ;;
+                "$apk_name"|"$apk_name.sha256"|"build-info.txt"|*.ipa|*.ipa.sha256) ;;
                 *) gh release delete-asset "$GITHUB_REF_NAME" \
                      "$asset" --yes ;;
               esac
