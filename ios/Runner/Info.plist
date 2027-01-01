@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>凡人修仙观影传</string>
+	<string>鸿蒙视界</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>凡人修仙观影传</string>
+	<string>鸿蒙视界</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -53,6 +53,20 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- 设置页「从相册选图」设应用背景（image_picker gallery）需要相册声明，
+	     缺了点选图会直接闪退。相机/麦克风代码里没用，不声明。 -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于从相册选择图片作为应用背景</string>
+	<!-- LAN 分享访问局域网设备时系统会弹本地网络授权，缺声明会静默失败。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于访问局域网内的分享与媒体服务</string>
+	<!-- 本机媒体代理走 http://127.0.0.1 回环（与安卓 network_security_config
+	     只放行回环明文同口径）；上游接口仍走 HTTPS，不开任意明文。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
