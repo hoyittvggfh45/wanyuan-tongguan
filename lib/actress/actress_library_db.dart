@@ -1735,6 +1735,40 @@ class ActressLibraryDbFallback {
     addUrl(rows.first['playAlt']?.toString() ?? '');
     if (playUrls.isNotEmpty) item['play'] = playUrls.first;
 
+    // 线路时效附属表（2027-01-01 详情页到期显示）：爬虫合并
+    // 进来的 `<站>_play_url_meta(vod_id, play_url, expires_at)`
+    // 按 play_url 对齐回与 playUrls 平行的 playExpiries。表/列
+    // 不在（旧库）就整段跳过回空串，绝不让可选附属表把详情
+    // 查询打挂。
+    final expiryByUrl = <String, String>{};
+    for (final table in tables) {
+      if (!table.endsWith('_play_url_meta')) continue;
+      try {
+        final metaCols = await _columnSet(query, table);
+        if (!metaCols.contains('expires_at') ||
+            !metaCols.contains('play_url') ||
+            !metaCols.contains('vod_id')) {
+          continue;
+        }
+        final metaRows = await query(
+          'SELECT play_url, expires_at FROM $table WHERE vod_id = ?',
+          [vodId],
+        );
+        for (final row in metaRows) {
+          final url = row['play_url']?.toString().trim() ?? '';
+          final expiresAt = row['expires_at']?.toString().trim() ?? '';
+          if (url.isNotEmpty && expiresAt.isNotEmpty) {
+            expiryByUrl[url] = expiresAt;
+          }
+        }
+      } catch (_) {
+        // 附属表结构对不上就当没有时效信息，详情照常回。
+      }
+    }
+    final playExpiries = [
+      for (final url in playUrls) expiryByUrl[url] ?? '',
+    ];
+
     // 库内磁力线路（详情页「磁力（库内）」区用）：单独全量取，
     // 不受上面多线路 8 条上限影响；判定两道尺同 _magnetUrls。
     var magnetUrls = <String>[];
@@ -1857,6 +1891,7 @@ class ActressLibraryDbFallback {
         ...item,
         'playUrls': playUrls,
         'playSources': playSources,
+        'playExpiries': playExpiries,
         'magnetUrls': magnetUrls,
         'actresses': actresses,
         'actressInfo': actressInfo,

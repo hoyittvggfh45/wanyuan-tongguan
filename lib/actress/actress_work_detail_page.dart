@@ -67,6 +67,7 @@ import 'actress_javdb_image.dart';
 import 'actress_line_cache.dart';
 import 'actress_line_reservation.dart';
 import 'actress_play_url_backfill.dart';
+import 'play_url_expiry.dart';
 import 'javdb_detail_sections.dart';
 import 'actress_still_capture.dart';
 import 'actress_tag_code.dart';
@@ -452,6 +453,10 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   var _synopsisZh = '';
   var _altTitleZh = '';
   var _typeName = '';
+
+  /// 本地线路时效汇总（2027-01-01 用户令）：有时效线路才有
+  /// 值，信息卡里摆一行到期提示；无时效信息为 null 不占位。
+  PlayExpirySummary? _playExpiry;
   var _tags = <String>[];
   var _cast = <({String name, String avatar})>[];
 
@@ -755,6 +760,23 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         // 必挂，在线备选反而抢了首选——292MY-997 定根）。
         final rawPlayUrls = item['playUrls'] as List? ?? const [];
         final rawPlaySources = item['playSources'] as List? ?? const [];
+        // 线路时效汇总（到期显示）：附属表 expires_at / URL
+        // e 参数 / play_from 文案三路判定，口径见
+        // play_url_expiry.dart。只算汇总一行，线路列表本身
+        // 仍不上屏（2026-11-27 隐藏令不变）。
+        final rawPlayExpiries = item['playExpiries'] as List? ?? const [];
+        _playExpiry = summarizePlayExpiry([
+          for (var i = 0; i < rawPlayUrls.length; i++)
+            playUrlExpiryOf(
+              url: _playUrlText(rawPlayUrls[i]),
+              source: i < rawPlaySources.length
+                  ? rawPlaySources[i].toString()
+                  : '',
+              metaExpiresAt: i < rawPlayExpiries.length
+                  ? rawPlayExpiries[i].toString()
+                  : '',
+            ),
+        ]);
         final playEntries = <({String url, String source})>[
           for (var i = 0; i < rawPlayUrls.length; i++)
             if (isDirectPlayUrl(_playUrlText(rawPlayUrls[i])))
@@ -4515,7 +4537,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       if (_score.isNotEmpty)
         ('评分', _scoreCount > 0 ? '$_score（共 $_scoreCount 人评分）' : _score, false),
     ];
-    if (rows.isEmpty) return const SizedBox.shrink();
+    final expiry = _playExpiry;
+    if (rows.isEmpty && expiry == null) return const SizedBox.shrink();
     return Stack(
       children: [
         Container(
@@ -4567,6 +4590,39 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
                                   fontSize: 13.5,
                                 ),
                               ),
+                      ),
+                    ],
+                  ),
+                ),
+              // 线路时效一行（2027-01-01 用户令）：有时效线路
+              // 才出，30 天内琥珀提醒、已过期用播放错误同款
+              // 浅红；无时效信息整行不出、不占位。
+              if (expiry != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 76,
+                        child: Text(
+                          '链接时效：',
+                          style: TextStyle(color: Neon.textDim, fontSize: 13.5),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          expiry.text,
+                          key: const ValueKey('work-detail-play-expiry'),
+                          style: TextStyle(
+                            color: expiry.expired
+                                ? const Color(0xFFFF9E9E)
+                                : expiry.expiringSoon
+                                ? const Color(0xFFF2B33D)
+                                : Neon.text,
+                            fontSize: 13.5,
+                          ),
+                        ),
                       ),
                     ],
                   ),
