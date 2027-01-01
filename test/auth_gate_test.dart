@@ -11,7 +11,7 @@ import 'package:pointycastle/export.dart' as pc;
 /// 2026-12-18 新钥 hongmeng-release-20261218：149 起单签，
 /// core_v3.bin 按这把钥生成，旧核心已摘除、不覆盖安装。
 const newSig =
-    '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c';
+    '1c362b1b0d57048902c003f7c40a1b2dbc5f96b6b85a440b7edd77014bb4ba01';
 
 /// 云端发布钥（CN=Hongmeng Tomato）：旧 core.bin 按这把钥生成，
 /// 149 已摘除，只作旧钥解不开新核心的反例。
@@ -224,6 +224,11 @@ void main() {
       expect(decision.verdict, AuthVerdict.tampered);
     });
 
+    test('2027 独立包名（共存版）→ 放行', () async {
+      final decision = await run(packageName: 'com.hongmeng.shijie2027');
+      expect(decision.verdict, AuthVerdict.allowed);
+    });
+
     test('换钥重签（非官方签名）→ 核心解不开闪退', () async {
       final decision = await run(selfSig: 'f' * 64);
       expect(decision.verdict, AuthVerdict.tampered);
@@ -241,11 +246,17 @@ void main() {
   });
 
   group('鉴权核心三路派生（自身签名+TG 公钥指纹+种子）', () {
-    test('core_v3 只被 2026-12-18 新钥解开，旧钥全解不开', () async {
+    test('core_v3 只被 2027-01-01 新证书解开，旧钥全解不开', () async {
       final cases = {
         'assets/auth/core_v3.bin': newSig,
       };
-      final oldSigs = [cloudSig, localSig, rotationSig, rotationV2Sig];
+      final oldSigs = [
+        cloudSig,
+        localSig,
+        rotationSig,
+        rotationV2Sig,
+        '0797dd07f86d655bcd26dbf8a40c95425fed12190b20abbe92c05dbed12cb81c',
+      ];
       for (final entry in cases.entries) {
         final blob = await File(entry.key).readAsBytes();
         final ok = AuthGate.decryptCore(Uint8List.fromList(blob), entry.value);
