@@ -131,7 +131,7 @@ android {
         // 鉴权保留（Dart 侧 kHmysUi/kHmysTest 拆分，见 app_variant）。
         val hmysTest = System.getenv("HMYS_TEST") == "1"
         applicationId = if (hmysTest) "com.hongmeng.yingshi" else "com.hongmeng.shijie.stable"
-        manifestPlaceholders["appLabel"] = if (hmysTest) "鸿蒙影视" else "鸿蒙视界·稳定版"
+        manifestPlaceholders["appLabel"] = if (hmysTest) "鸿蒙影视" else "鸿蒙视界"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
