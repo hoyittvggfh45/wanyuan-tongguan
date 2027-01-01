@@ -28,6 +28,7 @@ import 'player_panel_preferences.dart';
 import 'player_preferences.dart';
 import 'player_enhance.dart';
 import 'player_pool.dart';
+import 'screen_awake.dart';
 import 'quality_memory.dart';
 import 'user_facing_error.dart';
 
@@ -63,6 +64,11 @@ class InlineVideoPlayback {
     PlayerPool? pool,
     this.firstFrameTimeout = const Duration(seconds: 15),
   }) : pool = pool ?? PlayerPool() {
+    // 页内播放（点播详情/短剧/刷剧共用本会话）播放中顶住屏幕：
+    // 此前只有整页播放页与短剧 feed 接了常亮，详情页内播不开全屏
+    // 看一会就被系统自动锁屏黑屏（2027-01-01 群友补丁119反馈）。
+    // 暂停/完播 playing 落 false 即释放，不挡系统锁屏。
+    playing.addListener(_syncScreenAwake);
     // The address cache is page-local: it keeps {url,keyHex} for at most six
     // entries (current + next five) with a ten minute TTL and never
     // downloads media bytes.
@@ -116,6 +122,11 @@ class InlineVideoPlayback {
 
   /// Playback was requested and the current episode has not completed.
   final ValueNotifier<bool> playing = ValueNotifier<bool>(false);
+
+  final String _screenAwakeOwner = ScreenAwake.owner('inline-video');
+
+  void _syncScreenAwake() =>
+      unawaited(ScreenAwake.set(_screenAwakeOwner, playing.value));
 
   /// 当前集已播完且停在完播态：最后一集播完、或播放顺序是「播完暂停」
   /// 时置真。自动连播切集途中不置真；任何新激活、seek、恢复播放都会
@@ -1197,6 +1208,8 @@ class InlineVideoPlayback {
     seeked.dispose();
     textureId.dispose();
     firstFrame.dispose();
+    playing.removeListener(_syncScreenAwake);
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     playing.dispose();
     completed.dispose();
     rotation.dispose();

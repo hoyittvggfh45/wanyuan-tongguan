@@ -10,6 +10,7 @@ import '../services/native_player.dart' show NativePlayer;
 import '../services/pip_window.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/screen_awake.dart';
 import '../services/subtitle_online.dart';
 import '../widgets/player/display_mode_surface.dart';
 import '../widgets/player/long_press_seek_indicator.dart';
@@ -116,6 +117,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
   var _startedNotified = false;
   var _failedStamp = -1;
   var _playing = false;
+  final String _screenAwakeOwner = ScreenAwake.owner('actress-inline');
   var _completed = false;
   var _buffering = true;
   var _position = Duration.zero;
@@ -349,6 +351,7 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     _loadTimer?.cancel();
     _hideTimer?.cancel();
     _rewinder.stop();
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _teardownPlayer();
     super.dispose();
   }
@@ -411,6 +414,8 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
       player.playingStream.listen((playing) {
         if (mounted && stamp == _stamp) {
           setState(() => _playing = playing);
+          // 页内播放中顶住屏幕，暂停释放（同点播详情口径）。
+          unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
           // 系统画中画参数保鲜：内嵌在播时按 Home 也能自动进窗。
           unawaited(
             PipWindowService.instance.updateParams(

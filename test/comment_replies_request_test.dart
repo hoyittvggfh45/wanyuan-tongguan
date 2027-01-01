@@ -56,4 +56,51 @@ void main() {
     expect(fallback.replies.single.text, '段评回复');
     expect(groups, ['book-1', 'chapter-1']);
   });
+
+  test('首组报错不截断阶梯，503全空再试501', () async {
+    final seen = <String>[];
+    final transport = MockClient((request) async {
+      final query = request.url.queryParameters;
+      final key = '${query['comment_source']}/${query['group_id']}';
+      seen.add(key);
+      if (key == '503/comment-group') {
+        return http.Response(
+          jsonEncode({'code': 110001, 'message': 'unknown'}),
+          200,
+        );
+      }
+      final hit = key == '501/chapter-1';
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'code': 0,
+            'data': {
+              'data_list': [
+                if (hit)
+                  {
+                    'reply': {
+                      'reply_id': 'reply-2',
+                      'common': {
+                        'content': {'text': '兜底回复'},
+                      },
+                    },
+                  },
+              ],
+            },
+          }),
+        ),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    final page = await api.paragraphCommentReplies(
+      'book-1',
+      'chapter-1',
+      const BookComment(id: 'comment-1', groupId: 'comment-group'),
+    );
+    expect(page.replies.single.text, '兜底回复');
+    expect(seen.first, '503/comment-group');
+    expect(seen.last, '501/chapter-1');
+  });
 }

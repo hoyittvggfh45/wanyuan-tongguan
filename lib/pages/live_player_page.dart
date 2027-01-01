@@ -16,6 +16,7 @@ import '../services/playback_fallback.dart';
 import '../services/player_preferences.dart';
 import '../services/player_display_preferences.dart';
 import '../services/player_system_ui.dart';
+import '../services/screen_awake.dart';
 import '../widgets/live_video_surface.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'live_status_panel.dart';
@@ -105,6 +106,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   /// DRM 明示文案（与内嵌页同口径）。
   static const _drmBlockedMessage = '该频道带 DRM 加密，当前播放器无法解密，暂时播不了';
   bool _playing = false;
+  final String _screenAwakeOwner = ScreenAwake.owner('live-player');
   bool _controlsVisible = true;
   Timer? _hideTimer;
   bool _panel = false;
@@ -281,6 +283,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       player.playingStream.listen((playing) {
         if (_isCurrentLoad(generation, player) && mounted) {
           setState(() => _playing = playing);
+          unawaited(ScreenAwake.set(_screenAwakeOwner, playing));
         }
       }),
       player.bufferingStream.listen((_) {
@@ -647,6 +650,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       _sleepTimer.pausePlayback = null;
     }
     unawaited(_exitFullscreenSystemUi());
+    unawaited(ScreenAwake.set(_screenAwakeOwner, false));
     _teardownPlayer();
     super.dispose();
   }

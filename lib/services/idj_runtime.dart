@@ -353,6 +353,8 @@ function __idjEncodeForm(obj) {
 }
 
 function __idjHttpRequest(opts) {
+  // 新版插件有直接传 URL 字符串的形态，归一成对象形态。
+  if (typeof opts === 'string') opts = { url: opts };
   opts = opts || {};
   var method = String(opts.method || 'GET').toUpperCase();
   var url = String(opts.url || '');
@@ -885,6 +887,26 @@ var host = {
         method: 'POST', url: url, headers: headers, body: body,
       });
     },
+    allowed: function (url) { return __idjHostAllowed(String(url || '')); },
+  },
+  cookie: {
+    get: function (url) {
+      var jar = __idjStorage.__idjCookies || {};
+      return jar[__idjParseHost(String(url || '')) || ''] || '';
+    },
+    set: function (url, name, value) {
+      if (!__idjStorage.__idjCookies) __idjStorage.__idjCookies = {};
+      var hostKey = __idjParseHost(String(url || '')) || '';
+      var pairs = {};
+      String(__idjStorage.__idjCookies[hostKey] || '').split(';').forEach(function (part) {
+        var idx = part.indexOf('=');
+        if (idx > 0) pairs[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+      });
+      pairs[String(name)] = String(value);
+      __idjStorage.__idjCookies[hostKey] = Object.keys(pairs).map(function (k) {
+        return k + '=' + pairs[k];
+      }).join('; ');
+    },
   },
   html: {
     parse: function (htmlText) { return __idjNode(htmlText); },
@@ -963,15 +985,12 @@ var host = {
       } catch (e) {}
     }
   },
-  error: function () {
-    if (__idjNative.log) {
-      try {
-        __idjNative.log('[error] ' +
-          Array.prototype.map.call(arguments, String).join(' '));
-      } catch (e) {}
-    }
+  error: function (code, message) {
+    var e = new Error(message || code || '插件错误');
+    e.code = code || 'E_PLUGIN';
+    return e;
   },
-  version: { app: '1.5.2', spec: 'idj1' },
+  version: { app: '1.6.50', spec: 'idj1' },
   settings: {},
   has: function (feature) {
     var table = {
@@ -982,7 +1001,8 @@ var host = {
       'codec': true, 'codec.convert': true, 'codec.gunzip': false,
       'codec.unpackPacker': true, 'm3u8': true, 'm3u8.parse': true,
       'url': true, 'url.resolve': true, 'log': true,
-      'storage': !!__idjStorageAllowed,
+      'storage': !!__idjStorageAllowed, 'http.allowed': true,
+      'cookie': true, 'error': true,
       'image.stripes': false, 'image.aes': false,
     };
     return table[feature] === true;
@@ -997,6 +1017,7 @@ if (__idjStorageAllowed) {
     },
     set: function (key, value) { __idjStorage[key] = value; },
     delete: function (key) { delete __idjStorage[key]; },
+    remove: function (key) { delete __idjStorage[key]; },
     keys: function () { return Object.keys(__idjStorage); },
   };
 } else {
@@ -1024,6 +1045,10 @@ if (__idjStorageAllowed) {
       __idjStorage[key] = value;
     },
     delete: function (key) {
+      __idjStorageDegradedNote();
+      delete __idjStorage[key];
+    },
+    remove: function (key) {
       __idjStorageDegradedNote();
       delete __idjStorage[key];
     },
@@ -1643,13 +1668,28 @@ class IdjSiteContentClient extends DramaSiteContentClient {
     }
     final flag = parts[0];
     final episodeId = parts.sublist(1).join('\u0001');
-    final raw = await _call('play', {
-      'id': episodeId,
-      'episodeId': episodeId,
-      'line': flag,
-      'flag': flag,
-    });
-    return parseIdjPlay(raw);
+    // 新版（1.6）插件 play 入参 id 是详情 id、episodeId 才是分集 id；
+    // 旧插件 id 就是分集 id。先按旧口径调，失败或无流且详情 id
+    // 不同时按新口径重试，两类插件都能播。
+    try {
+      final raw = await _call('play', {
+        'id': episodeId,
+        'episodeId': episodeId,
+        'line': flag,
+        'flag': flag,
+      });
+      return parseIdjPlay(raw);
+    } catch (_) {
+      final seriesId = episode.seriesId;
+      if (seriesId.isEmpty || seriesId == episodeId) rethrow;
+      final raw = await _call('play', {
+        'id': seriesId,
+        'episodeId': episodeId,
+        'line': flag,
+        'flag': flag,
+      });
+      return parseIdjPlay(raw);
+    }
   }
 }
 
