@@ -98,7 +98,7 @@ void main() {
 
   group('默认源', () {
     test('默认源是登记表第一个真正的直播源，不是内置片库', () {
-      expect(LiveSources.builtin.first.id, whosLibSourceId);
+      expect(LiveSources.builtin.first.id, 'yese_live');
       expect(LiveSources.builtin.length, 28);
       expect(LiveSources.defaultSource.id, isNot(whosLibSourceId));
       expect(LiveSources.defaultSource.id, 'xiuguo');

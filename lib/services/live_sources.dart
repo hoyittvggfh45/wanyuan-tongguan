@@ -724,6 +724,18 @@ class LiveSources {
   /// （秀果/欲火聚合/百年直播）已改由站点库供数（sqlSources），
   /// 数据由生成器进库，本表不再保留那 26 行。
   static const _nativeBuiltin = <LiveSource>[
+    // 夜色聚合（2027-01-01 用户令内置到直播并置顶）：Dart
+    // 原生 api 源（live_yese.dart），31 平台分类、房间封面+
+    // 在线人数、点播现拉 FLV/HLS 经本地代理带头中继，
+    // adult 认 18 门控。置顶＝原生表第一位，builtin 列表
+    // 第一、进直播页默认源（defaultSource 取首个非片库源）。
+    LiveSource(
+      id: 'yese_live',
+      name: '夜色聚合',
+      description: '31平台聚合 · 主播直播 · 实时开播',
+      protocol: LiveProtocol.api,
+      adult: true,
+    ),
     // 内置片库（2026-11-24 与魔蚁对齐，登记表第 1 项）：优先读本地
     // 数据库 MYTV/db/女优库.db（34 万+，全是 m3u8 直链），没库才读
     // documents/actress_json/ 里的两个 JSON；包里不带任何种子。
@@ -1332,7 +1344,11 @@ class LiveSources {
   static LiveSource defaultSourceFor({bool? adultEnabled}) {
     final visible = visibleBuiltin(adultEnabled: adultEnabled);
     for (final source in visible) {
-      if (source.id != whosLibSourceId) return source;
+      // 夜色聚合置顶展示但不作默认源：成人聚合源当默认，
+      // 进页即拉明文接口+成人内容，默认仍落秀果。
+      if (source.id != whosLibSourceId && source.id != 'yese_live') {
+        return source;
+      }
     }
     return visible.isNotEmpty ? visible.first : builtin.first;
   }

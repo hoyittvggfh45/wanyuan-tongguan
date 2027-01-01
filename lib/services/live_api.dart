@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'live_bantang.dart';
 import 'live_qingcheng.dart';
+import 'live_yese.dart';
 import 'live_platform.dart';
 import 'live_sources.dart';
 
@@ -148,6 +149,8 @@ Future<String> _apiGet(
 /// 取 api 源的分类（分区）表。spec 没给 platformsUrl 时退回单分区分支，
 /// 与魔蚁 LiveRepository._apiPlatforms 同口径。
 Future<List<LivePlatform>> fetchApiPlatforms(LiveSource source) async {
+  // 夜色聚合：分类静态 31 平台表，不联网（房间列表才拉）。
+  if (isYeseLiveSource(source)) return yeseLivePlatforms;
   // 半糖直播：分类静态两档（公开房/收费房），不联网。
   if (isBantangLiveSource(source)) return bantangLivePlatforms;
   // 青橙直播：分类动态拉后端，彩票广告类整类过滤。
@@ -194,6 +197,9 @@ Future<List<LiveChannel>> fetchApiChannels(
   if (isQingchengLiveSource(source)) {
     return fetchQingchengChannels(platform, page: page);
   }
+  if (isYeseLiveSource(source)) {
+    return fetchYeseChannels(platform, page: page);
+  }
   final spec = liveApiSpecById(source.id);
   if (spec == null) throw StateError('该直播源暂未接入');
   final text = await _apiGet(
@@ -215,6 +221,7 @@ Future<String> resolveLiveApiPlayUrl(
     return channel.url;
   }
   if (isBantangLiveSource(source)) return resolveBantangPlayUrl(channel);
+  if (isYeseLiveSource(source)) return resolveYesePlayUrl(channel);
   final spec = liveApiSpecById(source.id);
   if (spec == null) return '';
   if (spec.playUrl.isEmpty || channel.token.isEmpty) return '';

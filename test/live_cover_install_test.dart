@@ -271,10 +271,10 @@ void main() {
     SharedPreferences.setMockInitialValues({'adultContentEnabled': true});
     MidnightGate.resetForTest();
     // 直播常驻：门控未读到/关着也恒 31 源，不只剩哔哩哔哩。
-    expect(LiveSources.visibleBuiltin(), hasLength(31));
+    expect(LiveSources.visibleBuiltin(), hasLength(32));
     await MidnightGate.ensureLoaded();
     expect(MidnightGate.activated.value, isTrue);
-    expect(LiveSources.visibleBuiltin(), hasLength(31));
+    expect(LiveSources.visibleBuiltin(), hasLength(32));
     expect(LiveSources.defaultSource.id, 'xiuguo');
   });
 
@@ -293,7 +293,7 @@ void main() {
     SourceRegistry.instance.debugResetForTest();
 
     Future<void> expectBuiltin29(String stage) async {
-      expect(LiveSources.builtin, hasLength(31), reason: stage);
+      expect(LiveSources.builtin, hasLength(32), reason: stage);
       expect(LiveSources.assetBuiltinComplete, isTrue, reason: stage);
       final listSource = LiveSources.assetBuiltin.firstWhere(
         (s) => s.protocol == LiveProtocol.list,

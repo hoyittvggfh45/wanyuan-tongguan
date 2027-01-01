@@ -47,8 +47,8 @@ void main() {
     LiveSources.assetBuiltin = [];
     LiveSources.sqlSources = [src('xiuguo'), src('market_film_row')];
     final ids = LiveSources.builtin.map((s) => s.id).toList();
-    expect(ids, hasLength(31));
-    expect(ids.first, 'whos_lib');
+    expect(ids, hasLength(32));
+    expect(ids.first, 'yese_live');
     expect(ids[1], 'xiuguo');
     expect(ids.last, 'bilibili');
     expect(ids, isNot(contains('market_film_row')));

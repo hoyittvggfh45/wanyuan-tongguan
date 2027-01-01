@@ -120,7 +120,7 @@ void main() {
   });
 
   test('登记表：内置片库是第 1 项，走 whoslib://、成人、可分页', () {
-    expect(LiveSources.builtin.first.id, whosLibSourceId);
+    expect(LiveSources.builtin.first.id, 'yese_live');
     final source = LiveSources.byId(whosLibSourceId)!;
     expect(source.endpoint, 'whoslib://all');
     expect(source.protocol, LiveProtocol.list);

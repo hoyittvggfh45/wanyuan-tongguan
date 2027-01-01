@@ -250,8 +250,8 @@ void main() {
 
   testWidgets('弹窗源数 = 28，首项内置片库、末项哔哩哔哩', (tester) async {
     expect(LiveSources.builtin.length, 28);
-    expect(LiveSources.builtin.first.id, whosLibSourceId);
-    expect(LiveSources.builtin.first.endpoint, 'whoslib://all');
+    expect(LiveSources.builtin.first.id, 'yese_live');
+    expect(LiveSources.byId(whosLibSourceId)!.endpoint, 'whoslib://all');
     expect(LiveSources.builtin.last.id, 'bilibili');
 
     whosLibTestLibrary = libraryOf(5);

@@ -12,7 +12,7 @@ void main() {
       expect(source.protocol, LiveProtocol.api);
       expect(source.adult, isTrue);
       expect(source.builtin, isTrue);
-      expect(LiveSources.builtin, hasLength(31));
+      expect(LiveSources.builtin, hasLength(32));
       expect(LiveSources.defaultSourceFor(adultEnabled: true).id, 'xiuguo');
       final ids = LiveSources.builtin.map((s) => s.id).toList();
       expect(ids.last, 'bilibili');
