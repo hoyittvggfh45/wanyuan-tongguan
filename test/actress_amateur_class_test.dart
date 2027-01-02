@@ -48,8 +48,8 @@ void main() {
       );
     });
 
-    test('汇总签名 v6 且脏名表不含素人', () {
-      expect(actressRollupSignatureVersion, 'v6');
+    test('汇总签名 v7 且脏名表不含素人', () {
+      expect(actressRollupSignatureVersion, 'v7');
       expect(actressRollupDirtyNames, isNot(contains('素人')));
       expect(actressRollupDirtyNames, contains('分享者'));
     });
@@ -135,16 +135,25 @@ void main() {
         await db.execute(ddl);
       }
       // 素人女友两位真人 + 素人桶；日本女优一位不该混进来。
+      // 云端蜜战是 gossip 系列脏名（头像占位图、cate_id
+      // 即系列名），孕馨阁同理；无作品真人小芳作品数 0。
+      // 素人女友只留素人桶 + 有可播作品的真人（2027-01-02
+      // 截图全约 0 部：脏名与无链 0 部人一律剔除）。
       for (final (cate, name, cls) in [
         ('mdq_1', '婉儿', '素人女友'),
         ('mdq_2', '倾城', '素人女友'),
+        ('mdq_3', '小芳', '素人女友'),
         ('suren', '素人', '素人女友'),
+        ('云端蜜战', '云端蜜战', '素人女友'),
+        ('孕馨阁', '孕馨阁', '素人女友'),
         ('jp_1', '波多野结衣', '日本女优'),
       ]) {
         await db.insert('actresses', {
           'cate_id': cate,
           'name': name,
-          'avatar': '',
+          'avatar': cate == '云端蜜战' || cate == '孕馨阁'
+              ? 'https://shlcl-7.bcwni.com/actor/gossip/w'
+              : '',
           'sex': 'female',
         });
         await db.insert('actress_class', {
@@ -152,7 +161,13 @@ void main() {
           'class_name': cls,
         });
       }
-      for (final id in ['suren-001', 'suren-002', 'mdq-001']) {
+      for (final id in [
+        'suren-001',
+        'suren-002',
+        'mdq-001',
+        'mdq-002',
+        'avnight_x-1',
+      ]) {
         await db.insert('videos', {
           'vod_id': id,
           'title': id,
@@ -161,16 +176,22 @@ void main() {
           'tags': '',
           'stills': '',
         });
-        await db.insert('video_play_urls', {
-          'vod_id': id,
-          'play_url': 'https://cdn.test/$id.m3u8',
-          'play_from': '8k影库',
-        });
+        if (!id.startsWith('avnight')) {
+          await db.insert('video_play_urls', {
+            'vod_id': id,
+            'play_url': 'https://cdn.test/$id.m3u8',
+            'play_from': '8k影库',
+          });
+        }
       }
       for (final (vod, cate) in [
         ('suren-001', 'suren'),
         ('suren-002', 'suren'),
         ('mdq-001', 'mdq_1'),
+        ('mdq-002', 'mdq_2'),
+        // 脏名关联 avnight 无链作品：作品数恒 0，不出卡。
+        ('avnight_x-1', '云端蜜战'),
+        ('avnight_x-1', '孕馨阁'),
       ]) {
         await db.insert('video_actress', {'vod_id': vod, 'cate_id': cate});
       }
@@ -180,6 +201,7 @@ void main() {
           hasSex: true,
           hasPlayUrlsTable: true,
           sort: ActressSort.worksDesc,
+          onlyPlayablePersons: true,
         ),
         ['素人女友', 60, 0],
       );
@@ -190,9 +212,15 @@ void main() {
       expect(rows.first['works_count'], 2);
       // 汇总自愈后素人行在汇总里，分类条件筛得出整组。
       expect(await ensureActressDbFastPathsOnDb(db), isTrue);
+      // 脏名不进汇总；素人女友名单再按 works>0 剔无链人。
+      final dirtyInRollup = await db.rawQuery(
+        "SELECT name FROM actress_rollup WHERE name IN ('云端蜜战','孕馨阁')",
+      );
+      expect(dirtyInRollup, isEmpty);
       final rollupRows = await db.rawQuery(
         'SELECT r.name AS name FROM actress_rollup r '
         'WHERE ${actressClassNameCondition('r.name', '素人女友').$1} '
+        'AND r.works > 0 '
         'ORDER BY r.works DESC, r.name ASC',
         ['素人女友'],
       );

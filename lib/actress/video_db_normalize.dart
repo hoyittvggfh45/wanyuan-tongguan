@@ -58,7 +58,33 @@ Future<int> ensureVideoDbIndexes(String filePath) async {
 /// 令素人放素人女友分类，名单侧按分类显隐，汇总必须有
 /// 这行才筛得出），签名 bump 强制旧汇总整表重建——旧
 /// 汇总缺行时选素人女友整页「暂无人物」就是这么来的。
-const actressRollupSignatureVersion = 'v6';
+/// v7 汇总再排 gossip 频道/系列脏名（2027-01-02 截图：
+/// 素人女友/素人胶囊有人但全约 0 部，云端蜜战/云雨娇啼/
+/// 孕馨阁等系列名当演员）：这批人作品全是 avnight 元数据
+/// 行、库里没有任何播放链接（yyk-v6 实测 322 个脏名、
+/// 2346 部关联作品仅 25 部有链且多为同名撞入），作品数
+/// 按有链口径自然全 0、点进去也播不了。签名 bump 强制
+/// 旧汇总重建把脏名整批踢出名单。
+const actressRollupSignatureVersion = 'v7';
+
+/// gossip 频道/系列脏名判据（actresses 行级）：爱威奶
+/// gossip 源把频道/系列名当演员入库，头像统一是
+/// …/actor/gossip/… 占位图、cate_id 就是系列名本身
+/// （云端蜜战/孕馨阁…）；同源真人 cate_id 是 mdq_ 前缀
+/// （婉儿/倾城/白露），不在此列。yyk-v6 实测命中 322
+/// 行、无同名真人碰撞。数据层新版同步清理这批行，App
+/// 侧先过滤，老库也不再把系列名摆成演员。
+String actressGossipDirtyRowSql(String alias) =>
+    "($alias.avatar LIKE '%/actor/gossip/%' "
+    "AND substr($alias.cate_id, 1, 4) <> 'mdq_')";
+
+/// 按名字排 gossip 脏名（名单/计数/胶囊共用）：名字集合
+/// 一次物化，与分类筛人同一套集合先行口径。调用方须先
+/// 确认 actresses 有 avatar 列（无列的库不拼）。
+String actressGossipDirtyNameExclusion(String nameExpr) =>
+    '$nameExpr NOT IN (SELECT name FROM actresses '
+    "WHERE avatar LIKE '%/actor/gossip/%' "
+    "AND substr(cate_id, 1, 4) <> 'mdq_' AND name IS NOT NULL)";
 
 /// 汇总不收的通用脏名（上传者/频道/系列名冒充演员）：
 /// 开库自愈与导入重建共用同一份。素人不在此列（见上）。
@@ -315,6 +341,9 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
         // 搜索/厂商筛时出卡，普通名单不显示。
         "AND a.cate_id NOT LIKE 'madou:%' "
         "AND a.name NOT IN ('${actressRollupDirtyNames.join("','")}') "
+        // gossip 频道/系列脏名不进汇总（v7，见签名注释）：
+        // 云端蜜战/孕馨阁等不是演员，作品无播放链接全 0 部。
+        'AND NOT ${actressGossipDirtyRowSql('a')} '
         'GROUP BY a.name',
       );
       await txn.execute('DROP TABLE IF EXISTS actress_rollup');

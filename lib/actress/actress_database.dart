@@ -196,6 +196,13 @@ String actressClassDirectPersonsSql({
   required bool hasSex,
   required bool hasPlayUrlsTable,
   required ActressSort sort,
+
+  /// 只留有可播作品的人（素人女友口径，2027-01-02 截图
+  /// 全约 0 部定根）：该分类 327 人里 316 人作品全是
+  /// avnight 元数据行、库里无任何播放链接，摆出来就是
+  /// 一排 0 部点进去没作品。素人女友只留素人桶 + 有可播
+  /// 作品的真人，作品数与详情同一有链口径。
+  bool onlyPlayablePersons = false,
 }) {
   final order = switch (sort) {
     ActressSort.worksDesc => 'works_count DESC, a.name ASC',
@@ -225,7 +232,11 @@ String actressClassDirectPersonsSql({
       // 素人桶只在素人女友分类出卡，与汇总名单同一口径。
       "AND (ac.class_name = '$actressAmateurClassName' "
       "OR a.name <> '$actressAmateurBucketName') "
-      'GROUP BY a.name ORDER BY $order LIMIT ? OFFSET ?';
+      // gossip 频道/系列脏名不当演员（云端蜜战/孕馨阁等）。
+      'AND NOT ${actressGossipDirtyRowSql('a')} '
+      'GROUP BY a.name '
+      '${onlyPlayablePersons ? 'HAVING COUNT(DISTINCT v.vod_id) > 0 ' : ''}'
+      'ORDER BY $order LIMIT ? OFFSET ?';
 }
 
 abstract class ActressDatabase {
@@ -1463,6 +1474,7 @@ class SqfliteActressDatabase implements ActressDatabase {
   bool? _probeHasVideoTag;
   bool? _probeHasPlayUrls;
   bool? _probeHasSex;
+  bool? _probeHasAvatar;
   bool? _probeHasActresses;
   bool? _probeSlim;
 
@@ -1472,6 +1484,7 @@ class SqfliteActressDatabase implements ActressDatabase {
     _probeHasVideoTag = null;
     _probeHasPlayUrls = null;
     _probeHasSex = null;
+    _probeHasAvatar = null;
     _probeHasActresses = null;
     _probeSlim = null;
     _slimMapDb = null;
@@ -1641,6 +1654,22 @@ class SqfliteActressDatabase implements ActressDatabase {
     return result;
   }
 
+  /// 库里 actresses 是否有 avatar 列（gossip 脏名判据要
+  /// 读头像占位图；无列的库不拼脏名条件，不抛错）。
+  Future<bool> _hasActressAvatarColumn(Database db) async {
+    final cached = _probeHit(db, _probeHasAvatar);
+    if (cached != null) return cached;
+    var result = false;
+    try {
+      final rows = await db.rawQuery('PRAGMA table_info(actresses)');
+      result = rows.any((r) => (r['name']?.toString() ?? '') == 'avatar');
+    } catch (_) {
+      result = false;
+    }
+    if (identical(_probeDb, db)) _probeHasAvatar = result;
+    return result;
+  }
+
   /// 库里有没有 actresses 表（2026-11-24 用户报“切换其他数据库
   /// 没有显示数据”）：外来库可能只有 videos + video_actress +
   /// video_category，没有这张表；没它时人物查询走 video_actress
@@ -1699,8 +1728,11 @@ class SqfliteActressDatabase implements ActressDatabase {
       if (!await _hasActressClassTable(db)) return const [];
       // 无 actresses 表的外来库名单按 cate_id 分组，胶囊
       // 照旧按 cate_id 数（那条名单路筛得出）。
+      final hasActresses = await _hasActressesTable(db);
+      final hasAvatar =
+          hasActresses && await _hasActressAvatarColumn(db);
       final rows = await db.rawQuery(
-        await _hasActressesTable(db)
+        hasActresses
             ? 'SELECT ac.class_name AS name, '
                   'COUNT(DISTINCT a.name) AS c '
                   'FROM actress_class ac '
@@ -1708,13 +1740,16 @@ class SqfliteActressDatabase implements ActressDatabase {
                   "WHERE a.name IS NOT NULL AND a.name <> '' "
                   "AND (ac.class_name = '$actressAmateurClassName' "
                   "OR a.name <> '$actressAmateurBucketName') "
+                  // gossip 系列脏名不算进胶囊人数，与名单同一
+                  // 口径（名单已排，胶囊还报 328 就是对不上）。
+                  '${hasAvatar ? 'AND NOT ${actressGossipDirtyRowSql('a')} ' : ''}'
                   'GROUP BY ac.class_name ORDER BY c DESC, name ASC'
             : 'SELECT class_name AS name, '
                   'COUNT(DISTINCT cate_id) AS c '
                   'FROM actress_class '
                   'GROUP BY class_name ORDER BY c DESC, name ASC',
       );
-      return [
+      final infos = [
         for (final r in rows)
           if ((r['name']?.toString().trim() ?? '').isNotEmpty)
             ActressClassInfo(
@@ -1722,6 +1757,44 @@ class SqfliteActressDatabase implements ActressDatabase {
               (r['c'] as num?)?.toInt() ?? 0,
             ),
       ];
+      // 素人女友胶囊人数按名单口径重数（只留素人桶 + 有
+      // 可播作品的真人）：327 人里 316 人作品无播放链接
+      // 全 0 部，名单已剔，胶囊还报 328 点进去就对不上。
+      // 定向数这一个分类（328 人，EXISTS 首中即停），不
+      // 给全部胶囊加可播条件拖慢分类条。
+      if (hasActresses &&
+          infos.any((i) => i.name == actressAmateurClassName)) {
+        final slim = await _isSlimLibrary(db);
+        final playable = await db.rawQuery(
+          'SELECT COUNT(DISTINCT a.name) AS c '
+          'FROM actress_class ac '
+          'JOIN actresses a ON a.cate_id = ac.cate_id '
+          'WHERE ac.class_name = ? '
+          "AND a.name IS NOT NULL AND a.name <> '' "
+          '${hasAvatar ? 'AND NOT ${actressGossipDirtyRowSql('a')} ' : ''}'
+          'AND EXISTS (SELECT 1 FROM video_actress va9 '
+          'JOIN videos v9 ON v9.vod_id = va9.vod_id '
+          'AND ${actressWorkExclusionSql(slim: slim, alias: 'v9')} '
+          'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db), alias: 'v9')} '
+          'WHERE va9.cate_id = a.cate_id)',
+          [
+            actressAmateurClassName,
+            ...actressWorkExclusionArgs(slim: slim),
+          ],
+        );
+        final c = (playable.first['c'] as num?)?.toInt() ?? 0;
+        return [
+          for (final i in infos)
+            if (i.name == actressAmateurClassName)
+              ActressClassInfo(i.name, c)
+            else
+              i,
+        ]..sort((a, b) {
+            final byCount = b.count.compareTo(a.count);
+            return byCount != 0 ? byCount : a.name.compareTo(b.name);
+          });
+      }
+      return infos;
     } catch (_) {
       return const [];
     }
@@ -2696,6 +2769,10 @@ class SqfliteActressDatabase implements ActressDatabase {
             'pc.cate_id IN (SELECT cate_id FROM actress_class '
             'WHERE class_name = ?)',
           );
+          // 素人女友只留有可播作品的人（全 0 部剔除）。
+          if (className == actressAmateurClassName) {
+            conditions.add('pc.n > 0');
+          }
         }
         if (category.isNotEmpty) {
           args.add(category);
@@ -2803,6 +2880,19 @@ class SqfliteActressDatabase implements ActressDatabase {
           maker: maker,
         );
         if (amateurExcl != null) conditions.add(amateurExcl);
+        // gossip 系列脏名不当演员：汇总 v7 重建已排，这里
+        // 再挡一层（旧汇总/导入汇总残留时名单也不摆脏名）。
+        if (await _hasActressAvatarColumn(db)) {
+          conditions.add(actressGossipDirtyNameExclusion('r.name'));
+        }
+        // 素人女友只留素人桶 + 有可播作品的真人：无链作品
+        // 的人作品数恒 0、点进去没作品，名单剔除（胶囊/
+        // 计数同口径）。有码/无码拆分时按拆分数判。
+        if (className == actressAmateurClassName) {
+          conditions.add(
+            sex.workSplitKeyword == null ? 'r.works > 0' : 'kw.n > 0',
+          );
+        }
         // 性别条件要 sex 列在才拼：瘦身库没这列、女优筛已在
         // 方法头按「非确认男优」口径放行，这里再拼会引用缺列。
         if (hasSex && sex == ActressSexFilter.male) {
@@ -2967,8 +3057,17 @@ class SqfliteActressDatabase implements ActressDatabase {
             'WHERE ac.class_name = ? '
             "AND a.name IS NOT NULL AND a.name <> '' "
             "AND (ac.class_name = '$actressAmateurClassName' "
-            "OR a.name <> '$actressAmateurBucketName')",
-            [className],
+            "OR a.name <> '$actressAmateurBucketName') "
+            // 与名单同口径：脏名不算、素人女友只算有可播
+            // 作品的人，不然短页核对永远对不上、直查把
+            // 0 部脏名整批放回来。
+            '${await _hasActressAvatarColumn(db) ? 'AND NOT ${actressGossipDirtyRowSql('a')} ' : ''}'
+            '${className == actressAmateurClassName ? 'AND EXISTS (SELECT 1 FROM video_actress va9 JOIN videos v9 ON v9.vod_id = va9.vod_id AND ${actressWorkExclusionSql(slim: slim, alias: 'v9')} AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db), alias: 'v9')} WHERE va9.cate_id = a.cate_id)' : ''}',
+            [
+              className,
+              if (className == actressAmateurClassName)
+                ...actressWorkExclusionArgs(slim: slim),
+            ],
           );
           final classCount =
               (countRows.first['c'] as num?)?.toInt() ?? 0;
@@ -2980,6 +3079,8 @@ class SqfliteActressDatabase implements ActressDatabase {
                 hasSex: hasSex,
                 hasPlayUrlsTable: await _hasPlayUrlsTable(db),
                 sort: sort,
+                onlyPlayablePersons:
+                    className == actressAmateurClassName,
               ),
               [
                 ...actressWorkExclusionArgs(slim: slim),
@@ -3013,6 +3114,15 @@ class SqfliteActressDatabase implements ActressDatabase {
         maker: maker,
       );
       if (amateurExcl != null) conditions.add(amateurExcl);
+      // gossip 系列脏名不当演员（回退现算同口径）。
+      if (await _hasActressAvatarColumn(db)) {
+        conditions.add('NOT ${actressGossipDirtyRowSql('a')}');
+      }
+      // 素人女友只留有可播作品的人（pc.n 是有链作品数，
+      // 与卡片数/详情同一口径）。
+      if (className == actressAmateurClassName) {
+        conditions.add('COALESCE(pc.n, 0) > 0');
+      }
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("a.sex = 'male'");
       } else if (hasSex &&
@@ -3335,6 +3445,16 @@ class SqfliteActressDatabase implements ActressDatabase {
             'video_actress.cate_id IN (SELECT cate_id FROM '
             'actress_class WHERE class_name = ?)',
           );
+          if (className == actressAmateurClassName) {
+            conditions.add(
+              'EXISTS (SELECT 1 FROM video_actress va9 '
+              'JOIN videos v9 ON v9.vod_id = va9.vod_id '
+              'AND ${actressWorkExclusionSql(slim: slim, alias: 'v9')} '
+              'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db), alias: 'v9')} '
+              'WHERE va9.cate_id = video_actress.cate_id)',
+            );
+            args.addAll(actressWorkExclusionArgs(slim: slim));
+          }
         }
         if (tag.isNotEmpty) {
           // 2026-11-24 册别筛按视频主分类计数（guochang 口径，
@@ -3382,6 +3502,23 @@ class SqfliteActressDatabase implements ActressDatabase {
         maker: maker,
       );
       if (amateurExcl != null) conditions.add(amateurExcl);
+      // 计数与名单同口径：gossip 系列脏名不算人，素人
+      // 女友只算有可播作品的人（不然胶囊/总数与名单
+      // 人数对不上，用户点进去一排 0 部）。
+      if (await _hasActressAvatarColumn(db)) {
+        conditions.add(actressGossipDirtyNameExclusion('name'));
+      }
+      if (className == actressAmateurClassName) {
+        conditions.add(
+          'EXISTS (SELECT 1 FROM video_actress va9 '
+          'JOIN actresses a9 ON a9.cate_id = va9.cate_id '
+          'JOIN videos v9 ON v9.vod_id = va9.vod_id '
+          'AND ${actressWorkExclusionSql(slim: slim, alias: 'v9')} '
+          'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db), alias: 'v9')} '
+          'WHERE a9.name = actresses.name)',
+        );
+        args.addAll(actressWorkExclusionArgs(slim: slim));
+      }
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("sex = 'male'");
       } else if (hasSex &&

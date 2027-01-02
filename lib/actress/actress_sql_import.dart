@@ -14,6 +14,7 @@ import 'actress_models.dart' show preferLoadableAvatar;
 import 'actress_library_version.dart';
 import 'video_db_normalize.dart'
     show
+        actressGossipDirtyRowSql,
         actressRollupDirtyNames,
         actressRollupSignatureVersion,
         actressVisibleWorkSql;
@@ -1326,6 +1327,8 @@ class ActressSqlImporter {
       "WHERE a.name IS NOT NULL AND a.name <> '' "
       "AND a.cate_id NOT LIKE 'madou:%' "
       'AND a.name NOT IN ($dirtySql) '
+      // gossip 频道/系列脏名与自愈同口径不进汇总（v7）。
+      'AND NOT ${actressGossipDirtyRowSql('a')} '
       'GROUP BY a.name',
     );
     final works = <String, int>{};
@@ -1378,6 +1381,13 @@ class ActressSqlImporter {
       // （同名另有正常行时正常行照常归并，素人不排）。
       if (cateId.startsWith('madou:')) continue;
       if (actressRollupDirtyNames.contains(name)) continue;
+      // gossip 系列脏名（头像占位图 + cate_id 非 mdq_ 真人
+      // 前缀）不进汇总，与 perName/自愈同一判据。
+      final avatarRaw = row['avatar']?.toString() ?? '';
+      if (avatarRaw.contains('/actor/gossip/') &&
+          !cateId.startsWith('mdq_')) {
+        continue;
+      }
       final acc = byName.putIfAbsent(
         name,
         () => _ImportRollupAcc(
