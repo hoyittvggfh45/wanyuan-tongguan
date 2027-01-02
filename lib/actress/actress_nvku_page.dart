@@ -531,6 +531,27 @@ class _ActressNvkuPageState extends State<ActressNvkuPage>
     bool overrideCustom = false,
   }) async {
     if (_onlineDbAutoRunning) return;
+    // 导入任务已在跑（切后台回来）：只接续显示进度，不再
+    // 发起新一轮检查/下载，进度不重来。
+    if (ImportJobService.instance.isRunning) {
+      setState(() {
+        _onlineDbAutoRunning = true;
+        _onlineDbAutoFailed = false;
+        _onlineDbAutoMessage = '正在导入数据库，切后台也会继续…';
+      });
+      void onJob() {
+        if (ImportJobService.instance.isRunning || !mounted) return;
+        ImportJobService.instance.state.removeListener(onJob);
+        setState(() {
+          _onlineDbAutoRunning = false;
+          _onlineDbAutoMessage = null;
+        });
+        _scheduleLibraryRefresh(sourceChanged: true);
+      }
+
+      ImportJobService.instance.state.addListener(onJob);
+      return;
+    }
     setState(() {
       _onlineDbAutoRunning = true;
       _onlineDbAutoFailed = false;

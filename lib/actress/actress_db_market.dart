@@ -633,6 +633,16 @@ class ActressDbMarketImport {
           : const <String>[''];
       Object? lastDownloadError;
       var downloaded = false;
+      // 切后台硬要求（2027-01-02 实测：切到别的 App 再回来
+      // 导入从头开始）：断流不判死，候选路轮询重试 3 轮、
+      // 每轮靠 .part 断点续传接续进度，进程活着就一直下；
+      // 进程被系统杀掉时 .part+sidecar 落盘保留，回前台
+      // ensure 触发后从已下字节续，不重来。
+      for (var round = 0; round < 3 && !downloaded; round++) {
+        if (round > 0) {
+          await Future<void>.delayed(Duration(seconds: 5 * round));
+          if (isCancelled()) throw const _DbJobCancelled();
+        }
       for (final candidate in candidates) {
         var resumeFrom = useCandidateRetry ? await resumableBytes() : 0;
         if (resumeFrom == 0) await discardPart();
@@ -667,7 +677,7 @@ class ActressDbMarketImport {
                 ? _httpChunksFrom(candidate, resumeFrom: resumeFrom)
                 : chunkFetcher!(sourceUri);
             await for (final chunk in stream.timeout(
-              const Duration(seconds: 120),
+              const Duration(seconds: 600),
             )) {
               if (isCancelled()) throw const _DbJobCancelled();
               out.add(chunk);
@@ -734,6 +744,7 @@ class ActressDbMarketImport {
           break;
         }
         if (downloaded) break;
+      }
       }
       if (!downloaded) {
         throw lastDownloadError ??
