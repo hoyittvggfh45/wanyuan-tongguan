@@ -54,7 +54,7 @@ Future<int> ensureVideoDbIndexes(String filePath) async {
 /// 无链接作品也数了）。v3 按同名去重数全部关联作品，v2
 /// 按 cate_id 求和。签名另带 videos/video_play_urls 行数，
 /// 只补播放链接时也重建，不留旧数。
-const actressRollupSignatureVersion = 'v4';
+const actressRollupSignatureVersion = 'v5';
 
 /// 有播放链接才显示的可见作品谓词（汇总表/导入重建共用，
 /// 与 actress_database 的 actressHasPlayLinkSql +
@@ -255,6 +255,14 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
     );
     final dateJoin =
         'LEFT JOIN videos v ON v.vod_id = va.vod_id AND $visibleSql ';
+    // 重建提速：连接级 PRAGMA（不写成品库属性），汇总表
+    // 是可重建缓存，崩了下次自愈重建。
+    try {
+      await db.execute('PRAGMA synchronous=OFF');
+      await db.execute('PRAGMA journal_mode=MEMORY');
+      await db.execute('PRAGMA temp_store=MEMORY');
+      await db.execute('PRAGMA cache_size=-131072');
+    } catch (_) {}
     await db.transaction((txn) async {
       await txn.execute('DROP TABLE IF EXISTS actress_rollup_new');
       await txn.execute(
@@ -279,6 +287,13 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
         'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
         '$dateJoin'
         "WHERE a.name IS NOT NULL AND a.name <> '' "
+        // 脏演员过滤（2027-01-02 用户报首页演员列表混入
+        // 分类/系列/上传者）：麻豆站「演员」全是上传者/
+        // 频道/系列名（1424 个、无性别无头像），素人等
+        // 通用名也不是真人——名单汇总不收，作品/分类/
+        // 标签不受影响。数据层清理在 yyk v2 同步做。
+        "AND a.cate_id NOT LIKE 'madou:%' "
+        "AND a.name NOT IN ('素人','分享者','未知','佚名','无名','其他','国产','日本','台湾','韩国','香港') "
         'GROUP BY a.name',
       );
       await txn.execute('DROP TABLE IF EXISTS actress_rollup');

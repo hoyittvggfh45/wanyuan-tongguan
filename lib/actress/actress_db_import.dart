@@ -983,11 +983,22 @@ class ActressDbImportService {
     // 半成品库上首查超时/空态，导完又没第二声通知。
     reportPhase('正在建女优名单索引', full: true);
     await ensureActressDbFastPaths(importedPath);
-    reportPhase('正在登记分类（大库要等一会儿）', full: true);
-    final regWarnings = await _autoRegisterMagnets(
-      importedPath,
-      sourceName ?? pickedPath.split('/').last.split('\\').last,
-    );
+    // 官方在线包分类已在库内（videos.category），磁力分类
+    // 登记是给外来合并库补登记的——官方包每次全量扫分类
+    // 登记纯属白等（2027-01-02 用户问为什么重新登记分类），
+    // origin=online 或 yyk vN 版直接跳过。
+    final isOfficialPackage =
+        origin == 'online' ||
+        RegExp(r'^v\d+$').hasMatch(info.libraryVersion.trim());
+    final regWarnings = isOfficialPackage
+        ? const <String>[]
+        : await () async {
+            reportPhase('正在登记分类（大库要等一会儿）', full: true);
+            return _autoRegisterMagnets(
+              importedPath,
+              sourceName ?? pickedPath.split('/').last.split('\\').last,
+            );
+          }();
     await _source.markActivated(
       origin: origin,
       libraryVersion: info.libraryVersion,
