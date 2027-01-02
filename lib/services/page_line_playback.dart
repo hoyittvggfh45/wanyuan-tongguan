@@ -19,6 +19,8 @@ import 'sanji91_playback.dart';
 /// - 麻豆 rou07.com/api/hls/<id>：起播前验活，活链 302 轮换
 ///   CDN（index.png 实为 mpegurl 清单），死链 404 快速判死走
 ///   兜底；无需 UA/Referer。分片 Range 陷阱在本地代理处理。
+/// - Jable66 jable66.net/videos/<番号>/：详情页提取
+///   pumpres m3u8（签名约 2 小时过期），口径同 591AV。
 /// - 撸撸番剧 quzuanba.com/play/<id>-<n>.html：play 页
 ///   var player=unescape(...) 解出 artplayer iframe，url 参数
 ///   hex 解码即带 sign/t 的 m3u8；撞验证门判死走兜底，不绕过。
@@ -32,6 +34,7 @@ final RegExp _huangguoDetailRe = RegExp(r'^/video/(\d+)/?$');
 final RegExp _av591DetailRe = RegExp(r'^/v/([A-Za-z0-9_-]+)/?$');
 final RegExp _madouLineRe = RegExp(r'^/api/hls/([A-Za-z0-9_-]+)/?$');
 final RegExp _quzuanbaPlayRe = RegExp(r'^/play/(\d+)-(\d+)\.html$');
+final RegExp _jable66DetailRe = RegExp(r'^/videos/([A-Za-z0-9_-]+)/?$');
 
 bool _hostIs(Uri uri, String domain) =>
     uri.host.isEmpty || uri.host == domain || uri.host.endsWith('.$domain');
@@ -79,13 +82,22 @@ bool isQuzuanbaPageUrl(String url) {
   return _quzuanbaPlayRe.hasMatch(uri.path);
 }
 
-/// 有时效页面线路统一判定（91三级/黄果/591AV/麻豆/撸撸番剧）。
+/// 是不是 Jable66 详情页地址。
+bool isJable66PageUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.host.isEmpty) return false;
+  if (!_hostIs(uri, 'jable66.net')) return false;
+  return _jable66DetailRe.hasMatch(uri.path);
+}
+
+/// 有时效页面线路统一判定（91三级/黄果/591AV/麻豆/撸撸番剧/Jable66）。
 bool isPageLineUrl(String url) =>
     isSanji91PageUrl(url) ||
     isHuangguoPageUrl(url) ||
     is591AvPageUrl(url) ||
     isMadouLineUrl(url) ||
-    isQuzuanbaPageUrl(url);
+    isQuzuanbaPageUrl(url) ||
+    isJable66PageUrl(url);
 
 /// 页面线路播放请求头（换链后直链经本地代理带上）。
 Map<String, String> pageLineHeaders(String url) {
@@ -105,6 +117,12 @@ Map<String, String> pageLineHeaders(String url) {
   }
   if (host == 'rou07.com' || host.endsWith('.rou07.com')) {
     return const {}; // 麻豆无需 UA/Referer
+  }
+  if (host == 'jable66.net' || host.endsWith('.jable66.net')) {
+    return const {
+      'User-Agent': kPageLineUserAgent,
+      'Referer': 'https://jable66.net/',
+    };
   }
   if (host == 'quzuanba.com' || host.endsWith('.quzuanba.com')) {
     return const {
@@ -145,6 +163,17 @@ String? av591StreamFromHtml(String html) {
   return url.startsWith('http') ? url : null;
 }
 
+
+final RegExp _jable66StreamRe = RegExp(
+  r'''https?://[^'"\s<>]*pumpres[^'"\s<>]*\.m3u8[^'"\s<>]*''',
+);
+
+/// Jable66 详情页 HTML 抽 pumpres m3u8（单测入口）。
+String? jable66StreamFromHtml(String html) {
+  final match = _jable66StreamRe.firstMatch(html.replaceAll(r'\/', '/'));
+  final url = match?.group(0)?.trim() ?? '';
+  return url.startsWith('http') ? url : null;
+}
 
 final RegExp _quzuanbaPlayerRe = RegExp(
   r"var\s+player\s*=\s*unescape\(\s*['\x22]([^'\x22]+)['\x22]\s*\)",
@@ -251,6 +280,15 @@ Future<String?> resolvePageLinePlayUrl(
         return location.startsWith('http') ? location : null;
       }
       return streamed.statusCode == 200 ? url.trim() : null;
+    }
+    if (isJable66PageUrl(url)) {
+      final response = await httpClient
+          .get(Uri.parse(url.trim()), headers: pageLineHeaders(url))
+          .timeout(timeout);
+      if (response.statusCode != 200) return null;
+      return jable66StreamFromHtml(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+      );
     }
     if (isQuzuanbaPageUrl(url)) {
       final response = await httpClient
