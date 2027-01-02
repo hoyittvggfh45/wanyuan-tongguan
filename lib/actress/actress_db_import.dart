@@ -716,7 +716,9 @@ class ActressDbImportService {
       // 激活，版本信息留空；版本字段不参与任何判定）。
       var info = const ActressLibraryVersionInfo();
       try {
-        info = (await _dbVersionChecker(importedPath)).info;
+        info = (await _dbVersionChecker(importedPath)
+            .timeout(const Duration(seconds: 10)))
+        .info;
       } catch (_) {}
       // 名单快路在激活通知前建好（汇总表+索引），进演员库首查
       // 不再现算全表（2026-12-15 加载超时定根）；建不上不
@@ -734,7 +736,13 @@ class ActressDbImportService {
           totalBytes: 1,
         ),
       );
-      await ensureActressDbFastPaths(importedPath);
+      try {
+        await ensureActressDbFastPaths(importedPath)
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        // 建索引超 30 秒放后台单飞继续（开库自愈同 future），
+        // 激活不死等（2027-01-02 换库处理完卡收尾）。
+      }
       warnings = [
         ...warnings,
         ...await _autoRegisterMagnets(
@@ -946,7 +954,12 @@ class ActressDbImportService {
     // 库一起丢）。进程若在两步改名之间被杀，live 缺失但
     // .bak 完好，ActressDbSource.status() 会先恢复再解析。
     try {
-      await closeDatabase();
+      // 关主连接最多等 10 秒（2027-01-02 正在换库已处理
+      // 1473709 条卡住定根）：在途重查询/汇总重建占锁时
+      // sqflite close 无限等在途操作，换库永不落终局。
+      // 超时照样改名换库（旧连接指向已改名的 .bak，
+      // 新查询重开新文件），不让收尾死等。
+      await closeDatabase().timeout(const Duration(seconds: 10));
     } catch (_) {}
     final hadLive = live.existsSync();
     try {
@@ -975,14 +988,22 @@ class ActressDbImportService {
     // 版本信息留空；版本字段不参与任何判定）。
     var info = const ActressLibraryVersionInfo();
     try {
-      info = (await _dbVersionChecker(importedPath)).info;
+      info = (await _dbVersionChecker(importedPath)
+            .timeout(const Duration(seconds: 10)))
+        .info;
     } catch (_) {}
     // 激活记录与 revision 通知排在建索引/登记分类之后
     // （2026-12-15 立即更新定根，与 .sql 路同口径）：通知
     // 是「库已就绪、页面立即刷新」的信号，先发会让页面在
     // 半成品库上首查超时/空态，导完又没第二声通知。
     reportPhase('正在建女优名单索引', full: true, count: validation.works);
-    await ensureActressDbFastPaths(importedPath);
+    try {
+        await ensureActressDbFastPaths(importedPath)
+            .timeout(const Duration(seconds: 30));
+      } catch (_) {
+        // 建索引超 30 秒放后台单飞继续（开库自愈同 future），
+        // 激活不死等（2027-01-02 换库处理完卡收尾）。
+      }
     // 官方在线包分类已在库内（videos.category），磁力分类
     // 登记是给外来合并库补登记的——官方包每次全量扫分类
     // 登记纯属白等（2027-01-02 用户问为什么重新登记分类），

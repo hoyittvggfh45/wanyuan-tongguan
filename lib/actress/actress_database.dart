@@ -2196,9 +2196,9 @@ class SqfliteActressDatabase implements ActressDatabase {
     final pending = _openFuture;
     if (pending != null) {
       try {
-        await pending;
+        await pending.timeout(const Duration(seconds: 15));
       } catch (_) {
-        // 开库失败：下面按没开过库走。
+        // 开库失败/超时：下面按没开过库走，不死等。
       }
     }
     final opened = _db;
@@ -2248,7 +2248,9 @@ class SqfliteActressDatabase implements ActressDatabase {
     _openFuture = Future.value(candidate);
     _openedPath = currentPath;
     _openedSignature = signature;
-    await old?.close();
+    try {
+      await old?.close().timeout(const Duration(seconds: 10));
+    } catch (_) {}
     return (reloaded: true, error: null);
   }
 
@@ -5320,7 +5322,11 @@ class SqfliteActressDatabase implements ActressDatabase {
     _videoLibraryMode = false;
     // 结构探针缓存也清掉：下次开库是新连接，重探。
     _resetProbes();
-    await db?.close();
+    try {
+      // 在途重查询占连接时 close 会无限等（换库卡收尾
+      // 定根）：最多等 10 秒，超时放弃旧连接照样换库。
+      await db?.close().timeout(const Duration(seconds: 10));
+    } catch (_) {}
   }
 }
 
