@@ -403,6 +403,16 @@ const _fastPathIndexSpecs =
         table: 'actresses',
         columns: ['name', 'cate_id'],
       ),
+      // 动态分类胶囊（其他/日本女优/素人女友…）筛人走
+      // actress_class.class_name 集合，包内无此索引时每次
+      // 点分类全表扫 5 万行再逐行回表（2027-01-02 用户报
+      // 其他分类打开很慢）。补 (class_name, cate_id) 复合
+      // 索引，分类集合走索引直达。
+      (
+        name: 'idx_actress_class_name_cate',
+        table: 'actress_class',
+        columns: ['class_name', 'cate_id'],
+      ),
     ];
 
 /// 只补真缺的快路索引：已有同名索引跳过；表/列不存在跳过；

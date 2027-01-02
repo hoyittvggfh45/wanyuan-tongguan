@@ -703,7 +703,12 @@ class _ActressListPageState extends State<ActressListPage> {
   /// 超时，其余取错误第一行截断，不把整段堆栈糊到界面上。
   static String _shortLoadError(Object error) {
     if (error is TimeoutException) return '加载超时，请重试';
-    final first = error.toString().split('\n').first.trim();
+    var first = error.toString().split('\n').first.trim();
+    // StateError 原文带英文类名前缀（Bad state: …），上屏
+    // 只留中文结论（2027-01-02 用户截图直出 Bad state）。
+    if (first.startsWith('Bad state: ')) {
+      first = first.substring('Bad state: '.length).trim();
+    }
     return first.length > 80 ? '${first.substring(0, 80)}…' : first;
   }
 

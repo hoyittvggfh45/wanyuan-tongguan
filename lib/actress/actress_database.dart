@@ -1408,7 +1408,18 @@ class SqfliteActressDatabase implements ActressDatabase {
     // 在只读主连接打开前用独立写连接建好，首查直接走汇总
     // 表，不再对 81 万行现算回退。已建过的文件戳命中直接
     // 跳过；建不上不挡开库，读侧回退照旧。
-    await ensureActressDbFastPaths(filePath);
+    // 但汇总重建（换库/签名升级后）对大库要几十秒，await
+    // 死等会把名单首查拖过 20 秒超时（2027-01-02 VR女友
+    // 分类名单刷新失败加载超时、列表不切换）：最多等 2 秒，
+    // 没建完放后台继续（单飞不重复），先开库用旧汇总/回退
+    // 出名单，建完后下次查询自动走新汇总。
+    try {
+      await ensureActressDbFastPaths(
+        filePath,
+      ).timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // 超时/失败都不挡开库，后台自愈照常跑。
+    }
     // 主连接 singleInstance: false，不进 sqflite 全局注册表：
     // 这样任何按默认方式同路径开库的代码都拿不到这条共享句柄、
     // 更关不掉它（2026-11-28 database_closed 实证后定的口径：
@@ -2090,23 +2101,34 @@ class SqfliteActressDatabase implements ActressDatabase {
   /// false（调用方再按外来库直接打开，同样打不开就报错，不静默
   /// 当空库）。只探表，不写文件。
   Future<bool> _looksLikeVideoLibraryDb(String filePath) async {
-    Database? probe;
-    try {
-      // 探针必须 singleInstance: false 单独开一条：默认同路径在主
-      // 连接已开着时（强制重载走候选路就会撞上）拿到的是共享主
-      // 连接本身，finally 的 close() 会把在用连接提前关掉，在途
-      // 查询随即 database_closed（2026-11-28 真机实证）。
-      probe = await openDatabase(
-        filePath,
-        readOnly: true,
-        singleInstance: false,
-      );
-      return await _isVideoLibraryDb(probe);
-    } catch (_) {
-      return false;
-    } finally {
-      await probe?.close();
+    // 在线加载换库/快路重建写锁期间探针会撞 locked 或读到
+    // 半截文件，一次失败就误报「不是女优库数据库」（2027-01-02
+    // 用户截图：正在加载在线数据库同时报加载失败）。重试
+    // 3 次间隔 400ms，瞬时冲突自愈；真不是视频库三次都
+    // false，照旧抛错不放行。
+    for (var attempt = 0; attempt < 3; attempt++) {
+      Database? probe;
+      try {
+        // 探针必须 singleInstance: false 单独开一条：默认同路径在主
+        // 连接已开着时（强制重载走候选路就会撞上）拿到的是共享主
+        // 连接本身，finally 的 close() 会把在用连接提前关掉，在途
+        // 查询随即 database_closed（2026-11-28 真机实证）。
+        probe = await openDatabase(
+          filePath,
+          readOnly: true,
+          singleInstance: false,
+        );
+        if (await _isVideoLibraryDb(probe)) return true;
+      } catch (_) {
+        // 瞬时锁冲突走重试，不直接判死。
+      } finally {
+        await probe?.close();
+      }
+      if (attempt < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
     }
+    return false;
   }
 
   /// 已打开的库是不是用户视频库：sqlite_master 里同时有
