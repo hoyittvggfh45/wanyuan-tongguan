@@ -10,6 +10,7 @@ import 'cf_fetch_bridge.dart';
 import 'fixad_m3u8.dart';
 import 'hls_ad_filter.dart';
 import 'local_proxy_preferences.dart';
+import 'page_line_playback.dart' show isMadouCdnUrl;
 import 'shield_cdn.dart';
 import 'shell_proxy_url.dart';
 
@@ -353,13 +354,17 @@ class LocalMediaProxy {
     // #EXTM3U），探到是 HLS 就给代理地址补 .m3u8 后缀；探不到或探失败
     // 一律走老路（只按目标后缀），不拦播放。只探顶层播放地址，分片与
     // 密钥地址不走这里（_rewritePlaylist 直接调 _proxyUrl，不探不加）。
-    String? detectedSuffix;
+    // 麻豆签名 CDN 清单是 index.png 实为 mpegurl：直接钉
+    // .m3u8 后缀，不走 Range 嗅探（Range 是陷阱，回真 PNG）。
+    String? detectedSuffix = isMadouCdnUrl(effectiveUrl) ? '.m3u8' : null;
     // 已带 .m3u8/.mpd 后缀的目标不用探：_proxyUrl 本就按
     // 路径后缀留尾巴，探一趟只是多一次注定被盾挡的往返
     // （surrit 清单全是 .m3u8）。无后缀才探，且必须用补头
     // 后的会话头——裸头探 surrit 必 403、探活结论全废。
     final targetPath = Uri.tryParse(effectiveUrl)?.path.toLowerCase() ?? '';
-    if (!targetPath.endsWith('.m3u8') && !targetPath.endsWith('.mpd')) {
+    if (detectedSuffix == null &&
+        !targetPath.endsWith('.m3u8') &&
+        !targetPath.endsWith('.mpd')) {
       try {
         if (await _isHlsTarget(effectiveUrl, sessionHeaders)) {
           detectedSuffix = '.m3u8';
@@ -1190,7 +1195,12 @@ class LocalMediaProxy {
       // 的 token；过期前会自动换新的，不用等 403 才发现。
       target = await _signedTarget(session.signer, target);
       final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-      if (rangeHeader != null) headers[HttpHeaders.rangeHeader] = rangeHeader;
+      // 麻豆签名 CDN Range 陷阱：转发 Range 上游回真 PNG/错位，
+      // 不转发、全量拉取后本地切片（下面缓冲分支按 rangeHeader 切）。
+      final madouCdn = isMadouCdnUrl(target);
+      if (rangeHeader != null && !madouCdn) {
+        headers[HttpHeaders.rangeHeader] = rangeHeader;
+      }
       // 多线程拉流：媒体目标先查预取缓存，命中直接回（并滑动窗口往后
       // 预取）；在途的等它落定（比重新拉上游快）；都落空才走下面正常拉取。
       if (_isCacheableTarget(target)) {
@@ -1407,8 +1417,21 @@ class LocalMediaProxy {
         if (contentType != null) {
           response.headers.set(HttpHeaders.contentTypeHeader, contentType);
         }
-        response.headers.contentLength = body.length;
-        response.add(body);
+        var outBody = body;
+        if (madouCdn && rangeHeader != null && upStatus == HttpStatus.ok) {
+          final sliced = _sliceRange(body, rangeHeader);
+          if (sliced != null) {
+            outBody = sliced.body;
+            response.statusCode = HttpStatus.partialContent;
+            response.headers.set(
+              HttpHeaders.contentRangeHeader,
+              sliced.contentRange,
+            );
+            response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+          }
+        }
+        response.headers.contentLength = outBody.length;
+        response.add(outBody);
       }
       await response.close();
     } catch (_) {

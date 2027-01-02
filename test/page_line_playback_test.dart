@@ -77,4 +77,37 @@ void main() {
     // 换一条线重新计。
     expect(budget.tryRefresh('line-b', at10), isTrue);
   });
+
+  test('麻豆/撸撸番剧线路判定与请求头', () {
+    expect(isMadouLineUrl('https://rou07.com/api/hls/cmxble3tk0006'), isTrue);
+    expect(isMadouLineUrl('https://rou07.com/api/hls/eyny-7726472'), isTrue);
+    expect(isMadouLineUrl('https://example.com/api/hls/x'), isFalse);
+    expect(
+      isMadouCdnUrl('https://jre8.vcislqhao.sbs/hls/abc/abc-720/index.png'),
+      isTrue,
+    );
+    expect(isMadouCdnUrl('https://cdn.example.com/hls/a.m3u8'), isFalse);
+    expect(
+      isQuzuanbaPageUrl('https://quzuanba.com/play/702229-1.html'),
+      isTrue,
+    );
+    expect(isQuzuanbaPageUrl('https://quzuanba.com/play/702229.html'), isFalse);
+    expect(isPageLineUrl('https://rou07.com/api/hls/49304'), isTrue);
+    expect(isPageLineUrl('https://quzuanba.com/play/1-1.html'), isTrue);
+    expect(pageLineHeaders('https://rou07.com/api/hls/49304'), isEmpty);
+    expect(
+      pageLineHeaders('https://quzuanba.com/play/1-1.html')['Referer'],
+      'https://quzuanba.com/',
+    );
+  });
+
+  test('撸撸番剧 play 页抽直链,验证门回 null', () {
+    const html =
+        "<script>var player=unescape('%3Ciframe%20src%3D%22https%3A%2F%2Fquzuanba.com%2Fartplayer%2F%3Furl%3D68747470733a2f2f63646e2e6578616d706c652e636f6d2f762f696e6465782e6d3375383f7369676e3d61626326743d313233%22%3E%3C%2Fiframe%3E');</script>";
+    expect(
+      quzuanbaStreamFromHtml(html),
+      'https://cdn.example.com/v/index.m3u8?sign=abc&t=123',
+    );
+    expect(quzuanbaStreamFromHtml('<html>verify</html>'), isNull);
+  });
 }
