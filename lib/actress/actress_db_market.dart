@@ -246,8 +246,9 @@ class ActressDbOnlineAutoLoad {
         message: '听书中，在线数据库更新延后',
       );
     }
+    final mode = await modeLoader();
     // 双路：远程读取模式不自动加载整包（手动在线导入仍可用）。
-    if (!(await modeLoader()).allowsAutoLoad) {
+    if (!mode.allowsAutoLoad) {
       return const ActressDbOnlineAutoResult(
         ActressDbOnlineAutoOutcome.remoteOnly,
         message: '远程读取模式：不加载整包，查询只拉命中的分片',
@@ -260,6 +261,17 @@ class ActressDbOnlineAutoLoad {
     // 先查在线版，有新版明确提示并给一键更新口（2027-01-02
     // 用户报合并了数据库没自动更新：自导入状态下旧逻辑直接
     // 返回、界面无声无息，用户以为自动更新坏了）。
+    // 远程秒开（2027-01-02 用户令：别人远程加载不用走
+    // 进度秒开）：自动模式没本地库不后台下整包，名单走
+    // 远程分片/缓存直接出；整包只在加载模式或手动更新
+    // （force）时下。有本地库走下方静默增量同步。
+    if (!force && mode == ActressDbAccessMode.auto && !hasLibrary) {
+      unawaited(ActressDbRemoteClient.instance.warmUp());
+      return const ActressDbOnlineAutoResult(
+        ActressDbOnlineAutoOutcome.remoteOnly,
+        message: '',
+      );
+    }
     final customKept =
         hasLibrary &&
         !overrideCustom &&
@@ -375,9 +387,31 @@ class ActressDbOnlineAutoLoad {
           version: entry.version,
         );
       }
-      // 增量链断：已合并的步数不回滚（幂等），整包兜底
-      // 补齐到目标版。
+      // 增量链断：已合并的步数不回滚（幂等）。自动模式
+      // 不整包兜底走进度（远程秒开令）：本地旧库照常查、
+      // 远程分片是新版，下轮增量再试；加载模式/手动
+      // force 才整包补齐。
+      if (!force && mode == ActressDbAccessMode.auto) {
+        _lastCheckedAt = at;
+        _lastCheckedVersion = currentVersion;
+        return ActressDbOnlineAutoResult(
+          ActressDbOnlineAutoOutcome.remoteOnly,
+          message: '',
+          version: currentVersion,
+        );
+      }
       effectiveEntry = entry;
+    }
+    if (!force && mode == ActressDbAccessMode.auto && hasLibrary) {
+      // 自动模式只静默增量，整包更新不自动走进度；本地
+      // 库可用、远程分片追新，手动更新可整包。
+      _lastCheckedAt = at;
+      _lastCheckedVersion = currentVersion;
+      return ActressDbOnlineAutoResult(
+        ActressDbOnlineAutoOutcome.remoteOnly,
+        message: '',
+        version: currentVersion,
+      );
     }
     final ({bool started, bool ok, String? error}) outcome;
     try {

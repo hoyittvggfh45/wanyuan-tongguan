@@ -13,6 +13,7 @@ import 'package:fqapp/actress/actress_db_import.dart';
 import 'package:fqapp/actress/actress_db_manage_page.dart';
 import 'package:fqapp/actress/actress_db_market.dart';
 import 'package:fqapp/actress/actress_db_package.dart';
+import 'package:fqapp/actress/actress_db_remote.dart';
 import 'package:fqapp/actress/actress_db_source.dart';
 import 'package:fqapp/actress/actress_library_version.dart';
 import 'package:fqapp/actress/import_job_service.dart';
@@ -509,9 +510,10 @@ void main() {
       size: 100,
     );
 
-    test('没库 → 自动下载激活（loaded）', () async {
+    test('加载模式没库 → 自动下载激活（loaded）', () async {
       var started = 0;
       final result = await ActressDbOnlineAutoLoad.ensure(
+        modeLoader: () async => ActressDbAccessMode.load,
         source: autoSource(hasLibrary: false),
         entryLoader: () async => autoEntry('20261215slim3lyt3suren'),
         starter: (entry) async {
@@ -548,6 +550,7 @@ void main() {
       }
 
       final updated = await ActressDbOnlineAutoLoad.ensure(
+        modeLoader: () async => ActressDbAccessMode.load,
         source: autoSource(hasLibrary: true, version: '20261214slim3lyt2suren'),
         entryLoader: () async => autoEntry('20261215slim3lyt3suren'),
         starter: starter,
@@ -631,8 +634,24 @@ void main() {
       expect(ActressDbMarketImport.downloadFraction(100, 100), 0.8);
     });
 
+    test('自动模式没库 → 远程秒开不下整包不走进度', () async {
+      var started = 0;
+      final result = await ActressDbOnlineAutoLoad.ensure(
+        modeLoader: () async => ActressDbAccessMode.auto,
+        source: autoSource(hasLibrary: false),
+        entryLoader: () async => autoEntry('v8'),
+        starter: (entry) async {
+          started++;
+          return (started: true, ok: true, error: null);
+        },
+      );
+      expect(result.outcome, ActressDbOnlineAutoOutcome.remoteOnly);
+      expect(started, 0);
+    });
+
     test('下载失败 → failed 带中文原因', () async {
       final result = await ActressDbOnlineAutoLoad.ensure(
+        modeLoader: () async => ActressDbAccessMode.load,
         source: autoSource(hasLibrary: false),
         entryLoader: () async => autoEntry('20261215slim3lyt3suren'),
         starter: (entry) async =>

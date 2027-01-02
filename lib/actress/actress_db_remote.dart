@@ -43,7 +43,7 @@ import '../services/fxp/plugin_market_store.dart';
 /// <版号>/<文件> 落盘，换版自动换目录、旧版目录清掉。
 
 enum ActressDbAccessMode {
-  auto('auto', '自动（双路）', '先远程读取立即可用，后台加载整包到本地，加载完切本地查'),
+  auto('auto', '自动（双路）', '远程读取秒开不走进度，后台静默增量同步到本地，整包只手动加载'),
   load('load', '加载到本地', '整包下载激活后全本地查，最快、离线可用'),
   remote('remote', '远程读取', '不下整包、不导入，查询只拉命中的分片并缓存');
 
@@ -274,6 +274,10 @@ class ActressDbRemoteClient {
   final Future<List<int>?> Function(String relative)? _authFetcher;
 
   ActressRemoteManifest? _manifest;
+  bool _manifestStale = false;
+
+  /// 清单是否来自磁盘缓存（断网兜底，版号可能旧一版）。
+  bool get manifestIsStale => _manifestStale;
   Uri? _manifestBase;
   Future<ActressRemoteManifest>? _manifestFlight;
   final Map<String, Future<Object?>> _shardFlights = {};
@@ -299,7 +303,7 @@ class ActressDbRemoteClient {
   }
 
   /// 依次试候选基址拉同一相对文件；全失败抛最后一路中文因。
-  Future<(Uri, List<int>)> _fetchFromBases(String relative) async {
+  Future<(Uri, List<int>)> _fetchFromBases(String relative, {bool race = false}) async {
     final authFetcher = _authFetcher;
     if (authFetcher != null) {
       try {
@@ -312,6 +316,33 @@ class ActressDbRemoteClient {
       }
     }
     Object? lastError;
+    if (race && _baseCandidates.length > 1) {
+      // 清单小文件多路并行竞速（2027-01-02 远程秒开令）：
+      // 串行试候选每路最长30秒，首屏等不起；先到先用，
+      // 全失败才抛。分片大文件不竞速免重复流量。
+      final completer = Completer<(Uri, List<int>)>();
+      var pending = _baseCandidates.length;
+      for (final base in _baseCandidates) {
+        unawaited(() async {
+          try {
+            final bytes = await _fetcher(base.resolve(relative));
+            if (!completer.isCompleted) completer.complete((base, bytes));
+          } catch (e) {
+            lastError = e;
+            if (--pending == 0 && !completer.isCompleted) {
+              completer.completeError(
+                FormatException(
+                  lastError is FormatException
+                      ? (lastError as FormatException).message
+                      : '远程数据库暂时读不到，检查网络后重试',
+                ),
+              );
+            }
+          }
+        }());
+      }
+      return completer.future;
+    }
     final preferred = _manifestBase;
     final bases = <Uri>[
       if (preferred != null) preferred,
@@ -336,7 +367,23 @@ class ActressDbRemoteClient {
     final flight = _manifestFlight;
     if (flight != null) return flight;
     final future = () async {
-      final (base, bytes) = await _fetchFromBases('manifest.json');
+      late final Uri base;
+      late final List<int> bytes;
+      var stale = false;
+      try {
+        (base, bytes) = await _fetchFromBases('manifest.json', race: true);
+        unawaited(_saveManifestCache(bytes));
+      } catch (e) {
+        // 断网兜底（远程秒开令）：清单落盘缓存+分片磁盘
+        // 缓存，离线也能出名单；版号可能旧一版，联网后
+        // 下次刷新自动追新。没缓存才真失败。
+        final cachedBytes = await _loadManifestCache();
+        if (cachedBytes == null) rethrow;
+        base = Uri.parse('cache://actress-remote/manifest.json');
+        bytes = cachedBytes;
+        stale = true;
+      }
+      _manifestStale = stale;
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map) {
         throw const FormatException('远程数据库清单损坏');
@@ -362,6 +409,38 @@ class ActressDbRemoteClient {
     });
   }
 
+  Future<File> _manifestCacheFile() async {
+    final support = await _cacheDirectoryProvider();
+    final dir = Directory('${support.path}/actress_remote');
+    await dir.create(recursive: true);
+    return File('${dir.path}/manifest-cache.json');
+  }
+
+  Future<void> _saveManifestCache(List<int> bytes) async {
+    try {
+      await (await _manifestCacheFile()).writeAsBytes(bytes, flush: true);
+    } catch (_) {}
+  }
+
+  Future<List<int>?> _loadManifestCache() async {
+    try {
+      final file = await _manifestCacheFile();
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 首屏预热：清单+名单分片提前拉进缓存，进演员库直接
+  /// 出名单不走进度（失败静默，正式查询时再报）。
+  Future<void> warmUp() async {
+    try {
+      await roster();
+    } catch (_) {}
+  }
+
   Future<Directory> _cacheDir(String version) async {
     final support = await _cacheDirectoryProvider();
     final dir = Directory('${support.path}/actress_remote/$version');
@@ -374,10 +453,29 @@ class ActressDbRemoteClient {
       final support = await _cacheDirectoryProvider();
       final root = Directory('${support.path}/actress_remote');
       if (!await root.exists()) return;
+      final dirs = <Directory>[];
       await for (final entry in root.list()) {
-        if (entry is Directory && !entry.path.endsWith('/$keepVersion')) {
-          await entry.delete(recursive: true);
+        if (entry is Directory) dirs.add(entry);
+      }
+      // 保留当前版+上一版分片缓存：换版后断网仍能离线读，
+      // 不一换版就把旧缓存删光。
+      dirs.sort((a, b) {
+        DateTime mtime(Directory d) {
+          try {
+            return d.statSync().modified;
+          } catch (_) {
+            return DateTime(0);
+          }
         }
+        return mtime(b).compareTo(mtime(a));
+      });
+      var kept = 0;
+      for (final dir in dirs) {
+        if (dir.path.endsWith('/$keepVersion') || kept < 1) {
+          if (!dir.path.endsWith('/$keepVersion')) kept++;
+          continue;
+        }
+        await dir.delete(recursive: true);
       }
     } catch (_) {}
   }

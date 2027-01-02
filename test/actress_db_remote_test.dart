@@ -197,6 +197,33 @@ void main() {
     expect(starterCalled, isFalse);
   });
 
+  test('断网兜底：清单落盘缓存，离线出名单', () async {
+    final files = buildRemoteFiles();
+    final shared = await Directory.systemTemp.createTemp('actress_remote_off');
+    var online = true;
+    ActressDbRemoteClient client() => ActressDbRemoteClient(
+      baseCandidates: [Uri.parse('https://example.test/actress-remote/')],
+      cacheDirectoryProvider: () async => shared,
+      fetcher: (uri) async {
+        if (!online) throw const FormatException('断网');
+        final relative = uri.path.split('/actress-remote/').last;
+        final bytes = files[relative];
+        if (bytes == null) throw const FormatException('404');
+        return bytes;
+      },
+    );
+    final first = client();
+    await first.warmUp();
+    expect((await first.searchActresses('甲')).total, 1);
+    // 模拟重启+断网：新客户端只靠清单/分片磁盘缓存。
+    online = false;
+    final offline = client();
+    final manifest = await offline.manifest();
+    expect(manifest.version, '20261215slim3test');
+    expect(offline.manifestIsStale, isTrue);
+    expect((await offline.searchActresses('甲')).total, 1);
+  });
+
   test('库只能走 app：鉴权路优先，拿不到回落公开路', () async {
     final files = buildRemoteFiles();
     final publicFetched = <String>[];

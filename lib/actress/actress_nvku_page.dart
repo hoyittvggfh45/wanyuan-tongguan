@@ -534,11 +534,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage>
     // 导入任务已在跑（切后台回来）：只接续显示进度，不再
     // 发起新一轮检查/下载，进度不重来。
     if (ImportJobService.instance.isRunning) {
-      setState(() {
-        _onlineDbAutoRunning = true;
-        _onlineDbAutoFailed = false;
-        _onlineDbAutoMessage = '正在导入数据库，切后台也会继续…';
-      });
+      // 远程秒开令：后台导入/同步静默，不占首屏走进度；
+      // 名单先出，导完自动刷新。
+      _onlineDbAutoRunning = true;
+      _onlineDbAutoFailed = false;
+      _onlineDbAutoMessage = null;
       void onJob() {
         if (ImportJobService.instance.isRunning || !mounted) return;
         ImportJobService.instance.state.removeListener(onJob);
@@ -552,11 +552,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage>
       ImportJobService.instance.state.addListener(onJob);
       return;
     }
-    setState(() {
-      _onlineDbAutoRunning = true;
-      _onlineDbAutoFailed = false;
-      _onlineDbAutoMessage = '正在加载在线数据库，不用导入…';
-    });
+    // 静默后台查/增量同步：不设状态条，首屏名单直接出；
+    // 只有失败/自导入有新版才上屏提示。
+    _onlineDbAutoRunning = true;
+    _onlineDbAutoFailed = false;
+    _onlineDbAutoMessage = null;
     final loader = widget.onlineDbAutoLoader;
     final result = loader != null
         ? await loader(force: force)
@@ -592,12 +592,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage>
         _scheduleLibraryRefresh(sourceChanged: true);
         setState(() {
           _onlineDbAutoRunning = false;
-          _onlineDbAutoMessage = result.message;
-        });
-        Timer(const Duration(seconds: 4), () {
-          if (mounted && !_onlineDbAutoRunning) {
-            setState(() => _onlineDbAutoMessage = null);
-          }
+          _onlineDbAutoMessage = null;
         });
       case ActressDbOnlineAutoOutcome.unavailable:
       case ActressDbOnlineAutoOutcome.blocked:
