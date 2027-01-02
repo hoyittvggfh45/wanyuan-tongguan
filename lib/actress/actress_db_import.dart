@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
@@ -361,6 +364,33 @@ class ActressDbImportService {
         error: '导入落点不可用，请稍后再试',
       );
     }
+    // FXPK 官方包直激活（yyk-vN.sql 手动导入）：包内载荷
+    // 是 .db.gz，抽出验 sha 后走 .db.gz 直落盘激活，绝不
+    // 按 .sql 逐条回放（34287882 条语句事故）。
+    try {
+      final raf = await file.open();
+      List<int> magic;
+      try {
+        magic = await raf.read(4);
+      } finally {
+        await raf.close();
+      }
+      if (magic.length == 4 &&
+          magic[0] == 0x46 &&
+          magic[1] == 0x58 &&
+          magic[2] == 0x50 &&
+          magic[3] == 0x4B) {
+        return _importFxpk(
+          packagePath: localPath,
+          importedPath: importedPath,
+          closeDatabase: closeDatabase,
+          sourceName: sourceName,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
+          origin: origin,
+        );
+      }
+    } catch (_) {}
     // 分路改按内容不按后缀（2026-12-01 导入嗅探批）：后缀
     // 只作上面的收件门槛——读文件头定路（gzip 先按魔数嗅
     // 探解压看头）：解压后头是 SQLite 魔数走 .db 路（本体
@@ -422,7 +452,144 @@ class ActressDbImportService {
       sourceName: sourceName,
       onProgress: onProgress,
       isCancelled: isCancelled,
+      origin: origin,
     );
+  }
+
+  /// FXPK 包路：读头定位 data 载荷、流式抽出并验载荷
+  /// sha256，再走 .db.gz 直激活。校验不过原库不动。
+  Future<ActressDbImportOutcome> _importFxpk({
+    required String packagePath,
+    required String importedPath,
+    required Future<void> Function() closeDatabase,
+    String? sourceName,
+    void Function(ActressSqlImportProgress)? onProgress,
+    bool Function()? isCancelled,
+    String origin = 'import',
+  }) async {
+    final payloadPath = '$importedPath.fxpkpayload.db.gz';
+    final payloadFile = File(payloadPath);
+    try {
+      final packageFile = File(packagePath);
+      final fileLength = await packageFile.length();
+      final raf = await packageFile.open();
+      try {
+        if (fileLength < 10) {
+          return const ActressDbImportOutcome(
+            ok: false,
+            error: '数据库包文件不完整，现有数据库没变',
+          );
+        }
+        Future<List<int>> readExact(int count) async {
+          final buffer = <int>[];
+          while (buffer.length < count) {
+            final chunk = await raf.read(count - buffer.length);
+            if (chunk.isEmpty) break;
+            buffer.addAll(chunk);
+          }
+          return buffer;
+        }
+
+        final head = await readExact(10);
+        final headerLength =
+            head[6] | (head[7] << 8) | (head[8] << 16) | (head[9] << 24);
+        if (headerLength <= 0 || 10 + headerLength > fileLength) {
+          return const ActressDbImportOutcome(
+            ok: false,
+            error: '数据库包文件不完整，现有数据库没变',
+          );
+        }
+        final header = jsonDecode(utf8.decode(await readExact(headerLength)));
+        Map? ref;
+        if (header is Map && header['payloads'] is List) {
+          for (final raw in header['payloads'] as List) {
+            if (raw is Map && '${raw['type'] ?? ''}' == 'data') {
+              ref = raw;
+              break;
+            }
+          }
+        }
+        final offset = (ref?['offset'] as num?)?.toInt() ?? -1;
+        final length = (ref?['length'] as num?)?.toInt() ?? -1;
+        final expectedSha = '${ref?['sha256'] ?? ''}'.toLowerCase();
+        if (ref == null ||
+            offset < 0 ||
+            length <= 0 ||
+            offset + length > fileLength) {
+          return const ActressDbImportOutcome(
+            ok: false,
+            error: '数据库包里没有数据库文件，现有数据库没变',
+          );
+        }
+        await raf.setPosition(offset);
+        final digestSink = _ImportDigestSink();
+        final hashInput = sha256.startChunkedConversion(digestSink);
+        final out = await payloadFile.openWrite();
+        var copied = 0;
+        try {
+          var remaining = length;
+          while (remaining > 0) {
+            if (isCancelled?.call() ?? false) {
+              return const ActressDbImportOutcome(
+                ok: false,
+                error: '导入已取消',
+              );
+            }
+            final chunk = await raf.read(
+              remaining > 1048576 ? 1048576 : remaining,
+            );
+            if (chunk.isEmpty) {
+              return const ActressDbImportOutcome(
+                ok: false,
+                error: '数据库包文件不完整，现有数据库没变',
+              );
+            }
+            out.add(chunk);
+            hashInput.add(chunk);
+            copied += chunk.length;
+            remaining -= chunk.length;
+            onProgress?.call(
+              ActressSqlImportProgress(
+                phase: '正在准备数据库文件',
+                statements: copied,
+                bytesRead: copied,
+                totalBytes: length,
+              ),
+            );
+          }
+        } finally {
+          await out.close();
+        }
+        hashInput.close();
+        if (expectedSha.isNotEmpty &&
+            digestSink.digest.toString() != expectedSha) {
+          return const ActressDbImportOutcome(
+            ok: false,
+            error: '数据库文件校验没通过，现有数据库没变',
+          );
+        }
+      } finally {
+        await raf.close();
+      }
+      return await _importDbGz(
+        gzPath: payloadPath,
+        importedPath: importedPath,
+        closeDatabase: closeDatabase,
+        sourceName: sourceName,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+        origin: origin,
+      );
+    } catch (e) {
+      return ActressDbImportOutcome(
+        ok: false,
+        error: '数据库包导入失败：${sanitizeImportFailureReason('$e')}',
+      );
+    } finally {
+      try {
+        if (payloadFile.existsSync()) await payloadFile.delete();
+      } catch (_) {}
+    }
   }
 
   /// .db.gz 路（2026-11-29 瘦身批新增）：流式解压到 imported
@@ -848,4 +1015,14 @@ class ActressDbImportService {
       ),
     );
   }
+}
+
+
+class _ImportDigestSink implements Sink<Digest> {
+  Digest? _digest;
+  Digest get digest => _digest!;
+  @override
+  void add(Digest data) => _digest = data;
+  @override
+  void close() {}
 }

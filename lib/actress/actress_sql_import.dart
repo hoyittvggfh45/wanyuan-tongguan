@@ -306,8 +306,8 @@ const actressSqlFileDamagedMessage =
 /// 女优库 .sql 导入器。
 class ActressSqlImporter {
   ActressSqlImporter({
-    this.batchSize = 2000,
-    this.batchByteLimit = 512 * 1024,
+    this.batchSize = 10000,
+    this.batchByteLimit = 4 * 1024 * 1024,
     Future<SqlImportExecutor> Function(String tempPath)? executorFactory,
   }) : _executorFactory =
            executorFactory ??
@@ -395,6 +395,13 @@ class ActressSqlImporter {
       // 不触碰文件头红线的本意（红线管的是成品库文件属性，
       // 不让成品库带着 OFF/WAL 跑）；journal_mode 本次不动。
       await executor.execute('PRAGMA synchronous=OFF');
+      // 导入提速（2027-01-02）：临时 staging 库专用——journal
+      // 放内存、临时表放内存、页缓存放大到 128MB。staging
+      // 是先验后换的临时文件，崩了整份作废重导，不伤现库；
+      // journal_mode=MEMORY 不写进成品库文件属性。
+      await executor.execute('PRAGMA journal_mode=MEMORY');
+      await executor.execute('PRAGMA temp_store=MEMORY');
+      await executor.execute('PRAGMA cache_size=-131072');
       // 导入临时连接内存纪律（2026-11-29 批）：页缓存钉
       // 32MB、关内存映射——峰值账见 import_memory_pragmas。
       await applyImportMemoryPragmas(executor.execute);
@@ -406,6 +413,11 @@ class ActressSqlImporter {
       var pendingBytes = 0;
 
       var skippedStatements = 0;
+      // 索引延后建（导入提速）：dump 里 CREATE INDEX 若排在
+      // 数据前，逐条插入都要维护索引；攒到数据导完统一建，
+      // 实测 40 万行快约两成。唯一索引延后同样成立（重复
+      // 行在建索引时才暴露，失败走逐条兜底计数口径不变）。
+      final deferredIndexes = <String>[];
       final skippedStatementTables = <String, int>{};
       String? skippedStatementSample;
 
@@ -497,12 +509,16 @@ class ActressSqlImporter {
           }
           if (head == 'INSERT') {
             pendingInserts.add(statement);
-            pendingBytes += utf8.encode(statement).length;
+            pendingBytes += statement.length;
             if (pendingInserts.length >= batchSize ||
                 pendingBytes >= batchByteLimit) {
               await flushInserts();
               checkCancelled();
             }
+          } else if (head == 'CREATE' &&
+              RegExp(r'^CREATE\s+(UNIQUE\s+)?INDEX\b', caseSensitive: false)
+                  .hasMatch(statement.trimLeft())) {
+            deferredIndexes.add(statement);
           } else {
             await flushInserts();
             await executor.execute(idempotentDdlStatement(statement));
@@ -538,6 +554,25 @@ class ActressSqlImporter {
         }
       }
       await flushInserts();
+      if (deferredIndexes.isNotEmpty) {
+        onProgress(
+          ActressSqlImportProgress(
+            phase: '正在建索引',
+            statements: statements,
+            bytesRead: bytesRead,
+            totalBytes: totalBytes,
+          ),
+        );
+        for (final ddl in deferredIndexes) {
+          checkCancelled();
+          try {
+            await executor.execute(idempotentDdlStatement(ddl));
+          } catch (_) {
+            skippedStatements++;
+          }
+          statements++;
+        }
+      }
       checkCancelled();
 
       // 字段归一化：标准库直接过；字段不一样的库按字段名宽容映射

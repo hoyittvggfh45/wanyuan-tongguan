@@ -171,6 +171,17 @@ class UnifiedImportSniffer {
               _sqliteMagic) {
         return UnifiedImportKind.actressDb;
       }
+      // FXPK 官方包（改名 yyk-vN.sql 后手动选文件导入）：
+      // 包内是 .db.gz 载荷，认女优库直激活路，绝不能按
+      // .sql 文本逐条回放二进制（2027-01-02 用户截图
+      // 34287882 条语句就是这么来的）。
+      if (head.length >= 4 &&
+          head[0] == 0x46 &&
+          head[1] == 0x58 &&
+          head[2] == 0x50 &&
+          head[3] == 0x4B) {
+        return UnifiedImportKind.actressDb;
+      }
     } catch (_) {
       return UnifiedImportKind.unknown;
     }

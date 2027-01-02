@@ -821,6 +821,21 @@ class ActressDbMarketImport {
     }
   }
 
+  /// 手动导入 FXPK 包（yyk-vN.sql）共用抽载荷口：与在线
+  /// 导入同一校验（偏移/长度/载荷 sha），抽出的 .db.gz
+  /// 交导入分发直激活，不走 SQL 逐条回放。
+  static Future<void> extractFxpkPayload({
+    required String packagePath,
+    required String payloadPath,
+    void Function(ImportJobProgress)? onProgress,
+    bool Function()? isCancelled,
+  }) => _extractPayload(
+    packageFile: File(packagePath),
+    payloadFile: File(payloadPath),
+    onProgress: onProgress ?? (_) {},
+    isCancelled: isCancelled ?? () => false,
+  );
+
   /// 读 FXPK 头（魔数 + 头长 + 头 JSON）定位 data 载荷，再按
   /// 登记偏移流式拷出并验载荷 sha256。整包不进内存（市场装
   /// 载器的 parseFxpPackage 是全内存解析，80MB 包不走它）。
