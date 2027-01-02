@@ -138,7 +138,7 @@ class ActressDirectDbImporter {
           onProgress(
             ActressSqlImportProgress(
               phase: gz ? '正在解压' : '正在复制',
-              statements: 0,
+              statements: readBytes,
               bytesRead: readBytes,
               totalBytes: totalBytes,
             ),
@@ -162,7 +162,7 @@ class ActressDirectDbImporter {
       onProgress(
         ActressSqlImportProgress(
           phase: '正在校验',
-          statements: 0,
+          statements: totalBytes,
           bytesRead: totalBytes,
           totalBytes: totalBytes,
         ),

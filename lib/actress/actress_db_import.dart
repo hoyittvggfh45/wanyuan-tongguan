@@ -631,7 +631,7 @@ class ActressDbImportService {
           onProgress?.call(
             ActressSqlImportProgress(
               phase: '正在解压数据库',
-              statements: 0,
+              statements: readBytes,
               bytesRead: readBytes,
               totalBytes: totalBytes,
             ),
@@ -727,9 +727,9 @@ class ActressDbImportService {
       // 已关、写连接占库），首查超时/空态后导入真完成却再
       // 没第二声通知，用户只能小退重进才出数据。
       onProgress?.call(
-        const ActressSqlImportProgress(
+        ActressSqlImportProgress(
           phase: '正在建女优名单索引',
-          statements: 0,
+          statements: result.videos,
           bytesRead: 1,
           totalBytes: 1,
         ),
@@ -861,11 +861,11 @@ class ActressDbImportService {
         return 0;
       }
     }();
-    void reportPhase(String phase, {bool full = false}) {
+    void reportPhase(String phase, {bool full = false, int count = 0}) {
       onProgress?.call(
         ActressSqlImportProgress(
           phase: phase,
-          statements: 0,
+          statements: count > 0 ? count : (full ? sourceBytes : 0),
           bytesRead: full ? sourceBytes : 0,
           totalBytes: sourceBytes,
         ),
@@ -898,7 +898,7 @@ class ActressDbImportService {
           onProgress?.call(
             ActressSqlImportProgress(
               phase: '正在复制数据库',
-              statements: 0,
+              statements: copied,
               bytesRead: copied,
               totalBytes: totalBytes,
             ),
@@ -938,7 +938,7 @@ class ActressDbImportService {
         error: '复制数据库失败：${sanitizeImportFailureReason('$e')}',
       );
     }
-    reportPhase('正在换库', full: true);
+    reportPhase('正在换库', full: true, count: validation.works);
     // 换库（原子化，2026-11-29 批）：先关主库连接（读库层随
     // 后按新文件重开），旧 imported 改名成 .bak 再让中转改名
     // 就位——不再整份拷贝旧库、更没有旧实现「删 live 再改名」
@@ -981,7 +981,7 @@ class ActressDbImportService {
     // （2026-12-15 立即更新定根，与 .sql 路同口径）：通知
     // 是「库已就绪、页面立即刷新」的信号，先发会让页面在
     // 半成品库上首查超时/空态，导完又没第二声通知。
-    reportPhase('正在建女优名单索引', full: true);
+    reportPhase('正在建女优名单索引', full: true, count: validation.works);
     await ensureActressDbFastPaths(importedPath);
     // 官方在线包分类已在库内（videos.category），磁力分类
     // 登记是给外来合并库补登记的——官方包每次全量扫分类
@@ -993,7 +993,7 @@ class ActressDbImportService {
     final regWarnings = isOfficialPackage
         ? const <String>[]
         : await () async {
-            reportPhase('正在登记分类（大库要等一会儿）', full: true);
+            reportPhase('正在登记分类（大库要等一会儿）', full: true, count: validation.works);
             return _autoRegisterMagnets(
               importedPath,
               sourceName ?? pickedPath.split('/').last.split('\\').last,

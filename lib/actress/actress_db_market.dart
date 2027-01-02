@@ -800,10 +800,10 @@ class ActressDbMarketImport {
 
       // ---- 2) 流式抽出库文件（按 FXPK 头登记偏移分段拷） ----
       onProgress(
-        const ImportJobProgress(
+        ImportJobProgress(
           kind: 'download',
           phaseLabel: '正在准备数据库文件',
-          statements: 0,
+          statements: expectedSize,
           fraction: 0.82,
         ),
       );
