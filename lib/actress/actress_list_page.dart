@@ -43,6 +43,7 @@ import 'actress_adapter_player.dart';
 import 'actress_adapter_http.dart';
 import 'actress_roster_sources.dart';
 import 'actress_widgets.dart' show AmateurRotatingCover, coverFallbackForPerson;
+import 'video_db_normalize.dart' show actressRollupSignatureVersion;
 
 /// 女优库浏览页：人物列表 + 搜索/性别筛选/排序 + 同步横幅。
 ///
@@ -1522,6 +1523,11 @@ class _ActressListPageState extends State<ActressListPage> {
   /// key。只用于主模式（站源模式有自己的列表，不走这份缓存）。
   String _pageCacheKey() {
     return [
+      // 汇总签名版进 key（2027-01-02 多分类胶囊没数据定
+      // 根）：名单缓存无 TTL 还落盘，旧汇总下缓存的空/残
+      // 第一页（国籍模特只剩 1 人）key 不变就永远恢复旧
+      // 页、再也不查库。签名 bump（名单口径变）整批失效。
+      actressRollupSignatureVersion,
       _sex.name,
       _sort.name,
       _query,

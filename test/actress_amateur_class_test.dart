@@ -211,11 +211,19 @@ void main() {
       greaterThanOrEqualTo(7),
     );
     expect(db, contains('actressClassDirectPersonsSql('));
+    // 胶囊人数按名单可筛口径（JOIN actresses 按名字去
+    // 重），空分类数 0 自动隐藏；分类短页核对可筛人数
+    // 后直查（国籍模特 318 只出 1 人的残名单也修）。
+    expect(db, contains('COUNT(DISTINCT a.name) AS c'));
+    expect(db, contains('persons.length < limit'));
+    expect(db, contains('expected > persons.length'));
     final page = File(
       'lib/actress/actress_list_page.dart',
     ).readAsStringSync();
     expect(page, contains('if (persons.isEmpty) return;'));
     expect(page, contains('entry.persons.isEmpty'));
+    // 名单缓存 key 带汇总签名版，旧毒缓存整批失效。
+    expect(page, contains('actressRollupSignatureVersion,'));
     final cache = File(
       'lib/actress/actress_nvku_cache.dart',
     ).readAsStringSync();

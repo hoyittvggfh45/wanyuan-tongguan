@@ -222,6 +222,9 @@ String actressClassDirectPersonsSql({
       'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrlsTable)} '
       'WHERE ac.class_name = ? AND a.name IS NOT NULL '
       "AND a.name <> '' "
+      // 素人桶只在素人女友分类出卡，与汇总名单同一口径。
+      "AND (ac.class_name = '$actressAmateurClassName' "
+      "OR a.name <> '$actressAmateurBucketName') "
       'GROUP BY a.name ORDER BY $order LIMIT ? OFFSET ?';
 }
 
@@ -1683,15 +1686,33 @@ class SqfliteActressDatabase implements ActressDatabase {
   }
 
   /// 动态女优分类清单：actress_class 现读分组，去重人数倒序。
+  /// 人数按名单可筛口径数（2027-01-02 多胶囊没数据定根）：
+  /// JOIN actresses 按名字去重——胶囊人数必须与点进去的
+  /// 名单人数对得上；actress_class 挂了 cate_id 但
+  /// actresses 里没这人的分类数出来是 0，芯片层自动隐藏，
+  /// 不摆点进去暂无人物的空胶囊。素人桶只算进素人女友。
   @override
   Future<List<ActressClassInfo>> actressClasses() async {
     if (!_videoLibraryMode) return const [];
     try {
       final db = await _open();
       if (!await _hasActressClassTable(db)) return const [];
+      // 无 actresses 表的外来库名单按 cate_id 分组，胶囊
+      // 照旧按 cate_id 数（那条名单路筛得出）。
       final rows = await db.rawQuery(
-        'SELECT class_name AS name, COUNT(DISTINCT cate_id) AS c '
-        'FROM actress_class GROUP BY class_name ORDER BY c DESC, name ASC',
+        await _hasActressesTable(db)
+            ? 'SELECT ac.class_name AS name, '
+                  'COUNT(DISTINCT a.name) AS c '
+                  'FROM actress_class ac '
+                  'JOIN actresses a ON a.cate_id = ac.cate_id '
+                  "WHERE a.name IS NOT NULL AND a.name <> '' "
+                  "AND (ac.class_name = '$actressAmateurClassName' "
+                  "OR a.name <> '$actressAmateurBucketName') "
+                  'GROUP BY ac.class_name ORDER BY c DESC, name ASC'
+            : 'SELECT class_name AS name, '
+                  'COUNT(DISTINCT cate_id) AS c '
+                  'FROM actress_class '
+                  'GROUP BY class_name ORDER BY c DESC, name ASC',
       );
       return [
         for (final r in rows)
@@ -2919,12 +2940,17 @@ class SqfliteActressDatabase implements ActressDatabase {
           [...splitArgs, ...args, limit, offset],
         );
         final persons = rows.map(videoLibraryPersonFromRow).toList();
-        // 分类整页空但 actress_class 挂着人（汇总表是旧库
-        // 留下的/重建没成功，分类的人不在汇总里）：直查该
-        // 分类的人，不让用户对着「暂无人物」。只认纯分类
-        // 浏览（无搜索/厂商/标签/分类叠加、性别全部），
-        // 叠加筛选查空是真空、照旧回空不白跑直查。
-        if (persons.isEmpty &&
+        // 分类名单短页但 actress_class 挂着更多人（汇总表
+        // 是旧库留下的/重建没成功，分类的人大半不在汇总
+        // 里：2027-01-02 实报素人女友/SWAG/of博主/AI明星/
+        // 素人整页暂无人物、国籍模特 318 人只出波多野結衣
+        // 1 人）：直查该分类的人，不让用户对着空/残名单。
+        // 只认纯分类浏览（无搜索/厂商/标签/分类叠加、性
+        // 别全部），叠加筛选查空是真空、照旧回空不白跑
+        // 直查。满页不查（汇总至少这一页是全的，签名重建
+        // 负责长尾）；短页时拿分类可筛人数核对，人数对得
+        // 上是真末页、照旧回汇总结果。
+        if (persons.length < limit &&
             className.isNotEmpty &&
             sex == ActressSexFilter.all &&
             trimmedQuery.isEmpty &&
@@ -2934,23 +2960,40 @@ class SqfliteActressDatabase implements ActressDatabase {
             !useVideoTag &&
             categoryNames.isEmpty &&
             categoryBrands.isEmpty) {
-          final directRows = await db.rawQuery(
-            actressClassDirectPersonsSql(
-              slim: slim,
-              hasSex: hasSex,
-              hasPlayUrlsTable: await _hasPlayUrlsTable(db),
-              sort: sort,
-            ),
-            [
-              ...actressWorkExclusionArgs(slim: slim),
-              className,
-              limit,
-              offset,
-            ],
+          final countRows = await db.rawQuery(
+            'SELECT COUNT(DISTINCT a.name) AS c '
+            'FROM actress_class ac '
+            'JOIN actresses a ON a.cate_id = ac.cate_id '
+            'WHERE ac.class_name = ? '
+            "AND a.name IS NOT NULL AND a.name <> '' "
+            "AND (ac.class_name = '$actressAmateurClassName' "
+            "OR a.name <> '$actressAmateurBucketName')",
+            [className],
           );
-          final direct = directRows.map(videoLibraryPersonFromRow).toList();
-          if (direct.isNotEmpty) {
-            return slim ? _slimRemapPersonIds(db, direct) : direct;
+          final classCount =
+              (countRows.first['c'] as num?)?.toInt() ?? 0;
+          final expected = classCount - offset;
+          if (expected > persons.length) {
+            final directRows = await db.rawQuery(
+              actressClassDirectPersonsSql(
+                slim: slim,
+                hasSex: hasSex,
+                hasPlayUrlsTable: await _hasPlayUrlsTable(db),
+                sort: sort,
+              ),
+              [
+                ...actressWorkExclusionArgs(slim: slim),
+                className,
+                limit,
+                offset,
+              ],
+            );
+            final direct = directRows
+                .map(videoLibraryPersonFromRow)
+                .toList();
+            if (direct.length > persons.length) {
+              return slim ? _slimRemapPersonIds(db, direct) : direct;
+            }
           }
         }
         // 瘦身库：汇总表的 first_rowid 只是导入时编号的占位，
