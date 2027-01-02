@@ -665,7 +665,9 @@ class _ActressListPageState extends State<ActressListPage> {
   bool _restorePersonsFromEntryCache() {
     if (_siteWorksMode) return false;
     final entry = NvkuEntryCache.personsFirstPage(_entryPersonsKey());
-    if (entry == null) return false;
+    // 落盘的空第一页不恢复（旧版存下的空名单毒缓存，见
+    // _storePageCache）：当未命中走查库，查到人自然覆盖。
+    if (entry == null || entry.persons.isEmpty) return false;
     final generation = ++_generation;
     setState(() {
       _persons = entry.persons;
@@ -1540,6 +1542,11 @@ class _ActressListPageState extends State<ActressListPage> {
     bool hasMore,
     int rawOffset,
   ) {
+    // 空第一页不进缓存（2027-01-02 素人女友「暂无人物」
+    // 定根）：空结果可能是汇总表旧/库刚换的瞬时态，缓存
+    // 没有 TTL 还落盘，一存就把空名单长存、之后每次切
+    // 回来都直接恢复空页再也不查库。空页重查便宜，不存。
+    if (persons.isEmpty) return;
     final key = _pageCacheKey();
     _pageCache.remove(key);
     _pageCache[key] = _CachedListPage(persons, hasMore, rawOffset);
@@ -1588,7 +1595,8 @@ class _ActressListPageState extends State<ActressListPage> {
   bool _restorePageFromCache() {
     final key = _pageCacheKey();
     final cached = _pageCache[key];
-    if (cached == null) return false;
+    // 空第一页不恢复（见 _storePageCache 空页不存）。
+    if (cached == null || cached.persons.isEmpty) return false;
     final generation = ++_generation;
     setState(() {
       _persons = cached.persons;

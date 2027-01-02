@@ -13,7 +13,10 @@ import 'actress_generic_db.dart';
 import 'actress_models.dart' show preferLoadableAvatar;
 import 'actress_library_version.dart';
 import 'video_db_normalize.dart'
-    show actressRollupSignatureVersion, actressVisibleWorkSql;
+    show
+        actressRollupDirtyNames,
+        actressRollupSignatureVersion,
+        actressVisibleWorkSql;
 
 /// 女优库 .sql 导入（2026-11-25 用户令）：把女优库.db 改成 .sql 后，
 /// 从演员库设置里选 .sql / .sql.gz 文件导回手机，导完直接当主库用。
@@ -1308,12 +1311,21 @@ class ActressSqlImporter {
       hasPlayUrlsTable: hasPlayUrls,
       videoColumns: videoColNames,
     );
+    // 脏演员过滤与开库自愈同一口径（2027-01-02）：麻豆
+    // 上传者/频道/系列名与通用名不进汇总，素人桶保留
+    // （归素人女友分类，名单侧按分类显隐）。此前导入重
+    // 建不排脏名、签名又与自愈同版，导入落成的汇总把
+    // 脏名带进名单且自愈认签名不重建，两路必须同口径。
+    final dirtySql = actressRollupDirtyNames.map(_q).join(',');
     final perName = await executor.query(
       'SELECT a.name AS name, COUNT(DISTINCT v.vod_id) AS n, '
       "${hasPubdate ? 'MAX(v.vod_pubdate)' : "''"} AS d "
       'FROM actresses a '
       'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
       'LEFT JOIN videos v ON v.vod_id = va.vod_id AND $visibleSql '
+      "WHERE a.name IS NOT NULL AND a.name <> '' "
+      "AND a.cate_id NOT LIKE 'madou:%' "
+      'AND a.name NOT IN ($dirtySql) '
       'GROUP BY a.name',
     );
     final works = <String, int>{};
@@ -1362,6 +1374,10 @@ class ActressSqlImporter {
       final name = row['name']?.toString() ?? '';
       final cateId = row['cate_id']?.toString() ?? '';
       if (name.isEmpty || cateId.isEmpty) continue;
+      // 与 perName 同一脏名口径：麻豆行与通用名不进汇总
+      // （同名另有正常行时正常行照常归并，素人不排）。
+      if (cateId.startsWith('madou:')) continue;
+      if (actressRollupDirtyNames.contains(name)) continue;
       final acc = byName.putIfAbsent(
         name,
         () => _ImportRollupAcc(

@@ -53,8 +53,27 @@ Future<int> ensureVideoDbIndexes(String filePath) async {
 /// 用户报列表约 4743 部、进详情共 3045 部：列表旧口径把
 /// 无链接作品也数了）。v3 按同名去重数全部关联作品，v2
 /// 按 cate_id 求和。签名另带 videos/video_play_urls 行数，
-/// 只补播放链接时也重建，不留旧数。
-const actressRollupSignatureVersion = 'v5';
+/// 只补播放链接时也重建，不留旧数。v5 汇总排除麻豆上传
+/// 者与素人等通用名；v6 素人桶归回汇总（2027-01-02 用户
+/// 令素人放素人女友分类，名单侧按分类显隐，汇总必须有
+/// 这行才筛得出），签名 bump 强制旧汇总整表重建——旧
+/// 汇总缺行时选素人女友整页「暂无人物」就是这么来的。
+const actressRollupSignatureVersion = 'v6';
+
+/// 汇总不收的通用脏名（上传者/频道/系列名冒充演员）：
+/// 开库自愈与导入重建共用同一份。素人不在此列（见上）。
+const actressRollupDirtyNames = <String>[
+  '分享者',
+  '未知',
+  '佚名',
+  '无名',
+  '其他',
+  '国产',
+  '日本',
+  '台湾',
+  '韩国',
+  '香港',
+];
 
 /// 有播放链接才显示的可见作品谓词（汇总表/导入重建共用，
 /// 与 actress_database 的 actressHasPlayLinkSql +
@@ -289,11 +308,13 @@ Future<bool> ensureActressDbFastPathsOnDb(Database db) async {
         "WHERE a.name IS NOT NULL AND a.name <> '' "
         // 脏演员过滤（2027-01-02 用户报首页演员列表混入
         // 分类/系列/上传者）：麻豆站「演员」全是上传者/
-        // 频道/系列名（1424 个、无性别无头像），素人等
-        // 通用名也不是真人——名单汇总不收，作品/分类/
-        // 标签不受影响。数据层清理在 yyk v2 同步做。
+        // 频道/系列名（1424 个、无性别无头像），通用名
+        // 也不是真人——名单汇总不收，作品/分类/标签不
+        // 受影响。素人例外收回（同日用户令素人放素人
+        // 女友）：汇总里有行，名单侧只在素人女友分类/
+        // 搜索/厂商筛时出卡，普通名单不显示。
         "AND a.cate_id NOT LIKE 'madou:%' "
-        "AND a.name NOT IN ('素人','分享者','未知','佚名','无名','其他','国产','日本','台湾','韩国','香港') "
+        "AND a.name NOT IN ('${actressRollupDirtyNames.join("','")}') "
         'GROUP BY a.name',
       );
       await txn.execute('DROP TABLE IF EXISTS actress_rollup');

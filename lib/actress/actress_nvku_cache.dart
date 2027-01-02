@@ -252,6 +252,10 @@ class NvkuEntryCache {
     required bool hasMore,
     required int rawOffset,
   }) {
+    // 空第一页不存（2027-01-02 素人女友「暂无人物」定
+    // 根）：名单缓存无 TTL 还落盘，瞬时空结果存下来就
+    // 长存成空名单。空页不存、下次切回来重查。
+    if (persons.isEmpty) return;
     _persons.remove(key);
     while (_persons.length >= _maxPersonsKeys) {
       _persons.remove(_persons.keys.first);

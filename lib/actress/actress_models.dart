@@ -400,6 +400,33 @@ class ActressClassInfo {
   final int count;
 }
 
+/// 素人归属桶名（2027-01-02 用户令「原来的演员里面的素人，
+/// 要放素人女友里」）：「素人」不是真人、是素人作品的归属
+/// 桶（yyk-v6 数据层恢复 actresses 素人行 + actress_class
+/// 素人女友 + 素人标签作品关联）。名单口径：只在选了
+/// [actressAmateurClassName] 分类时出卡，普通名单（全部/
+/// 女优/男优/榜单/轮播）不显示，免得 14 万部的大桶霸榜
+/// 第一；用户明确搜素人、或按厂商筛（素人桶名下有一本道
+/// 等作品，2026-12-18 厂商筛选令）时照常出卡。
+const actressAmateurBucketName = '素人';
+
+/// 素人桶归入的动态分类名（actress_class.class_name）。
+const actressAmateurClassName = '素人女友';
+
+/// 当前筛选下素人桶是否出卡（名单/计数各分支共用同一
+/// 口径）：选了素人女友分类、搜的词能命中「素人」、或按
+/// 厂商筛时可见，其余一律排除。
+bool actressAmateurBucketVisible({
+  String className = '',
+  String query = '',
+  String maker = '',
+}) {
+  if (className == actressAmateurClassName) return true;
+  if (maker.isNotEmpty) return true;
+  final q = query.trim();
+  return q.isNotEmpty && actressAmateurBucketName.contains(q);
+}
+
 /// 动态分类芯片口径（2026-12-22 用户口径：顶部一行按数据
 /// 库分类动态生成，日本AV已在库里归日本女优、国产麻豆归
 /// 国产女优、其余照原名）：空名与零人数去掉，同名去重留

@@ -166,6 +166,65 @@ List<String> _preferLoadableCoverHosts(List<String> covers) {
   [className],
 );
 
+/// 素人桶显隐条件（2027-01-02 用户令素人放素人女友）：
+/// 当前筛选不许素人出卡时回排除条件，许时回 null。名单/
+/// 计数每个分支都拼这一条，口径见
+/// [actressAmateurBucketVisible]。
+String? actressAmateurBucketExclusion(
+  String nameExpr, {
+  String className = '',
+  String query = '',
+  String maker = '',
+}) => actressAmateurBucketVisible(
+  className: className,
+  query: query,
+  maker: maker,
+)
+    ? null
+    : "$nameExpr <> '$actressAmateurBucketName'";
+
+/// 动态分类直查名单 SQL（汇总表缺行兜底，2027-01-02
+/// 素人女友「暂无人物」定根）：汇总表是旧库留下的/重建
+/// 没成功时，分类里的人不在汇总里、名单整页空，而
+/// actress_class 明明挂着人。直查只算该分类的人（素人
+/// 女友 327+素人桶，真库实测 0.4 秒级），不走全库现算
+/// 回退（81 万行聚合真机超 20 秒超时）。作品数与汇总
+/// 同口径：只数有播放链接的可见作品。参数顺序：
+/// [actressWorkExclusionArgs]、className、limit、offset。
+String actressClassDirectPersonsSql({
+  required bool slim,
+  required bool hasSex,
+  required bool hasPlayUrlsTable,
+  required ActressSort sort,
+}) {
+  final order = switch (sort) {
+    ActressSort.worksDesc => 'works_count DESC, a.name ASC',
+    ActressSort.nameAsc => 'a.name ASC',
+    ActressSort.recentDesc => slim
+        ? 'a.name ASC'
+        : 'last_date DESC, a.name ASC',
+  };
+  return 'SELECT ${slim ? '0' : 'MIN(a.rowid)'} AS id, '
+      'a.name AS display_name, a.name AS cate_id, '
+      "COALESCE(MAX(CASE WHEN a.avatar LIKE '%://%/%' "
+      "AND a.avatar NOT LIKE '%/' THEN a.avatar END), '') "
+      'AS avatar_url, '
+      'COUNT(DISTINCT v.vod_id) AS works_count, '
+      "${hasSex ? "CASE WHEN SUM(CASE WHEN a.sex = 'male' "
+                "THEN 1 ELSE 0 END) > 0 THEN 'male' ELSE '' END" : "''"} "
+      'AS sex, '
+      "${slim ? "''" : "COALESCE(MAX(v.vod_pubdate), '')"} AS last_date "
+      'FROM actress_class ac '
+      'JOIN actresses a ON a.cate_id = ac.cate_id '
+      'LEFT JOIN video_actress va ON va.cate_id = a.cate_id '
+      'LEFT JOIN videos v ON v.vod_id = va.vod_id '
+      'AND ${actressWorkExclusionSql(slim: slim)} '
+      'AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: hasPlayUrlsTable)} '
+      'WHERE ac.class_name = ? AND a.name IS NOT NULL '
+      "AND a.name <> '' "
+      'GROUP BY a.name ORDER BY $order LIMIT ? OFFSET ?';
+}
+
 abstract class ActressDatabase {
   /// 名册人物合并入库：按任一名字变体键命中即合并，否则新建。
   /// 名字含硬线词时返回 null（整人剔除）。
@@ -2580,6 +2639,14 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.add('%$trimmedQuery%');
           conditions.add('pc.cate_id LIKE ?');
         }
+        // 素人桶只在素人女友分类/搜索/厂商筛时出卡。
+        final amateurExcl = actressAmateurBucketExclusion(
+          'pc.cate_id',
+          className: className,
+          query: query,
+          maker: maker,
+        );
+        if (amateurExcl != null) conditions.add(amateurExcl);
         if (sex.isFemaleCategory) {
           // 国产/有码/无码女优（无 actresses 表：性别未知，只按
           // 对应分类作品归属）。
@@ -2706,6 +2773,15 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.add('%$trimmedQuery%');
           conditions.add('r.name LIKE ?');
         }
+        // 素人桶只在素人女友分类/搜索/厂商筛时出卡，普通
+        // 名单（全部/女优/榜单）不显示。
+        final amateurExcl = actressAmateurBucketExclusion(
+          'r.name',
+          className: className,
+          query: query,
+          maker: maker,
+        );
+        if (amateurExcl != null) conditions.add(amateurExcl);
         // 性别条件要 sex 列在才拼：瘦身库没这列、女优筛已在
         // 方法头按「非确认男优」口径放行，这里再拼会引用缺列。
         if (hasSex && sex == ActressSexFilter.male) {
@@ -2843,6 +2919,40 @@ class SqfliteActressDatabase implements ActressDatabase {
           [...splitArgs, ...args, limit, offset],
         );
         final persons = rows.map(videoLibraryPersonFromRow).toList();
+        // 分类整页空但 actress_class 挂着人（汇总表是旧库
+        // 留下的/重建没成功，分类的人不在汇总里）：直查该
+        // 分类的人，不让用户对着「暂无人物」。只认纯分类
+        // 浏览（无搜索/厂商/标签/分类叠加、性别全部），
+        // 叠加筛选查空是真空、照旧回空不白跑直查。
+        if (persons.isEmpty &&
+            className.isNotEmpty &&
+            sex == ActressSexFilter.all &&
+            trimmedQuery.isEmpty &&
+            maker.isEmpty &&
+            tag.isEmpty &&
+            category.isEmpty &&
+            !useVideoTag &&
+            categoryNames.isEmpty &&
+            categoryBrands.isEmpty) {
+          final directRows = await db.rawQuery(
+            actressClassDirectPersonsSql(
+              slim: slim,
+              hasSex: hasSex,
+              hasPlayUrlsTable: await _hasPlayUrlsTable(db),
+              sort: sort,
+            ),
+            [
+              ...actressWorkExclusionArgs(slim: slim),
+              className,
+              limit,
+              offset,
+            ],
+          );
+          final direct = directRows.map(videoLibraryPersonFromRow).toList();
+          if (direct.isNotEmpty) {
+            return slim ? _slimRemapPersonIds(db, direct) : direct;
+          }
+        }
         // 瘦身库：汇总表的 first_rowid 只是导入时编号的占位，
         // 人物 id 以身份映射为准（见 _slimPersonIds）。
         return slim ? _slimRemapPersonIds(db, persons) : persons;
@@ -2853,6 +2963,13 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.add('%$trimmedQuery%');
         conditions.add('a.name LIKE ?');
       }
+      final amateurExcl = actressAmateurBucketExclusion(
+        'a.name',
+        className: className,
+        query: query,
+        maker: maker,
+      );
+      if (amateurExcl != null) conditions.add(amateurExcl);
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("a.sex = 'male'");
       } else if (hasSex &&
@@ -3038,9 +3155,17 @@ class SqfliteActressDatabase implements ActressDatabase {
           'EXISTS (SELECT 1 FROM works w '
           'WHERE w.person_id = persons.id AND $pred)';
     }
+    // 素人桶旧结构没有分类表，只在搜索/厂商筛时出卡。
+    final amateurClause =
+        actressAmateurBucketExclusion(
+          'display_name',
+          query: query,
+          maker: maker,
+        ) ??
+        '1 = 1';
     final where =
         '$sexClause AND $queryClause AND $tagClause AND $categoryClause '
-        'AND $makerClause';
+        'AND $makerClause AND $amateurClause';
     // 有码/无码拆分（2026-12-22 用户令）：旧结构同样只数
     // 该类作品、按该数排序，卡片数与详情拆分一致。
     final splitKeyword = sex.workSplitKeyword;
@@ -3134,6 +3259,13 @@ class SqfliteActressDatabase implements ActressDatabase {
           args.add('%$trimmedQuery%');
           conditions.add('cate_id LIKE ?');
         }
+        final amateurExcl = actressAmateurBucketExclusion(
+          'cate_id',
+          className: className,
+          query: query,
+          maker: maker,
+        );
+        if (amateurExcl != null) conditions.add(amateurExcl);
         if (sex.isFemaleCategory) {
           final keyword = sex.workCategoryKeyword!;
           conditions.add(
@@ -3199,6 +3331,14 @@ class SqfliteActressDatabase implements ActressDatabase {
         args.add('%$trimmedQuery%');
         conditions.add('name LIKE ?');
       }
+      // 素人桶计数与名单同一显隐口径。
+      final amateurExcl = actressAmateurBucketExclusion(
+        'name',
+        className: className,
+        query: query,
+        maker: maker,
+      );
+      if (amateurExcl != null) conditions.add(amateurExcl);
       if (hasSex && sex == ActressSexFilter.male) {
         conditions.add("sex = 'male'");
       } else if (hasSex &&
@@ -3277,7 +3417,14 @@ class SqfliteActressDatabase implements ActressDatabase {
           'EXISTS (SELECT 1 FROM works w '
           'WHERE w.person_id = persons.id AND $pred)';
     }
-    final where = '$baseWhere AND $makerClause';
+    final amateurClause =
+        actressAmateurBucketExclusion(
+          'display_name',
+          query: query,
+          maker: maker,
+        ) ??
+        '1 = 1';
+    final where = '$baseWhere AND $makerClause AND $amateurClause';
     final rows = await db.rawQuery(
       'SELECT COUNT(*) AS c FROM persons WHERE $where',
       args,
@@ -3312,7 +3459,10 @@ class SqfliteActressDatabase implements ActressDatabase {
     final args = <Object?>[];
     final rows = await db.query(
       'persons',
-      where: _sexWhere(sex, args),
+      // 榜单不收素人桶（归素人女友分类才出卡）。
+      where:
+          "${_sexWhere(sex, args)} AND display_name <> "
+          "'$actressAmateurBucketName'",
       whereArgs: args,
     );
     final persons =
@@ -4905,7 +5055,8 @@ class SqfliteActressDatabase implements ActressDatabase {
       final rows = await db.rawQuery(
         'SELECT (SELECT COUNT(*) FROM actresses) AS persons, '
         '(SELECT COUNT(*) FROM videos) AS works, '
-        '${hasRollup ? '(SELECT COUNT(*) FROM actress_rollup WHERE works > 0)' : '(SELECT COUNT(DISTINCT a.name) FROM actresses a JOIN video_actress va ON va.cate_id = a.cate_id JOIN videos v ON v.vod_id = va.vod_id WHERE ${actressWorkExclusionSql(slim: slim)} AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))})'} '
+        // 素人桶不算头顶人数（普通名单不显示，计数对齐）。
+        '${hasRollup ? "(SELECT COUNT(*) FROM actress_rollup WHERE works > 0 AND name <> '$actressAmateurBucketName')" : '(SELECT COUNT(DISTINCT a.name) FROM actresses a JOIN video_actress va ON va.cate_id = a.cate_id JOIN videos v ON v.vod_id = va.vod_id WHERE a.name <> \'$actressAmateurBucketName\' AND ${actressWorkExclusionSql(slim: slim)} AND ${actressHasPlayLinkSql(slim: slim, hasPlayUrlsTable: await _hasPlayUrlsTable(db))})'} '
         'AS with_works',
         hasRollup ? const [] : actressWorkExclusionArgs(slim: slim),
       );
@@ -5268,6 +5419,13 @@ class MemoryActressDatabase implements ActressDatabase {
           )
           .toList();
     }
+    // 素人桶只在搜索/厂商筛时出卡（内存库没有分类表，
+    // 素人女友分类走视频库；与 SQL 版同一显隐口径）。
+    if (!actressAmateurBucketVisible(query: query, maker: maker)) {
+      filtered = filtered
+          .where((person) => person.displayName != actressAmateurBucketName)
+          .toList();
+    }
     filtered = filtered
         .where(
           // 作品标签：只留有该标签作品的人（与严格库 video_tag
@@ -5343,6 +5501,11 @@ class MemoryActressDatabase implements ActressDatabase {
   }) async {
     if (className.isNotEmpty) return 0;
     var persons = _filtered(sex: sex, query: query, tag: tag);
+    if (!actressAmateurBucketVisible(query: query, maker: maker)) {
+      persons = persons
+          .where((person) => person.displayName != actressAmateurBucketName)
+          .toList();
+    }
     if (maker.isNotEmpty) {
       persons = persons
           .where(
@@ -5427,7 +5590,11 @@ class MemoryActressDatabase implements ActressDatabase {
   }) async {
     final filtered =
         _persons.values
-            .where((person) => _sexMatches(person, sex))
+            .where(
+              (person) =>
+                  _sexMatches(person, sex) &&
+                  person.displayName != actressAmateurBucketName,
+            )
             .map(_withLiveWorksCount)
             .toList()
           ..sort(compareActressRank);

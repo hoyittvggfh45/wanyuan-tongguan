@@ -73,7 +73,27 @@ void main() {
       'avatar': 'https://img.test/c.jpg',
       'sex': 'male',
     });
-    for (final id in ['abc-001', 'abc-002', 'def-001']) {
+    // 素人桶（2027-01-02 归素人女友）：汇总必须有行，
+    // 名单侧按分类显隐；麻豆上传者与通用脏名不进汇总。
+    await db.insert('actresses', {
+      'cate_id': 'suren',
+      'name': '素人',
+      'avatar': '',
+      'sex': '',
+    });
+    await db.insert('actresses', {
+      'cate_id': 'madou:uploader1',
+      'name': '上传者甲',
+      'avatar': '',
+      'sex': '',
+    });
+    await db.insert('actresses', {
+      'cate_id': 'fxz',
+      'name': '分享者',
+      'avatar': '',
+      'sex': '',
+    });
+    for (final id in ['abc-001', 'abc-002', 'def-001', 'suren-001']) {
       await db.insert('videos', {
         'vod_id': id,
         'title': id,
@@ -88,10 +108,11 @@ void main() {
       ('abc-001', '004'),
       ('abc-002', '001'),
       ('def-001', '002'),
+      ('suren-001', 'suren'),
     ]) {
       await db.insert('video_actress', {'vod_id': vod, 'cate_id': cate});
     }
-    for (final vod in ['abc-001', 'def-001']) {
+    for (final vod in ['abc-001', 'def-001', 'suren-001']) {
       await db.insert('video_play_urls', {
         'vod_id': vod,
         'play_url': 'https://cdn.test/$vod.m3u8',
@@ -115,17 +136,22 @@ void main() {
       'SELECT name, works, sex, avatar FROM actress_rollup '
       'ORDER BY works DESC, name ASC',
     );
-    expect(rows.length, 3);
+    expect(rows.length, 4);
     final jia = rows.firstWhere((r) => r['name'] == '演员甲');
     expect(jia['works'], 1, reason: '同名去重且无链接作品不数，与详情一致');
     expect(jia['avatar'], 'https://img.test/a.jpg');
     final male = rows.firstWhere((r) => r['name'] == '男演员丙');
     expect(male['works'], 0);
     expect(male['sex'], 'male');
+    // 素人桶进汇总（素人女友分类筛得出），脏名不进。
+    final suren = rows.firstWhere((r) => r['name'] == '素人');
+    expect(suren['works'], 1);
+    expect(rows.any((r) => r['name'] == '上传者甲'), isFalse);
+    expect(rows.any((r) => r['name'] == '分享者'), isFalse);
     final meta = await db.rawQuery(
       "SELECT value FROM actress_rollup_meta WHERE key = 'signature'",
     );
-    expect(meta.first['value'], 'v4:4/4/3/3');
+    expect(meta.first['value'], 'v6:7/5/4/4');
     final indexes = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type = 'index'",
     );
