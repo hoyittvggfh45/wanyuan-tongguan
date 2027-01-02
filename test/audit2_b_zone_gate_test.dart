@@ -132,7 +132,7 @@ void main() {
     test('全屏成人档与成人档同摘', () {
       final channels = hmysFullscreenChannels();
       expect(
-        channels.any((c) => c.source == DramaChannelSource.adultFeed),
+        channels.any((c) => c.source == DramaChannelSource.adult),
         isTrue,
       );
       final gated = adultGatedChannels(channels, false);

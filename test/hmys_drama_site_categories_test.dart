@@ -14,13 +14,17 @@ import 'package:fqapp/widgets/home/home_moyi_carousel.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('全屏流保留成人与原始短剧，没有推荐看剧漫剧', () {
+  test('全屏流只有一个成人（删第一个），保留后面成人入口', () {
     final channels = hmysFullscreenChannels();
-    expect([for (final c in channels) c.label], ['成人', '短剧', '最近', '收藏']);
-    expect(channels[0].source, DramaChannelSource.adultFeed);
-    expect(channels[1].source, DramaChannelSource.feed);
+    expect([for (final c in channels) c.label], ['短剧', '成人', '最近', '收藏']);
+    expect(channels.where((c) => c.label == '成人'), hasLength(1));
+    expect(channels[0].source, DramaChannelSource.feed);
+    expect(channels[1].source, DramaChannelSource.adult);
     expect(channels[0].playsInline, isTrue);
-    expect(channels[1].playsInline, isTrue);
+    expect(channels[1].playsInline, isFalse);
+    // 门禁插入逻辑不得再补第二个成人。
+    final gated = adultGatedChannels(channels, true);
+    expect(gated.where((c) => c.label == '成人'), hasLength(1));
   });
 
   test('短剧页签频道条是当前站点分类', () {

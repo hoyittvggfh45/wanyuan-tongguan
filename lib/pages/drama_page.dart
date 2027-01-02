@@ -266,22 +266,24 @@ int dramaEntryChannelIndex(
   return i < 0 ? 0 : i;
 }
 
-/// 实验版全屏流频道条（2026-12-14 20:40 纠正）：保留成人与原始
-/// 短剧流，不要推荐/看剧/漫剧。成人只出成人随机条目，短剧只出
-/// 原始流，两档互不混；最近/收藏保留。
+/// 实验版全屏流频道条：短剧原始流 + 成人短剧入口 + 最近/收藏，
+/// 不要推荐/看剧/漫剧。2027-01-02 用户令删第一个「成人」：
+/// 此前全屏流自带 adultFeed 成人档，adultGatedChannels 又插入
+/// adult 成人档，频道条出现两个「成人」。现只保留后面那个
+/// adult 入口（跨站混合推荐格），短剧只出原始流，两档互不混。
 List<DramaChannel> hmysFullscreenChannels() => [
-  DramaChannel(
-    label: '成人',
-    tabIndex: HomeNotifier.tabs.indexOf('视频'),
-    kind: 'video',
-    source: DramaChannelSource.adultFeed,
-    serverType: kChannelAdultDrama,
-  ),
   DramaChannel(
     label: '短剧',
     tabIndex: HomeNotifier.tabs.indexOf('视频'),
     kind: 'video',
     serverType: kChannelVideoFeed,
+  ),
+  const DramaChannel(
+    label: '成人',
+    tabIndex: 0,
+    kind: 'video',
+    source: DramaChannelSource.adult,
+    serverType: kChannelAdultDrama,
   ),
   const DramaChannel(
     label: '最近',
@@ -409,8 +411,12 @@ List<DramaChannel> adultGatedChannels(
   List<DramaChannel> channels,
   bool poolHasSites,
 ) {
+  // adultFeed 与 adult 同是「成人」档：表里已有任一档就不再插入，
+  // 免得频道条出现两个「成人」（2027-01-02 真机截图）。
   final hasAdult = channels.any(
-    (channel) => channel.source == DramaChannelSource.adult,
+    (channel) =>
+        channel.source == DramaChannelSource.adult ||
+        channel.source == DramaChannelSource.adultFeed,
   );
   if (!poolHasSites) {
     // B7：全屏流「成人」档（adultFeed）同受门控——此前只
@@ -1434,7 +1440,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   }
 
   /// 实验版双入口请求到达：组内短剧=站点分类列表，
-  /// 中间圆钮=成人+原始短剧全屏流（+最近/收藏）。重复点全屏流刷新随机站。
+  /// 中间圆钮=原始短剧全屏流+成人入口（+最近/收藏）。
   void _onDramaEntryRequest() {
     final request = dramaEntryRequestNotifier.value;
     if (request == null || request.seq <= _dramaEntryAppliedSeq) return;
@@ -1609,7 +1615,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   void _selectChannel(int index) {
     if (index == _channel) {
-      // 全屏流再点「成人」刷新随机换站。
+      // 全屏流再点当前档刷新（短剧档换一批原始流）。
       if (_hmys && _hmysFullscreen && index == 0) unawaited(_refresh());
       return;
     }
