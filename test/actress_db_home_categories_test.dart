@@ -7,22 +7,17 @@ import 'package:fqapp/actress/missav_categories.dart';
 
 void main() {
   group('数据库首页分类集', () {
-    test('截图分类原序，中文字幕框架已有不重复', () {
+    test('归一后分类集，同义与框架/黄色仓库不重复摆', () {
       expect(kDbHomeCategories.map((c) => c.name).toList(), [
         '成人AI短剧',
-        '成人影片',
-        '国产精品',
-        '无码专区',
-        '卡通动漫',
         '伦理三级',
         '巨乳美乳',
         '群交淫乱',
-        '欧美性爱',
-        '亚洲有码',
         '制服丝袜',
-        '国产传媒',
         '角色扮演',
       ]);
+      // 黄色仓库行只摆归一后名，中文字幕只在框架出现一次。
+      expect(kHsckDbCategories, ['日本有码', '国产', '欧美', '骑兵破解', '日本无码', '动漫']);
       expect(
         missavCategoryRow().map((c) => c.name),
         contains('中文字幕'),
@@ -42,8 +37,6 @@ void main() {
         (name: '国产精品', count: 0),
       ]);
       expect(row.map((c) => c.id).toList(), [
-        'dbcat:国产精品',
-        'dbcat:卡通动漫',
         'dbcat:制服丝袜',
       ]);
       // 只带名字不带计数（并集条数不拿聚合相加冒充）。
