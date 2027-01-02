@@ -1796,8 +1796,87 @@ class SqfliteActressDatabase implements ActressDatabase {
   _makerFacetsImpl() async {
     try {
       final db = await _open();
-      final slim = _videoLibraryMode && await _isSlimLibrary(db);
-      final table = _videoLibraryMode ? 'videos v' : 'works v';
+      if (_videoLibraryMode) {
+        // 快路（2027-01-02 用户报厂商页一直转圈）：旧法对
+        // 113 万行作品逐家 SUM(CASE WHEN 标题 LIKE...)，
+        // 19 家十几关键词全表扫，手机上几分钟出不来。改单
+        // 趟厂牌前缀分组 + 分类分组（各约 1 秒级），已知厂
+        // 商计数在内存按前缀汇总（数字番号=数字开头厂牌+
+        // 无横线数字码近似），分类带厂商名取较大者防重复
+        // 计。点选筛选仍走完整三路谓词，列表口径不变。
+        final brandRows = await db.rawQuery(
+          "SELECT LOWER(SUBSTR(vod_id, 1, INSTR(vod_id, '-') - 1)) AS b, "
+          'COUNT(*) AS c FROM videos '
+          "WHERE INSTR(vod_id, '-') > 1 GROUP BY b",
+        );
+        final brandCounts = <String, int>{
+          for (final row in brandRows)
+            (row['b']?.toString() ?? ''): (row['c'] as num?)?.toInt() ?? 0,
+        };
+        final categoryFacets = await mainCategoryFacets();
+        final out = <({String key, String label, int count})>[];
+        for (final maker in kActressMakers) {
+          int count;
+          if (maker.key == ActressMaker.numericKey) {
+            count = brandCounts.entries
+                .where(
+                  (e) =>
+                      e.key.isNotEmpty &&
+                      e.key.codeUnitAt(0) >= 0x30 &&
+                      e.key.codeUnitAt(0) <= 0x39,
+                )
+                .fold(0, (sum, e) => sum + e.value);
+          } else {
+            var prefixSum = 0;
+            for (final prefix in maker.brandPrefixes) {
+              prefixSum += brandCounts[prefix] ?? 0;
+            }
+            var categorySum = 0;
+            for (final facet in categoryFacets) {
+              if (facet.name.contains(maker.label)) {
+                categorySum += facet.count;
+              }
+            }
+            count = prefixSum > categorySum ? prefixSum : categorySum;
+          }
+          if (count > 0) {
+            out.add((key: maker.key, label: maker.label, count: count));
+          }
+        }
+        final rest = <({String key, String label, int count})>[];
+        for (final facet in categoryFacets) {
+          final name = facet.name.trim();
+          if (facet.count <= 0) continue;
+          if (name.contains('传媒') || name.contains('VLOG')) {
+            rest.add((key: 'cat:$name', label: name, count: facet.count));
+          }
+        }
+        const sourceBuckets = {'hsck', 'lsp', 'magnet', 'lyt', 'mdq'};
+        final knownPrefixes = {
+          for (final maker in kActressMakers) ...maker.brandPrefixes,
+        };
+        final brands = brandCounts.entries
+            .where(
+              (e) =>
+                  e.key.length >= 2 &&
+                  e.value > 0 &&
+                  !sourceBuckets.contains(e.key) &&
+                  !knownPrefixes.contains(e.key),
+            )
+            .toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        for (final e in brands.take(60)) {
+          rest.add((
+            key: 'brand:${e.key}',
+            label: e.key.toUpperCase(),
+            count: e.value,
+          ));
+        }
+        rest.sort((a, b) => b.count.compareTo(a.count));
+        return [...out, ...rest];
+      }
+      final slim = false;
+      const table = 'works v';
       final selects = <String>[];
       final args = <Object?>[];
       for (final (i, maker) in kActressMakers.indexed) {
@@ -1805,7 +1884,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           'v',
           maker.key,
           slim: slim,
-          oldWorks: !_videoLibraryMode,
+          oldWorks: true,
         );
         selects.add('SUM(CASE WHEN $pred THEN 1 ELSE 0 END) AS m$i');
         args.addAll(predArgs);
@@ -1823,30 +1902,7 @@ class SqfliteActressDatabase implements ActressDatabase {
           }
         }
       }
-      final rest = <({String key, String label, int count})>[];
-      for (final facet in await mainCategoryFacets()) {
-        final name = facet.name.trim();
-        if (facet.count <= 0) continue;
-        if (name.contains('传媒') || name.contains('VLOG')) {
-          rest.add((key: 'cat:$name', label: name, count: facet.count));
-        }
-      }
-      const sourceBuckets = {'hsck', 'lsp', 'magnet', 'lyt', 'mdq'};
-      final knownPrefixes = {
-        for (final maker in kActressMakers) ...maker.brandPrefixes,
-      };
-      for (final facet in await brandFacets()) {
-        if (facet.count <= 0) continue;
-        if (sourceBuckets.contains(facet.brand)) continue;
-        if (knownPrefixes.contains(facet.brand)) continue;
-        rest.add((
-          key: 'brand:${facet.brand}',
-          label: facet.brand.toUpperCase(),
-          count: facet.count,
-        ));
-      }
-      rest.sort((a, b) => b.count.compareTo(a.count));
-      return [...out, ...rest];
+      return out;
     } catch (_) {
       return const [];
     }
