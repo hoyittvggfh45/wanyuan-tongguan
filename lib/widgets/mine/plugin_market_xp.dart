@@ -233,7 +233,15 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
       // 静默刷新到新索引后后台串行装完，不逐个等用户点更新。
       unawaited(_autoInstallUpdates(entries));
     } catch (_) {
-      // 静默刷新失败就继续用缓存，不打扰用户。
+      // 静默刷新失败继续用缓存，轻提示一句不打扰。
+    }
+    if (mounted && _store.lastRefreshFailed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('市场索引刷新失败，显示的是缓存，下次打开自动重试'),
+          duration: Duration(seconds: 3),
+        ),
+      );
     }
   }
 

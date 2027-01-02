@@ -1123,6 +1123,9 @@ class PluginMarketStore {
   String get indexName => _indexName;
   bool get loading => _loading;
 
+  /// 上次刷新是否没拉到新索引（回落缓存）：界面轻提示用。
+  bool lastRefreshFailed = false;
+
   /// index 标的最低壳版本（0 = 未标/未拉到）。
   int get minShellVersion => _minShellVersion;
 
@@ -1257,6 +1260,7 @@ class PluginMarketStore {
         }
       }
       final text = await _fetchIndexText();
+      lastRefreshFailed = text == null;
       if (text != null) {
         final parsed = _parseIndexText(text);
         if (parsed != null) {
@@ -1267,7 +1271,7 @@ class PluginMarketStore {
               ? _parseIndexText(cachedText)
               : null;
           if (cachedParsed != null &&
-              marketIndexIsStale(parsed.updatedAt, cachedParsed.updatedAt)) {
+              _compareIndexSignature(text, cachedText!) < 0) {
             _applyParsed(cachedParsed);
             return await _finishLoad(prefs, refresh: refresh);
           }
@@ -1358,21 +1362,67 @@ class PluginMarketStore {
         : const <MarketPluginEntry>[];
   }
 
+  /// 索引新旧签名（2027-01-02 市场刷新定根）：updatedAt 只
+  /// 有日期粒度，同日多次推送旧镜像判不出旧。签名 =
+  /// (updatedAt, 条目数, id@version 全量串)，比大小先比日
+  /// 期、再比条目数、最后比版本串字典序——新名新版必胜。
+  static (String, int, String) _indexSignature(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) return ('', 0, '');
+      final rows = decoded['plugins'];
+      if (rows is! List) return ('', 0, '');
+      final sig = rows
+          .whereType<Map>()
+          .map((r) => '${r['pluginId'] ?? r['id'] ?? ''}@${r['version'] ?? ''}')
+          .join('|');
+      return ('${decoded['updatedAt'] ?? ''}'.trim(), rows.length, sig);
+    } catch (_) {
+      return ('', 0, '');
+    }
+  }
+
+  static int _compareIndexSignature(String a, String b) {
+    final sa = _indexSignature(a);
+    final sb = _indexSignature(b);
+    final byDate = sa.$1.compareTo(sb.$1);
+    if (byDate != 0) return byDate;
+    final byCount = sa.$2.compareTo(sb.$2);
+    if (byCount != 0) return byCount;
+    return sa.$3.compareTo(sb.$3);
+  }
+
   Future<String?> _fetchIndexText() async {
-    // 缓存穿透（2027-01-02 数据库没自动更新定根之一）：
-    // updatedAt 只有日期粒度，同日多次合并推送时加速/CDN
-    // 回旧索引也判不出旧；每拉必带时间戳参数绕镜像缓存，
-    // 拿到的才是仓库现行登记。
-    final bust = DateTime.now().millisecondsSinceEpoch;
-    for (final url in kPluginMarketIndexCandidates) {
-      try {
-        final res = await http
-            .get(Uri.parse('$url?t=$bust'))
-            .timeout(const Duration(seconds: 20));
-        if (res.statusCode == 200 && res.body.length > 64) return res.body;
-      } catch (_) {
-        // 换下一个前缀，直连失败才用加速。
+    // 多路并行 + 选最新（2027-01-02 市场刷新定根）：旧法
+    // raw→gh-proxy→jsDelivr 首路成功即接受，gh-proxy 断
+    // 流/回同日旧缓存就把旧索引当新版，静默刷新签名没变
+    // 界面永远旧缓存。改全部候选并行拉（每拉带时间戳穿
+    // 透缓存），按新旧签名选最新一份；全失败自动重试一
+    // 轮换路，再失败才回落缓存。
+    for (var round = 0; round < 2; round++) {
+      final bust = DateTime.now().millisecondsSinceEpoch;
+      final results = await Future.wait([
+        for (final url in kPluginMarketIndexCandidates)
+          () async {
+            try {
+              final res = await http
+                  .get(Uri.parse('$url?t=$bust'))
+                  .timeout(const Duration(seconds: 20));
+              if (res.statusCode == 200 && res.body.length > 64) {
+                return res.body;
+              }
+            } catch (_) {}
+            return null;
+          }(),
+      ]);
+      String? best;
+      for (final text in results) {
+        if (text == null) continue;
+        if (best == null || _compareIndexSignature(text, best) > 0) {
+          best = text;
+        }
       }
+      if (best != null) return best;
     }
     return null;
   }
