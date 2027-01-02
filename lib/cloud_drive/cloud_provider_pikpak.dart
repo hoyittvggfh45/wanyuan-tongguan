@@ -28,6 +28,7 @@ import 'package:http/http.dart' as http;
 import 'cloud_credential_store.dart';
 import 'cloud_drive_types.dart';
 import 'cloud_providers.dart';
+import 'magnet_offline.dart' show normalizeMagnetForOffline;
 
 // ---------------------------------------------------------------------------
 // 常量：网页端公开客户端参数（Alist/Gopeed 现行值，官方改过几轮盐链）
@@ -769,7 +770,7 @@ class PikPakProvider implements CloudDriveProvider {
         'kind': 'drive#file',
         if (name != null && name.isNotEmpty) 'name': name,
         'upload_type': 'UPLOAD_TYPE_URL',
-        'url': {'url': url},
+        'url': {'url': normalizeMagnetForOffline(url) ?? url},
         'folder_type': (parentId == null || parentId.isEmpty) ? 'DOWNLOAD' : '',
         if (parentId != null && parentId.isNotEmpty) 'parent_id': parentId,
       },

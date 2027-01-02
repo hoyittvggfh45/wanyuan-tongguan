@@ -134,18 +134,37 @@ bool magnetDnCodeMismatch(String url, String code) {
   return pan115CodeKeyOf(extracted) != pan115CodeKeyOf(code);
 }
 
-/// 提交前磁力校验（2027-01-01 用户令与网页原始磁力格式
-/// 一致）：哈希验真，非法回 null（调用方明示失败换下一
-/// 条，不交死任务）；合法磁力逐字原样回——哈希大小写、
-/// dn（含 [javlist.me] 方括号）、tr 参数与编码全保留网
-/// 页源站原样，不改写、不重编码，与网页上复制的磁力一
-/// 字不差再交 115。非磁力链接原样回。
+/// 磁力 dn 参数编码（2027-01-02 用户截图定根）：源站常给
+/// dn=[javlist.me] 这种未编码方括号。= 是参数赋值、正常；
+/// 方括号是 URI 保留字符（只许出现在主机 IP 字面量里），
+/// 未编码进 query 不合 URI 规范，部分网盘（云下载/PikPak
+/// 等）解析器会拒收或截断，任务建出来 0B 下载失败。
+/// 修法：只把 dn 值先解码再 encodeURIComponent（方括号变
+/// %5B/%5D），xt 哈希大小写、tr 等其余参数逐字保留；
+/// dn 本已编码的解码再编码结果不变，幂等。复制/分享/
+/// 跳转网盘/离线提交统一走这里，不再把裸方括号交出去。
+String sanitizeMagnetLink(String url) {
+  final trimmed = url.trim();
+  if (!trimmed.toLowerCase().startsWith('magnet:')) return trimmed;
+  return trimmed.replaceAllMapped(RegExp(r'([?&]dn=)([^&]*)'), (m) {
+    var value = m.group(2)!;
+    try {
+      value = Uri.decodeQueryComponent(value);
+    } catch (_) {}
+    return '${m.group(1)}${Uri.encodeComponent(value)}';
+  });
+}
+
+/// 提交前磁力校验：哈希验真，非法回 null（调用方明示失败
+/// 换下一条，不交死任务）；合法磁力 dn 编码后回（见
+/// [sanitizeMagnetLink]），其余参数保留源站原样。非磁力
+/// 链接原样回。
 String? normalizeMagnetForOffline(String url, {String displayName = ''}) {
   final trimmed = url.trim();
   if (!trimmed.toLowerCase().startsWith('magnet:')) return trimmed;
   final hash = pan115InfoHashOf(trimmed);
   if (!magnetHashIsValid(hash)) return null;
-  return trimmed;
+  return sanitizeMagnetLink(trimmed);
 }
 
 /// ED2K 文件链接解析：`ed2k://|file|<名>|<大小>|<32位哈希>|`
@@ -187,7 +206,7 @@ List<String> extractOfflineLinks(String text) {
   }
 
   for (final m in RegExp(
-    r'''magnet:\?[^\s<>"'，。；、）】\]]+''',
+    r'''magnet:\?[^\s<>"'，。；、）】]+''',
     caseSensitive: false,
   ).allMatches(text)) {
     var link = m.group(0)!;

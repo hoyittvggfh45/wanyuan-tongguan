@@ -41,6 +41,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../cloud_drive/magnet_offline.dart' show sanitizeMagnetLink;
 import 'actress_adapter_repository.dart' show AppRepository;
 import 'actress_crosssite_probe.dart';
 import 'actress_javdb_api.dart';
@@ -753,7 +754,7 @@ class _JavdbDetailSectionsState extends State<JavdbDetailSections> {
             key: ValueKey('javdb-review-magnet-$link'),
             behavior: HitTestBehavior.opaque,
             onTap: () async {
-              await Clipboard.setData(ClipboardData(text: link));
+              await Clipboard.setData(ClipboardData(text: sanitizeMagnetLink(link)));
               _snack('磁力链接已复制');
             },
             child: Text(

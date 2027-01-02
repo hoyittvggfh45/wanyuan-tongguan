@@ -23,6 +23,7 @@ import '../cloud_drive/cloud_115_offline.dart'
     show pan115CodeKeyOf, pan115ExtractCode;
 import '../cloud_drive/cloud_drive_factory.dart';
 import '../cloud_drive/drive_code_play.dart';
+import '../cloud_drive/magnet_offline.dart' show sanitizeMagnetLink;
 import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
@@ -2686,7 +2687,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
               InkWell(
                 key: ValueKey('film-detail-db-magnet-$i'),
                 onTap: () async {
-                  await Clipboard.setData(ClipboardData(text: magnets[i]));
+                  await Clipboard.setData(
+                      ClipboardData(text: sanitizeMagnetLink(magnets[i])));
                   if (!mounted) return;
                   ScaffoldMessenger.of(
                     context,

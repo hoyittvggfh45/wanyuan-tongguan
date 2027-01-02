@@ -1795,7 +1795,9 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   /// 磁力条目长按 / 行尾复制按钮：复制磁力链接并提示。
   Future<void> _copyMagnet(int index) async {
     if (index < 0 || index >= _magnets.length) return;
-    await Clipboard.setData(ClipboardData(text: _magnets[index].url));
+    await Clipboard.setData(
+        ClipboardData(text: sanitizeMagnetLink(_magnets[index].url)));
+    // dn 方括号编码后再复制，粘到网盘不被解析器拒收。
     if (!mounted) return;
     _snack('已复制');
   }
@@ -2051,7 +2053,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
 
   /// 复制一条磁力链接（行内复制钮与长按共用）。
   Future<void> _copyDbMagnet(String url) async {
-    await Clipboard.setData(ClipboardData(text: url));
+    await Clipboard.setData(ClipboardData(text: sanitizeMagnetLink(url)));
     if (!mounted) return;
     _snack('磁力链接已复制');
   }
