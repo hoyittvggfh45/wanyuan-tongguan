@@ -935,14 +935,16 @@ async function claimPackage(env, body, now, fetchImpl) {
       tgId, now, fetchImpl);
   }
   const bound = await boundRecord(env, tgId);
-  if (bound && bound.device_id !== body.device_id) {
+  if (bound && !boundHasDevice(bound, body.device_id) &&
+      boundDevices(bound).length >= MAX_BOUND_DEVICES) {
     return { in_group: false, reason: 'already_bound', tg_id: tgId };
   }
   if (!await bindCertFp()) {
     return { in_group: false, reason: 'quota_exceeded', tg_id: tgId };
   }
   const wrote = await bindDevice(env, body.device_id, tgId, now,
-    body.device_name, await deviceSecretHash(body.device_secret));
+    body.device_name, await deviceSecretHash(body.device_secret),
+      body.app_package);
   if (!wrote) return { in_group: false, reason: 'quota_exceeded' };
   await safePut(env, `pkgdone:${payload.nonce}`,
     JSON.stringify({ device_id: body.device_id, tg_id: tgId }),
@@ -1219,59 +1221,92 @@ function cleanDeviceName(name) {
   return typeof name === 'string' ? name.trim().slice(0, 80) : '';
 }
 
-async function bindDevice(env, deviceId, tgId, now, deviceName = '',
-  secretHash = '') {
-  // 一号一设备防共享：该号旧绑定的设备记录清掉，新绑顶旧绑。
-  const oldRaw = await safeGet(env, `tg:${tgId}`);
-  let sameDeviceOld = null;
-  if (oldRaw) {
-    const old = JSON.parse(oldRaw);
-    if (old.device_id === deviceId) {
-      sameDeviceOld = old;
-      // 幂等重放（claim 超时重试/同设备重复验证）：绑定没变不重写
-      // KV，省写额度；设备名有更新才落盘。但必须 device: 一条
-      // 真在才算绑好（12.118）：两条记录非原子写，tg: 写成
-      // device: 没写成时面板显已绑定、壳 /check 恒 unbound
-      // 重复弹窗，旧幂等口径还把半写当成功永不补。
-      const devRaw = await safeGet(env, `device:${deviceId}`);
-      if (devRaw) {
-        try { sameDeviceOld.secret_hash =
-          JSON.parse(devRaw).secret_hash || ''; } catch (_) {}
-      }
-      if (devRaw &&
-          (!secretHash ||
-           secretHashEqual(sameDeviceOld.secret_hash, secretHash)) &&
-          (!cleanDeviceName(deviceName) ||
-           old.device_name === cleanDeviceName(deviceName))) {
-        return true; // 幂等重放：两条都在，算写成功
-      }
-    } else {
-      await safeDelete(env, `device:${old.device_id}`);
-    }
+// 一号最多绑两个版本/设备（2027-01-02 用户令）：同一鉴权 ID
+// 新旧版本共用，最多两个绑定槽。tg: 记录 devices 数组存槽位，
+// device_id 保留主槽兼容旧面板/旧壳；存量单槽记录读时归一。
+const MAX_BOUND_DEVICES = 2;
+function boundDevices(bound) {
+  if (!bound) return [];
+  if (Array.isArray(bound.devices) && bound.devices.length) {
+    return bound.devices.filter((d) => d && d.device_id);
   }
-  const boundAt = sameDeviceOld?.bound_at ?? now();
-  const name = cleanDeviceName(deviceName) ||
-    sameDeviceOld?.device_name || '';
-  // 两条记录缺一条都绑不成，所以这里必须都写成功才算成功；额度满时返回
-  // false，由调用处回 busy（面板提示稍等），而不是抛 500 变「领取失败」。
-  // 密钥 hash：新绑/轮换用传入值，同设备重绑没传保留旧值，
-  // 换设备新记录不继承旧设备 hash。
+  return bound.device_id ? [{
+    device_id: bound.device_id,
+    bound_at: bound.bound_at ?? null,
+    last_seen: bound.last_seen ?? bound.bound_at ?? null,
+    device_name: bound.device_name || '',
+    app_package: bound.app_package || '',
+  }] : [];
+}
+function boundHasDevice(bound, deviceId) {
+  return boundDevices(bound).some((d) => d.device_id === deviceId);
+}
+function cleanAppPackage(v) {
+  const t = typeof v === 'string' ? v.trim() : '';
+  return /^[a-zA-Z][\w.]*(\.[a-zA-Z][\w]*)+$/.test(t) ? t.slice(0, 80) : '';
+}
+
+async function bindDevice(env, deviceId, tgId, now, deviceName = '',
+  secretHash = '', appPackage = '') {
+  const oldRaw = await safeGet(env, `tg:${tgId}`);
+  const old = oldRaw ? JSON.parse(oldRaw) : null;
+  let slots = boundDevices(old);
+  const mine = slots.find((d) => d.device_id === deviceId) || null;
+  let sameDeviceOld = null;
+  if (mine) {
+    sameDeviceOld = mine;
+    const devRaw = await safeGet(env, `device:${deviceId}`);
+    if (devRaw) {
+      try { sameDeviceOld = { ...mine,
+        secret_hash: JSON.parse(devRaw).secret_hash || '' }; } catch (_) {}
+    }
+    if (devRaw &&
+        (!secretHash ||
+         secretHashEqual(sameDeviceOld.secret_hash, secretHash)) &&
+        (!cleanDeviceName(deviceName) ||
+         mine.device_name === cleanDeviceName(deviceName)) &&
+        (!cleanAppPackage(appPackage) ||
+         mine.app_package === cleanAppPackage(appPackage))) {
+      return true;
+    }
+  } else if (slots.length >= MAX_BOUND_DEVICES) {
+    // 两槽已满再绑第三个：踢最旧槽（claim 持码激活口径不变，
+    // 只是上限从 1 放到 2）；autoBind 未确认重绑在调用处先拦。
+    const kicked = [...slots].sort(
+      (a, b) => (a.bound_at ?? 0) - (b.bound_at ?? 0))[0];
+    await safeDelete(env, `device:${kicked.device_id}`);
+    slots = slots.filter((d) => d.device_id !== kicked.device_id);
+  }
+  const boundAt = mine?.bound_at ?? now();
+  const name = cleanDeviceName(deviceName) || mine?.device_name || '';
+  const pkg = cleanAppPackage(appPackage) || mine?.app_package || '';
   const devSecretHash = validSecretHash(secretHash) ||
     (sameDeviceOld ? validSecretHash(sameDeviceOld.secret_hash) : '');
-  const activationId = sameDeviceOld?.activation_id ||
+  const activationId = old?.activation_id ||
     (await safeGet(env, `actof:${tgId}`)) || '';
+  const mySlot = { device_id: deviceId, bound_at: boundAt,
+    last_seen: boundAt, device_name: name,
+    ...(pkg ? { app_package: pkg } : {}) };
+  const nextSlots = mine
+    ? slots.map((d) => (d.device_id === deviceId ? mySlot : d))
+    : [...slots, mySlot];
   const okDevice = await safePut(
     env,
     `device:${deviceId}`,
     JSON.stringify({ tg_id: tgId, bound_at: boundAt, last_seen: boundAt,
       device_name: name,
+      ...(pkg ? { app_package: pkg } : {}),
       ...(activationId ? { activation_id: activationId } : {}),
       ...(devSecretHash ? { secret_hash: devSecretHash } : {}) }),
   );
+  const primary = nextSlots[0];
   const okTg = await safePut(
     env,
     `tg:${tgId}`,
-    JSON.stringify({ device_id: deviceId, bound_at: boundAt, last_seen: boundAt, device_name: name,
+    JSON.stringify({ device_id: primary.device_id,
+      bound_at: primary.bound_at, last_seen: primary.last_seen,
+      device_name: primary.device_name || '',
+      devices: nextSlots,
       ...(activationId ? { activation_id: activationId } : {}) }),
   );
   return okDevice && okTg;
@@ -1295,7 +1330,7 @@ async function autoBindByDevice(env, tgId, deviceId, now, fetchImpl, {
   if (!member.inGroup) return { error: 'not_member' };
   const bound = await boundRecord(env, tgId);
   if (bound) {
-    if (bound.device_id === deviceId) {
+    if (boundHasDevice(bound, deviceId)) {
       // 半写自愈（12.118）：绑定两条记录 device:/tg: 不是原子写，
       // tg: 写成 device: 没写成时面板显已绑定、壳 /check 恒
       // unbound 重复弹窗。已绑定再进面板顺手补齐 device: 一条。
@@ -1316,9 +1351,11 @@ async function autoBindByDevice(env, tgId, deviceId, now, fetchImpl, {
       }
       return { ok: true, already: true };
     }
-    if (!rebind) return { error: 'already_bound' };
-    await safeDelete(env, `device:${bound.device_id}`);
-    await safeDelete(env, `tg:${tgId}`);
+    // 两槽未满直接加第二槽（新旧版本共用）；满了未确认重绑才拒，
+    // 确认重绑走 bindDevice 踢最旧槽，不清全部绑定。
+    if (!rebind && boundDevices(bound).length >= MAX_BOUND_DEVICES) {
+      return { error: 'already_bound' };
+    }
   }
   const wrote = await bindDevice(env, deviceId, tgId, now, deviceName,
     secretHash);
@@ -1407,7 +1444,9 @@ async function resolveBound(env, tgId, deviceId = '') {
 // 壳下次复查 /check 回 unbound/not_member 立即锁死。
 async function unbindTg(env, tgId) {
   const bound = await boundRecord(env, tgId);
-  if (bound?.device_id) await env.TG_AUTH.delete(`device:${bound.device_id}`);
+  for (const d of boundDevices(bound)) {
+    await env.TG_AUTH.delete(`device:${d.device_id}`);
+  }
   if (bound) await env.TG_AUTH.delete(`tg:${tgId}`);
   const regId = await safeGet(env, `regof:${tgId}`);
   if (regId) {
@@ -2070,9 +2109,15 @@ async function issueRegId(env, tgId, fetchImpl, now,
   if (!member.ok) return { error: 'lookup_failed' };
   if (!member.inGroup) return { error: 'not_member' };
   const bound = await boundRecord(env, tgId);
-  if (bound && !rebind) return { error: 'already_bound' };
+  // 已绑一槽可再发码绑第二版；两槽满才 already_bound。
+  if (bound && !rebind &&
+      boundDevices(bound).length >= MAX_BOUND_DEVICES) {
+    return { error: 'already_bound' };
+  }
   if (bound && rebind) {
-    if (bound.device_id) await env.TG_AUTH.delete(`device:${bound.device_id}`);
+    for (const d of boundDevices(bound)) {
+      await env.TG_AUTH.delete(`device:${d.device_id}`);
+    }
     await env.TG_AUTH.delete(`tg:${tgId}`);
   }
   const oldId = await safeGet(env, `regof:${tgId}`);
@@ -3559,9 +3604,9 @@ async function directRegReply(env, fetchImpl, now, tgId,
     const dev = bound?.device_name || '已绑定设备';
     return {
       kind: 'already_bound',
-      text: `你已经绑定了（${dev}），注册是一次性的，不用重复注册。\n` +
+      text: `你已经绑定满两个版本/设备了（${dev} 等），不用重复注册。\n` +
         '换手机/重装要换设备重新绑定：点下面确认后发新注册 ID，' +
-        '同时旧设备绑定作废、旧凭证不能再续期。',
+        '同时旧绑定作废、旧凭证不能再续期。',
       reply_markup: { inline_keyboard: [[
         { text: '换设备重新绑定', callback_data: 'reg_confirm' },
         { text: '不用了', callback_data: 'reg_cancel' },
@@ -3582,7 +3627,7 @@ async function directRegReply(env, fetchImpl, now, tgId,
     kind: 'issued',
     regId: issued.regId,
     text: `你的注册 ID：${issued.regId}\n` +
-      `${Math.round(mins/60)} 小时内有效、只能用一次，一个 TG 号只领一个，换 ID 旧的报废。回软件「TG 鉴权」页填好点验证。` +
+      `${Math.round(mins/60)} 小时内有效、只能用一次，同一 ID 最多绑新旧两个版本。回软件「TG 鉴权」页填好点验证。` +
       (issued.rebound ? '\n旧设备绑定已作废。' : ''),
   };
 }
@@ -4428,7 +4473,7 @@ async function mpTasksForShell(env, fetchImpl, now, body) {
   if (!payload) return { ok: false, reason: 'bad_credential' };
   const tgId = payload.tg_id;
   const bound = await boundRecord(env, tgId);
-  if (!bound || bound.device_id !== body.device_id) {
+  if (!bound || !boundHasDevice(bound, body.device_id)) {
     return { ok: false, reason: 'unbound' };
   }
   const data = await mpLoad(env, tgId);
@@ -4601,7 +4646,7 @@ async function appCheckin(env, fetchImpl, now, body) {
   if (!payload) return { ok: false, reason: 'bad_credential' };
   const tgId = payload.tg_id;
   const bound = await boundRecord(env, tgId);
-  if (!bound || bound.device_id !== body.device_id) {
+  if (!bound || !boundHasDevice(bound, body.device_id)) {
     return { ok: false, reason: 'unbound' };
   }
   const prev = await checkinRecord(env, tgId);
@@ -4627,7 +4672,7 @@ async function appCheckinExchange(env, fetchImpl, now, body) {
   if (!payload) return { ok: false, reason: 'bad_credential' };
   const tgId = payload.tg_id;
   const bound = await boundRecord(env, tgId);
-  if (!bound || bound.device_id !== body.device_id) {
+  if (!bound || !boundHasDevice(bound, body.device_id)) {
     return { ok: false, reason: 'unbound' };
   }
   const prev = await checkinRecord(env, tgId);
@@ -4776,7 +4821,7 @@ async function verifyBoundMember(env, fetchImpl, now, body) {
   const payload = await verifyCredential(env, body.credential, body.device_id, now);
   if (!payload) return { ok: false, reason: 'bad_credential' };
   const bound = await boundRecord(env, payload.tg_id);
-  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  if (!bound || !boundHasDevice(bound, body.device_id)) return { ok: false, reason: 'unbound' };
   const member = await checkMember(env, payload.tg_id, fetchImpl, { cachePositive: true });
   if (!member.ok) return { ok: false, reason: 'lookup_failed' };
   if (!member.inGroup) return { ok: false, reason: 'not_member' };
@@ -4886,7 +4931,7 @@ async function detectLogSubmit(env, fetchImpl, now, body) {
   if (!payload) return { ok: false, reason: 'bad_credential' };
   const tgId = payload.tg_id;
   const bound = await boundRecord(env, tgId);
-  if (!bound || bound.device_id !== body.device_id) return { ok: false, reason: 'unbound' };
+  if (!bound || !boundHasDevice(bound, body.device_id)) return { ok: false, reason: 'unbound' };
   const member = await checkMember(env, tgId, fetchImpl, { cachePositive: true });
   if (!member.ok) return { ok: false, reason: 'lookup_failed' };
   if (!member.inGroup) return { ok: false, reason: 'not_member' };
@@ -4931,7 +4976,7 @@ async function scrapeNotify(env, fetchImpl, now, body) {
   const tgId = payload.tg_id;
   // 绑定对账：服务端绑定记录须指向本机，换绑后旧凭证不发。
   const bound = await boundRecord(env, tgId);
-  if (!bound || bound.device_id !== body.device_id) {
+  if (!bound || !boundHasDevice(bound, body.device_id)) {
     return { ok: false, reason: 'unbound' };
   }
   const member = await checkMember(env, tgId, fetchImpl,
@@ -5233,7 +5278,7 @@ async function handleRequestInner(request, env, deps = {}) {
         }
         const wrote = await bindDevice(env, body.device_id, act.tg_id,
           now, body.device_name,
-          await deviceSecretHash(body.device_secret));
+          await deviceSecretHash(body.device_secret), body.app_package);
         if (!wrote) return json({ in_group: false, reason: 'quota_exceeded' });
         await adoptActivationId(env, act.tg_id, body.device_id, regId);
         const unlock = await issueUnlock(env, body.device_id, act.tg_id,
@@ -5302,7 +5347,8 @@ async function handleRequestInner(request, env, deps = {}) {
       JSON.stringify({ device_id: body.device_id, tg_id: rec.tg_id }),
       { expirationTtl: REG_KV_TTL_SECONDS });
     const wrote = await bindDevice(env, body.device_id, rec.tg_id, now,
-      body.device_name, await deviceSecretHash(body.device_secret));
+      body.device_name, await deviceSecretHash(body.device_secret),
+      body.app_package);
     if (!wrote) {
       // 设备绑定没写进去：码先不删（还能再用）。KV 写满才会走到这，
       // 明示 quota_exceeded（面板提示额度满、明早恢复），不伪装成普通忙。
@@ -5328,7 +5374,7 @@ async function handleRequestInner(request, env, deps = {}) {
     // 本机是残留旧记录，删掉回 unbound 不放行；tg: 缺失 = 半写，
     // 按 device: 一条补齐，面板与壳从此对得上不再重复弹窗。
     const tgBound = await boundRecord(env, tg_id);
-    if (tgBound && tgBound.device_id !== body.device_id) {
+    if (tgBound && !boundHasDevice(tgBound, body.device_id)) {
       await safeDelete(env, `device:${body.device_id}`);
       return json({ in_group: false, reason: 'unbound' });
     }
@@ -5384,11 +5430,19 @@ async function handleRequestInner(request, env, deps = {}) {
       const lastSeen = tgRec?.last_seen ?? tgRec?.bound_at ?? rec.last_seen ?? 0;
       if (tgRec && (now() - lastSeen >= LAST_SEEN_WRITE_SECONDS ||
           name !== (tgRec.device_name || ''))) {
+        const slots = boundDevices(tgRec).map((d) =>
+          d.device_id === body.device_id
+            ? { ...d, last_seen: now(), device_name: name,
+                ...(cleanAppPackage(body.app_package)
+                  ? { app_package: cleanAppPackage(body.app_package) } : {}) }
+            : d);
         await env.TG_AUTH.put(`tg:${tg_id}`, JSON.stringify({
-          device_id: body.device_id,
-          bound_at: tgRec.bound_at ?? rec.bound_at ?? now(),
+          ...tgRec,
+          device_id: slots[0]?.device_id || body.device_id,
+          bound_at: slots[0]?.bound_at ?? rec.bound_at ?? now(),
           last_seen: now(),
-          device_name: name,
+          device_name: slots[0]?.device_name || name,
+          devices: slots,
         }));
       }
     } catch (_) {}
@@ -5399,8 +5453,21 @@ async function handleRequestInner(request, env, deps = {}) {
     if (validDeviceId(body.stable_device_id) &&
         body.stable_device_id !== body.device_id &&
         validSecretHash(body.stable_secret_hash)) {
+      // 迁移是同机换标识：先摘旧槽再绑稳定 ID，不占第二槽。
+      const migBound = await boundRecord(env, tg_id);
+      const kept = boundDevices(migBound).filter(
+        (d) => d.device_id !== body.device_id);
+      await safeDelete(env, `device:${body.device_id}`);
+      if (migBound) {
+        await safePut(env, `tg:${tg_id}`, JSON.stringify({
+          ...migBound,
+          device_id: kept[0]?.device_id || body.stable_device_id,
+          devices: kept,
+        }));
+      }
       const wrote = await bindDevice(env, body.stable_device_id,
-        tg_id, now, body.device_name, body.stable_secret_hash);
+        tg_id, now, body.device_name, body.stable_secret_hash,
+        body.app_package);
       if (wrote) {
         const migAct = await ensureActivationId(env, tg_id,
           body.stable_device_id);
@@ -5560,7 +5627,7 @@ async function handleRequestInner(request, env, deps = {}) {
     // 已绑本机不重复自动绑定；已绑别的设备仍走 autoBind 报
     // already_bound 明示换设备须二次确认，不静默当没事。
     if (validDeviceId(body.device_id) &&
-        (!(bound?.device_id === body.device_id &&
+        (!(boundHasDevice(bound, body.device_id) &&
           resolved.source === 'device') ||
          validSecretHash(body.device_secret_hash))) {
       autoBind = await autoBindByDevice(env, user.id, body.device_id, now,
@@ -5642,7 +5709,7 @@ async function handleRequestInner(request, env, deps = {}) {
         : (autoBind?.ok ? 'auto' : null),
       auto_bound: autoBind?.ok === true,
       bound_this_device: !!body.device_id &&
-        (bound?.device_id === body.device_id || autoBind?.ok === true),
+        (boundHasDevice(bound, body.device_id) || autoBind?.ok === true),
       auto_reason: autoBind && !autoBind.ok ? autoBind.error : null,
       device: bound ? {
         name: bound.device_name || '',

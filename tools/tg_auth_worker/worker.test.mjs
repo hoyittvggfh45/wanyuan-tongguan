@@ -188,7 +188,8 @@ test('注册 ID 全链：私聊要 ID→软件 claim 绑定→凭证验签带 ke
   const replay = await (await handleRequest(req('/bind/claim',
     { device_id: 'device-9999999999999999', reg_id: regId }), env, deps)).json();
   assert.equal(replay.in_group, true);
-  assert.equal(await env.TG_AUTH.get(`device:${device}`), null);
+  // 两槽共存：旧设备记录保留。
+  assert.notEqual(await env.TG_AUTH.get(`device:${device}`), null);
   assert.equal(claim.activation_id, regId);
 
   // 同设备超时重试幂等补发（响应丢失不报无效）。
@@ -276,7 +277,7 @@ test('/start panel 深链：回 web_app 面板按钮带身份（群按钮走此�
   assert.match(sent.at(-1).payload.text, /注册 ID：[A-Z2-9]{10}/);
 });
 
-test('一号一设备：新绑顶旧绑', async () => {
+test('一号最多两槽：新旧共用，第三个踢最旧', async () => {
   const { env } = await makeEnv();
   const deps = { fetch: makeFetch(), now: () => 1_700_000_000 };
   const claimAs = async (device, code = 'ABCDEFGHJK') => {
@@ -291,7 +292,16 @@ test('一号一设备：新绑顶旧绑', async () => {
   // 手动复制卸载前旧ID必须能绑定，取代 already_bound 拒绝）。
   const second = await claimAs('device-bbbbbbbbbbbbbbbb');
   assert.equal(second.in_group, true);
+  // 两槽共存：旧版设备记录保留，新旧版本同一 ID 都能用。
+  assert.notEqual(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
+  const tgRec = JSON.parse(await env.TG_AUTH.get('tg:42'));
+  assert.equal(tgRec.devices.length, 2);
+  // 第三个绑定踢最旧槽，上限仍是 2。
+  const third = await claimAs('device-cccccccccccccccc', 'CDEFGHJKMN');
+  assert.equal(third.in_group, true);
   assert.equal(await env.TG_AUTH.get('device:device-aaaaaaaaaaaaaaaa'), null);
+  assert.notEqual(await env.TG_AUTH.get('device:device-bbbbbbbbbbbbbbbb'), null);
+  assert.equal(JSON.parse(await env.TG_AUTH.get('tg:42')).devices.length, 2);
   await claimAs('device-bbbbbbbbbbbbbbbb', 'BCDEFGHJKM');
   assert.notEqual(await env.TG_AUTH.get('device:device-bbbbbbbbbbbbbbbb'), null);
   // 同设备重装填同一激活码不限次激活。
@@ -480,17 +490,16 @@ test('一次性注册：已绑定不发码，换设备重绑二次确认后发�
   assert.equal(panel.device.bound_at, 1_700_000_000);
   assert.equal(panel.device.last_seen, 1_700_000_000);
 
-  // 已绑定直接要码：面板接口拒、机器人给二次确认按钮，都不发码。
+  // 已绑一槽可再要码绑第二版（两槽口径）。
   const reg = await (await handleRequest(
     req('/api/reg', { initData }), env, deps)).json();
-  assert.deepEqual(reg, { ok: false, reason: 'already_bound' });
+  assert.equal(reg.ok, true);
   await handleRequest(hook({
     message: { text: '注册', from: { id: 42 }, chat: { id: 42, type: 'private' } },
   }), env, deps);
-  assert.match(sent.at(-1).payload.text, /注册是一次性的/);
-  const kb = sent.at(-1).payload.reply_markup.inline_keyboard.flat();
-  assert.ok(kb.some((b) => b.callback_data === 'reg_confirm'));
-  assert.equal(await env.TG_AUTH.get('regof:42'), null);
+  // 已绑一槽：机器人发码绑第二版。
+  assert.match(sent.at(-1).payload.text, /你的注册 ID/);
+  assert.notEqual(await env.TG_AUTH.get('regof:42'), null);
 
   // /check 最近验证节流落盘（省 KV 写）：12 小时内不写，
   // 过 12 小时才刷新 last_seen，绑定时间不动。
@@ -733,12 +742,16 @@ test('一键自动注册：面板带 device_id 直接绑定，软件 /check 立�
     { device_id: deviceId }), env, deps)).json();
   assert.equal(chk.in_group, true);
   assert.ok(chk.credential, '绑定后软件 /check 直接拿到凭证');
-  // 别的设备拿着自己的 device_id 来：老号已绑，不越权顶掉。
+  // 第二个版本/设备带本人身份来：绑第二槽，原绑定不被顶掉。
   const other = await (await handleRequest(req('/api/panel',
     { initData, device_id: 'devzzzzzzzzzzzzzzzz9999' }), env, deps)).json();
-  assert.equal(other.auto_bound, false);
-  assert.equal(other.auto_reason, 'already_bound');
+  assert.equal(other.auto_bound, true);
   assert.ok(await env.TG_AUTH.get(`device:${deviceId}`), '原绑定不被顶掉');
+  // 第三个未确认重绑被拒（最多两槽）。
+  const third = await (await handleRequest(req('/api/panel',
+    { initData, device_id: 'devyyyyyyyyyyyyyyyy8888' }), env, deps)).json();
+  assert.equal(third.auto_bound, false);
+  assert.equal(third.auto_reason, 'already_bound');
 });
 
 test('半写自愈：面板已绑定但 device 记录缺失，进面板补齐壳 /check 解锁', async () => {
@@ -807,9 +820,8 @@ test('备选路：/start 不在群不发码、已绑定不重复发、额度满�
       last_seen: 1_700_000_000, device_name: 'HUAWEI ALN-AL00',
     }));
     await start(env, { fetch: makeFetch({ sent }), now });
-    assert.match(sent.at(-1).payload.text, /已经绑定了/);
-    const kb = sent.at(-1).payload.reply_markup.inline_keyboard.flat();
-    assert.ok(kb.some((b) => b.callback_data === 'reg_confirm'));
+    // 已绑一槽：发码绑第二版，不再拒。
+    assert.match(sent.at(-1).payload.text, /你的注册 ID/);
   }
   { // KV 写额度满：明示明早 8 点，不静默不假装忙。
     const { env } = await makeEnv();
@@ -2769,10 +2781,10 @@ test('手动旧ID重装激活：设备标识变了持码激活本机顶旧记录
   }), env, deps)).json();
   assert.equal(res.in_group, true);
   assert.equal(res.activation_id, 'ABCD234567');
-  assert.equal(JSON.parse(env.TG_AUTH.map.get('tg:42')).device_id,
-    'hmnewstabledevice000000000001');
+  // 两槽共存：新标识进第二槽，旧记录保留（第三个才踢最旧）。
+  assert.equal(JSON.parse(env.TG_AUTH.map.get('tg:42')).devices.length, 2);
   assert.equal(
-    env.TG_AUTH.map.has('device:olddevicebeforeuninstall1'), false);
+    env.TG_AUTH.map.has('device:olddevicebeforeuninstall1'), true);
   assert.equal(JSON.parse(env.TG_AUTH.map.get('act:ABCD234567'))
     .device_id, 'hmnewstabledevice000000000001');
 });

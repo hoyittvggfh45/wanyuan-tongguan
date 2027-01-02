@@ -875,7 +875,13 @@ class TgGroupAuth {
       final seed = '${info?['deviceSecretSeed'] ?? ''}';
       if (RegExp(r'^[0-9a-f]{64}$').hasMatch(keyHash) &&
           RegExp(r'^[0-9a-f]{64}$').hasMatch(seed)) {
-        _stableIdentity = {'keyHash': keyHash, 'seed': seed};
+        _stableIdentity = {
+          'keyHash': keyHash,
+          'seed': seed,
+          // 包名区分新旧版本绑定槽（稳定版/2027版），服务端
+          // 一号最多两槽，面板按包名显哪个版本绑的。
+          'packageName': '${info?['packageName'] ?? ''}',
+        };
       }
     } catch (_) {
       _stableIdentity = null;
@@ -955,6 +961,13 @@ class TgGroupAuth {
   /// 服务端记录对不上，/check 恒 unbound）。已绑定旧 ID
   /// 联网复查时带上稳定 ID+密钥 hash，服务端验旧绑定后
   /// 把绑定迁到稳定 ID，下次卸载重装同签名自动认回。
+  /// 本包包名（稳定版 com.hongmeng.shijie / 新年版
+  /// com.hongmeng.shijie2027），claim/check 上报服务端记绑定槽。
+  Future<String> appPackage() async {
+    final stable = await _stableDeviceIdentity();
+    return stable?['packageName'] ?? '';
+  }
+
   Future<Map<String, String>> _stableMigrationFields() async {
     final stable = await _stableDeviceIdentity();
     if (stable == null) return const {};
@@ -1072,6 +1085,7 @@ class TgGroupAuth {
         'reg_id': id,
         // 面板显绑定设备用（厂商+型号，取不到不带、面板显尾号）。
         if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+        if ((await appPackage()).isNotEmpty) 'app_package': await appPackage(),
       },
       continueReasons: const {
         'invalid_reg',
@@ -1466,6 +1480,7 @@ class TgGroupAuth {
         'package_token': token,
         if (_ownCertFp.isNotEmpty) 'cert_fp': _ownCertFp,
         if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+        if ((await appPackage()).isNotEmpty) 'app_package': await appPackage(),
       },
       continueReasons: const {
         'invalid_package',
@@ -1525,6 +1540,7 @@ class TgGroupAuth {
           'credential': storedCredential,
         ...await _stableMigrationFields(),
         if ((await deviceName()).isNotEmpty) 'device_name': await deviceName(),
+        if ((await appPackage()).isNotEmpty) 'app_package': await appPackage(),
       },
       continueReasons: const {
         'unbound',
