@@ -417,7 +417,11 @@ class ImportJobService {
     // 不与导入/读库抢 sqflite 通道。
     DbWriteGate.importRunning = true;
     await _writeMarker(sourceName);
-    unawaited(_keepAlive.acquire('正在导入数据库：$sourceName'));
+    // 前台服务必须在任务开跑前确认投递（2027-01-02 切后台
+    // 中断修复）：原 unawaited 发起，用户立刻切后台时启动
+    // 命令可能赶在进程被暂停后才投递、被安卓后台启动限制
+    // 拒掉，导入裸奔被杀。await 到投递回执再开跑。
+    await _keepAlive.acquire('正在导入数据库：$sourceName');
     // 前台服务起没起来异步确认（回执＋轮询服务自报）：结果
     // 存 foregroundConfirmed 并写 AppLog，全程 fail-soft、
     // 不挡导入（见 _confirmForeground）。

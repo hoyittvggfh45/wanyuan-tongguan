@@ -152,12 +152,30 @@ class ActressDbOnlineAutoLoad {
   /// [ActressDbActivation.isOnlineManaged]），本函数只
   /// 留作旧记录/测试兼容，手动 slim3 不再靠它顶替。
   static bool isOnlineManagedVersion(String version) =>
-      version.contains('slim3');
+      version.contains('slim3') || yykVersionNumber(version) != null;
 
-  /// 仓库版是否比当前新：版号以日期打头，整串比较即可；
-  /// 只认严格更新，缓存回旧索引时不降级。
+  /// yyk 版号（2027-01-02 用户令改名：官方库文件 yyk.sql、
+  /// 版号 v1/v2 递增）：认整串 v<数字>，回数字；非此形态
+  /// 回 null。v10 必须大于 v2，字典序做不到，故数值比。
+  static int? yykVersionNumber(String version) {
+    final m = RegExp(r'^v(\d+)$').firstMatch(version.trim());
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+
+  /// 版号比较：yyk vN 数值比，且 vN 恒新于旧长版号（改名
+  /// 迁移后第一版 v1 就要能顶掉现行长版号）；旧长版号之间
+  /// 字典序（前缀延伸即更新，实测现行各版成立）。
+  static int compareDbVersions(String a, String b) {
+    final av = yykVersionNumber(a);
+    final bv = yykVersionNumber(b);
+    if (av != null && bv != null) return av.compareTo(bv);
+    if (av != null) return 1;
+    if (bv != null) return -1;
+    return a.compareTo(b);
+  }
+
   static bool isNewerVersion(String online, String current) =>
-      online.isNotEmpty && online.compareTo(current) > 0;
+      online.isNotEmpty && compareDbVersions(online, current) > 0;
 
   /// 测试清节流/单飞状态。
   @visibleForTesting
@@ -170,6 +188,7 @@ class ActressDbOnlineAutoLoad {
 
   static Future<ActressDbOnlineAutoResult> ensure({
     bool force = false,
+    bool overrideCustom = false,
     ActressDbSource? source,
     Future<ActressDbOnlineEntry?> Function()? entryLoader,
     ActressDbOnlineAutoStarter? starter,
@@ -180,6 +199,7 @@ class ActressDbOnlineAutoLoad {
     if (running != null) return running;
     final future = _ensure(
       force: force,
+      overrideCustom: overrideCustom,
       source: source ?? ActressDbSource.instance,
       entryLoader: entryLoader ?? ActressDbMarketImport.loadOnlineEntry,
       starter: starter ?? _defaultStarter,
@@ -210,6 +230,7 @@ class ActressDbOnlineAutoLoad {
 
   static Future<ActressDbOnlineAutoResult> _ensure({
     required bool force,
+    bool overrideCustom = false,
     required ActressDbSource source,
     required Future<ActressDbOnlineEntry?> Function() entryLoader,
     required ActressDbOnlineAutoStarter starter,
@@ -235,22 +256,23 @@ class ActressDbOnlineAutoLoad {
     final status = await source.status();
     final currentVersion = status.activation?.libraryVersion ?? '';
     final hasLibrary = status.hasUsableLibrary;
-    // origin 判据（批1）：自导入（含手动 slim3）不覆盖；
-    // 在线导入记 origin=online，旧在线记录靠 slim3 兼容。
-    if (hasLibrary &&
-        !(status.activation?.isOnlineManaged ?? false)) {
-      return ActressDbOnlineAutoResult(
-        ActressDbOnlineAutoOutcome.customKept,
-        version: currentVersion,
-      );
-    }
+    // origin 判据（批1）：自导入不自动覆盖；但不再静默——
+    // 先查在线版，有新版明确提示并给一键更新口（2027-01-02
+    // 用户报合并了数据库没自动更新：自导入状态下旧逻辑直接
+    // 返回、界面无声无息，用户以为自动更新坏了）。
+    final customKept =
+        hasLibrary &&
+        !overrideCustom &&
+        !(status.activation?.isOnlineManaged ?? false);
     final at = now();
     if (!force && hasLibrary) {
-      // 已是在线版：6 小时内查过且版号没变，不再打仓库索引。
+      // 节流 15 分钟（原 6 小时：合并推送后几小时内进演员
+      // 库都不查，是「没自动更新」主因之一；索引拉取有缓存
+      // 兜底，15 分钟一查成本可控）。
       final last = _lastCheckedAt;
       if (last != null &&
           _lastCheckedVersion == currentVersion &&
-          at.difference(last) < const Duration(hours: 6)) {
+          at.difference(last) < const Duration(minutes: 15)) {
         return ActressDbOnlineAutoResult(
           ActressDbOnlineAutoOutcome.alreadyCurrent,
           version: currentVersion,
@@ -297,6 +319,13 @@ class ActressDbOnlineAutoLoad {
         version: currentVersion,
       );
     }
+    if (customKept) {
+      return ActressDbOnlineAutoResult(
+        ActressDbOnlineAutoOutcome.customKept,
+        message: '在线数据库有新版 ${entry.version}，你当前是自己导入的库，点更新换成在线版',
+        version: entry.version,
+      );
+    }
     final ({bool started, bool ok, String? error}) outcome;
     try {
       outcome = await starter(entry);
@@ -340,6 +369,11 @@ class ActressDbOnlineAutoLoad {
 
 class _DbJobCancelled implements Exception {
   const _DbJobCancelled();
+}
+
+/// 服务端忽略 Range 回整包 200：调用方截断 .part 从头下。
+class _RangeIgnored implements Exception {
+  const _RangeIgnored();
 }
 
 /// FXPK 头里一条 data 载荷的定位（绝对偏移 + 长度 + 登记哈希）。
@@ -405,7 +439,11 @@ class ActressDbMarketImport {
   /// 无法导入：签名链旧包 sha 不符直接整单失败）。
   static Future<List<String>> _candidateUrls(Uri uri) async {
     String? signedUrl;
-    if (uri.path.endsWith('actress_db.exe')) {
+    // 官方包改名 yyk-vN.sql 后签名链仍按服务端 actress_db.exe
+    // 取（服务端同步同内容时 sha 对得上；对不上逐路重试落
+    // 公开地址）。
+    if (uri.path.endsWith('actress_db.exe') ||
+        RegExp(r'yyk-v\d+\.sql$').hasMatch(uri.path)) {
       try {
         signedUrl = await TgGroupAuth.instance.dbFileUrl('actress_db.exe');
       } catch (_) {}
@@ -417,13 +455,21 @@ class ActressDbMarketImport {
     ];
   }
 
-  static Stream<List<int>> _httpChunksFrom(String candidate) async* {
+  static Stream<List<int>> _httpChunksFrom(
+    String candidate, {
+    int resumeFrom = 0,
+  }) async* {
     final client = http.Client();
     try {
-      final response = await client.send(
-        http.Request('GET', Uri.parse(candidate)),
-      );
-      if (response.statusCode != 200) {
+      final request = http.Request('GET', Uri.parse(candidate));
+      if (resumeFrom > 0) {
+        request.headers['Range'] = 'bytes=$resumeFrom-';
+      }
+      final response = await client.send(request);
+      if (resumeFrom > 0 && response.statusCode == 200) {
+        throw const _RangeIgnored();
+      }
+      if (response.statusCode != 200 && response.statusCode != 206) {
         throw FormatException(
           '数据库包下载失败（HTTP ${response.statusCode}），现有数据库没变',
         );
@@ -532,85 +578,171 @@ class ActressDbMarketImport {
     final payloadFile = File(
       '${workDir.path}/${ActressDbPackage.payloadFileName}',
     );
-    // 上一轮残件先清（进程被杀时 finally 跑不到）：只清本工
-    // 作目录，正式库不在这里。
-    for (final file in [partFile, packageFile, payloadFile]) {
+    // 断点续传（2027-01-02 用户令：切后台/去其他软件界面
+    // 不要中断导入）：.part 与登记 sha/size 绑定的 sidecar
+    // 一起保留，断流/切后台被暂停/进程被杀后下一轮从已下
+    // 字节续，不再整包重下；登记对不上（换版了）才清掉。
+    final partMetaFile = File('${partFile.path}.meta');
+    var keepPartForResume = false;
+    for (final file in [packageFile, payloadFile]) {
       try {
         if (await file.exists()) await file.delete();
       } catch (_) {}
     }
+    Future<int> resumableBytes() async {
+      try {
+        if (!await partFile.exists() || !await partMetaFile.exists()) {
+          return 0;
+        }
+        final meta = jsonDecode(await partMetaFile.readAsString());
+        if (meta is! Map ||
+            '${meta['sha256'] ?? ''}' != expectedSha256 ||
+            (meta['size'] as num?)?.toInt() != expectedSize) {
+          return 0;
+        }
+        final length = await partFile.length();
+        return (expectedSize > 0 && length < expectedSize) ? length : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    Future<void> writePartMeta() async {
+      try {
+        await partMetaFile.writeAsString(
+          jsonEncode({'sha256': expectedSha256, 'size': expectedSize}),
+        );
+      } catch (_) {}
+    }
+
+    Future<void> discardPart() async {
+      for (final file in [partFile, partMetaFile]) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
+
     try {
       // ---- 1) 流式下载（边下边算 sha256，下完即验） ----
-      // 默认下载路逐候选重试：某路内容与登记 size/sha 不符
-      // 或断流，换下一路重下；注入的测试 fetcher 只跑一遍。
+      // 逐候选重试＋断点续传：某路断流保留 .part，下一路
+      // 带 Range 续下；内容与登记不符（旧包）整份作废重下。
+      // 注入的测试 fetcher 只跑一遍、不续传。
       final candidates = useCandidateRetry
           ? await _candidateUrls(sourceUri)
           : const <String>[''];
       Object? lastDownloadError;
       var downloaded = false;
       for (final candidate in candidates) {
-        onProgress(
-          const ImportJobProgress(
-            kind: 'download',
-            phaseLabel: '正在下载数据库',
-            statements: 0,
-            fraction: 0,
-          ),
-        );
-        final total = expectedSize;
-        var received = 0;
-        final hashSink = _Sha256DigestSink();
-        final hashInput = sha256.startChunkedConversion(hashSink);
-        final out = await partFile.openWrite();
-        try {
-          final stream = useCandidateRetry
-              ? _httpChunksFrom(candidate)
-              : chunkFetcher!(sourceUri);
-          await for (final chunk in stream.timeout(
-            const Duration(seconds: 120),
-          )) {
-            if (isCancelled()) throw const _DbJobCancelled();
-            out.add(chunk);
-            hashInput.add(chunk);
-            received += chunk.length;
-            onProgress(
-              ImportJobProgress(
-                kind: 'download',
-                phaseLabel: '正在下载数据库',
-                statements: received,
-                fraction: total > 0 ? (received / total * 0.8).clamp(0, 0.8) : 0,
-              ),
-            );
+        var resumeFrom = useCandidateRetry ? await resumableBytes() : 0;
+        if (resumeFrom == 0) await discardPart();
+        // Range 被忽略时同候选截断重跑一次。
+        for (var attempt = 0; attempt < 2; attempt++) {
+          onProgress(
+            ImportJobProgress(
+              kind: 'download',
+              phaseLabel: resumeFrom > 0 ? '正在续传数据库' : '正在下载数据库',
+              statements: resumeFrom,
+              fraction: expectedSize > 0
+                  ? (resumeFrom / expectedSize * 0.8).clamp(0, 0.8)
+                  : 0,
+            ),
+          );
+          final total = expectedSize;
+          var received = resumeFrom;
+          final hashSink = _Sha256DigestSink();
+          final hashInput = sha256.startChunkedConversion(hashSink);
+          if (resumeFrom > 0) {
+            await for (final chunk in partFile.openRead()) {
+              hashInput.add(chunk);
+            }
           }
-        } catch (e) {
-          if (e is _DbJobCancelled) rethrow;
-          lastDownloadError = e;
-          continue;
-        } finally {
-          await out.close();
-        }
-        if (isCancelled()) throw const _DbJobCancelled();
-        hashInput.close();
-        final digest = hashSink.digest.toString();
-        if (total > 0 && received != total) {
-          lastDownloadError = const FormatException(
-            '数据库包没下完整，现有数据库没变，可以稍后重试',
+          await writePartMeta();
+          final out = await partFile.openWrite(
+            mode: resumeFrom > 0 ? FileMode.append : FileMode.write,
           );
-          continue;
+          var rangeIgnored = false;
+          try {
+            final stream = useCandidateRetry
+                ? _httpChunksFrom(candidate, resumeFrom: resumeFrom)
+                : chunkFetcher!(sourceUri);
+            await for (final chunk in stream.timeout(
+              const Duration(seconds: 120),
+            )) {
+              if (isCancelled()) throw const _DbJobCancelled();
+              out.add(chunk);
+              hashInput.add(chunk);
+              received += chunk.length;
+              if (total > 0 && received > total) {
+                throw const FormatException(
+                  '下载内容与登记大小对不上，现有数据库没变',
+                );
+              }
+              onProgress(
+                ImportJobProgress(
+                  kind: 'download',
+                  phaseLabel: '正在下载数据库',
+                  statements: received,
+                  fraction: total > 0
+                      ? (received / total * 0.8).clamp(0, 0.8)
+                      : 0,
+                ),
+              );
+            }
+          } on _RangeIgnored {
+            rangeIgnored = true;
+          } catch (e) {
+            if (e is _DbJobCancelled) rethrow;
+            lastDownloadError = e;
+          } finally {
+            await out.close();
+          }
+          if (rangeIgnored) {
+            await discardPart();
+            resumeFrom = 0;
+            continue;
+          }
+          if (lastDownloadError != null &&
+              (total == 0 || received < total) &&
+              useCandidateRetry) {
+            // 断流：保留 .part，换下一路续传；全失败也保留，
+            // 下次进演员库/点导入接着下。
+            keepPartForResume = received > 0;
+            break;
+          }
+          if (isCancelled()) throw const _DbJobCancelled();
+          hashInput.close();
+          final digest = hashSink.digest.toString();
+          if (total > 0 && received != total) {
+            lastDownloadError = const FormatException(
+              '数据库包没下完整，现有数据库没变，可以稍后重试',
+            );
+            keepPartForResume = received > 0 && received < total;
+            break;
+          }
+          if (expectedSha256.isNotEmpty && digest != expectedSha256) {
+            // 整份下完但内容不对（旧包/错包）：.part 有毒，
+            // 作废后换下一路从头下，绝不续传拼错包。
+            lastDownloadError = const FormatException(
+              '下载内容校验没通过（和仓库登记对不上），现有数据库没变，可以稍后重试',
+            );
+            await discardPart();
+            keepPartForResume = false;
+            break;
+          }
+          downloaded = true;
+          break;
         }
-        if (expectedSha256.isNotEmpty && digest != expectedSha256) {
-          lastDownloadError = const FormatException(
-            '下载内容校验没通过（和仓库登记对不上），现有数据库没变，可以稍后重试',
-          );
-          continue;
-        }
-        downloaded = true;
-        break;
+        if (downloaded) break;
       }
       if (!downloaded) {
         throw lastDownloadError ??
             const FormatException('数据库包下载失败，现有数据库没变');
       }
+      keepPartForResume = false;
+      try {
+        if (await partMetaFile.exists()) await partMetaFile.delete();
+      } catch (_) {}
       await partFile.rename(packageFile.path);
 
       // ---- 2) 流式抽出库文件（按 FXPK 头登记偏移分段拷） ----
@@ -674,8 +806,14 @@ class ActressDbMarketImport {
       );
       return const ImportJobOutcome(ok: false, error: '下载或导入失败，现有数据库没变，可以稍后重试');
     } finally {
-      // 临时件一律清：半截下载、整包、（分发没删掉时的）载荷。
-      for (final file in [partFile, packageFile, payloadFile]) {
+      // 临时件清理：整包/载荷一律清；.part 断点续传保留时
+      // 不清（下次接着下），取消/成功时清。
+      for (final file in [
+        if (!keepPartForResume) partFile,
+        if (!keepPartForResume) partMetaFile,
+        packageFile,
+        payloadFile,
+      ]) {
         try {
           if (await file.exists()) await file.delete();
         } catch (_) {}
@@ -721,7 +859,8 @@ class ActressDbMarketImport {
         for (final raw in payloads) {
           if (raw is! Map) continue;
           if ('${raw['type'] ?? ''}' == 'data' &&
-              '${raw['name'] ?? ''}' == ActressDbPackage.payloadFileName) {
+              ('${raw['name'] ?? ''}' == ActressDbPackage.payloadFileName ||
+                  '${raw['name'] ?? ''}' == 'yyk.sql')) {
             ref = _DataPayloadRef(
               offset: (raw['offset'] as num?)?.toInt() ?? -1,
               length: (raw['length'] as num?)?.toInt() ?? -1,

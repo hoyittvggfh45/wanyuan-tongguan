@@ -180,7 +180,8 @@ String cleanNvkuCategoryName(String name) {
   return name.substring(0, index).trim();
 }
 
-class _ActressNvkuPageState extends State<ActressNvkuPage> {
+class _ActressNvkuPageState extends State<ActressNvkuPage>
+    with WidgetsBindingObserver {
   final _search = TextEditingController();
   final _scroll = ScrollController();
   var _tab = 0;
@@ -206,6 +207,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   var _onlineDbAutoRunning = false;
   String? _onlineDbAutoMessage;
   var _onlineDbAutoFailed = false;
+
+  /// 自导入库且在线有新版：状态条摆「更新」钮一键换在线版。
+  var _onlineDbCustomUpdateAvailable = false;
 
   var _category = 'missav:release';
 
@@ -475,6 +479,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.initialQuery.trim().isNotEmpty) {
       _query = widget.initialQuery.trim();
       _search.text = widget.initialQuery.trim();
@@ -511,25 +516,50 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     }
   }
 
-  Future<void> _ensureOnlineDb({bool force = false}) async {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回前台再查在线库（2027-01-02 没自动更新修复）：本页
+    // 保活在 IndexedStack，initState 只跑一次，合并推送后
+    // 切回来不查就永远停在旧库；节流在 ensure 内（15分钟）。
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_ensureOnlineDb());
+    }
+  }
+
+  Future<void> _ensureOnlineDb({
+    bool force = false,
+    bool overrideCustom = false,
+  }) async {
     if (_onlineDbAutoRunning) return;
     setState(() {
       _onlineDbAutoRunning = true;
       _onlineDbAutoFailed = false;
       _onlineDbAutoMessage = '正在加载在线数据库，不用导入…';
     });
-    final loader =
-        widget.onlineDbAutoLoader ??
-        ({bool force = false}) => ActressDbOnlineAutoLoad.ensure(force: force);
-    final result = await loader(force: force);
+    final loader = widget.onlineDbAutoLoader;
+    final result = loader != null
+        ? await loader(force: force)
+        : await ActressDbOnlineAutoLoad.ensure(
+            force: force,
+            overrideCustom: overrideCustom,
+          );
     if (!mounted) return;
     switch (result.outcome) {
       case ActressDbOnlineAutoOutcome.alreadyCurrent:
-      case ActressDbOnlineAutoOutcome.customKept:
       case ActressDbOnlineAutoOutcome.remoteOnly:
         setState(() {
           _onlineDbAutoRunning = false;
           _onlineDbAutoMessage = null;
+          _onlineDbCustomUpdateAvailable = false;
+        });
+      case ActressDbOnlineAutoOutcome.customKept:
+        setState(() {
+          _onlineDbAutoRunning = false;
+          _onlineDbAutoFailed = false;
+          _onlineDbAutoMessage = result.message.isEmpty
+              ? null
+              : result.message;
+          _onlineDbCustomUpdateAvailable = result.message.isNotEmpty;
         });
       case ActressDbOnlineAutoOutcome.loaded:
       case ActressDbOnlineAutoOutcome.updated:
@@ -620,6 +650,14 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               onPressed: () => unawaited(_ensureOnlineDb(force: true)),
               child: const Text('重试', style: TextStyle(fontSize: 12)),
             ),
+          if (_onlineDbCustomUpdateAvailable && !_onlineDbAutoRunning)
+            TextButton(
+              key: const ValueKey('nvku-online-db-update-custom'),
+              onPressed: () => unawaited(
+                _ensureOnlineDb(force: true, overrideCustom: true),
+              ),
+              child: const Text('更新', style: TextStyle(fontSize: 12)),
+            ),
         ],
       ),
     );
@@ -627,6 +665,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     MagnetEnrichService.instance.removeListener(_onMagnetEnrich);
     MountedLibraryStore.instance.revision.removeListener(_onMountsChanged);
     ActressDbSource.instance.revision.removeListener(_onLibrarySourceChanged);

@@ -500,7 +500,7 @@ void main() {
       expect(started, 1);
     });
 
-    test('自导入库 → 不自动覆盖、不打仓库', () async {
+    test('自导入库 → 不自动覆盖，但查在线版并明确提示', () async {
       var loaded = 0;
       final result = await ActressDbOnlineAutoLoad.ensure(
         source: autoSource(hasLibrary: true, version: '20261213custom'),
@@ -511,7 +511,8 @@ void main() {
         starter: (entry) async => (started: true, ok: true, error: null),
       );
       expect(result.outcome, ActressDbOnlineAutoOutcome.customKept);
-      expect(loaded, 0);
+      expect(loaded, 1);
+      expect(result.message, contains('有新版'));
     });
 
     test('在线旧版 → 自动更新；同版/仓库更旧 → 不下不降级', () async {
@@ -548,6 +549,20 @@ void main() {
       );
       expect(older.outcome, ActressDbOnlineAutoOutcome.alreadyCurrent);
       expect(started, 1);
+    });
+
+    test('yyk vN 版号：数值比且恒新于旧长版号', () {
+      expect(ActressDbOnlineAutoLoad.isNewerVersion('v1', '20270101slim3x'), isTrue);
+      expect(ActressDbOnlineAutoLoad.isNewerVersion('v10', 'v2'), isTrue);
+      expect(ActressDbOnlineAutoLoad.isNewerVersion('v2', 'v10'), isFalse);
+      expect(ActressDbOnlineAutoLoad.isNewerVersion('v1', 'v1'), isFalse);
+      expect(
+        ActressDbOnlineAutoLoad.isNewerVersion(
+          '20270101slim3hg1885getav67309',
+          '20270101slim3hg1885',
+        ),
+        isTrue,
+      );
     });
 
     test('下载失败 → failed 带中文原因', () async {

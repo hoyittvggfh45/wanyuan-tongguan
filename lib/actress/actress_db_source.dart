@@ -113,6 +113,7 @@ class ActressDbActivation {
   /// 自动更新不顶替。
   bool get isOnlineManaged =>
       origin == 'online' ||
+      RegExp(r'^v\d+$').hasMatch(libraryVersion.trim()) ||
       (!originV2 && libraryVersion.contains('slim3'));
 
   /// 管理页展示用一句话。去版本化（2026-11-28 用户令「数据

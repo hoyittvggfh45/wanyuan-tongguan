@@ -1359,10 +1359,15 @@ class PluginMarketStore {
   }
 
   Future<String?> _fetchIndexText() async {
+    // 缓存穿透（2027-01-02 数据库没自动更新定根之一）：
+    // updatedAt 只有日期粒度，同日多次合并推送时加速/CDN
+    // 回旧索引也判不出旧；每拉必带时间戳参数绕镜像缓存，
+    // 拿到的才是仓库现行登记。
+    final bust = DateTime.now().millisecondsSinceEpoch;
     for (final url in kPluginMarketIndexCandidates) {
       try {
         final res = await http
-            .get(Uri.parse(url))
+            .get(Uri.parse('$url?t=$bust'))
             .timeout(const Duration(seconds: 20));
         if (res.statusCode == 200 && res.body.length > 64) return res.body;
       } catch (_) {
