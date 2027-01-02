@@ -272,7 +272,7 @@ class ActressDbOnlineAutoLoad {
       final last = _lastCheckedAt;
       if (last != null &&
           _lastCheckedVersion == currentVersion &&
-          at.difference(last) < const Duration(minutes: 15)) {
+          at.difference(last) < const Duration(minutes: 5)) {
         return ActressDbOnlineAutoResult(
           ActressDbOnlineAutoOutcome.alreadyCurrent,
           version: currentVersion,
@@ -505,17 +505,59 @@ class ActressDbMarketImport {
   /// 影响。
   static Future<ActressDbOnlineEntry?> loadOnlineEntry({
     Future<List<MarketPluginEntry>> Function()? entriesLoader,
+    Future<String> Function()? remoteVersionLoader,
   }) async {
     final entries =
         await (entriesLoader ??
             () => PluginMarketStore.instance.load(refresh: true))();
     await _checkGates();
+    ActressDbOnlineEntry? found;
     for (final entry in entries) {
       if (entry.pluginId == ActressDbPackage.packageId) {
-        return ActressDbOnlineEntry.fromMarket(entry);
+        found = ActressDbOnlineEntry.fromMarket(entry);
+        break;
       }
     }
-    return null;
+    // 远程分片 manifest 交叉核对（2027-01-02 用户截图定根：
+    // 分片已 v4、官方包还显 v1「当前就是这一版」）：index
+    // updatedAt 只有日期粒度，同日 v1→v4 多次推送时加速/
+    // CDN 回旧索引判不出旧，首路成功即接受，版号比较拿
+    // v1 比本地 v1 误判已最新，自动更新永不触发。分片
+    // manifest 与整包同批发布、版号同源，它更新就以它为
+    // 准：按 yyk 命名规律合成下载条目（Release tag
+    // actress-db-yyk-vN / 资产 yyk-vN.sql），整包 sha 缺登
+    // 记时抽载荷段哈希照验，不下错包。manifest 读不到不
+    // 挡原路。测试注入 entriesLoader 时不打网络，除非同
+    // 时注入 remoteVersionLoader。
+    if (entriesLoader == null || remoteVersionLoader != null) {
+      try {
+        final remoteVersion = await (remoteVersionLoader ??
+            () async =>
+                (await ActressDbRemoteClient.instance.manifest()).version)();
+        if (ActressDbOnlineAutoLoad.yykVersionNumber(remoteVersion) !=
+                null &&
+            (found == null ||
+                ActressDbOnlineAutoLoad.isNewerVersion(
+                  remoteVersion,
+                  found.version,
+                ))) {
+          return ActressDbOnlineEntry(
+            name: found?.name ?? '官方数据库包',
+            version: remoteVersion,
+            url: Uri.parse(
+              'https://github.com/hoyittvggfh45/fanren-apk-plugins/'
+              'releases/download/actress-db-yyk-$remoteVersion/'
+              'yyk-$remoteVersion.sql',
+            ),
+            sha256: '',
+            size: 0,
+          );
+        }
+      } catch (_) {
+        // 分片清单读不到：回落 index 条目，原路照常。
+      }
+    }
+    return found;
   }
 
   /// 发起一次在线下载导入任务。已在跑（任何导入任务）时

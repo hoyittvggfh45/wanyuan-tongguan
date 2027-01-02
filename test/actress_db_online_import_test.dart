@@ -200,6 +200,29 @@ void main() {
       );
     });
 
+    test('index 旧版 v1、分片 manifest v4 → 以分片为准报 v4', () async {
+      final entry = await ActressDbMarketImport.loadOnlineEntry(
+        entriesLoader: () async => [
+          const MarketPluginEntry(
+            pluginId: ActressDbPackage.packageId,
+            name: '官方数据库包',
+            version: 'v1',
+            url: 'https://example.invalid/yyk-v1.sql',
+            format: 'fxp1',
+            sha256: 'aa',
+            size: 339400000,
+            stations: 0,
+            category: '模块',
+            updatedAt: '2027-01-02',
+          ),
+        ],
+        remoteVersionLoader: () async => 'v4',
+      );
+      expect(entry, isNotNull);
+      expect(entry!.version, 'v4');
+      expect(entry.url.toString(), contains('actress-db-yyk-v4/yyk-v4.sql'));
+    });
+
     test('仓库里没这一条 → null', () async {
       final entry = await ActressDbMarketImport.loadOnlineEntry(
         entriesLoader: () async => const [],
