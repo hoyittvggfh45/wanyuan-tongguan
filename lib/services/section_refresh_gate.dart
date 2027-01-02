@@ -164,7 +164,7 @@ class SectionRefreshGate {
     final items = <DramaSiteItem>[];
     for (final entry in itemsRaw) {
       if (entry is Map) {
-        final item = _siteItemFromMap(entry);
+        final item = siteItemFromMap(entry);
         if (item != null) items.add(item);
       }
     }
@@ -190,7 +190,7 @@ class SectionRefreshGate {
       await box.put(key, {
         'savedAt': _now().millisecondsSinceEpoch,
         'hasMore': hasMore,
-        'items': items.take(maxItems).map(_siteItemToMap).toList(),
+        'items': items.take(maxItems).map(siteItemToMap).toList(),
       });
     } catch (_) {}
   }
@@ -359,7 +359,39 @@ class SectionRefreshGate {
     } catch (_) {}
   }
 
-  static Map<String, dynamic> _siteItemToMap(DramaSiteItem item) => {
+  /// 通用条目记录（成人档/混入落盘缓存）：任意年龄读出
+  /// （stale-while-revalidate），新鲜度由调用方按 savedAt 判。
+  Future<({DateTime savedAt, List<Map<dynamic, dynamic>> entries})?>
+  staleEntries(String key) async {
+    final record = _record(await _ensureBox(), key);
+    final savedAt = _savedAtOf(record);
+    if (savedAt == null) return null;
+    final raw = record?['entries'];
+    if (raw is! List) return null;
+    final entries = [
+      for (final e in raw)
+        if (e is Map) e,
+    ];
+    return entries.isEmpty ? null : (savedAt: savedAt, entries: entries);
+  }
+
+  /// 存通用条目记录并重新计时；空列表不存。
+  Future<void> saveEntries(
+    String key,
+    List<Map<String, dynamic>> entries,
+  ) async {
+    if (entries.isEmpty) return;
+    final box = await _ensureBox();
+    if (box == null) return;
+    try {
+      await box.put(key, {
+        'savedAt': _now().millisecondsSinceEpoch,
+        'entries': entries.take(maxItems).toList(),
+      });
+    } catch (_) {}
+  }
+
+  static Map<String, dynamic> siteItemToMap(DramaSiteItem item) => {
     'id': item.id,
     'title': item.title,
     'cover': item.cover,
@@ -371,7 +403,7 @@ class SectionRefreshGate {
     if (item.category.isNotEmpty) 'category': item.category,
   };
 
-  static DramaSiteItem? _siteItemFromMap(Map<dynamic, dynamic> map) {
+  static DramaSiteItem? siteItemFromMap(Map<dynamic, dynamic> map) {
     final id = map['id'];
     final title = map['title'];
     if (id is! String || id.isEmpty || title is! String) return null;

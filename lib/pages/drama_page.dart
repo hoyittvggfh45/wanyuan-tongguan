@@ -17,11 +17,13 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
+import '../services/drama_adult_cache.dart';
 import '../services/drama_adult_channel.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/drama_sites.dart';
+import '../services/section_refresh_gate.dart';
 import '../services/site_library.dart';
 import '../services/source_registry.dart';
 import '../services/drama_site_play.dart';
@@ -266,11 +268,11 @@ int dramaEntryChannelIndex(
   return i < 0 ? 0 : i;
 }
 
-/// 实验版全屏流频道条：短剧原始流 + 成人短剧入口 + 最近/收藏，
-/// 不要推荐/看剧/漫剧。2027-01-02 用户令删第一个「成人」：
-/// 此前全屏流自带 adultFeed 成人档，adultGatedChannels 又插入
-/// adult 成人档，频道条出现两个「成人」。现只保留后面那个
-/// adult 入口（跨站混合推荐格），短剧只出原始流，两档互不混。
+/// 实验版全屏流频道条：短剧+成人合并混刷流 + 成人分类筛选
+/// 入口 + 最近/收藏，不要推荐/看剧/漫剧。2027-01-02 用户令：
+/// 短剧和成人合并混淆刷剧（「短剧」档信息流里混入成人卡一起
+/// 竖滑），同时保留「成人」档作分类筛选（跨站混合推荐格）。
+/// 频道条只一个「成人」，adultGatedChannels 不再补第二个。
 List<DramaChannel> hmysFullscreenChannels() => [
   DramaChannel(
     label: '短剧',
@@ -923,7 +925,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     setState(() => _screenIndex = 0);
     if (_pages.hasClients) _pages.jumpToPage(0);
     unawaited(_inline.releaseAll());
-    unawaited(_loadAdultMix(force: true));
+    // 缓存优先：TTL 内直接出上次混入条目不重挑，过期后台刷。
+    unawaited(_loadAdultMix());
     // 成人档只刷成人随机条目，不拉原始短剧流。
     if (_current.source == DramaChannelSource.adultFeed) return;
     unawaited(ref.read(dramaProvider.notifier).load());
@@ -1177,11 +1180,16 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final items = state.items
         .where((item) => _matchesChannelKind(_current, item))
         .toList(growable: false);
-    // 实验版成人档只出成人随机条目，原始短剧档只出原始流，不互混。
     if (_isAdultFeed) return _adultMixItems;
     if (!_isRecommendFeed) return items;
-    if (_hmys && _hmysFullscreen) return items;
-    return interleaveAdultMix(items, _adultMixItems);
+    // 短剧+成人合并混刷（2027-01-02 用户令）：全屏流「短剧」
+    // 档与推荐档同路混入成人卡，全屏混刷密度更高（每 2 条
+    // 短剧插 1 条成人），「成人」档保留作分类筛选入口。
+    return interleaveAdultMix(
+      items,
+      _adultMixItems,
+      stride: (_hmys && _hmysFullscreen) ? 2 : adultMixStride,
+    );
   }
 
   /// The feed reacts to its own builds: items arrive asynchronously, and a
@@ -1264,10 +1272,32 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 传 `force: true` 重挑一轮（随机换站换片），在飞的旧一轮回来时按
   /// 代次丢弃。取不到（池子空/全站失败）时混入列表为空，feed 回落纯短剧。
   Future<void> _loadAdultMix({bool force = false, bool append = false}) async {
-    if (_hmys && _hmysFullscreen && !_isAdultFeed) return;
     if (!_isRecommendFeed && !_isAdultFeed) return;
-    if (_adultMixLoading && !force) return;
+    if (_adultMixLoading && (append || !force)) return;
     if (_adultMixLoaded && !force) return;
+    // 落盘缓存种子（2027-01-02 用户令：第一次加载保存，下次
+    // 打开不重新加载）：冷启先出上次混入条目，TTL 内不拉
+    // 网络；过期种子上屏后继续走下面后台刷新替换。测试注入
+    // loader 时不读缓存，免得真机缓存串进用例。
+    if (!force && !append && widget.adultMixLoader == null) {
+      final cached = await DramaAdultCache.loadAdultMix();
+      if (!mounted) return;
+      if (cached != null && cached.entries.isNotEmpty) {
+        if (_adultMixItems.isEmpty) {
+          setState(() {
+            _adultMixItems = [for (final e in cached.entries) e.item];
+            _adultMixById = {for (final e in cached.entries) e.item.id: e};
+          });
+        }
+        if (DramaAdultCache.isFresh(
+          cached.savedAt,
+          DramaAdultCache.adultMixTtl,
+        )) {
+          _adultMixLoaded = true;
+          return;
+        }
+      }
+    }
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
     if (widget.adultMixLoader == null) {
@@ -1304,11 +1334,20 @@ class _DramaPageState extends ConsumerState<DramaPage>
           ..._adultMixById,
           for (final entry in entries) entry.item.id: entry,
         };
-      } else {
+      } else if (entries.isNotEmpty) {
         _adultMixItems = [for (final entry in entries) entry.item];
         _adultMixById = {for (final entry in entries) entry.item.id: entry};
       }
+      // 刷新回空保留缓存种子，不把上次内容冲掉。
     });
+    if (entries.isNotEmpty && widget.adultMixLoader == null) {
+      unawaited(
+        DramaAdultCache.saveAdultMix([
+          for (final item in _adultMixItems)
+            if (_adultMixById[item.id] != null) _adultMixById[item.id]!,
+        ]),
+      );
+    }
   }
 
   /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路），
@@ -1411,8 +1450,28 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 给中文空态，不转圈、不报错。
   Future<void> _loadAdultDrama({bool force = false}) async {
     if (_current.source != DramaChannelSource.adult) return;
-    if (_adultDramaLoading && !force) return;
+    if (_adultDramaLoading) return;
     if (_adultDramaLoaded && !force) return;
+    // 落盘缓存种子：冷启先出上次成人档列表，24 小时内不拉
+    // 网络；过期先出旧内容、后台刷新替换，失败保留旧内容。
+    if (!force && widget.adultDramaLoader == null) {
+      _adultDramaLoading = true;
+      final cached = await DramaAdultCache.loadAdultDrama();
+      _adultDramaLoading = false;
+      if (!mounted || _current.source != DramaChannelSource.adult) return;
+      if (cached != null && cached.entries.isNotEmpty) {
+        if (_adultDramaEntries.isEmpty) {
+          setState(() => _adultDramaEntries = cached.entries);
+        }
+        if (DramaAdultCache.isFresh(
+          cached.savedAt,
+          DramaAdultCache.adultDramaTtl,
+        )) {
+          _adultDramaLoaded = true;
+          return;
+        }
+      }
+    }
     _adultDramaLoading = true;
     final generation = ++_adultDramaGeneration;
     final entries =
@@ -1420,10 +1479,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (!mounted || generation != _adultDramaGeneration) return;
     setState(() {
       _adultDramaLoading = false;
-      // 空结果不记「已取过」，切回本档自动再挑（同混入取数口径）。
-      _adultDramaLoaded = entries.isNotEmpty;
-      _adultDramaEntries = entries;
+      // 空结果不记「已取过」，切回本档自动再挑；有缓存种子时
+      // 刷新回空保留种子，不冲掉上次内容。
+      _adultDramaLoaded =
+          entries.isNotEmpty || _adultDramaEntries.isNotEmpty;
+      if (entries.isNotEmpty) _adultDramaEntries = entries;
     });
+    if (entries.isNotEmpty && widget.adultDramaLoader == null) {
+      unawaited(DramaAdultCache.saveAdultDrama(entries));
+    }
   }
 
   /// 成人档格卡点按：走原站详情页（与混入卡、分类页站卡同路），
@@ -1470,7 +1534,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     dramaLightPageNotifier.value = !_current.playsInline;
     if (_pages.hasClients) _pages.jumpToPage(0);
     if (_hmysFullscreen) {
-      unawaited(_loadAdultMix(force: true));
+      unawaited(_loadAdultMix());
     } else {
       unawaited(_inline.releaseAll());
       unawaited(_loadHmysSiteCategories());
@@ -1488,11 +1552,40 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 裸站 id 没有同名登记行（登记行是 seed_/jar: 平行行），
     // 旧逻辑 custom==null 直接返回，分类条永远只剩登记的
     // 「全部」。直接走 clientFor（内部按平行行取客户端）。
+    // 分类落盘缓存种子：冷启先出上次分类条，不等引擎取分类；
+    // 后台真拉回来再替换并覆盖缓存。
+    final cateKey = SectionRefreshGate.categoriesKey(
+      scope: 'drama',
+      siteId: siteId,
+    );
+    try {
+      final cached = await SectionRefreshGate.instance.staleCategories(
+        cateKey,
+      );
+      if (mounted &&
+          _hmysSiteId == siteId &&
+          cached != null &&
+          cached.isNotEmpty &&
+          _hmysEngineCategories == null) {
+        setState(() {
+          _hmysEngineCategories = cached;
+          _hmysEngineCategoriesSiteId = siteId;
+          if (!_hmysFullscreen) {
+            _channels = hmysSiteCategoryChannels(cached);
+            _channel = 0;
+            _channelSnapshots.clear();
+          }
+        });
+      }
+    } catch (_) {}
     try {
       final client = await SourceRegistry.instance.clientFor(siteId);
       if (!mounted || client == null || _hmysSiteId != siteId) return;
       final categories = await client.categories();
       if (!mounted || _hmysSiteId != siteId || categories.isEmpty) return;
+      unawaited(
+        SectionRefreshGate.instance.saveCategories(cateKey, categories),
+      );
       setState(() {
         _hmysEngineCategories = categories;
         _hmysEngineCategoriesSiteId = siteId;
@@ -2897,6 +2990,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
               unawaited(_loadAdultMix(force: true, append: true));
             } else {
               ref.read(dramaProvider.notifier).loadMore();
+              // 混刷续批：滑近尾部时后台再挑一批成人卡接上，
+              // 混入不中断（_loadAdultMix 自带在飞门）。
+              if (_isRecommendFeed && _adultMixItems.isNotEmpty) {
+                unawaited(_loadAdultMix(force: true, append: true));
+              }
             }
           }
           // Only after the drag settles: starting mid-swipe would overlap the
