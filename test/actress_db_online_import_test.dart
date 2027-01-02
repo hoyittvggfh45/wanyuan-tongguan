@@ -588,6 +588,49 @@ void main() {
       );
     });
 
+    test('在线库卡死修复：超时有界、size=0条目认续传、进度不假满', () {
+      expect(
+        ActressDbMarketImport.downloadConnectTimeout,
+        lessThan(const Duration(seconds: 60)),
+      );
+      expect(
+        ActressDbMarketImport.downloadIdleTimeout,
+        lessThan(const Duration(seconds: 180)),
+      );
+      // 分片 manifest 合成条目 sha/size 皆空：sidecar 绑 uri 认续传
+      expect(
+        ActressDbMarketImport.partMetaMatches(
+          {'uri': 'https://x/yyk-v8.sql', 'sha256': '', 'size': 0},
+          uri: 'https://x/yyk-v8.sql',
+          sha256: '',
+          size: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        ActressDbMarketImport.partMetaMatches(
+          {'uri': 'https://x/yyk-v7.sql', 'sha256': '', 'size': 0},
+          uri: 'https://x/yyk-v8.sql',
+          sha256: '',
+          size: 0,
+        ),
+        isFalse,
+      );
+      // 旧 sidecar 无 uri 回落 sha/size
+      expect(
+        ActressDbMarketImport.partMetaMatches(
+          {'sha256': 'abc', 'size': 10},
+          uri: 'https://x/yyk-v8.sql',
+          sha256: 'abc',
+          size: 10,
+        ),
+        isTrue,
+      );
+      expect(ActressDbMarketImport.downloadFraction(50, 0), 0);
+      expect(ActressDbMarketImport.downloadFraction(50, 100), 0.4);
+      expect(ActressDbMarketImport.downloadFraction(100, 100), 0.8);
+    });
+
     test('下载失败 → failed 带中文原因', () async {
       final result = await ActressDbOnlineAutoLoad.ensure(
         source: autoSource(hasLibrary: false),

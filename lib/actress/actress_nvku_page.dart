@@ -653,11 +653,35 @@ class _ActressNvkuPageState extends State<ActressNvkuPage>
                       if (!job.running || progress == null) {
                         return const SizedBox.shrink();
                       }
+                      // 真实进度（2027-01-02 卡十几分钟修复）：
+                      // 阶段名+已下字节上屏，总量未知走不确定
+                      // 条，不再一条假满/假空进度看不出死活。
+                      final detail = progress.kind == 'download'
+                          ? '${progress.phaseLabel} '
+                                '${(progress.statements / 1048576).toStringAsFixed(1)} MB'
+                          : progress.phaseLabel;
                       return Padding(
                         padding: const EdgeInsets.only(top: 4),
-                        child: LinearProgressIndicator(
-                          value: progress.fraction.clamp(0, 1).toDouble(),
-                          minHeight: 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AvStyle.dim,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            LinearProgressIndicator(
+                              value: progress.fraction > 0
+                                  ? progress.fraction.clamp(0, 1).toDouble()
+                                  : null,
+                              minHeight: 3,
+                            ),
+                          ],
                         ),
                       );
                     },

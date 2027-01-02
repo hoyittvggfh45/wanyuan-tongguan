@@ -292,7 +292,7 @@ class ActressDbOnlineAutoLoad {
     }
     final ActressDbOnlineEntry? entry;
     try {
-      entry = await entryLoader();
+      entry = await entryLoader().timeout(const Duration(seconds: 60));
     } on StateError catch (e) {
       return ActressDbOnlineAutoResult(
         ActressDbOnlineAutoOutcome.blocked,
@@ -405,6 +405,39 @@ class _Sha256DigestSink implements Sink<Digest> {
 class ActressDbMarketImport {
   ActressDbMarketImport._();
 
+  /// 下载连接超时（2027-01-02 在线库卡十几分钟定根）：
+  /// 此前 client.send 无超时，候选路连接挂住就无限死等，
+  /// 状态条永不落终局、重试钮永不出现。连接 30 秒、
+  /// 流空闲 90 秒（原 600 秒×5 路×3 轮最长拖数小时），
+  /// 超时换下一路续传，全失败落终局回退本地库可用。
+  static const downloadConnectTimeout = Duration(seconds: 30);
+  static const downloadIdleTimeout = Duration(seconds: 90);
+
+  /// 下载进度分数（封顶 0.8，余下留抽包/导入段）：
+  /// 总量未知（分片 manifest 合成条目 size=0）回 0，
+  /// 界面走不确定进度条，不假满也不假空。
+  @visibleForTesting
+  static double downloadFraction(int received, int total) =>
+      total > 0 ? (received / total * 0.8).clamp(0, 0.8).toDouble() : 0;
+
+  /// .part sidecar 是否认这份下载：新口径绑源地址（合成
+  /// 条目 sha/size 皆空时旧口径恒不认、每路都删 .part
+  /// 从头下，是卡死主因之一）；旧 sidecar 无 uri 时回落
+  /// sha/size 绑定兼容。
+  @visibleForTesting
+  static bool partMetaMatches(
+    Object? meta, {
+    required String uri,
+    required String sha256,
+    required int size,
+  }) {
+    if (meta is! Map) return false;
+    final metaUri = '${meta['uri'] ?? ''}';
+    if (metaUri.isNotEmpty) return metaUri == uri;
+    return '${meta['sha256'] ?? ''}' == sha256 &&
+        (meta['size'] as num?)?.toInt() == size;
+  }
+
   /// 测试注入鉴权放行与否（null = 走真鉴权状态）。
   static bool? authAllowedForTest;
 
@@ -415,9 +448,16 @@ class ActressDbMarketImport {
   static Future<void> _checkGates() async {
     final blocked = PluginMarketStore.instance.blockedMessage;
     if (blocked.isNotEmpty) throw StateError(blocked);
-    final allowed =
-        authAllowedForTest ??
-        await TgGroupAuth.instance.guardRuntime('actress_db_online');
+    final bool allowed;
+    try {
+      allowed =
+          authAllowedForTest ??
+          await TgGroupAuth.instance
+              .guardRuntime('actress_db_online')
+              .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw StateError('鉴权检查超时，现有数据库照常可用，稍后进演员库会自动重试');
+    }
     if (!allowed) {
       // 2026-12-16 用户令 app 内 tg 鉴权不要显示：报错文案不带 TG。
       throw StateError('未通过鉴权，不能在线导入/更新数据库');
@@ -445,7 +485,9 @@ class ActressDbMarketImport {
     if (uri.path.endsWith('actress_db.exe') ||
         RegExp(r'yyk-v\d+\.sql$').hasMatch(uri.path)) {
       try {
-        signedUrl = await TgGroupAuth.instance.dbFileUrl('actress_db.exe');
+        signedUrl = await TgGroupAuth.instance
+            .dbFileUrl('actress_db.exe')
+            .timeout(const Duration(seconds: 15));
       } catch (_) {}
     }
     return <String>[
@@ -458,6 +500,7 @@ class ActressDbMarketImport {
   static Stream<List<int>> _httpChunksFrom(
     String candidate, {
     int resumeFrom = 0,
+    void Function(int total)? onTotal,
   }) async* {
     final client = http.Client();
     try {
@@ -465,9 +508,20 @@ class ActressDbMarketImport {
       if (resumeFrom > 0) {
         request.headers['Range'] = 'bytes=$resumeFrom-';
       }
-      final response = await client.send(request);
+      final response = await client
+          .send(request)
+          .timeout(downloadConnectTimeout);
+      final contentLength = response.contentLength;
+      if (contentLength != null && contentLength > 0) {
+        onTotal?.call(resumeFrom + contentLength);
+      }
       if (resumeFrom > 0 && response.statusCode == 200) {
         throw const _RangeIgnored();
+      }
+      if (resumeFrom > 0 && response.statusCode == 416) {
+        // .part 已下满（合成条目 size=0 判不出）：当下完
+        // 走载荷哈希校验，错包抽包段会拒并清临时件。
+        return;
       }
       if (response.statusCode != 200 && response.statusCode != 206) {
         throw FormatException(
@@ -533,7 +587,10 @@ class ActressDbMarketImport {
       try {
         final remoteVersion = await (remoteVersionLoader ??
             () async =>
-                (await ActressDbRemoteClient.instance.manifest()).version)();
+                (await ActressDbRemoteClient.instance
+                        .manifest()
+                        .timeout(const Duration(seconds: 20)))
+                    .version)();
         if (ActressDbOnlineAutoLoad.yykVersionNumber(remoteVersion) !=
                 null &&
             (found == null ||
@@ -637,13 +694,19 @@ class ActressDbMarketImport {
           return 0;
         }
         final meta = jsonDecode(await partMetaFile.readAsString());
-        if (meta is! Map ||
-            '${meta['sha256'] ?? ''}' != expectedSha256 ||
-            (meta['size'] as num?)?.toInt() != expectedSize) {
+        if (!partMetaMatches(
+          meta,
+          uri: sourceUri.toString(),
+          sha256: expectedSha256,
+          size: expectedSize,
+        )) {
           return 0;
         }
         final length = await partFile.length();
-        return (expectedSize > 0 && length < expectedSize) ? length : 0;
+        if (length <= 0) return 0;
+        // 合成条目 size=0 也认续传；已下满（进程在改名
+        // 前被杀）回全长，下载段跳过流直接验哈希。
+        return (expectedSize == 0 || length <= expectedSize) ? length : 0;
       } catch (_) {
         return 0;
       }
@@ -652,7 +715,11 @@ class ActressDbMarketImport {
     Future<void> writePartMeta() async {
       try {
         await partMetaFile.writeAsString(
-          jsonEncode({'sha256': expectedSha256, 'size': expectedSize}),
+          jsonEncode({
+            'uri': sourceUri.toString(),
+            'sha256': expectedSha256,
+            'size': expectedSize,
+          }),
         );
       } catch (_) {}
     }
@@ -690,17 +757,19 @@ class ActressDbMarketImport {
         if (resumeFrom == 0) await discardPart();
         // Range 被忽略时同候选截断重跑一次。
         for (var attempt = 0; attempt < 2; attempt++) {
+          // 每路独立判成败：上一路的错误不能串到这一路
+          // （size=0 合成条目下串错会让后续成功路也被
+          // 判失败、五路三轮全废，状态条卡十几分钟）。
+          lastDownloadError = null;
           onProgress(
             ImportJobProgress(
               kind: 'download',
               phaseLabel: resumeFrom > 0 ? '正在续传数据库' : '正在下载数据库',
               statements: resumeFrom,
-              fraction: expectedSize > 0
-                  ? (resumeFrom / expectedSize * 0.8).clamp(0, 0.8)
-                  : 0,
+              fraction: downloadFraction(resumeFrom, expectedSize),
             ),
           );
-          final total = expectedSize;
+          var total = expectedSize;
           var received = resumeFrom;
           final hashSink = _Sha256DigestSink();
           final hashInput = sha256.startChunkedConversion(hashSink);
@@ -715,12 +784,20 @@ class ActressDbMarketImport {
           );
           var rangeIgnored = false;
           try {
-            final stream = useCandidateRetry
-                ? _httpChunksFrom(candidate, resumeFrom: resumeFrom)
+            final alreadyComplete =
+                expectedSize > 0 && resumeFrom >= expectedSize;
+            final stream = alreadyComplete
+                ? const Stream<List<int>>.empty()
+                : useCandidateRetry
+                ? _httpChunksFrom(
+                    candidate,
+                    resumeFrom: resumeFrom,
+                    onTotal: (t) {
+                      if (total == 0) total = t;
+                    },
+                  )
                 : chunkFetcher!(sourceUri);
-            await for (final chunk in stream.timeout(
-              const Duration(seconds: 600),
-            )) {
+            await for (final chunk in stream.timeout(downloadIdleTimeout)) {
               if (isCancelled()) throw const _DbJobCancelled();
               out.add(chunk);
               hashInput.add(chunk);
@@ -735,9 +812,7 @@ class ActressDbMarketImport {
                   kind: 'download',
                   phaseLabel: '正在下载数据库',
                   statements: received,
-                  fraction: total > 0
-                      ? (received / total * 0.8).clamp(0, 0.8)
-                      : 0,
+                  fraction: downloadFraction(received, total),
                 ),
               );
             }
@@ -829,7 +904,7 @@ class ActressDbMarketImport {
               kind: progress.kind,
               phaseLabel: progress.phaseLabel,
               statements: progress.statements,
-              fraction: 0.9 + progress.fraction.clamp(0, 1) * 0.1,
+              fraction: 0.9 + progress.fraction.clamp(0, 1) * 0.09,
             ),
           );
         },
