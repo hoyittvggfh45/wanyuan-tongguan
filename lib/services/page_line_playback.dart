@@ -74,11 +74,14 @@ bool isMadouCdnUrl(String url) {
   return uri.host.endsWith('.sbs') && uri.path.startsWith('/hls/');
 }
 
-/// 是不是撸撸番剧播放页地址。
+/// 是不是撸撸番剧播放页地址（主域名 quzuanba.com，备用
+/// 镜像 dage.one 同库同路径）。
 bool isQuzuanbaPageUrl(String url) {
   final uri = Uri.tryParse(url.trim());
   if (uri == null || uri.host.isEmpty) return false;
-  if (!_hostIs(uri, 'quzuanba.com')) return false;
+  if (!_hostIs(uri, 'quzuanba.com') && !_hostIs(uri, 'dage.one')) {
+    return false;
+  }
   return _quzuanbaPlayRe.hasMatch(uri.path);
 }
 
@@ -291,13 +294,26 @@ Future<String?> resolvePageLinePlayUrl(
       );
     }
     if (isQuzuanbaPageUrl(url)) {
-      final response = await httpClient
-          .get(Uri.parse(url.trim()), headers: pageLineHeaders(url))
-          .timeout(timeout);
-      if (response.statusCode != 200) return null;
-      return quzuanbaStreamFromHtml(
-        utf8.decode(response.bodyBytes, allowMalformed: true),
-      );
+      // 主域名失败/撞验证门切备用镜像 dage.one 同路径现换。
+      final hosts = uri.host.endsWith('dage.one')
+          ? const ['dage.one', 'quzuanba.com']
+          : const ['quzuanba.com', 'dage.one'];
+      for (final host in hosts) {
+        try {
+          final target = uri.replace(scheme: 'https', host: host);
+          final response = await httpClient
+              .get(target, headers: pageLineHeaders(url))
+              .timeout(timeout);
+          if (response.statusCode != 200) continue;
+          final stream = quzuanbaStreamFromHtml(
+            utf8.decode(response.bodyBytes, allowMalformed: true),
+          );
+          if (stream != null) return stream;
+        } catch (_) {
+          continue;
+        }
+      }
+      return null;
     }
     return null;
   } catch (_) {
