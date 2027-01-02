@@ -1417,7 +1417,7 @@ class LocalMediaProxy {
         if (contentType != null) {
           response.headers.set(HttpHeaders.contentTypeHeader, contentType);
         }
-        var outBody = body;
+        List<int> outBody = body;
         if (madouCdn && rangeHeader != null && upStatus == HttpStatus.ok) {
           final sliced = _sliceRange(body, rangeHeader);
           if (sliced != null) {
