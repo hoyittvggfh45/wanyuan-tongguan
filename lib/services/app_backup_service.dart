@@ -71,6 +71,11 @@ class AppBackupService {
   static const _maxPrefsBytes = 32 * 1024 * 1024;
   static const _maxHiveBytes = 64 * 1024 * 1024;
   static const _maxZipEntries = 200000;
+  // 解压总量/单文件护栏：zip 炸弹或误选女优库大包时先明示拒绝，
+  // 不把磁盘写满/内存吃穿装成闪退。正常全量备份远低于此。
+  static const _maxZipFileBytes = 2 * 1024 * 1024 * 1024;
+  static const _maxEntryBytes = 512 * 1024 * 1024;
+  static const _maxTotalUncompressed = 2 * 1024 * 1024 * 1024;
 
   /// support 目录下要备份的子目录（插件/站点落盘处，逐个摸过）：
   /// - site_library：站点库（plugin_site_library.sql(.gz) /
@@ -424,8 +429,10 @@ class AppBackupService {
     }
   }
 
-  /// 后台 isolate 解包文件树，prefs/hive json 原文带回主线程。
-  static ({int files, String? prefsJson, Map<String, String> hiveJson})
+  /// 后台 isolate 解包文件树；prefs/hive json 落临时文件只带回路径，
+  /// 主线程逐个读逐个释放（整份字符串跨 isolate 拷贝是低内存机
+  /// 恢复闪退的峰值来源）。
+  static ({int files, String? prefsPath, Map<String, String> hivePaths, String tmpDir})
   _extractZip({
     required String zipPath,
     required String supportPath,
@@ -440,25 +447,40 @@ class AppBackupService {
       throw const FormatException('备份文件条目过多，无法恢复，请重新导出');
     }
     var restoredFiles = 0;
-    String? prefsJson;
-    final hiveJson = <String, String>{};
+    var totalUncompressed = 0;
+    String? prefsPath;
+    final hivePaths = <String, String>{};
+    final tmpDir = Directory(p.join(support.path, '.backup-restore-tmp'));
+    if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    tmpDir.createSync(recursive: true);
     for (final entry in archive.files) {
       if (!entry.isFile) continue;
+      if (entry.size > _maxEntryBytes) {
+        throw const FormatException('备份里有异常大的文件，无法恢复，请重新导出');
+      }
+      totalUncompressed += entry.size;
+      if (totalUncompressed > _maxTotalUncompressed) {
+        throw const FormatException('备份解压后过大，无法恢复，请重新导出');
+      }
       final name = entry.name.replaceAll('\\', '/');
       if (name == 'prefs.json') {
         if (entry.size > _maxPrefsBytes) {
           throw const FormatException('备份设置数据过大，无法恢复，请重新导出');
         }
-        prefsJson = utf8.decode(entry.content);
+        final f = File(p.join(tmpDir.path, 'prefs.json'));
+        _writeEntrySync(entry, f);
+        prefsPath = f.path;
         continue;
       }
       if (name.startsWith('hive/') && name.endsWith('.json')) {
         if (entry.size > _maxHiveBytes) {
           throw const FormatException('备份历史收藏数据过大，无法恢复，请重新导出');
         }
-        hiveJson[name.substring(5, name.length - 5)] = utf8.decode(
-          entry.content,
-        );
+        final boxName = name.substring(5, name.length - 5);
+        if (!hiveBoxNames.contains(boxName)) continue;
+        final f = File(p.join(tmpDir.path, 'hive-$boxName.json'));
+        _writeEntrySync(entry, f);
+        hivePaths[boxName] = f.path;
         continue;
       }
       final (root, dirs) = switch (name) {
@@ -497,13 +519,16 @@ class AppBackupService {
         } else {
           _writeEntrySync(entry, staging);
         }
+        if (staging.lengthSync() > _maxEntryBytes) {
+          throw const FormatException('备份里有异常大的文件，无法恢复，请重新导出');
+        }
         staging.renameSync(target.path);
       } finally {
         if (staging.existsSync()) staging.deleteSync();
       }
       restoredFiles++;
     }
-    return (files: restoredFiles, prefsJson: prefsJson, hiveJson: hiveJson);
+    return (files: restoredFiles, prefsPath: prefsPath, hivePaths: hivePaths, tmpDir: tmpDir.path);
   }
 
   static void _writeEntrySync(ArchiveFile entry, File target) {
@@ -519,6 +544,9 @@ class AppBackupService {
   /// 解包目录解析放后台 isolate：备份包条目成千上万时在主线程
   /// 同步解析会卡死界面被系统杀掉，看着就是「点恢复闪退」。
   Future<AppBackupManifest> readManifest(File file) async {
+    if (await file.length() > _maxZipFileBytes) {
+      throw const FormatException('备份文件过大（超过 2 GB），这不像全量备份，请选本应用导出的备份文件');
+    }
     final path = file.path;
     final decoded = await Isolate.run(() {
       final Archive archive;
@@ -569,7 +597,7 @@ class AppBackupService {
     // 1) 文件树解包放后台 isolate（解压同步 CPU 活，主线程跑会
     //    卡死被杀，12.125 恢复闪退同根）；只许写回白名单目录，
     //    路径穿越一律拒。prefs/hive 的 json 原文带回主线程落账。
-    final ({int files, String? prefsJson, Map<String, String> hiveJson})
+    final ({int files, String? prefsPath, Map<String, String> hivePaths, String tmpDir})
     extracted;
     try {
       extracted = await Isolate.run(
@@ -589,8 +617,9 @@ class AppBackupService {
     // 2) prefs：凭证/鉴权键跳过（备份里塞了也不写），其余覆盖；
     //    备份没有的键不动（本机鉴权、账号凭证都在这一类）。
     var restoredPrefs = 0;
-    final prefsText = extracted.prefsJson;
-    if (prefsText != null) {
+    final prefsPath = extracted.prefsPath;
+    if (prefsPath != null) {
+      final prefsText = await File(prefsPath).readAsString();
       final decoded = await Isolate.run(() => jsonDecode(prefsText));
       if (decoded is Map) {
         for (final e in decoded.entries) {
@@ -623,10 +652,10 @@ class AppBackupService {
     // 3) Hive：整箱替换为备份状态（收藏/历史往返一致）。
     var restoredRecords = 0;
     final boxes = await _openHiveBoxes();
-    for (final entry in extracted.hiveJson.entries) {
+    for (final entry in extracted.hivePaths.entries) {
       final box = boxes[entry.key];
       if (box == null || !hiveBoxNames.contains(entry.key)) continue;
-      final text = entry.value;
+      final text = await File(entry.value).readAsString();
       final decoded = await Isolate.run(() => jsonDecode(text));
       if (decoded is! Map) continue;
       await box.clear();
@@ -641,6 +670,9 @@ class AppBackupService {
       restoredRecords += decoded.length;
     }
 
+    try {
+      await Directory(extracted.tmpDir).delete(recursive: true);
+    } catch (_) {}
     // 4) 各存储重载生效。
     await prefs.reload();
     final reload = _onRestoredReload;

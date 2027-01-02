@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart' as share_plus;
 
 import '../models/library_backup.dart';
 import '../services/app_backup_service.dart';
+import '../services/app_log.dart';
 import '../services/file_text_picker.dart';
 import '../services/library_backup_service.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -48,12 +49,13 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
     });
     try {
       await action();
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.e('backup', '$label 失败: $error', stack: stack);
       if (!mounted) return;
       setState(() {
         _error = true;
-        _message = restoring
-            ? '恢复未完成，部分记录可能已写入。可重试同一文件，已存在的数据会保留。'
+        _message = restoring && error is! FormatException
+            ? '恢复未完成，部分记录可能已写入。可重试同一文件，已存在的数据会保留。失败已写入日志。'
             : switch (error) {
                 FormatException() => error.message,
                 PlatformException() => error.message ?? '文件操作失败，请重试',
