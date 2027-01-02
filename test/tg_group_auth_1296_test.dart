@@ -705,7 +705,7 @@ void main() {
     await auth.checkNow();
     expect(await auth.autoCheckin(), isFalse);
     expect(appCheckinCalls, 1); // 手动只试一次。
-    expect(auth.checkinGate.value, isTrue); // 签到页保留等手动再点。
+    expect(auth.checkinGate.value, isFalse); // 免签到：失败不盖页不锁人。
     expect(auth.checkinStatusText.value, contains('手动签到失败'));
     await Future<void>.delayed(const Duration(milliseconds: 120));
     expect(appCheckinCalls, 1); // 不自动重试。
@@ -732,7 +732,7 @@ void main() {
     expect(auth.checkinGate.value, isFalse);
   });
 
-  test('签到门启动：今日未签盖手动签到页，不自动签', () async {
+  test('免签到启动：今日未签不盖页，已绑定直接进界面', () async {
     final device = await auth.deviceId();
     SharedPreferences.setMockInitialValues({
       'tg_auth_device_id_v1': device,
@@ -744,8 +744,8 @@ void main() {
     await auth.ensureStartupState();
     expect(auth.state.value, TgAuthState.unlocked);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(auth.checkinGate.value, isTrue);
-    expect(auth.checkinStatusText.value, contains('手动签到'));
+    expect(auth.checkinGate.value, isFalse);
+    expect(auth.checkinStatusText.value, contains('免签到'));
   });
 
   testWidgets('签到页：不自动签，点立即手动签到才签通撤页', (tester) async {

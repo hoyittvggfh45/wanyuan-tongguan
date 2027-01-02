@@ -231,10 +231,9 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
     return ValueListenableBuilder<String?>(
       valueListenable: auth.checkinStatusText,
       builder: (context, status, _) {
-        final signed =
-            status?.contains('已签到') == true ||
-            status?.contains('免签到') == true ||
-            status?.contains('今日已签到') == true;
+        // 免签到：已绑定直接可用；本卡只作自愿签到攒积分，
+        // 真签过才禁用按钮，免签到文案不误禁用。
+        final signed = status?.contains('已签到') == true;
         return Card(
           key: const ValueKey('mine-checkin-tile'),
           margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -243,8 +242,8 @@ class _MineCheckinTileState extends State<MineCheckinTile> {
             children: [
               ListTile(
                 leading: const Text('📅', style: TextStyle(fontSize: 24)),
-                title: const Text('手动签到'),
-                subtitle: Text(status ?? '点「立即签到」手动签到保活'),
+                title: const Text('免签到 · 自愿签到攒积分'),
+                subtitle: Text(status ?? '已绑定免签到，点「立即签到」自愿攒积分'),
                 trailing: FilledButton(
                   onPressed: _busy || signed ? null : _signNow,
                   child: Text(

@@ -1600,16 +1600,22 @@ function checkinExempt(tgId) {
   return String(tgId) === FEEDBACK_ADMIN_ID;
 }
 
-async function checkinStatus(env, tgId, now) {
+async function checkinStatus(env, tgId, now, boundExempt = false) {
   const today = checkinDay(now());
   const rec = await checkinRecord(env, tgId);
   const exempt = checkinExempt(tgId);
   const keepaliveActive = keepaliveDaysLeft(rec, today) > 0;
-  const signedToday = exempt || rec?.day === today || keepaliveActive;
+  // 免签到（2027-01-02 用户令）：已绑定用户回执恒 signed_today
+  // =true + checkin_required=false，旧壳也不盖签到门；绑定/
+  // 在群校验在回执前已做，不受影响。面板未绑定口径不变，
+  // 自愿签到攒积分照旧。
+  const signedToday = boundExempt || exempt || rec?.day === today || keepaliveActive;
   const streakAlive = rec && checkinStreakAliveDay(rec.day, today);
   return {
     day: today,
     signed_today: signedToday,
+    checkin_required: !boundExempt,
+    actually_signed_today: rec?.day === today,
     exempt,
     keepalive_active: keepaliveActive,
     streak: streakAlive ? (rec.streak ?? 0) : 0,
@@ -1626,7 +1632,7 @@ async function checkinStatus(env, tgId, now) {
 async function withCheckin(env, unlock, tgId, now, fetchImpl = fetch) {
   let out = unlock;
   try {
-    out = { ...out, checkin: await checkinStatus(env, tgId, now) };
+    out = { ...out, checkin: await checkinStatus(env, tgId, now, true) };
   } catch (_) {
     // 签到状态读不到不挡鉴权回执，壳字段缺失不盖页。
   }
@@ -1770,8 +1776,7 @@ function checkinCardText(user, card) {
     `🎖 成就：${card.achievement}\n` +
     `📆 累计签到：${card.total_days} 天` +
     (card.rank ? ` · 积分榜第 ${card.rank} 名` : '') + '\n' +
-    '✅ 鉴权 ID 已保活。没签到的点下面打开面板签到，' +
-    '签到后才能进软件界面。';
+    '✅ 鉴权 ID 已保活。已绑定免签到直接进软件，签到攒积分。';
 }
 
 // 战绩卡 60 秒自动消失：待删队列落存储 + waitUntil 延时删 +
@@ -2974,7 +2979,7 @@ function levelProgress(points) {
 const QUIZ_POOL = [
   { q: '鸿蒙视界注册要在哪个群里？', options: ['鸿蒙群', '任意群', '不用进群', '频道评论区'], answer: 0 },
   { q: '每天签到保活在哪里签？', options: ['软件设置', '机器人面板个人中心', '插件市场', '直播页'], answer: 1 },
-  { q: '没签到打开软件会怎样？', options: ['直接进界面', '提示去群里签到', '自动卸载', '锁死账号'], answer: 1 },
+  { q: '已绑定没签到打开软件会怎样？', options: ['直接进界面', '提示去群里签到', '自动卸载', '锁死账号'], answer: 0 },
   { q: '换手机重新绑定后旧设备凭证会怎样？', options: ['继续能用', '作废', '自动同步', '变成注册 ID'], answer: 1 },
   { q: '注册 ID 有效期多久？', options: ['10 分钟', '1 小时', '24 小时', '永久'], answer: 2 },
   { q: '反馈问题找哪个机器人？', options: ['@wodepachon_bot 段德', '任意机器人', '群管理员私聊', '不用反馈'], answer: 0 },
@@ -3529,7 +3534,7 @@ const HELP_TEXT =
   '2. 点底部「📝 注册」（群里点「直接注册」），在鸿蒙群内直接发一串一次性注册 ID（24 小时有效），不在群不发码；\n' +
   '3. 点底部「🏠 打开面板」进软件下载页签，点「下载最新版」弹窗里拿下载链接（机器人私聊/群里不发下载链接）；装完打开软件，面板复制鉴权 ID 回软件粘贴验证绑定（全手动，不自动注册）；\n' +
   '4. 验证通过正常使用；没验证软件 2 分钟后自动退出。\n' +
-  '5. 每天打开面板点「签到保活」签到：没签到软件会提示去群里签到，签完才能进界面，签到完成战绩卡发群里。\n' +
+  '5. 已绑定免签到直接进软件；想攒积分可每天打开面板点「签到保活」自愿签到，战绩卡发群里。\n' +
   '6. 有问题发 /feedback 加文字说明（可发截图、写版本号），收进 bug 清单排队改善；面板个人中心也能反馈。\n' +
   '7. 点底部「🎁 领取zaka每日补给」打开 zaka 聊天，输入框已预填 /checkin，点发送领取每日补给（首次打开先点开始）。\n' +
   '面板里还能看绑定状态、观看排行和最新版软件下载。';

@@ -1231,11 +1231,13 @@ test('check 回执带今日签到状态；群里点直接签到发战绩卡', as
   env.TG_AUTH.map.set('tg:42', JSON.stringify(
     { device_id: device, bound_at: now - 3600, last_seen: now - 3600 }));
 
-  // 未签到：/check 带 signed_today=false 供壳盖提示页。
+  // 免签到：已绑定未真签，/check 回执恒放行不盖门。
   let check = await (await handleRequest(
     req('/check', { device_id: device }), env, deps)).json();
   assert.equal(check.in_group, true);
-  assert.equal(check.checkin.signed_today, false);
+  assert.equal(check.checkin.signed_today, true);
+  assert.equal(check.checkin.checkin_required, false);
+  assert.equal(check.checkin.actually_signed_today, false);
 
   // 群里点「直接签到」按钮：战绩卡发群 + 私聊回执。
   await handleRequest(hook({
@@ -1950,7 +1952,8 @@ test('app内自动签到：验凭证签到保活，伪造/换绑旧凭证拒，�
   const claim = await (await handleRequest(req('/bind/claim',
     { device_id: device, reg_id: 'ABCDEFGHJK' }), env, deps)).json();
   assert.equal(claim.in_group, true);
-  assert.equal(claim.checkin.signed_today, false);
+  assert.equal(claim.checkin.signed_today, true); // 免签到恒放行
+  assert.equal(claim.checkin.actually_signed_today, false);
   sent.length = 0;
 
   // 伪造凭证拒签。

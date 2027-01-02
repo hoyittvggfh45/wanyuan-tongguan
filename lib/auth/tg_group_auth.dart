@@ -75,13 +75,13 @@ class TgGroupAuth {
   bool get configured =>
       kTgAuthServerUrl.isNotEmpty && kTgAuthPublicKeyJwk.isNotEmpty;
 
-  /// 内置源是否锁定（休眠/解锁都不锁）。今日没签到盖签到提示页
-  /// 期间同样锁内置源（签到后才能进软件界面，用户令）。
+  /// 内置源是否锁定（休眠/解锁都不锁）。免签到（2027-01-02
+  /// 用户令）：已绑定直接可用，不因没签到锁内置源；未绑定/
+  /// 退群锁定照旧。
   bool get builtinLocked =>
       enforced &&
       (state.value == TgAuthState.unbound ||
-          state.value == TgAuthState.locked ||
-          checkinGate.value);
+          state.value == TgAuthState.locked);
 
   /// 今日签到门（2026-12-14 用户令「没有签到提示群里签到才能
   /// 进软件界面」）：已绑定但今天没签到 → true，main 盖签到
@@ -472,12 +472,19 @@ class TgGroupAuth {
     _checkinPending = false;
     final prefs = await SharedPreferences.getInstance();
     if (signed) {
-      await prefs.setString(_kCheckinSignedDay, checkinToday());
+      // 免签到回执 signed_today 恒 true 不等于真签过：只有真签
+      // 才记本机已签日（我的页自愿签到按钮不误禁用）。
+      if (ck['actually_signed_today'] != false) {
+        await prefs.setString(_kCheckinSignedDay, checkinToday());
+      }
       checkinGate.value = false;
       final streak = (ck['streak'] as num?)?.toInt() ?? 0;
       final points = (ck['points'] as num?)?.toInt() ?? 0;
       checkinStatusText.value = ck['exempt'] == true
           ? '作者免签到'
+          : ck['checkin_required'] == false &&
+                ck['actually_signed_today'] == false
+          ? '已绑定 · 免签到'
           : ck['keepalive_active'] == true
           ? '保活期内 · 到期 ${ck['keepalive_until']}（剩 ${ck['keepalive_days_left']} 天）'
           : '今日已签到${streak > 0 ? ' · 连签 $streak 天' : ''}'
@@ -488,11 +495,11 @@ class TgGroupAuth {
       checkinGate.value = false;
       checkinStatusText.value = '今日已签到';
     } else {
-      // 全手动（2026-12-19 用户令「自动鉴权一直过不了，全部
-      // 改手动」）：未签到只盖页明示，等用户点手动签到按钮，
-      // 不自动调签到接口、不自动重试。
-      checkinGate.value = true;
-      checkinStatusText.value = '今日未签到，点「立即手动签到」签到';
+      // 免签到（2027-01-02 用户令）：已绑定未签到不盖页、
+      // 不锁界面，绑定/在群校验照旧；想攒积分可在我的页
+      // 自愿手动签到。
+      checkinGate.value = false;
+      checkinStatusText.value = '已绑定 · 免签到';
     }
   }
 
@@ -569,9 +576,8 @@ class TgGroupAuth {
       }
     }
     _autoCheckinLastFailAt = DateTime.now();
-    // 全手动：失败明示原因，签到页保留，用户再点手动签到
-    // 或去机器人面板签到；不自动重试、不循环。
-    checkinGate.value = true;
+    // 免签到：自愿签到失败只明示原因，不盖页不锁人。
+    checkinGate.value = false;
     _checkinPending = false;
     checkinStatusText.value = switch (failReason) {
       'not_member' => '手动签到失败：不在鸿蒙群内，进群后再点手动签到',
@@ -1324,17 +1330,15 @@ class TgGroupAuth {
     final cachedOk = await _loadCachedCredential(prefs);
     if (cachedOk) {
       _setState(TgAuthState.unlocked);
-      // 今日签到门：本机没记今天签过 → 先盖签到提示页并强制
-      // 联网确认（不受 20 分钟节流），签过/确认失败撤页，
-      // 明确没签到保持盖页去群里签。已签到当天不再提示。
-      final signedToday = prefs.getString(_kCheckinSignedDay) == checkinToday();
-      if (signedToday) checkinStatusText.value = '今日已签到';
-      if (!signedToday) {
-        // 全手动：盖签到页等用户点手动签到，不自动联网签。
-        checkinGate.value = true;
-        _checkinPending = false;
-        checkinStatusText.value = '今日未签到，点「立即手动签到」签到';
-      } else {
+      // 免签到（2027-01-02 用户令）：已绑定缓存凭证有效直接
+      // 进界面，不盖签到页；联网复查绑定/在群照旧节流。
+      checkinGate.value = false;
+      _checkinPending = false;
+      checkinStatusText.value =
+          prefs.getString(_kCheckinSignedDay) == checkinToday()
+          ? '今日已签到'
+          : '已绑定 · 免签到';
+      {
         // 省额度：20 分钟内刚联网复查过，启动不重复打 /check
         // （凭证 24h 有效，运行时随机复查 20~50 分钟照常）。
         final lastCheck = prefs.getInt(_kLastOnlineCheck) ?? 0;
@@ -1721,9 +1725,7 @@ class TgGroupAuth {
       if (state.value != TgAuthState.unlocked) {
         _setState(TgAuthState.unlocked);
       }
-      // 今日没签到：盖签到提示页期间运行时触发不放行内置源，
-      // 签到页轮询 /check，签完自动撤页恢复。
-      if (checkinGate.value) return false;
+      // 免签到：没签到不挡运行时触发，凭证/绑定校验照旧。
       final next = _nextOnlineRecheck;
       if (next == null || DateTime.now().isAfter(next)) {
         _nextOnlineRecheck = DateTime.now().add(
