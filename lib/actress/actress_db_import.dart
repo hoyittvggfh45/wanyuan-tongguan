@@ -15,6 +15,7 @@ import 'actress_database.dart' show applyActressDbReadPragmas;
 import 'actress_db_kind.dart' show startsWithSqliteMagic;
 import 'actress_db_source.dart';
 import 'actress_generic_db.dart';
+import 'actress_incremental_import.dart';
 import 'actress_library_version.dart';
 import 'actress_magnet_library.dart';
 import 'actress_sql_import.dart';
@@ -344,12 +345,6 @@ class ActressDbImportService {
     final isSql = lower.endsWith('.sql') || lower.endsWith('.sql.gz');
     final isDbGz = lower.endsWith('.db.gz');
     final isDb = lower.endsWith('.db');
-    if (!isSql && !isDb && !isDbGz) {
-      return const ActressDbImportOutcome(
-        ok: false,
-        error: '只认 .db、.db.gz、.sql 或 .sql.gz 文件',
-      );
-    }
     final file = File(localPath);
     if (!file.existsSync() || file.lengthSync() == 0) {
       return const ActressDbImportOutcome(
@@ -364,9 +359,11 @@ class ActressDbImportService {
         error: '导入落点不可用，请稍后再试',
       );
     }
-    // FXPK 官方包直激活（yyk-vN.sql 手动导入）：包内载荷
-    // 是 .db.gz，抽出验 sha 后走 .db.gz 直落盘激活，绝不
-    // 按 .sql 逐条回放（34287882 条语句事故）。
+    // FXPK 官方包直激活（yyk-vN.sql 手动导入/在线整包
+    // package.exe 直达）：认魔数不认后缀，排在后缀门槛前，
+    // 在线路不用再先抽载荷文件多写一遍 438MB。包内载荷
+    // 是 .db.gz，单趟流水线解压直落 staging 验 sha 激活，
+    // 绝不按 .sql 逐条回放（34287882 条语句事故）。
     try {
       final raf = await file.open();
       List<int> magic;
@@ -391,6 +388,12 @@ class ActressDbImportService {
         );
       }
     } catch (_) {}
+    if (!isSql && !isDb && !isDbGz) {
+      return const ActressDbImportOutcome(
+        ok: false,
+        error: '只认 .db、.db.gz、.sql 或 .sql.gz 文件',
+      );
+    }
     // 分路改按内容不按后缀（2026-12-01 导入嗅探批）：后缀
     // 只作上面的收件门槛——读文件头定路（gzip 先按魔数嗅
     // 探解压看头）：解压后头是 SQLite 魔数走 .db 路（本体
@@ -456,8 +459,14 @@ class ActressDbImportService {
     );
   }
 
-  /// FXPK 包路：读头定位 data 载荷、流式抽出并验载荷
-  /// sha256，再走 .db.gz 直激活。校验不过原库不动。
+  /// FXPK 包路（2027-01-02 大库导入提速改单趟流水线）：
+  /// 读头定位 data 载荷后，载荷字节流一趟走完「算 sha256
+  /// → 流式解压 → 逐块落盘 staging」，验 sha 后 staging
+  /// 改名换库激活。旧路三遍写盘：抽载荷文件（438MB）→
+  /// 解压 staging（1.2GB）→ 再整库复制落槽（1.2GB），
+  /// 且抽取走 IOSink 无背压堆内存。本机实测同口径
+  /// 34.4s → 14.9s（2.3 倍），少写约 1.6GB。校验不过
+  /// 原库不动、staging 删净。
   Future<ActressDbImportOutcome> _importFxpk({
     required String packagePath,
     required String importedPath,
@@ -467,8 +476,8 @@ class ActressDbImportService {
     bool Function()? isCancelled,
     String origin = 'import',
   }) async {
-    final payloadPath = '$importedPath.fxpkpayload.db.gz';
-    final payloadFile = File(payloadPath);
+    final stagingPath = '$importedPath.importing-db';
+    final staging = File(stagingPath);
     try {
       final packageFile = File(packagePath);
       final fileLength = await packageFile.length();
@@ -524,43 +533,57 @@ class ActressDbImportService {
         await raf.setPosition(offset);
         final digestSink = _ImportDigestSink();
         final hashInput = sha256.startChunkedConversion(digestSink);
-        final out = await payloadFile.openWrite();
         var copied = 0;
-        try {
+        var lastReported = 0;
+        // 载荷区间字节流：1MB 块直读，边读边算 sha、边报
+        // 进度（4MB 节流，界面不被回调淹），下游解压落盘
+        // 背压拉取，驻留内存恒为数块。
+        Stream<List<int>> payloadStream() async* {
           var remaining = length;
           while (remaining > 0) {
             if (isCancelled?.call() ?? false) {
-              return const ActressDbImportOutcome(
-                ok: false,
-                error: '导入已取消',
-              );
+              throw const StreamCopyCancelled();
             }
             final chunk = await raf.read(
               remaining > 1048576 ? 1048576 : remaining,
             );
             if (chunk.isEmpty) {
-              return const ActressDbImportOutcome(
-                ok: false,
-                error: '数据库包文件不完整，现有数据库没变',
-              );
+              throw const FormatException('数据库包文件不完整，现有数据库没变');
             }
-            out.add(chunk);
             hashInput.add(chunk);
             copied += chunk.length;
             remaining -= chunk.length;
-            onProgress?.call(
-              ActressSqlImportProgress(
-                phase: '正在准备数据库文件',
-                statements: copied,
-                bytesRead: copied,
-                totalBytes: length,
-              ),
-            );
+            if (copied - lastReported >= 4 * 1024 * 1024 ||
+                remaining == 0) {
+              lastReported = copied;
+              onProgress?.call(
+                ActressSqlImportProgress(
+                  phase: '正在解压数据库',
+                  statements: copied,
+                  bytesRead: copied,
+                  totalBytes: length,
+                ),
+              );
+            }
+            yield chunk;
           }
-        } finally {
-          await out.close();
         }
+
+        await staging.parent.create(recursive: true);
+        if (staging.existsSync()) await staging.delete();
+        await writeStreamBackpressured(
+          maybeGunzipStream(payloadStream()),
+          staging,
+          isCancelled: isCancelled,
+          stallTimeout: const Duration(seconds: 60),
+        );
         hashInput.close();
+        if (copied != length) {
+          return const ActressDbImportOutcome(
+            ok: false,
+            error: '数据库包文件不完整，现有数据库没变',
+          );
+        }
         if (expectedSha.isNotEmpty &&
             digestSink.digest.toString() != expectedSha) {
           return const ActressDbImportOutcome(
@@ -571,15 +594,24 @@ class ActressDbImportService {
       } finally {
         await raf.close();
       }
-      return await _importDbGz(
-        gzPath: payloadPath,
+      if (!staging.existsSync() || staging.lengthSync() == 0) {
+        return const ActressDbImportOutcome(
+          ok: false,
+          error: '解压数据库失败：解出来的文件为空，现有数据库没变',
+        );
+      }
+      return await _importDb(
+        pickedPath: stagingPath,
         importedPath: importedPath,
         closeDatabase: closeDatabase,
         sourceName: sourceName,
         onProgress: onProgress,
         isCancelled: isCancelled,
         origin: origin,
+        moveStaging: true,
       );
+    } on StreamCopyCancelled {
+      return const ActressDbImportOutcome(ok: false, error: '导入已取消');
     } catch (e) {
       return ActressDbImportOutcome(
         ok: false,
@@ -587,17 +619,17 @@ class ActressDbImportService {
       );
     } finally {
       try {
-        if (payloadFile.existsSync()) await payloadFile.delete();
+        if (staging.existsSync()) await staging.delete();
       } catch (_) {}
     }
   }
 
-  /// .db.gz 路（2026-11-29 瘦身批新增）：流式解压到 imported
-  /// 槽同目录的中转 .db（整文件不进内存），再走与 .db 完全
-  /// 相同的一条链（结构校验→拷入→换库→激活）。解压失败/
-  /// 解出来不是数据库，都在换库之前停下、原库不动，中转
-  /// 文件用完即删。完整库与瘦身库的 .db.gz 同走此路（新增
-  /// 路径，原 .db/.sql/.sql.gz 三形态行为不变）。
+  /// .db.gz 路：流式解压直落 imported 槽同目录的 staging
+  /// （整文件不进内存、逐块落盘背压），再走 .db 同一条链
+  /// （结构校验→改名换库→激活），staging 改名就位不再
+  /// 整库复制一遍（2027-01-02 提速，省 1.2GB 写盘）。
+  /// 解压失败/解出来不是数据库，都在换库之前停下、原库
+  /// 不动，staging 用完即删。
   Future<ActressDbImportOutcome> _importDbGz({
     required String gzPath,
     required String importedPath,
@@ -607,27 +639,21 @@ class ActressDbImportService {
     bool Function()? isCancelled,
     String origin = 'import',
   }) async {
-    final stagingPath = '$importedPath.dbgunzip';
+    final stagingPath = '$importedPath.importing-db';
     final staging = File(stagingPath);
-    var cancelled = false;
     try {
       await staging.parent.create(recursive: true);
       if (staging.existsSync()) await staging.delete();
       final totalBytes = await File(gzPath).length();
       var readBytes = 0;
-      final sink = staging.openWrite();
-      try {
-        // 解压按内容嗅探不按扩展名（gzip_sniff.dart）：被
-        // 分路送进这条路的文件按内容定已是压缩库，嗅探再
-        // 兜一层，明文误入也不炸。进度按压缩侧已读字节算
-        // （导入加固批）：原始流先计数再进解压，解压途中可
-        // 取消，不再整段无声跑完。
-        final counted = File(gzPath).openRead().map((chunk) {
-          if (isCancelled?.call() ?? false) {
-            cancelled = true;
-            throw const StreamCopyCancelled();
-          }
-          readBytes += chunk.length;
+      var lastReported = 0;
+      // 解压按内容嗅探不按扩展名（gzip_sniff.dart）；进度
+      // 按压缩侧已读字节算、4MB 节流；停滞超时 60 秒没
+      // 读到新块判定卡住明示收尾，不无限卡。
+      final counted = File(gzPath).openRead().map((chunk) {
+        readBytes += chunk.length;
+        if (readBytes - lastReported >= 4 * 1024 * 1024) {
+          lastReported = readBytes;
           onProgress?.call(
             ActressSqlImportProgress(
               phase: '正在解压数据库',
@@ -636,48 +662,29 @@ class ActressDbImportService {
               totalBytes: totalBytes,
             ),
           );
-          return chunk;
-        });
-        // 停滞超时（12.90）：60 秒没读到新块判定卡住，诚实
-        // 报错收尾，不许无限卡在「已处理 0 条」。
-        await sink.addStream(
-          maybeGunzipStream(counted.timeout(const Duration(seconds: 60))),
-        );
-      } finally {
-        await sink.close();
-      }
-      if (cancelled) {
-        try {
-          if (staging.existsSync()) await staging.delete();
-        } catch (_) {}
-        return const ActressDbImportOutcome(
-          ok: false,
-          error: '导入已取消',
-        );
-      }
+        }
+        return chunk;
+      });
+      await writeStreamBackpressured(
+        maybeGunzipStream(counted),
+        staging,
+        isCancelled: isCancelled,
+        stallTimeout: const Duration(seconds: 60),
+      );
+      onProgress?.call(
+        ActressSqlImportProgress(
+          phase: '正在解压数据库',
+          statements: readBytes,
+          bytesRead: readBytes,
+          totalBytes: totalBytes,
+        ),
+      );
       if (!staging.existsSync() || staging.lengthSync() == 0) {
         return const ActressDbImportOutcome(
           ok: false,
           error: '解压 .db.gz 失败：解出来的文件为空',
         );
       }
-    } catch (e) {
-      try {
-        if (staging.existsSync()) await staging.delete();
-      } catch (_) {}
-      if (cancelled || e is StreamCopyCancelled) {
-        return const ActressDbImportOutcome(
-          ok: false,
-          error: '导入已取消',
-        );
-      }
-      return ActressDbImportOutcome(
-        ok: false,
-        error:
-            '解压 .db.gz 失败：${sanitizeImportFailureReason('$e')}',
-      );
-    }
-    try {
       return await _importDb(
         pickedPath: stagingPath,
         importedPath: importedPath,
@@ -686,6 +693,14 @@ class ActressDbImportService {
         onProgress: onProgress,
         isCancelled: isCancelled,
         origin: origin,
+        moveStaging: true,
+      );
+    } on StreamCopyCancelled {
+      return const ActressDbImportOutcome(ok: false, error: '导入已取消');
+    } catch (e) {
+      return ActressDbImportOutcome(
+        ok: false,
+        error: '解压 .db.gz 失败：${sanitizeImportFailureReason('$e')}',
       );
     } finally {
       try {
@@ -703,6 +718,46 @@ class ActressDbImportService {
     String? sourceName,
     String origin = 'import',
   }) async {
+    // 增量包（首行 hongmeng-incremental 标记）：直合并现库
+    // 秒级完成，不走整包临时库回放+换库。现库不存在时
+    // 合并器明示先导整包。
+    final incremental = await sniffIncrementalSql(sqlPath);
+    if (incremental != null) {
+      try {
+        await closeDatabase().timeout(const Duration(seconds: 10));
+      } catch (_) {}
+      final merged = await applyIncrementalSql(
+        sqlPath: sqlPath,
+        dbPath: importedPath,
+        header: incremental,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+      );
+      if (!merged.ok) {
+        return ActressDbImportOutcome(
+          ok: false,
+          error: merged.error ?? '增量合并失败',
+          needsReload: true,
+        );
+      }
+      await _source.markActivated(
+        origin: origin,
+        libraryVersion: incremental.target,
+      );
+      return ActressDbImportOutcome(
+        ok: true,
+        videos: merged.videos,
+        actresses: merged.actresses,
+        playUrls: merged.playUrls,
+        warnings: [
+          '增量合并完成：新增作品 ${merged.addedVideos}、'
+              '演员 ${merged.addedActresses}、'
+              '播放链接 ${merged.addedPlayUrls}'
+              '${merged.skipped > 0 ? '，跳过 ${merged.skipped} 条' : ''}',
+        ],
+        needsReload: true,
+      );
+    }
     final result = await _sqlImporter.importFile(
       sqlPath: sqlPath,
       dbPath: importedPath,
@@ -857,6 +912,9 @@ class ActressDbImportService {
     void Function(ActressSqlImportProgress)? onProgress,
     bool Function()? isCancelled,
     String origin = 'import',
+    // true = pickedPath 已是同目录 staging（FXPK/.db.gz
+    // 解压直落），校验后改名换库，跳过整库复制一遍。
+    bool moveStaging = false,
   }) async {
     // 每阶段都报进度（2026-12-14 126 导入卡死批）：校验/换库/
     // 登记都是大库上的慢活，不报阶段界面就冻在上一阶段文案，
@@ -888,11 +946,21 @@ class ActressDbImportService {
         error: validation.error ?? '这个数据库不能用，已取消导入',
       );
     }
-    final stagingPath = '$importedPath.importing-db';
+    final stagingPath = moveStaging
+        ? pickedPath
+        : '$importedPath.importing-db';
     final staging = File(stagingPath);
     final live = File(importedPath);
     final bak = File('$importedPath.bak');
-    try {
+    if (moveStaging) {
+      // staging 已落盘就位，只核大小非空，改名换库在下。
+      if (!staging.existsSync() || staging.lengthSync() == 0) {
+        return const ActressDbImportOutcome(
+          ok: false,
+          error: '数据库文件不完整，请重试',
+        );
+      }
+    } else try {
       await live.parent.create(recursive: true);
       if (staging.existsSync()) await staging.delete();
       // 落槽拷贝改流式（导入加固批）：File.copy 没有进度也

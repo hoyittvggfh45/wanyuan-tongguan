@@ -326,9 +326,62 @@ class ActressDbOnlineAutoLoad {
         version: entry.version,
       );
     }
+    // 五小时递增导入（2027-01-02 用户拍板）：有本地库且
+    // 版号为 yyk vM、在线 vN 时，逐版拉增量包
+    // yyk-v{k+1}-delta-from-v{k}.sql.gz（同 Release tag
+    // actress-db-yyk-v{k+1}）秒级合并；任一版增量缺失/
+    // 失败回落整包兜底。整包低频发布只作首装/兜底。
+    var effectiveEntry = entry;
+    final currentNum = yykVersionNumber(currentVersion);
+    final targetNum = yykVersionNumber(entry.version);
+    if (hasLibrary &&
+        currentNum != null &&
+        targetNum != null &&
+        targetNum > currentNum) {
+      var step = currentNum;
+      var deltaOk = true;
+      while (step < targetNum) {
+        final next = step + 1;
+        final deltaEntry = ActressDbOnlineEntry(
+          name: '官方数据库增量包 v$next',
+          version: 'v$next',
+          url: Uri.parse(
+            'https://github.com/hoyittvggfh45/fanren-apk-plugins/'
+            'releases/download/actress-db-yyk-v$next/'
+            'yyk-v$next-delta-from-v$step.sql.gz',
+          ),
+          sha256: '',
+          size: 0,
+        );
+        try {
+          final deltaOutcome = await starter(deltaEntry);
+          if (!deltaOutcome.started || !deltaOutcome.ok) {
+            deltaOk = false;
+            break;
+          }
+        } catch (_) {
+          deltaOk = false;
+          break;
+        }
+        step = next;
+      }
+      if (deltaOk && step == targetNum) {
+        _lastCheckedAt = at;
+        _lastCheckedVersion = entry.version;
+        _lastFailedAt = null;
+        return ActressDbOnlineAutoResult(
+          ActressDbOnlineAutoOutcome.updated,
+          message: '在线数据库已增量更新到 ${entry.version}',
+          version: entry.version,
+        );
+      }
+      // 增量链断：已合并的步数不回滚（幂等），整包兜底
+      // 补齐到目标版。
+      effectiveEntry = entry;
+    }
     final ({bool started, bool ok, String? error}) outcome;
     try {
-      outcome = await starter(entry);
+      outcome = await starter(effectiveEntry);
     } on StateError catch (e) {
       return ActressDbOnlineAutoResult(
         ActressDbOnlineAutoOutcome.blocked,
@@ -771,6 +824,7 @@ class ActressDbMarketImport {
           );
           var total = expectedSize;
           var received = resumeFrom;
+          var lastDownloadReported = resumeFrom;
           final hashSink = _Sha256DigestSink();
           final hashInput = sha256.startChunkedConversion(hashSink);
           if (resumeFrom > 0) {
@@ -779,7 +833,9 @@ class ActressDbMarketImport {
             }
           }
           await writePartMeta();
-          final out = await partFile.openWrite(
+          // 逐块 await 落盘（背压）：IOSink.add 不等落盘
+          // 438MB 整包堆内存队列，低内存机被杀/假进度。
+          final out = await partFile.open(
             mode: resumeFrom > 0 ? FileMode.append : FileMode.write,
           );
           var rangeIgnored = false;
@@ -799,7 +855,7 @@ class ActressDbMarketImport {
                 : chunkFetcher!(sourceUri);
             await for (final chunk in stream.timeout(downloadIdleTimeout)) {
               if (isCancelled()) throw const _DbJobCancelled();
-              out.add(chunk);
+              await out.writeFrom(chunk);
               hashInput.add(chunk);
               received += chunk.length;
               if (total > 0 && received > total) {
@@ -807,14 +863,17 @@ class ActressDbMarketImport {
                   '下载内容与登记大小对不上，现有数据库没变',
                 );
               }
-              onProgress(
-                ImportJobProgress(
-                  kind: 'download',
-                  phaseLabel: '正在下载数据库',
-                  statements: received,
-                  fraction: downloadFraction(received, total),
-                ),
-              );
+              if (received - lastDownloadReported >= 4 * 1024 * 1024) {
+                lastDownloadReported = received;
+                onProgress(
+                  ImportJobProgress(
+                    kind: 'download',
+                    phaseLabel: '正在下载数据库',
+                    statements: received,
+                    fraction: downloadFraction(received, total),
+                  ),
+                );
+              }
             }
           } on _RangeIgnored {
             rangeIgnored = true;
@@ -873,26 +932,14 @@ class ActressDbMarketImport {
       } catch (_) {}
       await partFile.rename(packageFile.path);
 
-      // ---- 2) 流式抽出库文件（按 FXPK 头登记偏移分段拷） ----
-      onProgress(
-        ImportJobProgress(
-          kind: 'download',
-          phaseLabel: '正在准备数据库文件',
-          statements: expectedSize,
-          fraction: 0.82,
-        ),
-      );
-      await _extractPayload(
-        packageFile: packageFile,
-        payloadFile: payloadFile,
-        onProgress: onProgress,
-        isCancelled: isCancelled,
-      );
+      // ---- 2) 整包直达统一导入分发（2027-01-02 提速） ----
+      // 旧路先抽载荷 .db.gz 文件（438MB 写盘）再分发解压
+      // 复制；导入服务认 FXPK 魔数单趟流水线解压直落
+      // staging 验载荷 sha，省一遍整包写盘。整包 sha 已在
+      // 下载段验过，载荷 sha 在导入段同趟验。
       if (isCancelled()) throw const _DbJobCancelled();
-
-      // ---- 3) 汇入现行统一导入分发（同一校验/落盘/激活账） ----
       final outcome = await dispatch.run(
-        path: payloadFile.path,
+        path: packageFile.path,
         sourceName: sourceName,
         deleteAfter: true,
         // 在线通用链激活记 origin=online，自动更新只认它
@@ -1022,7 +1069,7 @@ class ActressDbMarketImport {
       await raf.setPosition(ref.offset);
       final hashSink = _Sha256DigestSink();
       final hashInput = sha256.startChunkedConversion(hashSink);
-      final out = await payloadFile.openWrite();
+      final out = await payloadFile.open(mode: FileMode.write);
       var copied = 0;
       try {
         var remaining = ref.length;
@@ -1033,7 +1080,7 @@ class ActressDbMarketImport {
           if (chunk.isEmpty) {
             throw const FormatException('数据库包文件不完整，现有数据库没变');
           }
-          out.add(chunk);
+          await out.writeFrom(chunk);
           hashInput.add(chunk);
           copied += chunk.length;
           remaining -= chunk.length;

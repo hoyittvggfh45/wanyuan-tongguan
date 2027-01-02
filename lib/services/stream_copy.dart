@@ -27,6 +27,11 @@ class StreamCopyCancelled implements Exception {
 /// RandomAccessFile 逐块 await writeFrom：一块落盘才读下一
 /// 块、才报进度，驻留内存恒为一块，进度与真实落盘一致。
 ///
+/// 块大小（2027-01-02 大库导入提速）：旧实现走 openRead
+/// 缺省约 64KB 块，1.2GB 库要近两万次读/写往返与进度
+/// 回调（每次回调还触发界面重建）；改 RAF 1MB 块直读直写，
+/// 往返降到约 1/16，进度回调同步降频，驻留内存恒 1MB。
+///
 /// 停滞超时：单块读或写超过 [stallTimeout] 没动静判定卡住
 /// 抛 TimeoutException 明示收尾（调用方转中文报错），不许
 /// 无限停在复制界面。正常逐块读写远快于此上限，不误伤慢盘。
@@ -36,23 +41,76 @@ Future<int> copyFileStreaming(
   void Function(int copiedBytes)? onProgressBytes,
   bool Function()? isCancelled,
   Duration stallTimeout = const Duration(seconds: 120),
+  int chunkBytes = 1024 * 1024,
 }) async {
   await dest.parent.create(recursive: true);
-  final raf = await dest.open(mode: FileMode.write);
+  final rafIn = await source.open();
+  RandomAccessFile? rafOut;
   var copied = 0;
-  // StreamIterator+moveNext 超时而非 Stream.timeout：源打开
-  // 本身阻塞时 Stream.timeout 不触发（实测），Future.timeout
-  // 的计时器独立、必触发，停滞才真能明示收尾。
-  final iterator = StreamIterator(source.openRead());
+  try {
+    rafOut = await dest.open(mode: FileMode.write);
+    while (true) {
+      if (isCancelled?.call() ?? false) {
+        throw const StreamCopyCancelled();
+      }
+      final chunk = await rafIn.read(chunkBytes).timeout(stallTimeout);
+      if (chunk.isEmpty) break;
+      await rafOut.writeFrom(chunk).timeout(stallTimeout);
+      copied += chunk.length;
+      onProgressBytes?.call(copied);
+    }
+    await rafOut.flush().timeout(stallTimeout);
+  } catch (_) {
+    try {
+      await rafOut?.close();
+    } catch (_) {}
+    try {
+      await rafIn.close();
+    } catch (_) {}
+    try {
+      if (dest.existsSync()) await dest.delete();
+    } catch (_) {}
+    rethrow;
+  }
+  await rafOut.close();
+  await rafIn.close();
+  return copied;
+}
+
+/// 把字节流逐块落盘（背压版）：一块 await 写完才拉下一块，
+/// 驻留内存恒为一块。替代 `IOSink.add` / `sink.addStream`
+/// ——那两个不等落盘就继续收，438MB 载荷/920MB 解压输出
+/// 会整份堆进 IOSink 内存队列，低内存机直接被杀闪退，
+/// 进度报的还是「已读」不是「已写」（假满格卡死同源）。
+///
+/// [append] 为真时追加写（下载断点续传的 .part）。
+/// [onProgressBytes] 报本次新落盘字节（不含追加前的存量），
+/// 调用方按需节流。失败/取消删半截目标（追加模式不删，
+/// .part 要留着续传）；回本次落盘字节数。
+Future<int> writeStreamBackpressured(
+  Stream<List<int>> stream,
+  File dest, {
+  bool append = false,
+  void Function(int writtenBytes)? onProgressBytes,
+  bool Function()? isCancelled,
+  Duration stallTimeout = const Duration(seconds: 120),
+}) async {
+  await dest.parent.create(recursive: true);
+  final raf = await dest.open(
+    mode: append ? FileMode.append : FileMode.write,
+  );
+  var written = 0;
+  final iterator = StreamIterator(stream);
   try {
     while (await iterator.moveNext().timeout(stallTimeout)) {
       if (isCancelled?.call() ?? false) {
         throw const StreamCopyCancelled();
       }
       final chunk = iterator.current;
+      if (chunk.isEmpty) continue;
       await raf.writeFrom(chunk).timeout(stallTimeout);
-      copied += chunk.length;
-      onProgressBytes?.call(copied);
+      written += chunk.length;
+      onProgressBytes?.call(written);
     }
     await raf.flush().timeout(stallTimeout);
   } catch (_) {
@@ -60,11 +118,13 @@ Future<int> copyFileStreaming(
     try {
       await raf.close();
     } catch (_) {}
-    try {
-      if (dest.existsSync()) await dest.delete();
-    } catch (_) {}
+    if (!append) {
+      try {
+        if (dest.existsSync()) await dest.delete();
+      } catch (_) {}
+    }
     rethrow;
   }
   await raf.close();
-  return copied;
+  return written;
 }

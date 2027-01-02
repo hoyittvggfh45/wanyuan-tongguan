@@ -310,8 +310,10 @@ const actressSqlFileDamagedMessage =
 /// 女优库 .sql 导入器。
 class ActressSqlImporter {
   ActressSqlImporter({
-    this.batchSize = 10000,
-    this.batchByteLimit = 4 * 1024 * 1024,
+    // 2027-01-02 大库提速：批放大一倍，sqflite 通道往返
+    // 与事务提交减半；单批载荷 8MB 上限护内存。
+    this.batchSize = 20000,
+    this.batchByteLimit = 8 * 1024 * 1024,
     Future<SqlImportExecutor> Function(String tempPath)? executorFactory,
   }) : _executorFactory =
            executorFactory ??
@@ -405,9 +407,10 @@ class ActressSqlImporter {
       // journal_mode=MEMORY 不写进成品库文件属性。
       await executor.execute('PRAGMA journal_mode=MEMORY');
       await executor.execute('PRAGMA temp_store=MEMORY');
-      await executor.execute('PRAGMA cache_size=-131072');
       // 导入临时连接内存纪律（2026-11-29 批）：页缓存钉
       // 32MB、关内存映射——峰值账见 import_memory_pragmas。
+      // （旧代码先设 128MB 又被纪律覆盖回 32MB，纯误导，
+      // 已删；提速靠批量放大与索引延后，不靠堆缓存。）
       await applyImportMemoryPragmas(executor.execute);
       var statements = 0;
       var bytesRead = 0;
