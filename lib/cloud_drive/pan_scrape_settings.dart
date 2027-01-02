@@ -608,20 +608,23 @@ abstract final class PanScrapeDefaults {
       'fc2': ['local', 'javdb', 'fc2ppvdb', 'fc2club', 'fc2hub', 'fc2'],
       // 连写 cid：多为 FANZA 素人/同人，DMM 直查优先。
       'cid': ['local', 'dmm', 'r18dev', 'javdb', 'thejavdb', 'mgstage'],
-      // 普通影视：TMDB 主查→豆瓣→Bangumi 中文回退（§4.3）。
-      'film': ['tmdb', 'douban', 'bangumi'],
-      // 国产成人：标题检索为主——JavDB 标题搜→cnmdb→
-      // madouqu→mdtv→TMDB 兜底（2026-11-28 20:16 追加令）。
-      'domestic': ['javdb', 'cnmdb', 'madouqu', 'mdtv', 'tmdb'],
+      // 普通影视：先读演员库参照（标题全等才认，2027-01-02
+      // 用户令），库里没有再 TMDB 主查→豆瓣→Bangumi（§4.3）。
+      'film': ['local', 'tmdb', 'douban', 'bangumi'],
+      // 国产成人：先读演员库参照（标题全等），库里没有再
+      // JavDB 标题搜→cnmdb→madouqu→mdtv→TMDB 兜底。
+      'domestic': ['local', 'javdb', 'cnmdb', 'madouqu', 'mdtv', 'tmdb'],
     },
     enabledSites: defaultEnabledSites,
     fieldPriority: {
-      // 封面：DMM 高清升级优先（调查 §4.4/§3.3）。
+      // 数据库参照优先（2027-01-02 用户令：库里有参照就
+      // 从库里刮）：封面/海报/标题/简介/女优/头像/标签先
+      // 取本地库，库里没有该字段再按原站序择优。
       'cover': [
+        'local',
         'dmm',
         'javdb',
         'r18dev',
-        'local',
         'javbus',
         'javlibrary',
         'thejavdb',
@@ -630,25 +633,24 @@ abstract final class PanScrapeDefaults {
         'tmdb',
         'douban',
       ],
-      // 竖版海报：r18dev 优先（Javinizer 默认口径，§1.2）。
-      'poster': ['r18dev', 'dmm', 'javdb', 'local', 'tmdb'],
-      // 标题：中文标题 JavDB 优先、airav 次之（§4.4）。
+      'poster': ['local', 'r18dev', 'dmm', 'javdb', 'tmdb'],
       'title': [
+        'local',
         'javdb',
         'airav',
         'dmm',
-        'local',
         'r18dev',
         'javbus',
         'javlibrary',
         'tmdb',
         'douban',
       ],
-      // 简介：DMM 剧情最全；JavDB 不提供剧情（§1.1）。
-      'overview': ['dmm', 'r18dev', 'local', 'tmdb', 'douban'],
-      'actress': ['dmm', 'javdb', 'local', 'r18dev', 'javbus'],
-      // 女优头像：gFriends 现成头像仓优先、JavDB 次之。
-      'actressAvatar': ['gfriends', 'javdb', 'dmm'],
+      'overview': ['local', 'dmm', 'r18dev', 'tmdb', 'douban'],
+      'actress': ['local', 'dmm', 'javdb', 'r18dev', 'javbus'],
+      // 女优头像：本地库 actresses.avatar 优先，gFriends 次之。
+      'actressAvatar': ['local', 'gfriends', 'javdb', 'dmm'],
+      // 分类/标签：本地库主分类+标签优先。
+      'tags': ['local', 'javdb'],
       // 评分：JavDB 评分人数最多（§1.1）。
       'rating': ['javdb', 'dmm', 'tmdb', 'douban'],
       // 剧照：整组回退（MDCx 口径：一组图只取一个站）。

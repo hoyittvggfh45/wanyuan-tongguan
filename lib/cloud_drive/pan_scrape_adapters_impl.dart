@@ -59,8 +59,10 @@ bool panNumberMatches(PanScrapeIdentity identity, String number) {
       .any((v) => panNumberKey(v) == key);
 }
 
-/// 本地女优库适配器：零网络，entriesForCodes 按番号直查，
-/// 行字段全量映射（封面/标题/女优/简介/日期/头像）。
+/// 本地女优库适配器（数据库参照，2027-01-02 用户令：网盘
+/// 刮削读演员库，库里有参照就从库里刮，库里没有再走外部）：
+/// 零网络。番号型按番号直查、国产/影视型按标题全等查；
+/// 封面/标题/女优/女优头像与简介/分类/标签全从库里取。
 class PanLocalAdapter extends PanScrapeAdapter {
   PanLocalAdapter({FilmLibraryService? filmLibrary})
     : _filmLibrary = filmLibrary;
@@ -76,13 +78,48 @@ class PanLocalAdapter extends PanScrapeAdapter {
   @override
   Future<PanScrapedMeta?> fetch(PanScrapeContext ctx) async {
     final code = ctx.identity.code;
-    if (code == null || code.isEmpty) return null;
+    if (code == null || code.isEmpty) return _fetchByTitle(ctx);
+    // 生产路：参照行全字段（分类/标签不丢）；测试注入路
+    // （localLookup）沿旧口径，分类走 typeName。
+    if (ctx.deps.localLookup == null) {
+      try {
+        final refs = await _film.referenceEntriesForCode(code);
+        final slug = filmSlugCode(code);
+        var pool = [
+          for (final e in refs)
+            if (filmSlugCode(e.vodId) == slug) e,
+        ];
+        if (pool.isEmpty) pool = refs;
+        final studio = ctx.identity.studio;
+        if (studio != null && pool.length > 1) {
+          final words = switch (studio) {
+            'carib' => ['carib', '加勒比'],
+            '1pon' => ['1pon', '一本道'],
+            'paco' => ['paco'],
+            _ => [studio],
+          };
+          final filtered = [
+            for (final e in pool)
+              if (words.any(
+                (w) => '${e.category} ${e.site} ${e.remarks} ${e.title}'
+                    .toLowerCase()
+                    .contains(w),
+              ))
+                e,
+          ];
+          if (filtered.length != 1) return null;
+          pool = filtered;
+        }
+        if (pool.isEmpty) return null;
+        return await _metaOfReference(pool.first, code: code);
+      } catch (_) {
+        return null;
+      }
+    }
     final List<ActressJsonEntry> entries;
     final injected = ctx.deps.localLookup;
     try {
-      entries = injected != null
-          ? await injected(code)
-          : await _film.entriesForCodes([code]);
+      entries = await injected!(code);
     } catch (_) {
       return null;
     }
@@ -136,11 +173,73 @@ class PanLocalAdapter extends PanScrapeAdapter {
             ? entry.vodPubdate
             : entry.vodYear,
         director: entry.vodDirector,
+        tags: [
+          if (entry.typeName.trim().isNotEmpty) entry.typeName.trim(),
+        ],
         code: code,
         sourceSite: 'local',
       );
     }
     return null;
+  }
+
+  /// 标题路（国产/影视型无番号）：标题全等才认参照，库里
+  /// 没有回 null 走外部链（JavDB/TMDB 等）。
+  Future<PanScrapedMeta?> _fetchByTitle(PanScrapeContext ctx) async {
+    if (ctx.deps.localLookup != null) return null;
+    final parsed = ctx.identity.parsed;
+    final title = (parsed?.searchTitle ?? '').trim();
+    if (title.isEmpty) return null;
+    try {
+      final ref = await _film.referenceEntryForTitle(title);
+      if (ref == null) return null;
+      return await _metaOfReference(ref, code: ref.code);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 参照行 → 刮削元数据：封面/标题/女优/分类/标签/简介/
+  /// 日期从库里取，女优头像与资料简介逐名从 actresses 表
+  /// 补（补不到留空，不编造）。
+  Future<PanScrapedMeta> _metaOfReference(
+    FilmLibraryEntry entry, {
+    required String code,
+  }) async {
+    final actresses = [
+      for (final name in entry.actress.split(RegExp(r'[,，、/]')))
+        if (name.trim().isNotEmpty) name.trim(),
+    ];
+    final avatars = <String, String>{};
+    final abouts = <String>[];
+    for (final name in actresses) {
+      try {
+        final profile = await _film.actressReference(name);
+        if (profile.avatar.isNotEmpty) avatars[name] = profile.avatar;
+        if (profile.about.isNotEmpty) abouts.add('$name：${profile.about}');
+      } catch (_) {}
+    }
+    final overview = entry.content
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final tags = <String>{
+      if (entry.category.trim().isNotEmpty) entry.category.trim(),
+      for (final t in entry.tags)
+        if (t.trim().isNotEmpty) t.trim(),
+    }.toList();
+    return PanScrapedMeta(
+      title: entry.title,
+      cover: entry.coverUrl,
+      poster: entry.coverUrl,
+      overview: overview.isNotEmpty ? overview : abouts.join('；'),
+      actresses: actresses,
+      actressAvatars: avatars,
+      releaseDate: entry.date,
+      tags: tags,
+      code: code,
+      sourceSite: 'local',
+    );
   }
 }
 

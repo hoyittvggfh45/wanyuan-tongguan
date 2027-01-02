@@ -639,7 +639,11 @@ class PanScrapeService {
           // JavDB 给）。这两类字段还空且 JavDB 还在链后
           // 面时不断链，走到 JavDB 再断；JavDB 没启用/
           // 已走过照旧断，不全链陪跑。
+          // 数据库参照命中即停（2027-01-02 用户令：库里有
+          // 参照就从库里刮）：本地完整命中不再去 JavDB 补
+          // 发行商/磁力，外部只在库里没有时才走。
           final wantTgFields =
+              !bySite.containsKey('local') &&
               (effective.kind == PanScrapeKind.coded ||
                   effective.kind == PanScrapeKind.uncensored ||
                   effective.kind == PanScrapeKind.fc2 ||
@@ -957,9 +961,13 @@ class PanScrapeService {
     PanScrapeIdentity identity,
     int atMs,
   ) async {
+    // 标题型（国产/影视）也有本地参照路（标题全等），换库
+    // 后同样只重查本地、不认旧负。
     final hasLocalSource =
         identity.kind == PanScrapeKind.actress ||
-        (identity.code != null && identity.code!.isNotEmpty);
+        (identity.code != null && identity.code!.isNotEmpty) ||
+        identity.kind == PanScrapeKind.domestic ||
+        identity.kind == PanScrapeKind.film;
     if (!hasLocalSource) return null;
     bool changed;
     try {

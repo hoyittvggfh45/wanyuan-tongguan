@@ -97,8 +97,10 @@ void main() {
         'fc2hub',
         'fc2',
       ]);
-      expect(s.chains['film'], ['tmdb', 'douban', 'bangumi']);
-      expect(s.chains['domestic']!.first, 'javdb');
+      // 数据库参照优先（2027-01-02）：影视/国产链也先读
+      // 演员库，库里没有再走外部。
+      expect(s.chains['film'], ['local', 'tmdb', 'douban', 'bangumi']);
+      expect(s.chains['domestic']!.first, 'local');
     });
 
     test('默认勾选：主链全勾、冷门站不勾', () {
@@ -135,13 +137,15 @@ void main() {
       ]);
     });
 
-    test('字段优先级：封面 DMM、标题 JavDB、简介 DMM、评分 JavDB', () {
-      expect(s.fieldPriority['cover']!.first, 'dmm');
-      expect(s.fieldPriority['poster']!.first, 'r18dev');
-      expect(s.fieldPriority['title']!.first, 'javdb');
-      expect(s.fieldPriority['overview']!.first, 'dmm');
+    test('字段优先级：数据库参照优先，评分仍 JavDB', () {
+      expect(s.fieldPriority['cover']!.first, 'local');
+      expect(s.fieldPriority['poster']!.first, 'local');
+      expect(s.fieldPriority['title']!.first, 'local');
+      expect(s.fieldPriority['overview']!.first, 'local');
+      expect(s.fieldPriority['actress']!.first, 'local');
+      expect(s.fieldPriority['tags']!.first, 'local');
       expect(s.fieldPriority['rating']!.first, 'javdb');
-      expect(s.fieldPriority['actressAvatar']!.first, 'gfriends');
+      expect(s.fieldPriority['actressAvatar']!.first, 'local');
       expect(s.fieldPriority['stills'], ['dmm', 'javdb', 'local']);
     });
 
@@ -689,6 +693,64 @@ void main() {
       );
       expect(second.calls, 0);
       expect(outcome.meta!.title, '只有标题');
+    });
+
+    test('数据库参照完整命中即停链，不去 JavDB 补字段', () async {
+      final javdb = _FakeAdapter(
+        'javdb',
+        (_) async => _meta(title: '外部标题', cover: 'https://x/y.jpg'),
+      );
+      final adapters = <String, PanScrapeAdapter>{
+        'local': _FakeAdapter(
+          'local',
+          (_) async => const PanScrapedMeta(
+            title: '库内标题',
+            cover: 'https://db/cover.jpg',
+            poster: 'https://db/cover.jpg',
+            actresses: ['波多野結衣'],
+            tags: ['日本有码', '巨乳'],
+            sourceSite: 'local',
+          ),
+        ),
+        'javdb': javdb,
+      };
+      final settings = PanScrapeDefaults.settings.copyWith(
+        chains: const {
+          'coded': ['local', 'javdb'],
+        },
+        enabledSites: const {'local', 'javdb'},
+      );
+      final outcome = await _service(
+        adapters: adapters,
+        settings: settings,
+      ).scrape(panIdentify('SSIS-001 x.mkv'), itemKey: 'pan115|db1');
+      expect(javdb.calls, 0);
+      expect(outcome.meta!.title, '库内标题');
+      expect(outcome.meta!.tags, ['日本有码', '巨乳']);
+      expect(outcome.visitedSites, ['local']);
+    });
+
+    test('数据库没有参照才走外部链', () async {
+      final javdb = _FakeAdapter(
+        'javdb',
+        (_) async => _meta(title: '外部标题', cover: 'https://x/y.jpg'),
+      );
+      final adapters = <String, PanScrapeAdapter>{
+        'local': _FakeAdapter('local', (_) async => null),
+        'javdb': javdb,
+      };
+      final settings = PanScrapeDefaults.settings.copyWith(
+        chains: const {
+          'coded': ['local', 'javdb'],
+        },
+        enabledSites: const {'local', 'javdb'},
+      );
+      final outcome = await _service(
+        adapters: adapters,
+        settings: settings,
+      ).scrape(panIdentify('SSIS-002 x.mkv'), itemKey: 'pan115|db2');
+      expect(javdb.calls, 1);
+      expect(outcome.meta!.title, '外部标题');
     });
   });
 }

@@ -59,6 +59,13 @@ String filmSlugCode(String raw) {
   return code.trim().replaceAll(RegExp(r'-+$'), '');
 }
 
+/// 标题参照比对键（网盘刮削标题路）：小写、只留字母数字与
+/// CJK/假名——文件名与库内标题只差空格符号时认同名，差字
+/// 不认（不拿近似标题冒充参照）。
+String filmReferenceTitleKey(String title) => title
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF]'), '');
+
 /// 播放来源名 → 站 id：whos.tv/mjv011 归一到 whos/mjv，其余原样
 /// （小写去空白）。找不到对应站时修链接流程按“无对应站点”跳过，
 /// 不瞎猜。
@@ -2292,6 +2299,94 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       return isLoadableAvatarUrl(avatar) ? avatar : '';
     } catch (_) {
       return '';
+    }
+  }
+
+  /// 网盘刮削数据库参照（2027-01-02 用户令：刮削读演员库，
+  /// 库里有参照就从库里刮）：按番号取作品行全字段（封面/
+  /// 标题/女优/分类/标签/简介/日期），与 [entriesForCodes]
+  /// 同一主键精确取口径，但不经 toJsonEntry 丢分类标签。
+  /// 查不到/库没开回空，调用方再走外部刮削。
+  Future<List<FilmLibraryEntry>> referenceEntriesForCode(String code) async {
+    try {
+      if (!await _ensureFilmOpen() || !isStrict) return const [];
+      final slug = filmSlugCode(code);
+      if (slug.isEmpty) return const [];
+      final wanted = <String>{
+        slug,
+        code.trim(),
+        code.trim().toLowerCase(),
+        code.trim().toUpperCase(),
+      };
+      final bare = avCodeBareForm(code);
+      if (bare != null) {
+        wanted.add(bare.toLowerCase());
+        wanted.add(filmSlugCode(bare));
+      }
+      final films = await _strictFilmsByIds(wanted.toList());
+      return [
+        for (final f in films)
+          if (wanted.contains(filmSlugCode(f.vodId)) ||
+              avCodeKeysOverlap(f.vodId, code))
+            f,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 网盘刮削数据库参照（标题路，国产/影视型无番号时）：
+  /// 只认标题归一后全等（去空格符号小写），不拿搜索首位
+  /// 冒充——库里没有同名作品回 null，调用方走外部刮削。
+  Future<FilmLibraryEntry?> referenceEntryForTitle(String title) async {
+    try {
+      final key = filmReferenceTitleKey(title);
+      if (key.length < 2) return null;
+      if (!await _ensureFilmOpen() || !isStrict) return null;
+      final films = await listFilms(query: title.trim(), offset: 0, limit: 50);
+      for (final f in films) {
+        if (filmReferenceTitleKey(f.title) == key) return f;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 女优资料参照（头像+简介）：actresses 行的 avatar 与
+  /// 资料列（出道/三围/身高/生日，库里有哪列读哪列）拼成
+  /// 简介文本；查不到回空，不编造。
+  Future<({String avatar, String about})> actressReference(String name) async {
+    try {
+      if (!await _ensureFilmOpen() || !isStrict) {
+        return (avatar: '', about: '');
+      }
+      final key = normalizeActressJsonName(name);
+      if (key.isEmpty) return (avatar: '', about: '');
+      final matched = await _actressNamesMatching(key);
+      if (matched.isEmpty) return (avatar: '', about: '');
+      final db = _readDb;
+      if (db == null) return (avatar: '', about: '');
+      final rows = await db.rawQuery(
+        'SELECT * FROM actresses WHERE cate_id = ? LIMIT 1',
+        [matched.first],
+      );
+      if (rows.isEmpty) return (avatar: '', about: '');
+      final row = rows.first;
+      String text(String k) => row[k]?.toString().trim() ?? '';
+      final avatar = text('avatar');
+      final parts = <String>[
+        if (text('debut_year').isNotEmpty) '出道 ${text('debut_year')}',
+        if (text('birth').isNotEmpty) '生日 ${text('birth')}',
+        if (text('height').isNotEmpty) '身高 ${text('height')}',
+        if (text('measurements').isNotEmpty) '三围 ${text('measurements')}',
+      ];
+      return (
+        avatar: isLoadableAvatarUrl(avatar) ? avatar : '',
+        about: parts.join(' · '),
+      );
+    } catch (_) {
+      return (avatar: '', about: '');
     }
   }
 
